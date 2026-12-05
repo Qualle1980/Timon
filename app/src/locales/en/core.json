@@ -4395,6 +4395,12 @@
     "new": "New"
   },
   "compact": {
+    "freshSession": "Context limit reached: the General wrote its handoff and continues on a fresh context.",
+    "generalLimit": "Limit",
+    "generalLimitHint": "At this size the General writes its handoff and continues on a fresh context.",
+    "generalLimitSave": "Save",
+    "generalLimitInvalid": "Between {min} and {max}, for example 400k.",
+    "generalLimitFailed": "The limit could not be saved.",
     "contextWindow": "Context window",
     "pct": "{pct}%",
     "generated": "{out} generated",

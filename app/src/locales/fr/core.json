@@ -4395,6 +4395,12 @@
     "new": "Nouveau"
   },
   "compact": {
+    "freshSession": "Limite de contexte atteinte : le Général a écrit sa passation et continue avec un contexte neuf.",
+    "generalLimit": "Limite",
+    "generalLimitHint": "À cette taille, le Général écrit sa passation et continue avec un contexte neuf.",
+    "generalLimitSave": "Enregistrer",
+    "generalLimitInvalid": "Entre {min} et {max}, par exemple 400k.",
+    "generalLimitFailed": "La limite n'a pas pu être enregistrée.",
     "contextWindow": "Fenêtre de contexte",
     "pct": "{pct} %",
     "generated": "{out} générés",

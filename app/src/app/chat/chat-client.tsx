@@ -3928,6 +3928,22 @@ export function ChatClient({
       ]);
       return;
     }
+    // The General reached its context limit and wrote its handoff: its next turn runs on a fresh
+    // context (daemon `general-context-window.ts`). The thread above stays; this line says why
+    // the General no longer holds it.
+    if (meta.type === 'context_fresh_session') {
+      setMessages((m) => [
+        ...m,
+        {
+          id: crypto.randomUUID(),
+          role: 'notice',
+          t: fmtTimeAt(meta.timestamp),
+          content: '',
+          notice: i18n('compact.freshSession'),
+        },
+      ]);
+      return;
+    }
     // A backend that keeps no session: the agent got the next message alone, and
     // this line is all that tells why it forgot the turn before.
     if (meta.type === 'sessionless_turn') {

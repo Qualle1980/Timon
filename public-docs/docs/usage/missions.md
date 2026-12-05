@@ -423,6 +423,12 @@ The steps show in the panel (summarising, opening the new conversation, compacti
 
 In the conversation, a compaction is one quiet line: the tokens before and after, **Show the summary** for the summary the agent continues from, or **Open the new conversation** after a summary into a new one.
 
+### The General's context limit
+
+In the chat of your main orchestrator on Claude Code (the General), the ring measures against the General's own **limit**, set in its panel: type `400k`, `1M` or any size between 100k and 1M and press **Save** (or Enter). The default is 400k, and the model's own window caps it. It is also in **Settings** as *General's context limit (Claude CLI)*.
+
+When the General's context reaches the limit, Claude Code compacts it, the General writes a handoff, and its next turn starts on a fresh context that begins by reading that handoff, so it never carries on from a summary of a summary. The conversation you read stays whole; a quiet line marks where the fresh context began. A **Compact** you press yourself keeps the same context, as before.
+
 ## Permission mode of a conversation
 
 Under the message box, at the left, three pills show the model, its thinking level behind a brain icon, and a shield with the conversation's permission mode. Click the model pill to switch model, the brain pill to pick another thinking level, and the shield to pick another mode:

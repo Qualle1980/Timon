@@ -80,6 +80,7 @@ import { thinkingBarFor, thinkingLabel } from '@/lib/thinking-bar';
 import { Slot, SlotSingle } from '@/lib/plugin-host/render';
 import { declareSlot, register, slotKind } from '@/lib/plugin-host/slots';
 import { contextLimitFor, nextStandardLimit } from './chat-format';
+import { isGeneralChat, useGeneralContextWindow } from '@/lib/general-context-window';
 import { AccountUsageStatus } from '@/components/account-usage-status';
 import { useProviderAccess } from '@/hooks/use-me';
 import { useAfterConversation } from '@/lib/load-priority';
@@ -1264,9 +1265,16 @@ function ComposerContextGauge({
   // Follows the SELECTED model (that of the next turn), not just the one
   // observed in the last system:init — otherwise the gauge stays stuck on
   // the old window until the next turn.
-  const configured = contextLimitFor(
+  const modelWindow = contextLimitFor(
     catalog, effBackend, effModel, liveStats.model, liveStats.contextWindows,
   );
+  // The General's chat measures against its own limit, where its CLI compacts and it starts afresh
+  // from its handoff; never above the model's own window.
+  const general = isGeneralChat(agent, effBackend);
+  const generalLimit = useGeneralContextWindow(general);
+  const configured = general && generalLimit.tokens !== null
+    ? (modelWindow ? Math.min(modelWindow, generalLimit.tokens) : generalLimit.tokens)
+    : modelWindow;
   // `null` = unknown window (silent backend + model outside the
   // catalog). We then display the tokens consumed WITHOUT a denominator
   // or percentage: an honestly degraded gauge beats a made-up "/ 200k".
@@ -1289,6 +1297,7 @@ function ComposerContextGauge({
         totalOut: liveStats.totalOut,
       }}
       compaction={compaction}
+      limitControl={general ? generalLimit : null}
       nativeCompact={nativeCompactFor(catalog, effBackend)}
       thinking={thinking}
       onCompact={() => {
