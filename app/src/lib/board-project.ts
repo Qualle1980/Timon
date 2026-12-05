@@ -97,6 +97,25 @@ export function writeBoardFocus(storage: Pick<Storage, 'setItem' | 'removeItem'>
   } catch { /* private mode: the pick just isn't kept */ }
 }
 
+/** The global stream's event: the main agent created a project and points the owner's board at it. */
+export const BOARD_FOCUS_SSE_EVENT = 'board_focus';
+
+/**
+ * Takes the main agent's new project as the board's pick: remembered for the next visit, and the
+ * address to move to when the board is on screen. Elsewhere nothing moves (null): the person is
+ * never pulled off the page they are on. A malformed payload changes nothing.
+ */
+export function applyBoardFocus(
+  payload: unknown,
+  view: string | null | undefined,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): string | null {
+  const project = payload && typeof payload === 'object' ? (payload as { project?: unknown }).project : null;
+  if (typeof project !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(project)) return null;
+  writeBoardFocus(storage, project);
+  return view === BOARD_VIEW ? focusHref(project) : null;
+}
+
 /** The board's project, on `/general` only; null everywhere else (and on `/general` with "All projects"). */
 export function useBoardProject(): string | null {
   const view = usePathname();

@@ -28,6 +28,7 @@ declare module '@deepseek-ai/cordis' {
   interface Events {
     'timon/plugin_realtime'(ev: Extract<BusEvent, { kind: 'plugin_realtime' }>): void;
     'timon/ui_navigate'(ev: Extract<BusEvent, { kind: 'ui_navigate' }>): void;
+    'timon/board_focus'(ev: Extract<BusEvent, { kind: 'board_focus' }>): void;
     'timon/event'(ev: Extract<BusEvent, { kind: 'event' }>): void;
     'timon/event_delta'(ev: Extract<BusEvent, { kind: 'event_delta' }>): void;
     'timon/mission_complete'(ev: Extract<BusEvent, { kind: 'mission_complete' }>): void;

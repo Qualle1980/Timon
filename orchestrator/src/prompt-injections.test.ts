@@ -266,6 +266,10 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-boss'), /research prior art on\s+GitHub and in developer forums such as Reddit/);
   assert.match(of('inj-boss'), /A worker knows only its brief/);
   assert.match(of('inj-boss'), /A report is a claim/);
+  // Ahmad, 05/12/2026 (app test 5): a simple build is the General's own, and a new project is set up first.
+  assert.match(of('inj-boss'), /do it yourself, never through a worker/);
+  assert.match(of('inj-boss'), /`project_create` with that folder as `cwd`/);
+  assert.match(of('inj-boss'), /a project note in the person's knowledge vault/);
   // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
   assert.match(of('inj-boss'), /That call IS the question/);
   assert.match(of('inj-boss'), /Do not ask first with `question` or `ask_person`/);

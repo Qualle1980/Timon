@@ -251,6 +251,9 @@ export type BusEvent =
   // browsers only, on the global stream — never a mission's, which closes when
   // the chat unmounts.
   | { kind: 'ui_navigate'; ownerUserId: string; path: string; params: Record<string, string> }
+  // The project the owner's `/general` board shows, set by the main agent when it creates one: the
+  // owner's browsers only, global stream. Not a navigation: a browser elsewhere only remembers it.
+  | { kind: 'board_focus'; ownerUserId: string; project: string }
   | { kind: 'workflow_run'; runId: string; nodeId?: string; status: string }
   | { kind: 'workflow_proposal'; workflowId: string; missionId: string }
   // Generic signal the UI listens to in order to refresh the notification list.
