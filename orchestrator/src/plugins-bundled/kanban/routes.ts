@@ -1684,7 +1684,11 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     if (!params.success) { res.status(400).json(apiError('task_invalid', 'Invalid task identifier.')); return; }
     // The General's words for the person, shown on the card as display text, never as an instruction.
     const body = z.object({ summary: z.string().max(4000).optional() }).strict().safeParse(req.body ?? {});
-    if (!body.success) { res.status(400).json(apiError('task_body_invalid', 'The body takes only "summary", a text.')); return; }
+    if (!body.success) {
+      const detail = 'The body takes only "summary", a text.';
+      res.status(400).json(apiError('task_body_invalid', detail, { detail }));
+      return;
+    }
     const visible = scopedDb(viewerFromRequest(req)).getTask(params.data.id);
     if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
     if (generalMission) {
