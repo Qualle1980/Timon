@@ -22,7 +22,7 @@
  */
 import { accessSync, constants, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { fenceAccess, isRefusedTimonEntry, type FencePolicy } from './host/isolation.js';
 import type { FenceMechanism } from './host/types.js';
 import type { FenceGrantOffer } from './fence-grant.js';
@@ -201,6 +201,28 @@ const REFUSAL_WORDS = /operation not permitted|permission denied|\bEPERM\b|\bEAC
 /** An absolute POSIX path in a line of output: the fence exists on Linux and macOS only. */
 const POSIX_PATH = /(?:^|[\s'"`(=:,[{<])(\/[^\s'"`,;)\]}>]+)/g;
 
+/**
+ * Git Bash (MSYS), Cygwin and WSL-style drive roots: `/w/wg`, `/cygdrive/d/a`,
+ * `/mnt/c/Users`. On win32, Node treats any `/…` as absolute and `resolve`s it
+ * against the current drive (`/w/wg` → `C:\w\wg`), which invents paths the
+ * agent never touched. Only a single-letter first segment is a real drive.
+ */
+const MSYS_DRIVE_PATH = /^\/(?:(?:cygdrive|mnt)\/)?([a-zA-Z])(?:\/(.*))?$/;
+
+/**
+ * Windows path of an MSYS/Cygwin/WSL drive path, or null when the POSIX root
+ * has no drive letter (`/tmp`, `/timon-live-home/…`): resolving those against
+ * the current drive would guess, so the caller skips them.
+ */
+function windowsPathFromMsys(posixPath: string): string | null {
+  const match = MSYS_DRIVE_PATH.exec(posixPath);
+  if (!match) return null;
+  const drive = match[1]!.toUpperCase();
+  const rest = (match[2] ?? '').replace(/\/+$/, '');
+  // WHY: `join('W:', …)` is drive-relative (cwd on W:); `W:\` is the root.
+  return rest ? win32.join(`${drive}:\\`, ...rest.split('/').filter(Boolean)) : `${drive}:\\`;
+}
+
 /** Whether the daemon, outside the fence, may do this: then a refusal is the fence's, not the OS's. */
 function osAllows(path: string, access: FenceAccessKind): boolean {
   let current = path;
@@ -218,27 +240,51 @@ function osAllows(path: string, access: FenceAccessKind): boolean {
   }
 }
 
+export type FenceRefusalInOutputOptions = {
+  osAllows?: (path: string, access: FenceAccessKind) => boolean;
+  realpath?: (p: string) => string;
+  /** Injectable so win32 MSYS mapping is tested on any host. Defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
+};
+
 /**
  * The path a refused file operation names in `output`, when the fence is what
  * refused it: the policy denies the access, and the daemon outside the fence is
  * allowed it. A line with no path (`Operation not permitted (os error 1)` alone)
  * names nothing, and nothing is guessed from it.
+ *
+ * On win32, Git Bash prints MSYS paths (`/w/wg`); those map to `W:\wg` before
+ * the policy check. Other POSIX roots are skipped: Node would resolve them
+ * against the current drive and name a folder that does not exist.
  */
 export function fenceRefusalInOutput(
   output: string,
   policy: FencePolicy,
-  options: { osAllows?: (path: string, access: FenceAccessKind) => boolean; realpath?: (p: string) => string } = {},
+  options: FenceRefusalInOutputOptions = {},
 ): { path: string; access: FenceAccessKind } | null {
   if (!policy.enabled || !output) return null;
   const allowed = options.osAllows ?? osAllows;
+  const platform = options.platform ?? process.platform;
   for (const line of output.split('\n')) {
     if (!REFUSAL_WORDS.test(line)) continue;
     for (const match of line.matchAll(POSIX_PATH)) {
-      const path = (match[1] ?? '').replace(/[.:]+$/, '');
-      if (!path || !isAbsolute(path)) continue;
-      const access = accessOf(policy, path, options.realpath);
-      if (!access.read && allowed(path, 'read')) return { path: resolve(path), access: 'read' };
-      if (access.read && !access.write && allowed(path, 'write')) return { path: resolve(path), access: 'write' };
+      const raw = (match[1] ?? '').replace(/[.:]+$/, '');
+      if (!raw) continue;
+      let path: string;
+      if (platform === 'win32') {
+        // WHY: only a drive-letter MSYS root is real on Windows; `/tmp` etc. must not become `C:\tmp`.
+        const mapped = windowsPathFromMsys(raw);
+        if (!mapped) continue;
+        path = mapped;
+      } else {
+        if (!isAbsolute(raw)) continue;
+        path = raw;
+      }
+      // WHY: posix.resolve when not win32 keeps Linux/macOS paths intact even if tests inject `platform` on a Windows host.
+      const absolute = platform === 'win32' ? win32.resolve(path) : posix.resolve(path);
+      const access = accessOf(policy, absolute, options.realpath);
+      if (!access.read && allowed(absolute, 'read')) return { path: absolute, access: 'read' };
+      if (access.read && !access.write && allowed(absolute, 'write')) return { path: absolute, access: 'write' };
     }
   }
   return null;
