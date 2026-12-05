@@ -58,6 +58,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
+import { LaunchRefusedError } from './launch-boundary.js';
 import { workerPlaces } from './worker-places.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
@@ -103,6 +104,15 @@ const DEFAULT_INTERVAL_MS = 60_000;
  *  forever every tick. */
 const MAX_SPAWN_FAILURES = 3;
 const spawnFailures = new Map<string, number>();
+/** Wait causes (`slot_busy`, `low_commit`) already logged for a task: one line
+ *  per task per cause, not every dispatcher tick while the slot stays taken. */
+const spawnWaitLogged = new Set<string>();
+
+/** A spawn refusal that is a wait (busy Windows slot / commit budget), not a
+ *  failure: the task stays PENDING and is tried again on a later tick. */
+export function isSpawnWaitRefusal(err: unknown): boolean {
+  return err instanceof LaunchRefusedError && (err.code === 'slot_busy' || err.code === 'low_commit');
+}
 /** Claims whose spawn is running in this process. Any other claim in the
  *  database was left by a daemon that stopped: one daemon per home. */
 const liveClaims = new Set<string>();
@@ -2093,6 +2103,8 @@ async function dispatch(): Promise<void> {
       console.log(`[dispatcher] task ${taskId} → mission ${missionId} (${effectiveAgentName}${resolvedTag})${wt ? ' [worktree]' : ''}${overrideTag}`);
       if (task.type === 'merge') mergingRepos.add(mergeLockKey(task));
       spawnFailures.delete(taskId);
+      spawnWaitLogged.delete(`${taskId}:slot_busy`);
+      spawnWaitLogged.delete(`${taskId}:low_commit`);
       spawned++;
     } catch (err) {
       const msg = (err as Error).message;
@@ -2151,6 +2163,19 @@ async function dispatch(): Promise<void> {
       if (err instanceof MissionFenceBlockedError) {
         spawnFailures.delete(taskId);
         blockOnFenceRefusal(task, err);
+        continue;
+      }
+      // A Windows slot that is only taken for now, or a commit budget that is
+      // full: wait for a later tick. Counting these as spawn failures made a
+      // busy pool look like a crash and spent the task's requeue budget (A4).
+      if (isSpawnWaitRefusal(err)) {
+        const wait = err as LaunchRefusedError;
+        spawnFailures.delete(taskId);
+        const waitKey = `${taskId}:${wait.code}`;
+        if (!spawnWaitLogged.has(waitKey)) {
+          spawnWaitLogged.add(waitKey);
+          console.log(`[dispatcher] task ${taskId} waiting (${wait.code}): ${wait.reason}`);
+        }
         continue;
       }
       // `enforce` without a fence refuses every launch the same way until
