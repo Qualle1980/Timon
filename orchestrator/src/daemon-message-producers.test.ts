@@ -60,7 +60,7 @@ test('a review with no usable verdict: the block and the notification carry thei
   assert.deepEqual(payload.params, { title: 'review task', taskId: reviewId, excerpt: 'Looks fine to me.' });
 });
 
-test('the verification cap blocks the root with its code', async () => {
+test('the verification cap blocks the review with its code, the root stays done', async () => {
   const rootId = mkTask('code');
   dbApi.updateTaskStatus(rootId, 'DONE', { doneComment: 'code done' });
   const reviewId = mkTask('review', [rootId]);
@@ -68,11 +68,30 @@ test('the verification cap blocks the root with its code', async () => {
   dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: '{"verdict":"changes_requested","feedback":"rename it"}' });
   await runTaskChain(reviewId);
 
-  const code = codeOf(rootId);
-  assert.equal(dbApi.getTask(rootId)?.status, 'BLOCKED');
+  // Unblocking a DONE root ran it again as round 1 (Fable 05/12/2026): the review carries the cap.
+  const code = codeOf(reviewId);
+  assert.equal(dbApi.getTask(rootId)?.status, 'DONE');
+  assert.equal(dbApi.getTask(reviewId)?.status, 'BLOCKED');
   assert.equal(code?.code, 'verification_cap_reached');
   assert.equal(code?.params.max, VERIFICATION_MAX_ITERATIONS);
   assert.equal(code?.params.reviewId, reviewId);
+});
+
+test('a correction below the cap waits for the General with its code', async () => {
+  const rootId = mkTask('code');
+  dbApi.updateTaskStatus(rootId, 'DONE', { doneComment: 'code done' });
+  dbApi.setTaskVerificationMeta(rootId, 1, rootId);
+  const reviewId = mkTask('review', [rootId]);
+  dbApi.setTaskVerificationMeta(reviewId, 1, rootId);
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: '{"verdict":"changes_requested","feedback":"rename it"}' });
+  await runTaskChain(reviewId);
+
+  const next = dbApi.listTasks().find((t) => t.verification_root_id === rootId && t.type === 'code' && t.id !== rootId);
+  assert.ok(next, 'iteration 2 exists');
+  assert.equal(next.status, 'BLOCKED');
+  assert.deepEqual(codeOf(next.id), {
+    code: 'review_findings_for_general', params: { reviewId, iteration: 2, max: VERIFICATION_MAX_ITERATIONS },
+  });
 });
 
 test('the merge guard names its case: no sha, or an abbreviated one', () => {

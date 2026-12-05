@@ -263,13 +263,18 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-boss'), /`backend_override`, `model_override`/);
   // Ahmad, 04/12/2026 evening: research before a new build, a full brief, checked reports, and no
   // integration into main without the person's yes (cycle test 3b: thin briefs, a self-made merge).
-  assert.match(of('inj-boss'), /research prior art on GitHub and in developer forums such as Reddit/);
+  assert.match(of('inj-boss'), /research prior art on\s+GitHub and in developer forums such as Reddit/);
   assert.match(of('inj-boss'), /A worker knows only its brief/);
   assert.match(of('inj-boss'), /A report is a claim/);
   // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
   assert.match(of('inj-boss'), /That call IS the question/);
   assert.match(of('inj-boss'), /Do not ask first with `question` or `ask_person`/);
   assert.match(of('inj-boss'), /A review blocked because it could not run is not a fault in the code/);
+  // Ahmad, 05/12/2026 (app test 4): size first, one review by default, the General checks findings.
+  assert.match(of('inj-boss'), /Direct: a question, information/);
+  assert.match(of('inj-boss'), /Timon never adds a second one on its own/);
+  assert.match(of('inj-boss'), /the correction task waits BLOCKED for you/);
+  assert.match(of('inj-boss'), /Two rounds without a pass stop the chain/);
   // What every agent needs to reach the planner stays in the table they all read.
   assert.match(of('inj-coder'), /`kanban_plan` \(MCP `timon_ask`\) \*\*first\*\*/);
   assert.ok(of('inj-coder').length < 15_000, 'the standard preamble stays short');

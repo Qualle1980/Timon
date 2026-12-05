@@ -236,6 +236,11 @@ test('Timon\'s MCP servers start from the slot and reach the daemon by URL and m
   assert.equal(run.env['TIMON_MISSION_ID'], MISSION);
   assert.equal(run.env['TIMON_AGENT'], 'jarvis');
   assert.equal(run.env['TIMON_ORCH_URL'], 'http://localhost:3000');
+  // B6: the slot commits under its own name, no `git -c` needed and no personal identity.
+  assert.match(run.env['GIT_AUTHOR_NAME'] ?? '', /^timon-w\d$/);
+  assert.equal(run.env['GIT_AUTHOR_EMAIL'], `${run.env['GIT_AUTHOR_NAME']}@timon.local`);
+  assert.equal(run.env['GIT_COMMITTER_NAME'], run.env['GIT_AUTHOR_NAME']);
+  assert.equal(run.env['GIT_COMMITTER_EMAIL'], run.env['GIT_AUTHOR_EMAIL']);
   assert.equal(run.env['MAX_THINKING_TOKENS'], '31999', 'the backend\'s own setting crosses');
   assert.equal(run.env['PATH'], 'C:\\Windows\\System32;C:\\Program Files\\nodejs', 'the system names still come from the daemon');
   // P16d-11: the slot is signed in to the operator's claude.ai account; its connectors are never fetched there.

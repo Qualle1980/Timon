@@ -3869,8 +3869,11 @@ const listTaskDependentsStmt = db.prepare(
    ORDER BY created_at ASC`,
 );
 const isVerificationRootStmt = db.prepare(`SELECT 1 FROM tasks WHERE verification_root_id = ? LIMIT 1`);
+// A correction waiting for the General to check the review findings (BLOCKED with
+// `review_findings_for_general`) is still work in progress: the batch is not finished yet.
 const groupActiveCountStmt = db.prepare(
-  `SELECT COUNT(*) as n FROM tasks WHERE group_id = ? AND status IN ('PENDING', 'IN_PROGRESS')`,
+  `SELECT COUNT(*) as n FROM tasks WHERE group_id = ? AND (status IN ('PENDING', 'IN_PROGRESS')
+     OR (status = 'BLOCKED' AND blocked_reason_code LIKE '%review_findings_for_general%'))`,
 );
 const markReturnNotifiedStmt = db.prepare(
   `UPDATE tasks SET return_notified = ? WHERE id = ?`,
@@ -6581,7 +6584,11 @@ export const dbApi = {
       }
       return outcome('deleted', task.id, [], targets);
     }).immediate();
-    for (const snapshot of snapshots) bus.publish({ kind: 'task_deleted', taskId: snapshot.id, task: snapshot });
+    for (const snapshot of snapshots) {
+      // B5 (app test 05/12/2026): two review rows vanished with no trace. Every removal is now named.
+      console.warn(`[tasks] deleted task ${snapshot.id} (${snapshot.type ?? '?'}, ${snapshot.status}) "${snapshot.title}"${opts.chain ? ' (chain delete)' : ''}`);
+      bus.publish({ kind: 'task_deleted', taskId: snapshot.id, task: snapshot });
+    }
     return result;
   },
   setTaskWorktree(id: string, path: string, branch: string, base: string): void {

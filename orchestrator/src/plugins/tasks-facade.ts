@@ -59,7 +59,7 @@ import {
   canonicalizePermissionMode, RESTRICTED, taskOverrideRefusal,
 } from '../users/privileged-overrides.js';
 import { scopedDb } from '../users/scoped-db.js';
-import { closeTask, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, mergedShaRefusal, pullRequestCloseRefusal } from '../plugins-bundled/kanban/routes.js';
+import { closeTask, codeCloseRefusal, effectiveMergeSha, fencedLandingCloseRefusal, mergeCloseRefusal, mergedShaRefusal, pullRequestCloseRefusal } from '../plugins-bundled/kanban/routes.js';
 import {
   backendRefusal, isPlausibleGitRef, pipelineRefusal, planGroupRefusal, projectRefusal,
 } from '../plugins-bundled/kanban/task-field-guards.js';
@@ -458,6 +458,10 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
         }
         status = wanted as TaskRow['status'];
       }
+      if (status === 'DONE' && task.status !== 'DONE') {
+        const landingRefusal = fencedLandingCloseRefusal(task);
+        if (landingRefusal) throw new PluginTaskError('conflict', landingRefusal, 'landing_pending');
+      }
       // Putting a RUNNING task back in the queue would dispatch it a second time
       // on the same worktree while its mission is still alive.
       if (!mirror && status === 'PENDING' && task.status === 'IN_PROGRESS') {
@@ -527,6 +531,9 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
       if (input.mergedSha !== undefined && (!text(input.mergedSha) || !MERGED_SHA.test(input.mergedSha))) {
         throw new PluginTaskError('invalid', 'mergedSha must be 7-40 hex chars');
       }
+      // A plugin hands in no bundle: a fenced task with an open landing waits for the pump.
+      const landingRefusal = fencedLandingCloseRefusal(task);
+      if (landingRefusal) throw new PluginTaskError('conflict', landingRefusal, 'landing_pending');
       const shaRefusal = input.mergedSha ? mergedShaRefusal(task, input.mergedSha) : null;
       if (shaRefusal) throw new PluginTaskError('invalid', shaRefusal);
       const prRefusal = pullRequestCloseRefusal(task);

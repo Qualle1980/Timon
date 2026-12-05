@@ -427,8 +427,16 @@ export function prepareSlotLaunch(
     const value = input.env[name];
     return value === undefined || value === '' ? [] : [[name, value] as const];
   }));
+  // A commit identity of the slot's own (B6, app test 05/12/2026): without one every worker commit
+  // failed with "Author identity unknown" and the worker asked for `git -c user.*` instead. No
+  // personal data: the slot's name. Provider or mission names of the same name win.
+  const slotGit = `timon-${slot.id}`;
+  const gitIdentity = {
+    GIT_AUTHOR_NAME: slotGit, GIT_AUTHOR_EMAIL: `${slotGit}@timon.local`,
+    GIT_COMMITTER_NAME: slotGit, GIT_COMMITTER_EMAIL: `${slotGit}@timon.local`,
+  };
   // The contract's NEVER names (a private HOME's USERPROFILE, APPDATA) are dropped here, never sent.
-  const merged = { ...provider, ...mission };
+  const merged = { ...gitIdentity, ...provider, ...mission };
   const { env } = winfenceEnv(merged, { names: Object.keys(merged), prefixes: [] }, {});
   return { args, env, inDir };
 }

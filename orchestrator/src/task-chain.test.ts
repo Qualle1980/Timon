@@ -546,18 +546,20 @@ test('code iteration: takes over the LLM of the reviewed iteration (backend, mod
   assert.equal(iter2?.fallback_model_override, 'opus');
   assert.equal(iter2?.permission_mode_override, 'auto');
 
-  // The pilot reroutes iter:2 by hand: iter:3 keeps that choice, not the root one.
-  dbApi.updateTask(iter2Id, { backendOverride: 'claude', modelOverride: 'sonnet' });
+  // The correction waits for the General (Ahmad 05/12/2026): blocked until he checked the findings.
+  assert.equal(iter2?.status, 'BLOCKED');
+  assert.match(iter2?.blocked_reason_code ?? '', /review_findings_for_general/);
+
+  // Two rounds is the cap: a second changes_requested makes no third round, it blocks the review for the General.
   dbApi.updateTaskStatus(iter2Id, 'DONE', { doneComment: 'code fait' });
   const review2 = mkTask('review', { deps: [iter2Id] });
   dbApi.setTaskVerificationMeta(review2, 2, rootId);
   dbApi.updateTaskStatus(review2, 'DONE', { doneComment: 'verdict: changes_requested' });
   await runTaskChain(review2);
 
-  const iter3 = dbApi.getTask(childrenOf(review2, 'code')[0]);
-  assert.equal(iter3?.iteration, 3);
-  assert.equal(iter3?.backend_override, 'claude');
-  assert.equal(iter3?.model_override, 'sonnet');
+  assert.deepEqual(childrenOf(review2, 'code'), [], 'no third round');
+  assert.equal(dbApi.getTask(review2)?.status, 'BLOCKED', 'the review is blocked, not the landed root');
+  assert.equal(dbApi.getTask(rootId)?.status, 'DONE');
   // The review and the merge copy nothing: they resolve on their role.
   assert.equal(dbApi.getTask(review1)?.backend_override, null);
 });

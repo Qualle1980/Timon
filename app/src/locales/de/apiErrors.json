@@ -332,6 +332,7 @@
     "merge_not_proven": "Diese Aufgabe kann noch nicht als erledigt markiert werden: {detail}",
     "branch_unreviewable": "Diese Aufgabe kann nicht als erledigt markiert werden: {detail}",
     "pr_not_opened": "Dieser Task kann nicht als erledigt markiert werden, bevor sein Pull Request offen ist: {detail}",
+  "landing_pending": "Dieser Task läuft in einem Worker-Platz und kann erst als erledigt markiert werden, wenn sein Ergebnis gelandet ist: {detail}",
     "task_fields_required": "Eine Aufgabe braucht einen Titel und einen Agenten.",
     "orchestration_denied": "Dieser Agent darf diese Arbeit nicht übergeben: {detail}",
     "task_field_invalid": "Diese Aufgabe wurde abgelehnt: {detail}",

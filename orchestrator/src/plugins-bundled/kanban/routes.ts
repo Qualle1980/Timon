@@ -493,6 +493,28 @@ export function mergedShaSubmits(task: TaskRow): boolean {
   return !!row && row.state !== 'landed';
 }
 
+/**
+ * B7 (05/12/2026): a fenced code/merge task with an open landing goes DONE
+ * only through the pump, after its result bundle landed. A close without a sha
+ * (`POST /api/tasks/close`), `PUT status DONE` (`kanban_update`) or the plugin
+ * facade closed it straight away: the bundle never landed and the chain went
+ * BLOCKED, fail-closed. The pump and the end-of-mission path call `closeTask`
+ * and `updateTaskStatus` directly and never come through here.
+ */
+export function fencedLandingCloseRefusal(task: TaskRow): string | null {
+  if (!mergedShaSubmits(task)) return null;
+  const row = landingOf(task.id);
+  if (row?.result_sha && (row.state === 'result_submitted' || row.state === 'imported')) {
+    return `Landing guard: task ${task.id} already handed in result ${row.result_sha}; `
+      + 'Timon lands it on the task branch and closes the task itself. Nothing more to do.';
+  }
+  const failed = row?.state === 'landing_failed' ? ` Its last landing failed${row.reason ? ` (${row.reason})` : ''}.` : '';
+  return `Landing guard: task ${task.id} runs in a worker slot, and its result has not landed.${failed} `
+    + 'Commit in `repo`, write the bundle with `git bundle create ..\\out\\result.bundle HEAD`, then close with the '
+    + 'MCP tool `kanban_mark_as_done` and its `comment`, `summary` AND `merged_sha` (the full sha of '
+    + '`git rev-parse HEAD`). A close without `merged_sha` is refused: Timon lands the bundle and closes the task itself.';
+}
+
 const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
 
 /**
@@ -548,6 +570,9 @@ function rejectUnprovenClose(
   task: TaskRow,
   sha: string | null,
 ): boolean {
+  // A fenced task's result is still in its slot: no other proof replaces the landing.
+  const pendingLanding = fencedLandingCloseRefusal(task);
+  if (pendingLanding) { res.status(409).json(apiError('landing_pending', pendingLanding, { detail: pendingLanding })); return true; }
   // First: until its pull request is open, the PR task has nothing to prove.
   const prRefusal = pullRequestCloseRefusal(task);
   if (prRefusal) { res.status(409).json(apiError('pr_not_opened', prRefusal, { detail: prRefusal })); return true; }

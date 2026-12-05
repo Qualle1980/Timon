@@ -8,9 +8,6 @@
 export const REVIEW_ROLES = ['code', 'security', 'ux', 'ui'] as const;
 export type ReviewRole = (typeof REVIEW_ROLES)[number];
 
-/** Paths whose change always gets the security lens, whatever the pilot asked for. */
-const SECURITY_PATHS = /(^|[\\/])(auth|permission|secret|token|credential|password|session|fence|isolation|egress)[^\\/]*$|(^|[\\/])\.env(\.|$)|(^|[\\/])package(-lock)?\.json$/i;
-
 export function isReviewRole(value: unknown): value is ReviewRole {
   return typeof value === 'string' && (REVIEW_ROLES as readonly string[]).includes(value);
 }
@@ -26,11 +23,15 @@ export function parseReviewRoles(raw: string | null | undefined): ReviewRole[] {
   }
 }
 
-/** `code` always; what the pilot asked for; `security` when a security-sensitive path changed. */
-export function requiredReviewRoles(requested: readonly unknown[] | null, changedFiles: readonly string[]): ReviewRole[] {
+/**
+ * `code` always, plus exactly what the General asked for. No lens is added on its own (Ahmad
+ * 05/12/2026: a second review never starts automatically, the General decides every time; the
+ * former security-path rule doubled reviews nobody had asked for). The changed files stay a
+ * parameter for the callers' sake and are no longer read.
+ */
+export function requiredReviewRoles(requested: readonly unknown[] | null, _changedFiles: readonly string[]): ReviewRole[] {
   const roles = new Set<ReviewRole>(['code']);
   for (const r of requested ?? []) if (isReviewRole(r)) roles.add(r);
-  if (changedFiles.some((f) => SECURITY_PATHS.test(f.trim()))) roles.add('security');
   return REVIEW_ROLES.filter((r) => roles.has(r));
 }
 

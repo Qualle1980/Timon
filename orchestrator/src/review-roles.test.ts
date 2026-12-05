@@ -38,10 +38,11 @@ test('two reviews of one lens, or nothing required: the round waits', () => {
   assert.equal(fanIn([], [passed('code')], 'abc'), 'wait');
 });
 
-test('required lenses: code always, the asked ones, security on a sensitive path', () => {
+test('required lenses: code always, only the asked ones, never added on its own', () => {
   assert.deepEqual(requiredReviewRoles(null, ['src/cart.js']), ['code']);
-  assert.deepEqual(requiredReviewRoles(null, ['src/auth-token.ts']), ['code', 'security']);
-  assert.deepEqual(requiredReviewRoles(null, ['package.json']), ['code', 'security']);
+  assert.deepEqual(requiredReviewRoles(null, ['src/auth-token.ts']), ['code'], 'a sensitive path adds no lens: the General decides');
+  assert.deepEqual(requiredReviewRoles(null, ['package.json']), ['code']);
+  assert.deepEqual(requiredReviewRoles(['security'], ['src/cart.js']), ['code', 'security']);
   assert.deepEqual(requiredReviewRoles(['ui', 'nonsense'], []), ['code', 'ui']);
 });
 
