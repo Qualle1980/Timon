@@ -412,6 +412,19 @@ test('a direct navigation reaches only its owner\'s global stream', () => {
   owner.close(); stranger.close(); perMission.close();
 });
 
+test('the board focus of a new project reaches only its owner\'s global stream', () => {
+  const owner = fakeStream({ auth: adaAuth });
+  const stranger = fakeStream({ auth: adminAuth });
+  const perMission = fakeStream({ missionId: adaMission, auth: adaAuth });
+  const marks = [owner.chunks.length, stranger.chunks.length, perMission.chunks.length];
+  bus.publish({ kind: 'board_focus', ownerUserId: ada.id, project: 'calc' });
+  const got = (s: FakeStream, mark: number) => s.chunks.slice(mark).join('');
+  assert.match(got(owner, marks[0]!), /event: board_focus\ndata: \{"project":"calc"\}/);
+  assert.doesNotMatch(got(stranger, marks[1]!), /board_focus/);
+  assert.doesNotMatch(got(perMission, marks[2]!), /board_focus/);
+  owner.close(); stranger.close(); perMission.close();
+});
+
 test('a finished turn sounds for an interactive mission of the viewer, never a task\'s or a failed one', () => {
   const taskMission = randomUUID();
   const taskId = randomUUID();

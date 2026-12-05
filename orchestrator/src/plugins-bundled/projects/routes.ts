@@ -24,6 +24,7 @@ import {
 import { todoOriginFromRequest } from '../../todo-origin.js';
 import { createWorkspace, deleteWorkspace, getWorkspace, listWorkspaceRecords, updateWorkspace } from '../../workspaces.js';
 import { apiError } from '../../api-error.js';
+import { focusBoardAfterCreate } from '../../board-focus.js';
 
 const HEX_COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const AGENT_NAME = z.string().trim().min(1).max(120);
@@ -203,6 +204,7 @@ export function registerRoutes(app: Router): void {
       const orchestrator = (req.body as { with_orchestrator?: unknown } | undefined)?.with_orchestrator === true
         ? ensureProjectOrchestrator(project.slug, { cwd: project.cwd ?? null, inherit: inheritedLlm(req.auth?.missionId) })
         : undefined;
+      focusBoardAfterCreate(req, project.slug);
       res.json({
         project,
         ...(orchestrator !== undefined ? { orchestrator } : {}),

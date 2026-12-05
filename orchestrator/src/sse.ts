@@ -294,6 +294,12 @@ export function sseHandler(req: Request, res: Response): void {
       writeEvent('ui_navigate', { path: ev.path, params: ev.params });
       return;
     }
+    if (ev.kind === 'board_focus') {
+      // Same audience as a navigation: the owner's own screen only.
+      if (filter !== null || !viewer || viewer.id !== ev.ownerUserId) return;
+      writeEvent('board_focus', { project: ev.project });
+      return;
+    }
     if (ev.kind === 'plugin_realtime') {
       if (filter !== null || !viewer || viewer.id !== ev.ownerUserId) return;
       writeEvent(`plugin:${ev.pluginId}:${ev.topic}`, {
