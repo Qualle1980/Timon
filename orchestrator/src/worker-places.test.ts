@@ -17,6 +17,10 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 // A person asking for more than the machine allows still gets three.
 process.env.TIMON_MAX_WORKER_PLACES = '7';
+// The day profile caps live missions at 4: two chats and three workers would hit that cap first
+// and the test would measure the time of day, not the worker places.
+process.env.TIMON_DAY_MAX_LIVE_MISSIONS = '12';
+process.env.TIMON_MAX_LIVE_MISSIONS = '12';
 
 const { getHost } = await import('./host/index.js');
 await import('../tests/helpers/claude-provider.js');
