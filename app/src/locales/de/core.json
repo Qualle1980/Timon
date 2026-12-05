@@ -2670,6 +2670,14 @@
       "title": "Projektübersicht",
       "description": "Deine Projekte; ein Klick öffnet das Projekt unter Agenten."
     },
+    "places": {
+      "title": "Platzleiste",
+      "description": "Der Platz des Generals und die drei Worker-Plätze in einer Zeile: frei, arbeitet, ruht oder gesperrt; ein Klick öffnet oder beendet, was ihn belegt."
+    },
+    "placesCard": {
+      "title": "Plätze",
+      "description": "Wer den Platz des Generals und jeden Worker-Platz belegt, seit wann, mit Öffnen und Beenden."
+    },
     "workingAgents": {
       "title": "Arbeitende Agenten",
       "description": "Deine Agenten bei der Arbeit, angeheftete zuerst; ein Klick öffnet den Chat des Agenten. Optionen: alle Agenten, nur Orchestratoren, nach Projekt gruppiert."

@@ -9,7 +9,7 @@ import { ADD_WIDGET_IDS, isAddWidgetPlaceholder } from '../components/widget-hos
  *  view must land in the palette, not on the board. */
 const ids = [
   MAIN_AGENT_WIDGET_ID,
-  'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks', 'plugin:@timon/ui-layout:clock',
+  'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks', 'plugin:@timon/agents:places-card', 'plugin:@timon/ui-layout:clock',
   'plugin:@timon/missions:Missions', 'plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/workflows:trace', 'plugin:@timon/files-widget:Files',
   'plugin:@timon/kanban:project-todo', 'plugin:@timon/kanban:todo',
   'plugin:@timon/git:branches', 'plugin:@timon/git:graph', 'plugin:@timon/git:publish',
@@ -31,8 +31,9 @@ test('a fresh install opens on the short arrangement the product ships (05/11/20
   const shares = (cards: typeof cockpit, rail: string) => column(cards, rail).map(w => w.fillPercent);
   assert.deepEqual(byRail('gauche'), ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/agents:notifications']);
   assert.deepEqual(shares(cockpit, 'gauche'), [34, 33, 33]);
-  assert.deepEqual(byRail('centre'), ['plugin:@timon/agents:tasks', 'plugin:@timon/projects:overview']);
-  assert.deepEqual(shares(cockpit, 'centre'), [60, 40]);
+  // The places (05/12/2026) above what runs.
+  assert.deepEqual(byRail('centre'), ['plugin:@timon/agents:places-card', 'plugin:@timon/agents:tasks', 'plugin:@timon/projects:overview']);
+  assert.deepEqual(shares(cockpit, 'centre'), [22, 46, 32]);
   assert.deepEqual(byRail('droite'), ['plugin:@timon/kanban:todo', 'plugin:@timon/kanban:pull-requests', 'plugin:@timon/vault:vault-graph']);
   assert.deepEqual(shares(cockpit, 'droite'), [40, 30, 30]);
   assert.ok(cockpit.every(w => w.heightMode === 'fill'), 'every card shares the free height');
@@ -97,7 +98,7 @@ test('a scope that has not answered yet paints nothing, an answered empty one pa
   assert.deepEqual(workspaceWidgets(null, false, constraints, '/'), []);
   assert.deepEqual(workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], false, constraints, '/'), []);
   const fresh = workspaceWidgets(null, true, constraints, '/').filter(w => !w.removed);
-  assert.equal(fresh.length, 8, 'approvals, blockers, notifications; tasks, projects; TODO, pull requests, vault');
+  assert.equal(fresh.length, 9, 'approvals, blockers, notifications; places, tasks, projects; TODO, pull requests, vault');
   const stored = workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], true, constraints, '/');
   assert.equal(stored.find(w => w.id === constraints[0]!.id)?.hauteur, 420);
 });

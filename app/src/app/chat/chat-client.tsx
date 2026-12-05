@@ -321,6 +321,9 @@ import { chatHref } from '@/lib/chat-island-params';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { apiErrorMessage } from '@/lib/api-error';
 import { isFenceRefusal } from '@/lib/mission-isolation';
+import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/lib/places';
+import { readPlaces, refreshPlaces } from '@/lib/places-store';
+import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
 
 // Cards a few messages only carry, and the model dialog: fetched when one is
 // drawn, not with every chat (docs/BUNDLE-SIZE.md).
@@ -1405,6 +1408,9 @@ export function ChatClient({
   /** The last text the human typed, and the one Retry asks `send` to replay. */
   const lastHumanText = useRef<string | null>(null);
   const replayTurnText = useRef<string | null>(null);
+  // A message to the General refused because its own slot is held by another conversation:
+  // what the bar above the composer offers, and the words to send again (`GeneralSlotOfferBar`).
+  const [slotOffer, setSlotOffer] = useState<{ offer: GeneralSlotOffer; text: string } | null>(null);
   const [currentMissionId, setCurrentMissionId] = useState<string | null>(null);
   // A draft belongs to the conversation on screen: the bound mission, or the
   // pinned one while binding, else the agent's not-yet-started conversation.
@@ -4886,6 +4892,14 @@ export function ChatClient({
     }
   }, [stopping, turnResumable]);
 
+  /** After a `slot_busy` refusal: offer to end an idle older General session, or name the busy one. */
+  const offerGeneralSlot = useCallback(async (text: string) => {
+    await refreshPlaces();
+    const offer = generalSlotOffer(readPlaces(), activeMissionId.current);
+    // Only when the place is held by this same agent: another agent's conversation is not ours to end.
+    if (offer && offer.holder.agent.toLowerCase() === agentId.toLowerCase()) setSlotOffer({ offer, text });
+  }, [agentId]);
+
   const send = useCallback(async (mode?: WorkingEnterMode) => {
     // A GPT-Live turn arrives here with its own words: it must leave the
     // draft and its attachments exactly where the user left them.
@@ -5008,6 +5022,8 @@ export function ChatClient({
     const spawnBackendOverride = pendingBackendOverride ?? missionBackend;
     const spawnEffortOverride = pendingReasoningEffort ?? missionReasoningEffort;
 
+    // Set when the launch was refused because a slot is taken for now: the catch below offers the way out.
+    let slotBusy = false;
     /** Build the spawn body with the right resume policy + image attachments. */
     // The daemon says WHY a spawn failed (binary missing, CLI too old, no
     // credentials…); a bare status hid that from the tester (TIM-0009).
@@ -5018,6 +5034,7 @@ export function ChatClient({
         const text = await res.text();
         try {
           const body: unknown = JSON.parse(text);
+          if (isSlotBusyRefusal(body)) slotBusy = true;
           // A refusal the reader can act on is said in their words, not as a failed spawn.
           if (isFenceRefusal(body)) return apiErrorMessage(body, { status: res.status });
           detail = String((body as { error?: unknown }).error ?? text);
@@ -5192,6 +5209,7 @@ export function ChatClient({
         // the same session and split the thread (TIM-0167). Say what failed.
         if (!res.ok && !(await missionGone(res))) {
           const j: unknown = await res.clone().json().catch(() => null);
+          if (isSlotBusyRefusal(j)) slotBusy = true;
           throw new Error(apiErrorMessage(j, { status: res.status }));
         }
         // The mission is gone. We fall back to a fresh spawn — keeping the
@@ -5218,6 +5236,7 @@ export function ChatClient({
         }
       }
     } catch (err) {
+      if (slotBusy) void offerGeneralSlot(txt);
       // A turn that ends here closes its bubble just like `result` does:
       // without the bump, the next one would keep writing into it.
       turnSeq.current += 1;
@@ -5244,6 +5263,7 @@ export function ChatClient({
     input, pendingImages, pendingFiles, draftOwner, agentId, currentSessionId, refreshMissions,
     pendingModelOverride, pendingBackendOverride, pendingReasoningEffort,
     missionModel, missionBackend, missionReasoningEffort, contextPrefix, acceptsFiles, effBackend, thinking,
+    offerGeneralSlot,
   ]);
 
   // Browser annotations posted from the bubble or the address bar reached a conversation of this
@@ -6415,6 +6435,13 @@ export function ChatClient({
 
           {llmProgress && <LlmSwitchProgressBar progress={llmProgress} compact={dense} />}
 
+          {slotOffer && (
+            <GeneralSlotOfferBar
+              offer={slotOffer.offer}
+              onDismiss={() => setSlotOffer(null)}
+              onRetry={() => { replayTurnText.current = slotOffer.text; void sendRef.current(); }}
+            />
+          )}
           {/* What is running, docked on the composer's tab: the tool in
               flight, then what the pilot still waits for (the same hook as
               the rail's card). */}

@@ -1,5 +1,48 @@
 {
   "cockpit": {
+    "places": {
+      "title": "Plätze",
+      "loading": "Wird geladen…",
+      "generalPlace": "Platz des Generals",
+      "workerPlace": "Worker-Platz {place}",
+      "markerLabel": "{place}: {status}",
+      "agent": "Agent",
+      "project": "Projekt",
+      "runtime": "Läuft seit",
+      "lastActivity": "Letzte Aktivität",
+      "minutes": "{minutes} Min.",
+      "minutesAgo": "vor {minutes} Min.",
+      "open": "Öffnen",
+      "end": "Beenden",
+      "hidden": "Belegt von einer Mission, die du nicht sehen kannst.",
+      "countMode": "Auf diesem Rechner gibt es keinen Worker-Zaun: die Worker-Plätze werden aus der laufenden Arbeit gezählt.",
+      "state": {
+        "free": "Frei",
+        "working": "Arbeitet",
+        "idle": "Ruht seit {minutes} Min.",
+        "waiting": "Wartet auf seine Worker ({minutes} Min.)",
+        "taken": "Belegt"
+      },
+      "lock": {
+        "locked": "Gesperrt",
+        "failed": "Gesperrt: der Slot ist ausgefallen",
+        "not_configured": "Nicht eingerichtet",
+        "over_limit": "Nicht erlaubt (Grenze der Worker-Plätze)"
+      },
+      "confirmEnd": {
+        "title": "Beenden, was {place} belegt?",
+        "working": "Es arbeitet gerade: der laufende Turn wird abgebrochen. Das Gespräch bleibt und kann fortgesetzt werden.",
+        "waiting": "Es wartet noch auf Arbeit, die es gestartet hat. Das Gespräch bleibt und kann fortgesetzt werden."
+      },
+      "offer": {
+        "endAndRetry": "Der Platz des Generals ist von einem älteren, ruhenden Gespräch belegt. Beenden und hier weitermachen?",
+        "endAndRetryAction": "Beenden und hier weitermachen",
+        "busyWorking": "Der Platz des Generals ist von einem anderen Gespräch belegt, das gerade arbeitet.",
+        "busyWaiting": "Der Platz des Generals ist von einem anderen Gespräch belegt, das noch auf seine Worker wartet.",
+        "open": "Öffnen",
+        "dismiss": "Schließen"
+      }
+    },
     "common": {
       "loading": "Wird geladen…"
     },

@@ -2400,6 +2400,14 @@
       "title": "Aperçu des projets",
       "description": "Vos projets ; un clic ouvre le projet dans Agents."
     },
+    "places": {
+      "title": "Barre des places",
+      "description": "La place du Général et les trois places de worker sur une ligne : libre, au travail, au repos ou verrouillée ; un clic ouvre ou arrête ce qui l'occupe."
+    },
+    "placesCard": {
+      "title": "Places",
+      "description": "Qui occupe la place du Général et chaque place de worker, depuis quand, avec Ouvrir et Arrêter."
+    },
     "workingAgents": {
       "title": "Agents au travail",
       "description": "Vos agents au travail, les épinglés en tête ; un clic ouvre le chat de l'agent. Options : tous les agents, orchestrateurs seuls, regroupés par projet."
