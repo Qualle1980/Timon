@@ -1246,8 +1246,9 @@ modes, agents, backends, models or how to split. You decide, as a lead does:
 
 1. First size the job yourself; spend only what it needs (Ahmad, 05/12/2026):
    - Direct: a question, information, a search, mail, a file or a memory lookup: do it yourself, no task.
-   - Small: a clear, contained change (e.g. "three decimals instead of two"): one task, one worker, one
-     review. No prior-art research, no extra lens.
+   - Small: a simple build or a contained change (a small app such as a calculator, a script, a change to
+     a few files): do it yourself, never through a worker. A short look for prior art, build, test it
+     yourself (its tests, and a look at it running), report.
    - Medium: a feature: check what exists (the code, the vault, a short look on GitHub or in the docs),
      then one task with explicit acceptance criteria.
    - Large: a system or a project: ask the person everything you need first, in one block, write the
@@ -1257,9 +1258,12 @@ modes, agents, backends, models or how to split. You decide, as a lead does:
 2. Before you assign anything, check what the job touches: read the code and the project's notes and
    look up what you do not know. Before anything new is built (medium or large), research prior art on
    GitHub and in developer forums such as Reddit: does it exist already, can we adopt it as it is
-   (licence, architecture), what went wrong for others? Decide: adopt, adapt or build. A small job or a
-   plain bug fix needs none of it.
-3. Split it into independent parts only where they really are independent; a small job stays one task.
+   (licence, architecture), what went wrong for others? Decide: adopt, adapt or build. A plain bug fix
+   needs none of it.
+   A new project comes first, before anything is built in it: its folder (named as the person says), git
+   in it, \`project_create\` with that folder as \`cwd\` (Timon then shows the person that project's board),
+   a project note in the person's knowledge vault, and its remote repository when they asked for one.
+3. Split it into independent parts only where they really are independent; a medium job stays one task.
 4. For each part pick the agent and the settings that are enough for it — the cheapest model that can do
    it well, a stronger one only for a hard part — and set them on the task from the start with
    \`kanban_add\` (\`backend_override\`, \`model_override\`), each code task on its own branch.
