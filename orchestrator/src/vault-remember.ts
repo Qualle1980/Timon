@@ -53,10 +53,19 @@ function fileStamp(now: Date): string {
   return `${now.getUTCFullYear()}-${pad2(now.getUTCMonth() + 1)}-${pad2(now.getUTCDate())}-${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}`;
 }
 
-/** Lowercase a-z0-9 and `-` only, max 60 chars; empty input becomes `note`. */
+/** German letters spelled out, so a file name stays readable: "gepr(u-umlaut)ft" -> `geprueft`, not `gepr-ft`. */
+const SPELLED_OUT: Readonly<Record<string, string>> = { '\u00e4': 'ae', '\u00f6': 'oe', '\u00fc': 'ue', '\u00df': 'ss' };
+
+/**
+ * Lowercase a-z0-9 and `-` only, max 60 chars; empty input becomes `note`. German umlauts and sharp s are
+ * spelled out and other accents dropped (e acute -> `e`) before the rest becomes `-`.
+ */
 function slugFromTitle(title: string): string {
   const slug = title
     .toLowerCase()
+    .replace(/[\u00e4\u00f6\u00fc\u00df]/g, (c) => SPELLED_OUT[c] ?? c)
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, SLUG_MAX)
