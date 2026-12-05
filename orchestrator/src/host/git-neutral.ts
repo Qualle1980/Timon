@@ -432,6 +432,42 @@ const GIT_LOCATION_OVERRIDES = new Set([
   'GIT_COMMON_DIR',
 ]);
 
+/**
+ * The project folders the daemon's git may run in although another account
+ * owns them. App test 8 (05/12/2026): the General (its own Windows account)
+ * created a project, and every daemon git call in it (detach, landing) failed
+ * with "dubious ownership". Waiving git's owner check adds nothing a mission
+ * could use: these repositories are mission-writable by design, and every
+ * daemon git call already neutralises what their configuration could run
+ * (this module). Only folders registered as a project are named, never `*`.
+ */
+let trustedRepoRoots: () => readonly string[] = () => [];
+
+/** Set once by the project registry (`projects.ts`); read at every git call. */
+export function setTrustedRepoRoots(provider: () => readonly string[]): void {
+  trustedRepoRoots = provider;
+}
+
+/** `safe.directory` entries for the registered project folders, appended to
+ *  the command-line configuration git reads from the environment (git 2.40+
+ *  honours `safe.directory` there; older gits ignore it and refuse as before). */
+function withTrustedRepoRoots(env: NodeJS.ProcessEnv): void {
+  let roots: readonly string[];
+  try { roots = trustedRepoRoots(); } catch { return; }
+  const named = [...new Set(roots.filter((r) => typeof r === 'string' && r.trim() !== '').map((r) => r.replace(/\\/g, '/')))];
+  if (named.length === 0) return;
+  const start = Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10);
+  let count = Number.isFinite(start) && start > 0 ? start : 0;
+  // A linked worktree (TIMON's own, under its home) is checked against the
+  // repository's common `.git` folder: name it as well.
+  for (const dir of named.flatMap((root) => [root, `${root.replace(/\/+$/, '')}/.git`])) {
+    env[`GIT_CONFIG_KEY_${count}`] = 'safe.directory';
+    env[`GIT_CONFIG_VALUE_${count}`] = dir;
+    count += 1;
+  }
+  env.GIT_CONFIG_COUNT = String(count);
+}
+
 /** The environment's PATH minus every entry a mission can write, a relative
  *  entry first of all: git resolves `ssh` or `git-lfs` in the worktree it runs
  *  in when PATH holds `.` or an empty entry. Also drops inherited GIT location
@@ -456,6 +492,7 @@ export function neutralGitEnv(
       { platform, ...(options.timonHome ? { timonHome: options.timonHome } : {}) },
     )).join(separator);
   }
+  withTrustedRepoRoots(env);
   return env;
 }
 

@@ -17,6 +17,11 @@ import { asBackendName, type BackendName } from './backends/index.js';
 import { dbApi, type ProjectRow } from './db.js';
 import { isServedIconUrl } from './uploads.js';
 import type { TaskRole } from './plugins/contract/projects.js';
+import { setTrustedRepoRoots } from './host/git-neutral.js';
+
+// The daemon's git may run in a registered project folder another account owns
+// (the General's projects): see `git-neutral.ts` setTrustedRepoRoots.
+setTrustedRepoRoots(() => dbApi.listProjectRows().map((r) => r.cwd).filter((c): c is string => !!c));
 export type { TaskRole } from './plugins/contract/projects.js';
 
 export type RoleSpec = {

@@ -12,7 +12,7 @@ const { TimonConfigSchema } = await import('../config/schema.js');
 const { createGenericHost } = await import('./generic.js');
 const {
   gitHooksNoneDir, gitmodulesScanArgs, gitScanArgs, gitToplevelArgs, neutralGitCall, neutralGitEnv, parseGitConfigList,
-  localGitPath, localRemoteProblem, parseSubmoduleNames, reachedGitUrls, scannedGitConfig,
+  localGitPath, localRemoteProblem, parseSubmoduleNames, reachedGitUrls, scannedGitConfig, setTrustedRepoRoots,
 } = await import('./git-neutral.js');
 type GitConfigEntry = import('./git-neutral.js').GitConfigEntry;
 
@@ -479,4 +479,28 @@ test('a configuration scan that fails stops the call', { skip: !hasGit }, async 
   const missing = join(tmpdir(), 'timon-no-such-repo-', String(process.pid));
   const r = await host.execAsync('git', ['-C', missing, 'status'], { timeout: 30_000 });
   assert.notEqual(r.code, 0);
+});
+
+test('neutralGitEnv names only the registered project folders as safe.directory, after the configuration already given (Wrong: app test 8, git refuses a project the General created as dubious ownership; or a wildcard trusts every folder)', () => {
+  setTrustedRepoRoots(() => ['D:\\Familien Einkaufsliste', '', 'D:/Familien Einkaufsliste']);
+  try {
+    const env = neutralGitEnv({ PATH: '/usr/bin', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.quotepath', GIT_CONFIG_VALUE_0: 'false' });
+    assert.equal(env.GIT_CONFIG_COUNT, '3');
+    assert.equal(env.GIT_CONFIG_KEY_0, 'core.quotepath');
+    assert.equal(env.GIT_CONFIG_KEY_1, 'safe.directory');
+    assert.equal(env.GIT_CONFIG_VALUE_1, 'D:/Familien Einkaufsliste');
+    assert.equal(env.GIT_CONFIG_KEY_2, 'safe.directory');
+    assert.equal(env.GIT_CONFIG_VALUE_2, 'D:/Familien Einkaufsliste/.git');
+    assert.ok(!Object.values(env).includes('*'));
+  } finally {
+    setTrustedRepoRoots(() => []);
+  }
+  const plain = neutralGitEnv({ PATH: '/usr/bin' });
+  assert.equal(plain.GIT_CONFIG_COUNT, undefined);
+  setTrustedRepoRoots(() => { throw new Error('registry not ready'); });
+  try {
+    assert.equal(neutralGitEnv({ PATH: '/usr/bin' }).GIT_CONFIG_COUNT, undefined);
+  } finally {
+    setTrustedRepoRoots(() => []);
+  }
 });
