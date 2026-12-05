@@ -1,5 +1,48 @@
 {
   "cockpit": {
+    "places": {
+      "title": "Places",
+      "loading": "Loading…",
+      "generalPlace": "General's place",
+      "workerPlace": "Worker place {place}",
+      "markerLabel": "{place}: {status}",
+      "agent": "Agent",
+      "project": "Project",
+      "runtime": "Running for",
+      "lastActivity": "Last activity",
+      "minutes": "{minutes} min",
+      "minutesAgo": "{minutes} min ago",
+      "open": "Open",
+      "end": "End",
+      "hidden": "Taken by a mission you can't see.",
+      "countMode": "No worker fence on this machine: the worker places are counted from the running work.",
+      "state": {
+        "free": "Free",
+        "working": "Working",
+        "idle": "Idle for {minutes} min",
+        "waiting": "Waiting on its workers ({minutes} min)",
+        "taken": "Taken"
+      },
+      "lock": {
+        "locked": "Locked",
+        "failed": "Locked: the slot failed",
+        "not_configured": "Not set up",
+        "over_limit": "Not allowed (worker place limit)"
+      },
+      "confirmEnd": {
+        "title": "End what holds {place}?",
+        "working": "It is working right now: its current turn is cut. The conversation stays and can be continued.",
+        "waiting": "It is still waiting on work it started. The conversation stays and can be continued."
+      },
+      "offer": {
+        "endAndRetry": "The General's place is held by an older conversation that has been idle. End it and continue here?",
+        "endAndRetryAction": "End it and continue here",
+        "busyWorking": "The General's place is held by another conversation that is working right now.",
+        "busyWaiting": "The General's place is held by another conversation that is still waiting on its workers.",
+        "open": "Open it",
+        "dismiss": "Dismiss"
+      }
+    },
     "common": { "loading": "Loading…" },
     "dreams": { "pending": "{count} pending", "empty": "No dream pending" },
     "accountUsage": {

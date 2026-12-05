@@ -1,0 +1,156 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { Tile } from '@/components/tile';
+import {
+  DESTRUCTIVE_MENU_ITEM, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import type { WidgetProps } from '@/components/widget-host/widget-props';
+import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
+import { t } from '@/lib/i18n';
+import { chatHref } from '@/lib/chat-island-params';
+import {
+  canEnd, endNeedsConfirm, minutesSince, placeLabel, placeStatus, type Place, type PlaceState,
+} from '@/lib/places';
+import { placesNow, refreshPlaces, usePlaces } from '@/lib/places-store';
+import { cn } from '@/lib/utils';
+
+/** Green free, blue working (pulsing unless the person asked for less motion), yellow idle, red unavailable. */
+const STATE_CLASS: Record<PlaceState, string> = {
+  free: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+  working: 'bg-sky-500/20 text-sky-600 dark:text-sky-400',
+  idle: 'bg-amber-500/20 text-amber-700 dark:text-amber-400',
+  locked: 'bg-red-500/15 text-red-600 dark:text-red-400',
+};
+const DOT_CLASS: Record<PlaceState, string> = {
+  free: 'bg-emerald-500',
+  working: 'bg-sky-500 motion-safe:animate-pulse',
+  idle: 'bg-amber-500',
+  locked: 'bg-red-500',
+};
+
+function statusText(place: Place, now: number): string {
+  const s = placeStatus(place, now);
+  return t(s.key, s.vars);
+}
+
+/** Ends the mission holding `place` through the mission's own stop route, after a question when work would be cut. */
+async function endPlace(place: Place): Promise<void> {
+  const mission = place.mission;
+  if (!mission) return;
+  if (endNeedsConfirm(place)) {
+    const ok = await confirmAction({
+      title: t('cockpit.places.confirmEnd.title', { place: placeLabel(place.id) }),
+      description: place.state === 'working' ? t('cockpit.places.confirmEnd.working') : t('cockpit.places.confirmEnd.waiting'),
+      confirmLabel: t('cockpit.places.end'),
+      destructive: true,
+    });
+    if (!ok) return;
+  }
+  try {
+    await fetch(`/api/ui/missions/${encodeURIComponent(mission.id)}`, { method: 'DELETE' });
+  } finally {
+    void refreshPlaces();
+  }
+}
+
+/** What the popover and the card row say about the mission holding a place. */
+function MissionFacts({ place, now }: { place: Place; now: number }) {
+  const m = place.mission;
+  if (!m) {
+    return (
+      <p className="px-2 pb-1 text-xs text-muted-foreground">
+        {place.hidden ? t('cockpit.places.hidden') : place.lock?.reason ?? statusText(place, now)}
+      </p>
+    );
+  }
+  const runtime = minutesSince(m.startedAt, now) ?? 0;
+  const last = minutesSince(m.lastActivityAt, now) ?? 0;
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 px-2 pb-1 text-xs">
+      <dt className="text-muted-foreground">{t('cockpit.places.agent')}</dt><dd className="truncate">{m.agent}</dd>
+      {m.project && (<><dt className="text-muted-foreground">{t('cockpit.places.project')}</dt><dd className="truncate">{m.project}</dd></>)}
+      <dt className="text-muted-foreground">{t('cockpit.places.runtime')}</dt><dd>{t('cockpit.places.minutes', { minutes: runtime })}</dd>
+      <dt className="text-muted-foreground">{t('cockpit.places.lastActivity')}</dt><dd>{t('cockpit.places.minutesAgo', { minutes: last })}</dd>
+    </dl>
+  );
+}
+
+/** One marker and its popover: Open goes to the conversation, End stops the mission. */
+function PlaceMarker({ place, now, wide = false }: { place: Place; now: number; wide?: boolean }) {
+  const router = useRouter();
+  const status = statusText(place, now);
+  const title = place.mission?.title ?? place.mission?.agent ?? null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            STATE_CLASS[place.state],
+            wide && 'w-full justify-start rounded-lg px-2.5 py-1.5 text-xs',
+          )}
+          aria-label={t('cockpit.places.markerLabel', { place: placeLabel(place.id), status })}
+          title={`${placeLabel(place.id)}: ${status}`}
+        >
+          <span aria-hidden className={cn('size-1.5 rounded-full', DOT_CLASS[place.state])} />
+          {placeLabel(place.id)}
+          {wide && (
+            <span className="min-w-0 truncate font-normal">
+              {status}{title ? ` · ${title}` : ''}
+            </span>
+          )}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuLabel className="truncate">
+          {place.kind === 'general' ? t('cockpit.places.generalPlace') : t('cockpit.places.workerPlace', { place: placeLabel(place.id) })}
+          {title ? ` · ${title}` : ''}
+        </DropdownMenuLabel>
+        <p className="px-2 pb-1 text-xs font-medium">{status}</p>
+        <MissionFacts place={place} now={now} />
+        {place.mission && (
+          <DropdownMenuItem onSelect={() => router.push(chatHref(place.mission!.agent, place.mission!.id))}>
+            {t('cockpit.places.open')}
+          </DropdownMenuItem>
+        )}
+        {canEnd(place) && (
+          <DropdownMenuItem className={DESTRUCTIVE_MENU_ITEM} onSelect={() => { void endPlace(place); }}>
+            {t('cockpit.places.end')}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * Places: who holds the General's place and the three worker places. On the top bar (a
+ * compact zone) four markers in a line; anywhere wide (the cockpit), a card with one row per
+ * place. Both read the same store, so they never disagree.
+ */
+export function PlacesWidget({ compact = false, handle, className }: WidgetProps) {
+  const board = usePlaces();
+  const now = placesNow();
+  if (compact) {
+    return (
+      <>
+        <span className="flex shrink-0 items-center gap-1 self-center" role="group" aria-label={t('cockpit.places.title')}>
+          {board?.places.map((p) => <PlaceMarker key={p.id} place={p} now={now} />)}
+        </span>
+        {handle}
+      </>
+    );
+  }
+  return (
+    <Tile title={t('cockpit.places.title')} className={className} actions={handle} bodyClassName="flex flex-col gap-1.5 p-2">
+      {!board && <p className="px-1 text-xs text-muted-foreground">{t('cockpit.places.loading')}</p>}
+      {board?.places.map((p) => <PlaceMarker key={p.id} place={p} now={now} wide />)}
+      {board && board.mode === 'count' && (
+        <p className="px-1 pt-1 text-[11px] text-muted-foreground">{t('cockpit.places.countMode')}</p>
+      )}
+    </Tile>
+  );
+}

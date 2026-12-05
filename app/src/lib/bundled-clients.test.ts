@@ -141,6 +141,9 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
       // The top bar's agent tabs and the former "Agents list" card, one
       // widget: first placed in the middle of the top bar (TODO #479).
       ['plugin:@timon/agents:working', 'Working agents', 'topbar.center.widget', 300, 120],
+      // The slot bar on the top bar, and the same overview as a cockpit card (05/12/2026).
+      ['plugin:@timon/agents:places', 'Slot bar', 'topbar.widget', 260, 120],
+      ['plugin:@timon/agents:places-card', 'Places', 'centre', 220, 140],
       ['plugin:@timon/agents:notifications', 'Notification center', 'agents.left.widget', 520, 200],
       ['plugin:@timon/agents:tasks', 'Task queue', 'agents.right.widget', 400, 180],
       ['plugin:@timon/agents:injections', 'Agent injections', 'droite', 420, 200],

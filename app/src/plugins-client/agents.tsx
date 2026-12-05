@@ -16,6 +16,7 @@ import type { BundledClientPlugin } from './types';
 import { widgetPicto } from './widget-pictos';
 import { TOPBAR_CENTER_ZONE } from '@/components/widget-host/widget-catalog';
 import { WorkingAgentsWidget } from './working-agents/working-agents-widget';
+import { PlacesWidget } from './places/places-widget';
 import { AGENT_FOLDERS_SLOT, AGENT_LOOK_STYLER_SLOT, AGENT_MASCOT_SLOT, PROJECT_SETTINGS_SLOT } from '@/lib/plugin-host/slots';
 import { ProductAgentMascot } from '@/components/mascot/agent-mascot';
 import { ProductLookStyler } from '@/components/mascot/look-styler/look-styler';
@@ -70,6 +71,26 @@ export const coreAgentsClient: BundledClientPlugin = {
         zone: TOPBAR_CENTER_ZONE, height: 300, minHeight: 120, frame: 'none', bar: true, placedByDefault: true,
       },
       Component: WorkingAgentsWidget,
+    });
+    // The slot bar (Ahmad, 05/12/2026): G, W1, W2, W3 always on the top bar, who holds each and
+    // whether it works, waits or is locked. The same overview as a card for the cockpit, under
+    // a key of its own so the bar stays put when the card is placed. Their route is this
+    // module's (`GET /api/places`).
+    registerWidget(ctx, {
+      key: 'places',
+      widget: {
+        title: t('widgetCatalog.places.title'), icon: widgetPicto('places'), description: t('widgetCatalog.places.description'),
+        zone: 'topbar.widget', height: 260, minHeight: 120, frame: 'none', bar: true, placedByDefault: true,
+      },
+      Component: PlacesWidget,
+    });
+    registerWidget(ctx, {
+      key: 'places-card',
+      widget: {
+        title: t('widgetCatalog.placesCard.title'), icon: widgetPicto('placesCard'), description: t('widgetCatalog.placesCard.description'),
+        zone: 'centre', height: 220, minHeight: 140, frame: 'none',
+      },
+      Component: PlacesWidget,
     });
     registerWidget(ctx, { key: 'notifications', zone: 'agents.notifications', widget: { title: t('widgetCatalog.notificationCenter.title'), icon: widgetPicto('notificationCenter'), description: t('widgetCatalog.notificationCenter.description'), zone: AGENTS_LEFT_ZONE, height: 520, minHeight: 200, frame: 'none' }, Component: NotificationRail });
     registerWidget(ctx, { key: 'tasks', widget: { title: t('widgetCatalog.taskQueue.title'), icon: widgetPicto('taskQueue'), description: t('widgetCatalog.taskQueue.description'), zone: AGENTS_RIGHT_ZONE, height: 400, minHeight: 180, frame: 'none' }, Component: QueueRail });

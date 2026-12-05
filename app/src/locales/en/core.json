@@ -2400,6 +2400,14 @@
       "title": "Projects overview",
       "description": "Your projects; a click opens the project in Agents."
     },
+    "places": {
+      "title": "Slot bar",
+      "description": "The General's place and the three worker places on one line: free, working, idle or locked; click one to open or end what holds it."
+    },
+    "placesCard": {
+      "title": "Places",
+      "description": "Who holds the General's place and each worker place, since when, with Open and End."
+    },
     "workingAgents": {
       "title": "Working agents",
       "description": "Your agents at work, pinned ones first; a click opens the agent's chat. Options: every agent, orchestrators only, grouped by project."

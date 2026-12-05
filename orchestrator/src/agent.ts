@@ -23,7 +23,7 @@ import {
 } from './paths.js';
 import { appendDatedLog } from './log-file.js';
 import { createNotification } from './notifications.js';
-import { db, dbApi, generalStore, type RenamedAgentTrigger, type Source, type MemoryRuleRow } from './db.js';
+import { db, dbApi, generalStore, type MissionRow, type RenamedAgentTrigger, type Source, type MemoryRuleRow } from './db.js';
 import { GeneralNoDirectWorkError } from './general/store.js';
 import { GENERAL_MODE_CEILING, WORK_CHANNELS, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
@@ -159,6 +159,10 @@ import { checkDaemonNode, chooseLaunchNode, launchInterpreter, NoTrustedNodeErro
 import { withNpmNativeEnv } from './host/binary-path.js';
 import { missionProcessDir, trackMissionProcess } from './host/mission-processes.js';
 import { GENERAL_SLOT_ID } from './host/windows-fence-manifest.js';
+import type { WindowsAccountFence } from './host/windows-fence.js';
+import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } from './places.js';
+import { generalOwnWork } from './general-own-work.js';
+import { isGeneralConversation } from './general-conversation.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { parkProviderScratch } from './backends/provider-scratch.js';
@@ -747,20 +751,68 @@ export function liveWorkerCount(): number {
  * a chat a person opened, and any session between turns.
  */
 export function liveWorkerPlaceCount(): number {
-  let main: string | null = null;
-  try { main = mainAgentName(); } catch { main = null; }
+  const main = mainAgentOrNull();
   let places = 0;
   for (const [id, live] of running) {
-    if (!live.turnActive || isWorkflowPilot(id)) continue;
+    if (!live.turnActive) continue;
     const row = dbApi.getMission(id);
-    if (!row) continue;
-    if (main && row.agent_name.toLowerCase() === main.toLowerCase()) continue;
-    if (generalStore.isGeneralMission(id)) continue;
-    const work = !!row.task_id || !!row.parent_mission_id
-      || (row.source_channel != null && (WORK_CHANNELS as readonly string[]).includes(row.source_channel));
-    if (work) places += 1;
+    if (row && takesWorkerPlace(id, row, main)) places += 1;
   }
   return places;
+}
+
+function mainAgentOrNull(): string | null {
+  try { return mainAgentName(); } catch { return null; }
+}
+
+/** Whether a live mission is worker work (`liveWorkerPlaceCount`), turn aside. */
+function takesWorkerPlace(id: string, row: MissionRow, main: string | null): boolean {
+  if (isWorkflowPilot(id)) return false;
+  if (main && row.agent_name.toLowerCase() === main.toLowerCase()) return false;
+  if (generalStore.isGeneralMission(id)) return false;
+  return !!row.task_id || !!row.parent_mission_id
+    || (row.source_channel != null && (WORK_CHANNELS as readonly string[]).includes(row.source_channel));
+}
+
+/**
+ * The place board (`places.ts`): the General's place and the three worker places, from the
+ * Windows fence's slots when it runs, else from the live missions. `canSee` hides the
+ * missions the viewer may not read: their place says taken, without naming them.
+ */
+export function placeBoard(canSee: (missionId: string) => boolean, now = Date.now()): PlaceBoard {
+  const fence = getHost().fence;
+  const winfence = fence?.mechanism === 'windows-account' && typeof (fence as WindowsAccountFence).slotOverview === 'function'
+    ? fence as WindowsAccountFence : null;
+  const overview = winfence?.slotOverview() ?? null;
+  const main = mainAgentOrNull();
+  const live: PlaceLive[] = [];
+  for (const [id, a] of running) {
+    const row = dbApi.getMission(id);
+    if (!row) continue;
+    const general = holdsGeneralSlot(a) || isGeneralConversation(id);
+    let waitingOnWork = false;
+    if (general) {
+      const work = generalOwnWork(id);
+      waitingOnWork = work.liveChildren > 0 || work.openTasks > 0 || missionHasPendingPermission(id);
+    }
+    const task = row.task_id ? dbApi.getTask(row.task_id) : null;
+    live.push({
+      missionId: id, agent: row.agent_name,
+      slot: a.fence?.state === 'fenced' ? a.fence.slot ?? null : null,
+      turnActive: a.turnActive, turnSince: a.turnSince, lastActivityAt: lastActivityAt(a), startedAt: row.started_at,
+      general, worker: !general && takesWorkerPlace(id, row, main),
+      title: row.title, project: task?.project ?? row.memory_project ?? null,
+      waitingOnWork, visible: canSee(id),
+    });
+  }
+  return derivePlaceBoard({
+    now,
+    slots: overview?.slots ?? null,
+    generalSlot: overview?.generalSlot ?? null,
+    live,
+    workerPlaces: workerPlaces(),
+    generalIdleLimitMs: REAP_GENERAL_IDLE_MS(),
+  });
 }
 
 /** Slot reservations of starts under way, by mission: dropped where the mission becomes live, so a start counts once. */
@@ -6024,6 +6076,13 @@ const REAP_BG_MS = (): number => settingNum('TIMON_REAP_BG_MS');
 
 const REAP_SLOT_IDLE_MS = (): number => settingNum('TIMON_REAP_SLOT_IDLE_MS');
 const REAP_SLOT_CHAT_IDLE_MS = (): number => settingNum('TIMON_REAP_SLOT_CHAT_IDLE_MS');
+/** The General's own slot (`wg`) comes back after this long without a turn, once none of its work is out (`generalReleaseDue`). */
+const REAP_GENERAL_IDLE_MS = (): number => settingNum('TIMON_REAP_GENERAL_IDLE_MS');
+
+/** Whether this live CLI holds the General's own Windows slot (`wg`). */
+export function holdsGeneralSlot(live: Pick<RunningAgent, 'fence'>): boolean {
+  return live.fence?.state === 'fenced' && live.fence.mechanism === 'windows-account' && live.fence.slot === GENERAL_SLOT_ID;
+}
 
 /**
  * Whether this live CLI holds a Windows *worker* slot (P16d: w1..w3): its process runs in a
@@ -6281,9 +6340,9 @@ export function forgetRunningMissionsForTest(): void {
 }
 
 /** Tests: puts a live mission in a Windows worker slot, as a fenced launch there would. */
-export function setWorkerSlotFenceForTest(missionId: string): void {
+export function setWorkerSlotFenceForTest(missionId: string, slot = 'w1'): void {
   const live = running.get(missionId);
-  if (live) live.fence = { state: 'fenced', mechanism: 'windows-account', slot: 'w1' } as RunningAgent['fence'];
+  if (live) live.fence = { state: 'fenced', mechanism: 'windows-account', slot } as RunningAgent['fence'];
 }
 
 export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = Date.now()): void {
@@ -6392,6 +6451,28 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
       }
       try { live.handle.stop(); } catch { /* already dead */ }
       hung++;
+      continue;
+    }
+    // The General's own slot: given back only by Ahmad's rule (05/12/2026), never by the chat
+    // or autonomous idle reap below. A General with workers out keeps it, even for an hour:
+    // their reports wake it in this same process. Ended as idle-released (`terminationIntent`
+    // 'idle'): the conversation stays resumable and no agent hears of a kill.
+    if (holdsGeneralSlot(live)) {
+      const idleMs = now - lastActivityAt(live);
+      const limitMs = REAP_GENERAL_IDLE_MS();
+      const ripe = limitMs > 0 && idleMs >= limitMs;
+      const work = ripe ? generalOwnWork(m.id) : { liveChildren: 0, openTasks: 0 };
+      const due = generalReleaseDue({
+        holdsGeneralSlot: true, turnActive: live.turnActive,
+        busy: !!live.followUpOwed || !!live.session?.hasQueuedTurn || !!live.switching || !!live.terminationIntent,
+        idleMs, limitMs, ...work, pendingQuestion: ripe && missionHasPendingPermission(m.id),
+      });
+      if (due) {
+        console.log(`[reaper] General ${m.id.slice(0, 8)} (${m.agent_name}) idle ${Math.round(idleMs / 60000)} min, no work out → slot ${GENERAL_SLOT_ID} released (session resumable)`);
+        live.terminationIntent = 'idle';
+        try { live.handle.stop(); } catch { /* already dead */ }
+        idled++;
+      }
       continue;
     }
     // Turn finished, process idle: reap if an autonomous mission has been idle long enough.

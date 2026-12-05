@@ -1,5 +1,48 @@
 {
   "cockpit": {
+    "places": {
+      "title": "Places",
+      "loading": "Chargement…",
+      "generalPlace": "Place du Général",
+      "workerPlace": "Place de worker {place}",
+      "markerLabel": "{place} : {status}",
+      "agent": "Agent",
+      "project": "Projet",
+      "runtime": "En cours depuis",
+      "lastActivity": "Dernière activité",
+      "minutes": "{minutes} min",
+      "minutesAgo": "il y a {minutes} min",
+      "open": "Ouvrir",
+      "end": "Arrêter",
+      "hidden": "Occupée par une mission que vous ne pouvez pas voir.",
+      "countMode": "Pas de barrière de workers sur cette machine : les places de worker sont comptées d'après le travail en cours.",
+      "state": {
+        "free": "Libre",
+        "working": "Au travail",
+        "idle": "Au repos depuis {minutes} min",
+        "waiting": "Attend ses workers ({minutes} min)",
+        "taken": "Occupée"
+      },
+      "lock": {
+        "locked": "Verrouillée",
+        "failed": "Verrouillée : le slot a échoué",
+        "not_configured": "Non configurée",
+        "over_limit": "Non autorisée (limite des places de worker)"
+      },
+      "confirmEnd": {
+        "title": "Arrêter ce qui occupe {place} ?",
+        "working": "Il travaille en ce moment : son tour en cours est coupé. La conversation reste et peut être reprise.",
+        "waiting": "Il attend encore un travail qu'il a lancé. La conversation reste et peut être reprise."
+      },
+      "offer": {
+        "endAndRetry": "La place du Général est occupée par une ancienne conversation au repos. La terminer et continuer ici ?",
+        "endAndRetryAction": "La terminer et continuer ici",
+        "busyWorking": "La place du Général est occupée par une autre conversation qui travaille en ce moment.",
+        "busyWaiting": "La place du Général est occupée par une autre conversation qui attend encore ses workers.",
+        "open": "L'ouvrir",
+        "dismiss": "Fermer"
+      }
+    },
     "common": { "loading": "chargement…" },
     "dreams": { "pending": "{count} en attente", "empty": "Aucun rêve en attente" },
     "accountUsage": {

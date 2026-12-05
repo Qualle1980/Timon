@@ -176,6 +176,16 @@ Under your own messages, **Copy** and **Reply** are there too.
 
 The agent does not receive a copy of the whole message. It receives the start of it and its reference in the conversation, enough to find it in what it already read. After a compaction or a change of model, when that message may no longer be in its memory, it reads it again by that reference.
 
+## The places: who holds the General and the workers
+
+The top bar shows four markers: **G** for the General's place and **W1**, **W2**, **W3** for the worker places. Each one is green when free, blue while its mission works (it pulses, unless your system asks for reduced motion), yellow when a mission holds it between turns, with how long it has been idle, and red when it cannot be used: its worker slot is locked or failed, it is not set up, or it is above your worker place limit. Click a marker to see the mission, its agent, its project, how long it has run and its last activity, with **Open** to go to the conversation and **End** to stop it. Ending a mission that is working, or a General still waiting on its workers, asks you first. The same overview is the **Places** card of the cockpit; add it from the widget window if your cockpit was arranged before it existed.
+
+On Windows with the worker fence, each marker is a real slot: the General's own slot and the worker slots, which stay taken for as long as the mission's process lives. On other systems, and on Windows without the fence, nothing is bound to a slot: **G** is the main agent's live conversation, and the worker places are counted from the worker missions that are running.
+
+A General that holds its slot gives it back by itself once it has had no turn for 10 minutes and none of its work is still out: no helper or worker mission it started is still running, no task it created is queued or running, and no question waits for you. While its workers run, even for an hour, it keeps its slot. Only the process stops: the conversation stays in the list and your next message continues it. The delay is the setting **Idle time before the General's slot is released** (`TIMON_REAP_GENERAL_IDLE_MS`, in milliseconds; 0 never releases it). Worker slots keep their own short release after their work is done.
+
+If you write to the General while an older conversation of it still holds its slot, the chat says so above the message box. When the older one is idle, **End it and continue here** stops it and sends your message again. When it is working or waiting on its workers, the chat tells you and offers to open it instead.
+
 ## Stopping an agent or a whole project
 
 To stop one running mission, hover it in the chat's missions list and click the square, or right-click it and choose **Stop**; Timon asks you to confirm first.

@@ -43,7 +43,7 @@ import {
 } from './windows-fence-contract.js';
 import type { WinfenceProbe } from './windows-fence-binary.js';
 import {
-  deriveWindowsFenceStatus, WindowsFenceManifestSchema, type GENERAL_SLOT_ID, type ReadinessBinding, type WindowsFenceManifest, type WorkerSlotId,
+  deriveWindowsFenceStatus, FENCE_SLOT_IDS, WindowsFenceManifestSchema, type GENERAL_SLOT_ID, type ReadinessBinding, type WindowsFenceManifest, type WorkerSlotId,
 } from './windows-fence-manifest.js';
 import { windowsJobRun } from './windows-job.js';
 import {
@@ -56,7 +56,7 @@ import {
 import { generalMissionHook, missionPrefixOfUnit, slotChoiceHook, slotLaunchHook, type SlotChoice } from './windows-slot-launch.js';
 import { createSlotRuntime, type RuntimeAcl } from './windows-slot-runtime.js';
 import { createOutsideJournal, OUTSIDE_FAILED_LINE, OUTSIDE_LINE } from './windows-outside-journal.js';
-import type { JobEmptiness, WindowsSlots } from './windows-slots.js';
+import type { JobEmptiness, SlotPhase, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
 export { SlotLaunchRefusal, WINDOWS_ACCOUNT_MISSION_ENV } from './windows-slot-files.js';
@@ -192,7 +192,25 @@ export interface WindowsAccountFence extends HostFence {
    * (S4, `windows-outside-journal.ts`); whether it was locked.
    */
   unlockSlot(slot: WorkerSlotId): boolean;
+  /**
+   * Every slot as the slot bar shows it (`places.ts`): whether the daemon uses it, the
+   * allocator's phase, and why its broker refuses launches. Null while the fence is off or
+   * not provisioned. Reads caches only: no broker is asked.
+   */
+  slotOverview(): WinfenceSlotOverview | null;
 }
+
+/** What `slotOverview` reports. */
+export type WinfenceSlotOverview = {
+  /** `host.isolation.windows.generalSlot`, null when the General has no slot of its own. */
+  readonly generalSlot: WorkerSlotId | null;
+  readonly slots: ReadonlyArray<{
+    readonly id: WorkerSlotId;
+    readonly inUse: boolean;
+    readonly phase: SlotPhase | null;
+    readonly locked: string | null;
+  }>;
+};
 
 /** A mission's own folder in its worker slot, and what decides what the slot's account reads. */
 export type WinfenceMissionHome = {
@@ -775,6 +793,24 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     staleBinding: () => lastStale,
 
     unlockSlot: (slot) => journal.unlock(slot),
+
+    slotOverview() {
+      if (deps.settings().enabled !== true) return null;
+      const manifest = readManifest();
+      if (!manifest) return null;
+      const general = deps.settings().generalSlot ?? null;
+      const used = new Set(probedSlots(manifest).map((s) => s.id));
+      const phases = new Map((deps.slots?.snapshot().slots ?? []).map((s) => [s.id, s.phase] as const));
+      return {
+        generalSlot: general,
+        slots: FENCE_SLOT_IDS.map((id) => ({
+          id,
+          inUse: used.has(id),
+          phase: phases.get(id) ?? null,
+          locked: used.has(id) ? lockedSlot(id)?.reason ?? null : null,
+        })),
+      };
+    },
 
     /**
      * Reads the async probe cache only. Manifest and binding are read
