@@ -48,9 +48,13 @@ export function permissionRequestText(toolName: string, input: unknown): Permiss
     });
     // The yes holds for the commit the reviews judged, and only that one: the card names it.
     const sha = field(input, 'sha');
+    const what = sha ? `${merge} ${t('chatSurface.permissionIntegrateCommit', { sha: sha.slice(0, 12) })}` : merge;
+    // The General's own words (what lands, the checks it ran, its advice) come first: shown as
+    // plain text, they are what the person decides on.
+    const summary = field(input, 'summary').slice(0, 1200);
     return {
       heading: t('chatSurface.permissionToUse', { tool: label }),
-      intent: sha ? `${merge} ${t('chatSurface.permissionIntegrateCommit', { sha: sha.slice(0, 12) })}` : merge,
+      intent: summary ? `${summary}\n\n${what}` : what,
       rawName: label !== toolName ? toolName : null,
     };
   }

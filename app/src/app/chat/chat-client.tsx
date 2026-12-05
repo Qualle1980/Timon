@@ -7814,7 +7814,7 @@ function PermissionCard({
           ) : (
             <>
               <div className="font-medium">{request.heading}</div>
-              {request.intent && <div className="mt-1 text-muted-foreground">{request.intent}</div>}
+              {request.intent && <div className="mt-1 whitespace-pre-line text-muted-foreground">{request.intent}</div>}
               {request.rawName && (
                 // code-font: the tool id, as allow rules and logs name it
                 <code className="mt-1.5 inline-block break-all rounded border border-border bg-muted/40 px-2 py-1 font-mono text-[11.5px]">
