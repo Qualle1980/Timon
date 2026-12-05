@@ -41,13 +41,20 @@ export function permissionRequestText(toolName: string, input: unknown): Permiss
   // The General's merge into a base waits for the person (daemon `general-integrate-approval.ts`):
   // the card says what lands where, in words, not the tool's identifier.
   if (toolName === 'mcp__timon__task_integrate') {
+    const merge = t('chatSurface.permissionIntegrate', {
+      title: field(input, 'title') || field(input, 'task_id'),
+      branch: field(input, 'branch') || '?',
+      base: field(input, 'base') || 'main',
+    });
+    // The yes holds for the commit the reviews judged, and only that one: the card names it.
+    const sha = field(input, 'sha');
+    const what = sha ? `${merge} ${t('chatSurface.permissionIntegrateCommit', { sha: sha.slice(0, 12) })}` : merge;
+    // The General's own words (what lands, the checks it ran, its advice) come first: shown as
+    // plain text, they are what the person decides on.
+    const summary = field(input, 'summary').slice(0, 1200);
     return {
       heading: t('chatSurface.permissionToUse', { tool: label }),
-      intent: t('chatSurface.permissionIntegrate', {
-        title: field(input, 'title') || field(input, 'task_id'),
-        branch: field(input, 'branch') || '?',
-        base: field(input, 'base') || 'main',
-      }),
+      intent: summary ? `${summary}\n\n${what}` : what,
       rawName: label !== toolName ? toolName : null,
     };
   }

@@ -56,7 +56,9 @@ import { inheritedLlm, resolveRoleAgent } from './agent-seed.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
-import { parseReviewVerdict } from './review-verdict.js';
+import { parseReviewVerdict, reviewRanChecks } from './review-verdict.js';
+import { windowsFenceOn } from './fenced-landing.js';
+import { LENS_BRIEF, REVIEW_ROLES, fanIn, filesOfDiffStat, isReviewRole, parseReviewRoles, requiredReviewRoles, type ReviewRole } from './review-roles.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
 import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
@@ -211,7 +213,49 @@ function blockUnreviewed(task: TaskRow, reason: string, code: DaemonMessage): vo
   });
 }
 
+/**
+ * One writer per verification chain in this process. The close event (`runVerificationChain`)
+ * and the reconcile sweeps both extend a chain; each checked "does the child exist?" before an
+ * await and created it after (cycle test 3c, 04/12/2026: two reviews of one code task 99 ms
+ * apart, with opposite verdicts). Under this lock the second caller reads the task again and
+ * finds the child. The unique index `ux_tasks_chain_child` (db.ts) is the second line.
+ */
+const chainLocks = new Map<string, Promise<void>>();
+
+async function withChainLock<T>(rootId: string, fn: () => Promise<T>): Promise<T> {
+  const before = chainLocks.get(rootId) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((done) => { release = done; });
+  const tail = before.then(() => mine);
+  chainLocks.set(rootId, tail);
+  await before;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (chainLocks.get(rootId) === tail) chainLocks.delete(rootId);
+  }
+}
+
+/** The database refused a second review or merge of the same parent (`ux_tasks_chain_child`). */
+function isDuplicateChainChild(err: unknown): boolean {
+  return /UNIQUE constraint failed: (index 'ux_tasks_chain_child'|tasks\.parent_task_id)/i.test((err as Error)?.message ?? '');
+}
+
+/** The task as it is now, if it is still DONE: the other path may have moved it meanwhile. */
+function freshDone(id: string): TaskRow | null {
+  const fresh = dbApi.getTask(id);
+  return fresh && fresh.status === 'DONE' ? fresh : null;
+}
+
 async function handleCodeDone(task: TaskRow): Promise<void> {
+  await withChainLock(task.verification_root_id ?? task.id, async () => {
+    const fresh = freshDone(task.id);
+    if (fresh) await handleCodeDoneUnlocked(fresh);
+  });
+}
+
+async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
   // "Code only" pipelines (daytime mode): The user explicitly asked for neither a
   // review nor a verification loop. This is the ONLY automatic path to BLOCKED
   // (iteration cap): cutting it here also cuts automatic blocking, which is
@@ -242,7 +286,10 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     );
     return;
   }
-  if (hasChildTask(task.id, 'review')) return;
+  // The reviews of this code task, one per lens (`review-roles.ts`). A review created by hand
+  // links by deps only: it stands for this code task as before.
+  const ownReviews = dbApi.listTasks().filter((t) => t.type === 'review' && t.parent_task_id === task.id);
+  if (ownReviews.length === 0 && hasChildTask(task.id, 'review')) return;
   // One live review per verification chain. `hasChildTask` only deduplicates by
   // dep (hence by code task): two code tasks of the same chain — an iteration
   // respawn and a review created by hand through the timon-task skill — each
@@ -253,7 +300,7 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   const chainRootId = task.verification_root_id ?? task.id;
   const pending = dbApi
     .listTasksByVerificationRoot(chainRootId)
-    .find((t) => t.type === 'review' && t.status !== 'DONE');
+    .find((t) => t.type === 'review' && t.status !== 'DONE' && t.parent_task_id !== task.id);
   if (pending) {
     console.warn(
       `[verification] code ${task.id} DONE but review ${pending.id} (${pending.status}) ` +
@@ -314,12 +361,25 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   const rootId = chainRootId;
   const root = dbApi.getTask(rootId) ?? task;
 
+  // The lenses this round needs (`code` always, the ones the pilot asked for on the root, `security`
+  // on a sensitive path) minus those already created: one review task per missing lens.
+  const roles = requiredReviewRoles(parseReviewRoles(root.review_roles), filesOfDiffStat(diff.stat));
+  const have = new Set(ownReviews.map((t) => t.review_role ?? 'code'));
+  const missing = roles.filter((r) => !have.has(r));
+  if (missing.length === 0) return;
+  // Narrowed above; the function below cannot see the narrowing.
+  const shownDiff = diff;
+  const reviewerName = reviewer;
+  for (const role of missing) await createLensReview(role);
+
+  async function createLensReview(role: ReviewRole): Promise<void> {
   const reviewId = randomUUID();
   const description = [
     `Automatic review of code task [${task.id}] (iteration ${iteration}/${MAX_ITERATIONS}).`,
     ``,
     `Branch: \`${task.branch_name ?? '?'}\` (base \`${task.base_branch ?? '?'}\`)`,
-    `Worktree: \`${task.worktree_path ?? '?'}\``,
+    // A fenced review cannot read the coder's worktree: its brief says where its copy is instead.
+    ...(windowsFenceOn() ? [] : [`Worktree: \`${task.worktree_path ?? '?'}\``]),
     ``,
     ...(integrated
       ? [
@@ -338,7 +398,7 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
       : [
           `## Diff (stat)`,
           '```',
-          diff.stat,
+          shownDiff.stat,
           '```',
         ]),
     ``,
@@ -350,10 +410,14 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     '```',
     `verdict: pass`,
     '```',
-    `or \`verdict: changes_requested\`. The JSON details below are optional (the verdict does NOT depend on them):`,
+    `or \`verdict: changes_requested\` (only for findings in the code), or \`verdict: cannot_review\` when you could not`,
+    `reach the commit, the repository or a tool you need (one line saying what was missing; this starts no repair round).`,
+    `Name every check you ran on its own line, with its result: \`checks: <command or what you read> -> pass | fail | not-run\`.`,
+    `A \`pass\` needs at least one check that passed and none that failed.`,
+    `The JSON details below are optional (the verdict does NOT depend on them); a finding may carry a severity:`,
     '```json',
     `{`,
-    `  "findings": ["finding 1", "finding 2"],`,
+    `  "findings": [{"severity": "critical|high|medium|low", "file": "path", "evidence": "what you saw", "fix": "what to change"}],`,
     `  "suggested_fixes": "actionable instructions for the coder if changes_requested, otherwise empty"`,
     `}`,
     '```',
@@ -361,39 +425,48 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
     `If \`changes_requested\`, the coder will be respawned automatically with your \`suggested_fixes\` injected into its prompt — be precise and actionable.`,
   ].join('\n');
 
-  dbApi.createTask(reviewId, `review iter:${iteration} — ${root.title}`, reviewer, {
-    description,
-    priority: Math.max(root.priority, 4),
-    deps: [task.id],
-    type: 'review',
-    // The explicit slug propagates down the chain: without inheritance the
-    // child would fall back on the agent and lose role resolution.
-    project: root.project,
-    // The base is part of the job too: the review carries it for the brief and
-    // the merge that follows inherits it from the root.
-    baseBranch: task.base_branch ?? root.base_branch,
-    // How the chain lands is frozen on its first task and travels with it: a
-    // project setting changed mid-way must not split one chain in two modes.
-    integrationMode: task.integration_mode ?? root.integration_mode ?? null,
-    baseRef: task.base_ref ?? root.base_ref ?? null,
-    // Same for the job: a review belonging to no series would escape the
-    // fallback plan and its returns would have no pilot.
-    seriesId: root.series_id,
-    // The group of volets too: it is what picks the review's LLM (TODO #433).
-    planGroup: root.plan_group,
-    // And the batch: outside it, the batch looked finished between the last
-    // code's closure and its review, so the end-of-batch recap left before any
-    // review or merge had run (TODO #521).
-    groupId: root.group_id,
-    creatorMissionId: root.creator_mission_id,
-    parentTaskId: task.id,
-  });
+  const lensDescription = roles.length > 1 ? `${description}\n\n## Your lens\n${LENS_BRIEF[role]}` : description;
+  const title = role === 'code' ? `review iter:${iteration} — ${root.title}` : `review:${role} iter:${iteration} — ${root.title}`;
+  try {
+    dbApi.createTask(reviewId, title, reviewerName, {
+      description: lensDescription,
+      reviewRole: role,
+      priority: Math.max(root.priority, 4),
+      deps: [task.id],
+      type: 'review',
+      // The explicit slug propagates down the chain: without inheritance the
+      // child would fall back on the agent and lose role resolution.
+      project: root.project,
+      // The base is part of the job too: the review carries it for the brief and
+      // the merge that follows inherits it from the root.
+      baseBranch: task.base_branch ?? root.base_branch,
+      // How the chain lands is frozen on its first task and travels with it: a
+      // project setting changed mid-way must not split one chain in two modes.
+      integrationMode: task.integration_mode ?? root.integration_mode ?? null,
+      baseRef: task.base_ref ?? root.base_ref ?? null,
+      // Same for the job: a review belonging to no series would escape the
+      // fallback plan and its returns would have no pilot.
+      seriesId: root.series_id,
+      // The group of volets too: it is what picks the review's LLM (TODO #433).
+      planGroup: root.plan_group,
+      // And the batch: outside it, the batch looked finished between the last
+      // code's closure and its review, so the end-of-batch recap left before any
+      // review or merge had run (TODO #521).
+      groupId: root.group_id,
+      creatorMissionId: root.creator_mission_id,
+      parentTaskId: task.id,
+    });
+  } catch (err) {
+    if (!isDuplicateChainChild(err)) throw err;
+    console.warn(`[verification] code ${task.id}: a ${role} review of it exists already — skip (database guard)`);
+    return;
+  }
   dbApi.setTaskVerificationMeta(reviewId, iteration, rootId);
   // Until it starts (the dispatcher records again then), the review stands for the commit it was created on.
   const binding = reviewBinding(reviewId);
   dbApi.setTaskReviewedCommit(reviewId, binding.sha, binding.heads);
   console.log(
-    `[verification] code ${task.id} DONE → review ${reviewId} (iter ${iteration}, reviewer=${reviewer})`,
+    `[verification] code ${task.id} DONE → review ${reviewId} (iter ${iteration}, lens=${role}, reviewer=${reviewer})`,
   );
   // A chain created outside a mission (a `curl`, the board) has no pilot: its
   // returns go nowhere and the series roles do not apply (TODO #1013).
@@ -405,14 +478,15 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   }
   const created = dbApi.getTask(reviewId);
   if (created) warnSandboxCascadeAhead(created);
+  }
 }
 
 /** Review approved → creates the `merge` task that integrates the branch into
  *  main. Closes the code → review → merge → doc chain (the doc task is then
  *  created by doc-task.ts when the merge is DONE). Idempotent: skipped if a
  *  merge already depends on this review. */
-async function spawnMergeTask(review: TaskRow): Promise<void> {
-  if (hasChildTask(review.id, 'merge')) {
+async function spawnMergeTask(review: TaskRow, reviewIds: readonly string[] = [review.id]): Promise<void> {
+  if (reviewIds.some((id) => hasChildTask(id, 'merge'))) {
     console.log(`[verification] review ${review.id} pass → merge already exists, skip`);
     return;
   }
@@ -460,24 +534,30 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
     `Merge commits carry an explicit English message (\`-m\`) with no task or mission id, and no mention of Claude/Anthropic/Co-Authored-By: git's default message names the task branch, which a public repository's commit-msg hook refuses.`,
   ].filter(Boolean).join('\n');
 
-  dbApi.createTask(mergeId, `merge — ${root.title}`, merger, {
-    description,
-    priority: Math.max(root.priority, 3),
-    deps: [review.id],
-    type: 'merge',
-    project: root.project,
-    // Without it the merger advanced the repo's ACTIVE branch (18/10/2026: four
-    // merges about to land on a feature branch instead of `main`).
-    baseBranch: knownBase,
-    integrationMode: root.integration_mode ?? review.integration_mode ?? null,
-    baseRef: root.base_ref ?? review.base_ref ?? null,
-    seriesId: root.series_id,
-    planGroup: root.plan_group,
-    groupId: root.group_id,
-    creatorMissionId: root.creator_mission_id,
-    parentTaskId: review.id,
-    ...(general ? { landing: GENERAL_LANDING } : {}),
-  });
+  try {
+    dbApi.createTask(mergeId, `merge — ${root.title}`, merger, {
+      description,
+      priority: Math.max(root.priority, 3),
+      deps: [...reviewIds],
+      type: 'merge',
+      project: root.project,
+      // Without it the merger advanced the repo's ACTIVE branch (18/10/2026: four
+      // merges about to land on a feature branch instead of `main`).
+      baseBranch: knownBase,
+      integrationMode: root.integration_mode ?? review.integration_mode ?? null,
+      baseRef: root.base_ref ?? review.base_ref ?? null,
+      seriesId: root.series_id,
+      planGroup: root.plan_group,
+      groupId: root.group_id,
+      creatorMissionId: root.creator_mission_id,
+      parentTaskId: review.id,
+      ...(general ? { landing: GENERAL_LANDING } : {}),
+    });
+  } catch (err) {
+    if (!isDuplicateChainChild(err)) throw err;
+    console.warn(`[verification] review ${review.id}: a merge of it exists already — skip (database guard)`);
+    return;
+  }
   console.log(`[verification] review ${review.id} pass → merge ${mergeId} (merger=${merger}${general ? ', integrated by the General' : ''})`);
   const created = dbApi.getTask(mergeId);
   if (general) {
@@ -491,14 +571,92 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
   if (created) warnSandboxCascadeAhead(created);
 }
 
+/**
+ * The round of lenses a review belongs to: its siblings (reviews of the same code task at the
+ * same iteration) and the lenses they stand for. Null for a round of one `code` review, which
+ * keeps the chain exactly as it was before lenses existed.
+ */
+function lensRoundOf(task: TaskRow): { required: ReviewRole[]; siblings: TaskRow[] } | null {
+  if (!task.parent_task_id) return null;
+  const siblings = dbApi.listTasks()
+    .filter((t) => t.type === 'review' && t.parent_task_id === task.parent_task_id && t.iteration === task.iteration);
+  const roles = new Set<ReviewRole>(siblings.map((t) => (isReviewRole(t.review_role) ? t.review_role : 'code')));
+  if (siblings.length <= 1 && !roles.has('security') && !roles.has('ux') && !roles.has('ui')) return null;
+  return { required: REVIEW_ROLES.filter((r) => roles.has(r)), siblings };
+}
+
 async function handleReviewDone(task: TaskRow): Promise<void> {
+  await withChainLock(task.verification_root_id ?? task.id, async () => {
+    const fresh = freshDone(task.id);
+    if (fresh) await handleReviewDoneUnlocked(fresh);
+  });
+}
+
+async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
   if (!task.verification_root_id) {
     // A review created by hand carries no chain: nothing to iterate or merge.
     console.log(`[verification] review ${task.id} DONE outside a verification chain (no verification_root_id) — skipped`);
     return;
   }
   const parsed = parseReviewVerdict(task.done_comment);
-  if (parsed.verdict === 'pass') {
+  if (parsed.verdict === 'cannot_review') {
+    // The reviewer could not reach the commit or run the checks: that says nothing about the
+    // code (cycle test 3c, 04/12/2026: a review asked for changes because the commit was not in
+    // its slot, which started an empty repair round and an urgent alert). No repair iteration:
+    // the review goes BLOCKED, and the pilot is woken through task_blocked and decides.
+    const excerpt = (task.done_comment ?? '').slice(0, 300);
+    console.warn(`[verification] review ${task.id} could not run → BLOCKED (its environment, no iteration)`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+      blockedReason: `The review could not run (its environment, not the code): ${excerpt}. Fix what it was missing, then set the review back to PENDING.`,
+      blockedReasonCode: daemonMessage('review_could_not_run', { excerpt: excerpt || 'none' }),
+      doneComment: task.done_comment,
+    });
+    return;
+  }
+  // With the General integrating, a pass must name a check that ran: a reviewer that could
+  // not run anything and still wrote `pass` would let unproven code reach the merge card.
+  if (parsed.verdict === 'pass' && generalIntegrates() && !reviewRanChecks(task.done_comment)) {
+    console.warn(`[verification] review ${task.id} passed without a check that ran → BLOCKED`);
+    dbApi.updateTaskStatus(task.id, 'BLOCKED', {
+      blockedReason: 'The review passed without naming a check it ran and its result (a line "checks: <check> -> pass"). Run the review again.',
+      blockedReasonCode: daemonMessage('review_pass_without_checks', {}),
+      doneComment: task.done_comment,
+    });
+    return;
+  }
+  // Fan-in: with several lenses on one code task, only the last one to answer moves the chain,
+  // and it moves it once, with every finding of the round (cycle test 3c: two reviews of one
+  // commit produced a merge AND a repair iteration).
+  let feedback = parsed.feedback;
+  let iterationDeps: string[] = [task.id];
+  const round = lensRoundOf(task);
+  // Set when the round as a whole asks for changes: the last lens to close may itself have
+  // passed, and its own `pass` must not then spawn a merge.
+  let roundWantsChanges = false;
+  if (round && (parsed.verdict === 'pass' || parsed.verdict === 'changes_requested')) {
+    const state = fanIn(round.required, round.siblings.map((r) => ({
+      role: (isReviewRole(r.review_role) ? r.review_role : 'code') as ReviewRole,
+      status: r.status,
+      verdict: parseReviewVerdict(r.done_comment).verdict,
+      sha: r.reviewed_commit_sha,
+    })), task.reviewed_commit_sha);
+    if (state === 'wait' || state === 'blocked') {
+      console.log(`[verification] review ${task.id} (${task.review_role ?? 'code'}) closed; the round of ${round.required.length} lenses is ${state === 'wait' ? 'still open' : 'held'}, the chain waits`);
+      return;
+    }
+    if (state === 'pass') {
+      await spawnMergeTask(task, round.siblings.map((r) => r.id));
+      return;
+    }
+    feedback = round.siblings
+      .map((r) => ({ role: r.review_role ?? 'code', parsed: parseReviewVerdict(r.done_comment) }))
+      .filter((r) => r.parsed.verdict === 'changes_requested')
+      .map((r) => `### ${r.role}\n${r.parsed.feedback ?? '(no suggested_fixes, read the review)'}`)
+      .join('\n\n');
+    iterationDeps = round.siblings.map((r) => r.id);
+    roundWantsChanges = true;
+  }
+  if (parsed.verdict === 'pass' && !roundWantsChanges) {
     await spawnMergeTask(task);
     return;
   }
@@ -542,7 +700,7 @@ async function handleReviewDone(task: TaskRow): Promise<void> {
   }
   const nextIter = task.iteration + 1;
   // What the reviewer found is a lesson whatever happens next (a new iteration, or the cap).
-  noteReviewFindingSafely(task.id, parsed.feedback);
+  noteReviewFindingSafely(task.id, feedback);
 
   if (nextIter > MAX_ITERATIONS) {
     const reason = [
@@ -550,14 +708,14 @@ async function handleReviewDone(task: TaskRow): Promise<void> {
       ``,
       `Last review: ${task.id}`,
       `Last feedback:`,
-      parsed.feedback ?? '(none)',
+      feedback ?? '(none)',
       ``,
       `Human intervention required — unblock manually after review.`,
     ].join('\n');
     dbApi.updateTaskStatus(rootId, 'BLOCKED', {
       blockedReason: reason,
       blockedReasonCode: daemonMessage('verification_cap_reached', {
-        max: MAX_ITERATIONS, reviewId: task.id, feedback: parsed.feedback || 'none',
+        max: MAX_ITERATIONS, reviewId: task.id, feedback: feedback || 'none',
       }),
     });
     observe('verification.cap', () => {
@@ -601,7 +759,7 @@ async function handleReviewDone(task: TaskRow): Promise<void> {
     ``,
     `---`,
     `## Reviewer feedback (iter ${task.iteration} → ${nextIter})`,
-    parsed.feedback ?? '(the reviewer provided no suggested_fixes — read their done_comment)',
+    feedback ?? '(the reviewer provided no suggested_fixes — read their done_comment)',
     ``,
     `You are working on the same branch \`${root.branch_name ?? '?'}\` and the same worktree as the previous version. Amend or extend the existing commits to answer the points raised.`,
   ].join('\n');
@@ -609,7 +767,7 @@ async function handleReviewDone(task: TaskRow): Promise<void> {
   dbApi.createTask(codeId, `${root.title} [iter:${nextIter}]`, root.agent_name, {
     description,
     priority: root.priority,
-    deps: [task.id],
+    deps: iterationDeps,
     type: 'code',
     project: root.project,
     seriesId: root.series_id,
@@ -691,7 +849,8 @@ export async function reconcileMissingMerges(): Promise<void> {
 
     console.warn(`[verification] reconcile: review ${task.id} pass with no merge → catch-up creation`);
     try {
-      await spawnMergeTask(task);
+      // Through the nominal path: its lock, and the fan-in that waits for every lens of the round.
+      await handleReviewDone(task);
     } catch (err) {
       console.error(`[verification] reconcile: failed on ${task.id}: ${(err as Error).message}`);
     }

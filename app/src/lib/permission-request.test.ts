@@ -55,6 +55,12 @@ test('the General\'s merge card says what lands where, in words (wrong: the pers
     const text = permissionRequestText('mcp__timon__task_integrate', { task_id: 't1', title: 'Coupon codes', branch: 'timon/task/t1', base: 'main' });
     assert.equal(text.intent, 'Merge “Coupon codes” (branch timon/task/t1) into main? Timon merges it once you allow it.');
     assert.equal(text.rawName, 'mcp__timon__task_integrate');
+    // With the reviewed commit, the card names its first 12 characters.
+    const withSha = permissionRequestText('mcp__timon__task_integrate', { task_id: 't1', title: 'Coupon codes', branch: 'timon/task/t1', base: 'main', sha: '0123456789abcdef0123' });
+    assert.equal(withSha.intent, 'Merge “Coupon codes” (branch timon/task/t1) into main? Timon merges it once you allow it. Reviewed commit 0123456789ab: your yes holds for this commit only.');
+    // The General's summary comes first, above what lands where.
+    const withSummary = permissionRequestText('mcp__timon__task_integrate', { task_id: 't1', title: 'Coupon codes', branch: 'timon/task/t1', base: 'main', summary: 'I ran npm test: 42 passed. I recommend yes.' });
+    assert.equal(withSummary.intent, 'I ran npm test: 42 passed. I recommend yes.\n\nMerge “Coupon codes” (branch timon/task/t1) into main? Timon merges it once you allow it.');
   } finally {
     setLocale('en');
   }

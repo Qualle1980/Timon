@@ -24,7 +24,7 @@ export type ReturnCard = {
   status: string | null;
   /** Mission status, for a mission that ran without a task. */
   mission_status?: string;
-  verdict?: 'pass' | 'changes_requested' | 'unknown';
+  verdict?: 'pass' | 'changes_requested' | 'cannot_review' | 'unknown';
   merged_sha?: string;
   todo_closed?: number[];
   todo_progress?: { id: number; progress: string; landed?: number; total?: number }[];

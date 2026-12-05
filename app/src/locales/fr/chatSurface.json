@@ -33,6 +33,7 @@
     "permission": "autorisation",
     "permissionToUse": "L'agent demande l'autorisation d'utiliser {tool}",
     "permissionIntegrate": "Fusionner « {title} » (branche {branch}) dans {base} ? Timon la fusionne dès que vous l'autorisez.",
+    "permissionIntegrateCommit": "Commit relu {sha} : votre accord ne vaut que pour ce commit.",
     "permissionState": {
       "pending": "en attente",
       "allowed": "autorisé",

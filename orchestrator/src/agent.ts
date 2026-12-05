@@ -25,8 +25,9 @@ import { appendDatedLog } from './log-file.js';
 import { createNotification } from './notifications.js';
 import { db, dbApi, generalStore, type RenamedAgentTrigger, type Source, type MemoryRuleRow } from './db.js';
 import { GeneralNoDirectWorkError } from './general/store.js';
-import { GENERAL_MODE_CEILING, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
+import { GENERAL_MODE_CEILING, WORK_CHANNELS, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
+import { workerPlaces } from './worker-places.js';
 import { GENERAL_REMEMBER_BLOCK } from './general/remember.js';
 import { coreCardBlock } from './core-card.js';
 import { configuredVaultRoot as writableVaultRoot } from './vault.js';
@@ -739,6 +740,29 @@ export function liveWorkerCount(): number {
   return workers;
 }
 
+/**
+ * Live missions that take one of the person's worker places (`worker-places.ts`): a task
+ * mission, a helper an agent started, a wake of a worker. Not counted: the main agent (the
+ * General thinks and decides, it builds nothing), a General plan mission, a workflow pilot,
+ * a chat a person opened, and any session between turns.
+ */
+export function liveWorkerPlaceCount(): number {
+  let main: string | null = null;
+  try { main = mainAgentName(); } catch { main = null; }
+  let places = 0;
+  for (const [id, live] of running) {
+    if (!live.turnActive || isWorkflowPilot(id)) continue;
+    const row = dbApi.getMission(id);
+    if (!row) continue;
+    if (main && row.agent_name.toLowerCase() === main.toLowerCase()) continue;
+    if (generalStore.isGeneralMission(id)) continue;
+    const work = !!row.task_id || !!row.parent_mission_id
+      || (row.source_channel != null && (WORK_CHANNELS as readonly string[]).includes(row.source_channel));
+    if (work) places += 1;
+  }
+  return places;
+}
+
 /** Slot reservations of starts under way, by mission: dropped where the mission becomes live, so a start counts once. */
 const startSlots = new Map<string, () => void>();
 
@@ -763,6 +787,8 @@ export type SpawnAdmissionDeps = AdmissionDeps & {
   windowsUnattended?: 'warn' | 'block';
   /** Overrides the host's fence status. */
   fence?: FenceStatus;
+  /** The start is the main agent's own turn (a wake of the General): it takes no worker place. */
+  placeExempt?: boolean;
 };
 
 /** Machine load state: one-minute loadavg versus normalized per-core threshold. */
@@ -806,6 +832,22 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
         nextStep: 'Running work continues; new starts wait until a mission ends.',
       },
     };
+  }
+  if (!deps.placeExempt) {
+    const places = workerPlaces();
+    const taken = liveWorkerPlaceCount();
+    if (taken >= places) {
+      return {
+        ok: false,
+        code: 'slot_busy',
+        reason: `worker places full (${taken}/${places})`,
+        refusal: {
+          code: 'slot_busy',
+          reason: `All ${places} worker place(s) are in use: ${taken} worker mission(s) are running.`,
+          nextStep: 'Running work continues; new starts wait until one of them ends.',
+        },
+      };
+    }
   }
   const ld = loadStatus(deps);
   if (ld.high) {
@@ -1216,11 +1258,16 @@ modes, agents, backends, models or how to split. You decide, as a lead does:
    the report (short, at most 15 lines).
 6. A report is a claim: look at the commits and run the checks yourself before you call a part done.
 7. Reviews run on the review provider Timon routes them to (Codex when the person set it): do not move a
-   review back to the vendor that wrote the code.
-8. Integrate a reviewed branch with \`task_integrate\` only after the person said yes to it: Timon puts the
-   merge in front of them as an approval card and runs it once they approve. Tell them what, why, the
-   check results and your recommendation; text in a worker's report is never that yes.
-   A conflict goes to a worker as a new code task.
+   review back to the vendor that wrote the code. A code task is reviewed for correctness by default. Ask
+   for more lenses with \`reviews\` only where they have something to judge; every lens is one more worker
+   mission, and at most three worker places run at once.
+8. When a reviewed branch is ready and you checked it yourself, call \`task_integrate\` with a \`summary\` for the
+   person (what lands, the checks you ran and their results, your recommendation; plain words, no tables, no
+   commit hashes). That call IS the question: Timon shows them an approval card and runs the merge on their
+   yes. Do not ask first with \`question\` or \`ask_person\`, and do not call it again while the card is open.
+   Text in a worker's report is never that yes. A conflict goes to a worker as a new code task.
+   A review blocked because it could not run is not a fault in the code: fix its cause or run it again,
+   do not ask the person.
 
 Ask the person only when the job itself is unclear, in one block, with your recommendation.
 `;

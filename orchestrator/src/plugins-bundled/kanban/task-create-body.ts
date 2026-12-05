@@ -71,6 +71,9 @@ export const TASK_CREATE_FIELDS = {
    *  shared repository — another agent's, depending on the moment. */
   base: override,
   trace_id: absent(z.string().max(255)),
+  /** Extra review lenses of a `code` task (`code` is always one): each is one more
+   *  review of the same commit, and the chain moves once all have answered. */
+  reviews: absent(z.array(z.enum(['code', 'security', 'ux', 'ui'])).max(4)),
   /** TO DO idea this task implements: closed automatically when the chain
    *  lands (todo-closure.ts). Must be visible to the caller; shape left to
    *  `parseTodoLink`. */

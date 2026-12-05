@@ -2231,6 +2231,20 @@ if (!taskCols.includes('started_at')) {
 // Task the orchestrator created in reaction to another (review, merge, doc,
 // repair iteration): the start of such a follow-up is not announced.
 if (!taskCols.includes('parent_task_id')) db.exec(`ALTER TABLE tasks ADD COLUMN parent_task_id TEXT`);
+// On a review task: the lens it reviews with ('code' | 'security' | 'ux' | 'ui'); NULL reads as 'code'.
+if (!taskCols.includes('review_role')) db.exec(`ALTER TABLE tasks ADD COLUMN review_role TEXT`);
+// On a chain's root code task: the extra review lenses the pilot asked for, as a JSON list (`review-roles.ts`).
+if (!taskCols.includes('review_roles')) db.exec(`ALTER TABLE tasks ADD COLUMN review_roles TEXT`);
+// One review per code task and lens, one merge per review (cycle test 3c, 04/12/2026: a reconcile
+// sweep and the close event each created a review of the same code task, 99 ms apart). Rows from
+// before this guard are left alone: the two reviews of that test would refuse the index.
+try {
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_tasks_chain_child
+           ON tasks(parent_task_id, type, COALESCE(review_role, 'code'))
+           WHERE parent_task_id IS NOT NULL AND type IN ('review', 'merge') AND created_at >= 1796421120000`);
+} catch (err) {
+  console.error(`[db] chain-child guard not created: ${(err as Error).message}`);
+}
 // TODO #845: the code and params of a sentence the daemon wrote, as JSON
 // (`daemon-message.ts`), for the webview to translate. The English columns stay
 // what every other reader shows; NULL = no code, which describes every earlier row.
@@ -2871,6 +2885,10 @@ export type TaskRow = {
   started_at: number | null;
   /** Task this one follows, when the orchestrator created it (see migration). */
   parent_task_id: string | null;
+  /** On a review: the lens it reviews with; null reads as 'code'. */
+  review_role?: string | null;
+  /** On a root code task: the extra review lenses asked for, a JSON list. */
+  review_roles?: string | null;
   /** How the chain lands (see migration): null | 'local' | 'branch' | 'pr'. */
   integration_mode?: string | null;
   /** Remote-tracking ref the integration branch was cut from (`origin/main`). */
@@ -3861,6 +3879,8 @@ const rearmReturnNotifiedStmt = db.prepare(
   `UPDATE tasks SET return_notified = silent_return WHERE id = ?`,
 );
 const setTaskParentStmt = db.prepare(`UPDATE tasks SET parent_task_id = ? WHERE id = ?`);
+const setTaskReviewRoleStmt = db.prepare(`UPDATE tasks SET review_role = ? WHERE id = ?`);
+const setTaskReviewRolesStmt = db.prepare(`UPDATE tasks SET review_roles = ? WHERE id = ?`);
 // Only the first dispatch writes: `changes` says whether this one was it.
 const markTaskStartedStmt = db.prepare(`UPDATE tasks SET started_at = ? WHERE id = ? AND started_at IS NULL`);
 const markTaskSilentReturnStmt = db.prepare(
@@ -6074,6 +6094,10 @@ export const dbApi = {
       /** Task this one follows (review/merge/doc/iteration): last-resort source of
        *  the owner when neither mission nor series carries one. */
       parentTaskId?: string | null;
+      /** A review's lens (`review-roles.ts`); written before the parent, which the unique index reads with it. */
+      reviewRole?: string | null;
+      /** A root code task's extra review lenses. */
+      reviewRoles?: readonly string[] | null;
       /** Causal root. Absent → the creator mission's trace (W.0). */
       traceId?: string | null;
       /** The work return never goes up to the pilot (see `silent_return`). */
@@ -6145,6 +6169,8 @@ export const dbApi = {
         setTaskIntegrationStmt.run(opts.integrationMode ?? null, opts.baseRef ?? null, now, id);
       }
       if (opts.landing) setTaskLandingStmt.run(opts.landing, now, id);
+      if (opts.reviewRole) setTaskReviewRoleStmt.run(opts.reviewRole, id);
+      if (opts.reviewRoles?.length) setTaskReviewRolesStmt.run(JSON.stringify(opts.reviewRoles), id);
       if (opts.parentTaskId) setTaskParentStmt.run(opts.parentTaskId, id);
       // Same transaction as the task: lineage exists before publication and before any dispatch.
       if (opts.generalLink) generalStore.linkTask(id, opts.generalLink, now);

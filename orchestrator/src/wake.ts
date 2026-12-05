@@ -891,7 +891,10 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
 
   // Back-pressure (anti-freeze): at the global cap / under overload, defer and
   // retry in BACKPRESSURE_RETRY_MS (the recurring sweep retries too).
-  const adm = canSpawnMission();
+  // The General's own turn takes no worker place: a full set of workers must still be able to wake it.
+  let mainName: string | null = null;
+  try { mainName = mainAgentName(); } catch { mainName = null; }
+  const adm = canSpawnMission({ placeExempt: !!mainName && agent.toLowerCase() === mainName.toLowerCase() });
   noteWakeHold(agent, adm);
   if (!adm.ok) {
     st.backpressureRetries += 1;

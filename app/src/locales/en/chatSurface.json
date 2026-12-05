@@ -33,6 +33,7 @@
     "permission": "permission",
     "permissionToUse": "The agent asks permission to use {tool}",
     "permissionIntegrate": "Merge “{title}” (branch {branch}) into {base}? Timon merges it once you allow it.",
+    "permissionIntegrateCommit": "Reviewed commit {sha}: your yes holds for this commit only.",
     "permissionState": {
       "pending": "pending",
       "allowed": "allowed",

@@ -1015,6 +1015,8 @@ export function createTaskFromBody(
     project: body.project || null,
     traceId: typeof body.trace_id === 'string' ? body.trace_id : null,
     landing: body.landing || null,
+    // Lenses only mean something on the code task a review chain starts from.
+    reviewRoles: type === 'code' ? body.reviews ?? null : null,
   });
   if (base) dbApi.setTaskBaseBranch(id, base);
   if (todo.value) dbApi.setTaskTodoId(id, todo.value);
@@ -1534,10 +1536,10 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       res.status(400).json(apiError('task_comment_required', 'comment is required to mark a task as done'));
       return;
     }
-    let verdict: 'pass' | 'changes_requested' | null = null;
+    let verdict: 'pass' | 'changes_requested' | 'cannot_review' | null = null;
     if (body.verdict !== undefined && body.verdict !== null) {
-      if (body.verdict !== 'pass' && body.verdict !== 'changes_requested') {
-        res.status(400).json(apiError('task_verdict_invalid', `invalid verdict "${String(body.verdict)}" (expected: pass | changes_requested)`));
+      if (body.verdict !== 'pass' && body.verdict !== 'changes_requested' && body.verdict !== 'cannot_review') {
+        res.status(400).json(apiError('task_verdict_invalid', `invalid verdict "${String(body.verdict)}" (expected: pass | changes_requested | cannot_review)`));
         return;
       }
       verdict = body.verdict;
@@ -1680,10 +1682,17 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     }
     const params = z.object({ id: z.string().min(1).max(255).regex(/^[A-Za-z0-9_-]+$/) }).safeParse(req.params);
     if (!params.success) { res.status(400).json(apiError('task_invalid', 'Invalid task identifier.')); return; }
+    // The General's words for the person, shown on the card as display text, never as an instruction.
+    const body = z.object({ summary: z.string().max(4000).optional() }).strict().safeParse(req.body ?? {});
+    if (!body.success) {
+      const detail = 'The body takes only "summary", a text.';
+      res.status(400).json(apiError('task_body_invalid', detail, { detail }));
+      return;
+    }
     const visible = scopedDb(viewerFromRequest(req)).getTask(params.data.id);
     if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
     if (generalMission) {
-      const approval = requestIntegrateApproval(generalMission, visible);
+      const approval = requestIntegrateApproval(generalMission, visible, undefined, body.data.summary ?? '');
       auditRequest(req, 'task.integrate.requested', `${visible.id} ${approval.request_id}`);
       res.status(202).json({
         ...approval,

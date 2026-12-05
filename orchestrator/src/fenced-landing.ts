@@ -16,7 +16,7 @@
  * Everything here hangs on `host.isolation.windows.enabled`: off, no start is
  * fenced, no row is opened and the hook answers nothing.
  */
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from './config/load.js';
@@ -53,7 +53,24 @@ export function fencedStartApplies(task: Pick<TaskRow, 'type'>): boolean {
   return getHost().fence?.mechanism === 'windows-account';
 }
 
-type PendingStart = { taskId: string; baseBranch: string; baseSha: string; bundle: string };
+/** `review`: a fenced review, which reads the commit and hands nothing back (no landing row). */
+type PendingStart = { taskId: string; baseBranch: string; baseSha: string; bundle: string; kind: 'work' | 'review' };
+
+/**
+ * Whether a review starts as a worker account and so needs the reviewed commit brought to it. Cycle
+ * test 3c (04/12/2026): a fenced review was pointed at a worktree on the user's drive, which its
+ * account cannot read, and asked for changes because "the commit is not in my slot".
+ */
+export function fencedReviewApplies(task: Pick<TaskRow, 'type'>): boolean {
+  if (!windowsFenceOn() || task.type !== 'review') return false;
+  if (config().host.isolation.filesystem === 'off') return false;
+  return getHost().fence?.mechanism === 'windows-account';
+}
+
+/** A fenced review's own folder in its slot, never the slot's `repo` (a coder's clone may lie there). */
+export function reviewFolder(slotRoot: string, missionId: string): string {
+  return join(slotRoot, 'missions', missionId, 'review');
+}
 
 /** Starts the dispatcher prepared, by mission id, until their launch takes a slot. */
 const pending = new Map<string, PendingStart>();
@@ -76,8 +93,23 @@ export async function prepareFencedStart(task: Pick<TaskRow, 'id'>, repo: string
   });
   const stage = join(WORKTREES_ROOT, `winfence-${task.id}`);
   mkdirSync(stage, { recursive: true });
-  pending.set(missionId, { taskId: task.id, baseBranch: base, baseSha, bundle });
+  pending.set(missionId, { taskId: task.id, baseBranch: base, baseSha, bundle, kind: 'work' });
   return { missionId, baseSha, carried, worktree: { taskId: task.id, path: stage, branch: base, base, sourceRepo: repo } };
+}
+
+/**
+ * The reviewed branch, with the project's base riding along, as one bundle pending for the
+ * review's mission. `baseSha` is the branch head the bundle holds: the commit under review.
+ */
+export async function prepareFencedReview(task: Pick<TaskRow, 'id'>, repo: string, branch: string, base: string): Promise<FencedStart> {
+  const missionId = randomUUID();
+  const { path: bundle, baseSha, carried } = await createBaseBundle({
+    repo, baseRef: branch, inDir: baseBundleDir(task.id), missionId, alsoRef: projectBaseOf(base),
+  });
+  const stage = join(WORKTREES_ROOT, `winfence-${task.id}`);
+  mkdirSync(stage, { recursive: true });
+  pending.set(missionId, { taskId: task.id, baseBranch: branch, baseSha, bundle, kind: 'review' });
+  return { missionId, baseSha, carried, worktree: { taskId: task.id, path: stage, branch, base, sourceRepo: repo } };
 }
 
 const TASK_BRANCH = /^timon\/task\/(.+)$/;
@@ -122,6 +154,13 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
   if (waiting.length > 1) throw new Error(`two fenced starts share the mission prefix ${prefix}; the launch is refused, retry it`);
   if (waiting.length === 1) {
     const [missionId, start] = waiting[0]!;
+    if (start.kind === 'review') {
+      const dir = reviewFolder(launch.root, missionId);
+      mkdirSync(dir, { recursive: true });
+      copyFileSync(start.bundle, join(dir, 'base.bundle'));
+      pending.delete(missionId);
+      return { cwd: dir };
+    }
     const inDir = join(launch.root, 'in');
     mkdirSync(inDir, { recursive: true });
     copyFileSync(start.bundle, join(inDir, 'base.bundle'));
@@ -131,13 +170,28 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
     return {};
   }
   const rows = landingsOfMissionPrefix(prefix);
-  if (rows.length !== 1) return {};
+  if (rows.length !== 1) return laterReviewLaunch(launch.root, prefix);
   if (rows[0]!.slot !== launch.slot) {
     console.warn(`[fenced-landing] mission ${rows[0]!.mission_id.slice(0, 8)} cloned in ${rows[0]!.slot} but this launch got ${launch.slot}: it starts in the slot root`);
     return {};
   }
   const clone = join(launch.root, 'repo');
   return existsSync(clone) ? { cwd: clone } : {};
+}
+
+/**
+ * A later turn of a fenced review: it starts where its first turn cloned, in this slot. Another
+ * slot holds no folder of it, and the turn starts in the slot root as before.
+ */
+function laterReviewLaunch(slotRoot: string, prefix: string): { cwd?: string } {
+  const missions = join(slotRoot, 'missions');
+  if (!existsSync(missions)) return {};
+  const own = readdirSync(missions).filter((name) => name.toLowerCase().startsWith(prefix));
+  if (own.length !== 1) return {};
+  const dir = reviewFolder(slotRoot, own[0]!);
+  if (!existsSync(dir)) return {};
+  const clone = join(dir, 'repo');
+  return { cwd: existsSync(clone) ? clone : dir };
 }
 
 setSlotLaunchHook(fencedSlotLaunch);
@@ -154,7 +208,10 @@ export function fencedSlotChoice(policyFile: string): SlotChoice {
   const prefix = unit[1]!.toLowerCase();
   const rows = landingsOfMissionPrefix(prefix);
   if (rows.length === 1 && rows[0]!.result_sha === null) return { only: rows[0]!.slot };
-  if ([...pending.keys()].some((id) => id.toLowerCase().startsWith(prefix))) {
+  const waiting = [...pending].filter(([id]) => id.toLowerCase().startsWith(prefix));
+  // A review works in a folder of its own: another mission's clone in the slot is no obstacle.
+  if (waiting.length > 0 && waiting.every(([, start]) => start.kind === 'review')) return {};
+  if (waiting.length > 0) {
     return { avoid: boundSlotsOfLiveMissions() };
   }
   return {};
@@ -243,4 +300,25 @@ export function fencedDirective(branch: string, baseSha: string, carried: Bundle
     + (own
       ? `Timon imports the bundle onto ${branch} and closes the task itself; a review follows, and only the General integrates the branch into its base.\n`
       : `Timon imports the bundle, lands it on ${branch} and closes the task itself; until then it stays in progress.\n`);
+}
+
+/**
+ * What a fenced review's brief says instead of the worktree directive: clone the bundle in its own
+ * folder, check the head is the commit under review, read the change against the base, and hand
+ * back nothing but the verdict.
+ */
+export function fencedReviewDirective(branch: string, sha: string, carried: BundleHead | null = null): string {
+  const head = carried ? /^refs\/heads\/(.+)$/.exec(carried.ref) : null;
+  // The bundle lies next to `repo` here, not in the slot's `in` folder.
+  const base = !carried ? null : head
+    ? { name: `origin/${head[1]}`, fetch: null }
+    : { name: 'FETCH_HEAD', fetch: `git fetch ..\base.bundle ${carried.ref}` };
+  return '\n\n## Worker slot: the commit under review\n\n'
+    + 'You run as a separate Windows worker account. The user\'s repository and its worktrees are out of reach: ignore any path on another drive.\n'
+    + `1. You start in your own review folder. Run \`git clone --branch ${branch} base.bundle repo\` and work in \`repo\` (later turns start there).\n`
+    + `2. The commit you judge is ${sha}. Check that \`git rev-parse HEAD\` in \`repo\` says so; if it does not, close with \`verdict: cannot_review\` and say what you found.\n`
+    + (base
+      ? `3. The project's base is \`${base.name}\`${base.fetch ? ` after \`${base.fetch}\` in \`repo\`` : ''}: read the change with \`git diff ${base.name}...HEAD\`.\n`
+      : '3. Read the change with `git log` and `git show` on the branch.\n')
+    + '4. Run the checks the task names, in `repo`. Change nothing, commit nothing, deliver nothing but your verdict.\n';
 }

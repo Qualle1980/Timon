@@ -71,6 +71,28 @@ export function answerMessage(task: Pick<TaskRow, 'id' | 'title'>, decision: Per
 }
 
 /**
+ * The commit the reviews of this merge task judged, when they all agree on one; otherwise null.
+ * The card shows it, and the person's yes holds for it alone: if a review runs again on another
+ * commit while the card is open, the yes no longer covers what would be merged.
+ */
+export function approvedSha(task: Pick<TaskRow, 'deps'>): string | null {
+  let deps: string[] = [];
+  try { deps = JSON.parse(task.deps) as string[]; } catch { /* none */ }
+  const shas = new Set(deps
+    .map((id) => dbApi.getTask(id))
+    .filter((t): t is TaskRow => t?.type === 'review')
+    .map((t) => t.reviewed_commit_sha ?? ''));
+  return shas.size === 1 && !shas.has('') ? [...shas][0]! : null;
+}
+
+/** Why the person's yes no longer covers the merge, or null when it still does. */
+export function staleApproval(approved: string | null, now: string | null): string | null {
+  if (approved === null) return 'no reviewed commit could be named when the person was asked, so their yes covers no commit. Ask again with task_integrate once the reviews have closed.';
+  if (now !== approved) return `the reviewed commit changed after the person was asked (they approved ${approved.slice(0, 12)}, the reviews now stand for ${now ? now.slice(0, 12) : 'no single commit'}): what they approved is no longer what would be merged. Ask again with task_integrate.`;
+  return null;
+}
+
+/**
  * Puts the General's merge in front of the person. `integrate` is injected for the tests; the route
  * passes `integrateTaskBranch`.
  */
@@ -78,19 +100,26 @@ export function requestIntegrateApproval(
   general: { agent: string; missionId: string },
   task: TaskRow,
   integrate: (taskId: string) => Promise<IntegrateResult> = integrateTaskBranch,
+  /** The General's words for the person: what lands, the checks it ran, its recommendation. */
+  summary = '',
 ): IntegrateApproval {
   const open = openCard(general.missionId, task.id);
   if (open) return { status: 'waiting_for_person', request_id: open, reused: true };
+  const sha = approvedSha(task);
   const decision = requestPermission({
     mission_id: general.missionId,
     agent: general.agent,
     tool_name: INTEGRATE_TOOL,
-    input: { task_id: task.id, title: task.title, branch: task.branch_name ?? null, base: task.base_branch ?? null },
+    input: { task_id: task.id, title: task.title, branch: task.branch_name ?? null, base: task.base_branch ?? null, sha, summary: summary.trim().slice(0, 1200) },
     tool_use_id: `integrate-${task.id}-${randomUUID()}`,
   });
   void decision.then(async (answer) => {
     let result: Outcome | null = null;
-    if (answer.behavior === 'allow') {
+    const stale = answer.behavior === 'allow' ? staleApproval(sha, approvedSha(dbApi.getTask(task.id) ?? task)) : null;
+    if (stale) {
+      console.warn(`[general-integrate] ${task.id}: the person's yes is not merged, ${stale}`);
+      result = { ok: false, reason: stale };
+    } else if (answer.behavior === 'allow') {
       try {
         result = await integrate(task.id);
       } catch (err) {
