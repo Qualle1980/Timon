@@ -163,6 +163,7 @@ import type { WindowsAccountFence } from './host/windows-fence.js';
 import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation } from './general-conversation.js';
+import { freshSessionKickoff, generalContextWindowEnv, handoffPathOf, isAutoCompactBoundary } from './general-context-window.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { parkProviderScratch } from './backends/provider-scratch.js';
@@ -466,6 +467,8 @@ export type RunningAgent = {
    *  Defer it without losing the request. A newer request replaces it: only
    *  the latest one counts. */
   pendingModel?: string;
+  /** The General's CLI compacted its context during this turn: the next one starts on a fresh session. */
+  freshSessionDue?: boolean;
   /** The permission mode the CLI was launched with. A persistent CLI takes
    *  it as a launch argument (`--permission-mode`), so a level changed since
    *  then (`missions.permission_mode_override`) needs a relaunch on the same
@@ -2856,6 +2859,9 @@ async function spawnMissionProcess(
   });
   // A native build started in place of its npm launcher (C1 `npmNative`) gets what the launcher gave it.
   const procEnv = withNpmNativeEnv(launchEnv, backendBin) ?? launchEnv;
+  // The General's own context limit (`general-context-window.ts`): set last, so neither the
+  // daemon's environment nor the vault can leave the CLI on its whole model window.
+  Object.assign(procEnv, generalContextWindowEnv({ backend: backend.name, general: isGeneralConversation(missionId) }));
   if (launch.fence?.state === 'fenced') {
     // A `mktemp` lands in the mission's own folder, not in a /tmp every other
     // mission shares. And a CLI that updates itself writes where the fence
@@ -4129,6 +4135,48 @@ async function relaunchWithPermissionMode(
     }
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     return 'delivered';
+  } finally {
+    backendSwitches.delete(missionId);
+  }
+}
+
+/**
+ * The General's next turn on a fresh session, after its CLI compacted on its own and the General
+ * wrote its handoff (`general-context-window.ts`): the `/clear` the CLI does not take in stream-json
+ * mode. The process ends as on a permission-mode relaunch (`switching`: no `mission_complete`), and
+ * the new one starts without `--resume`; its session replaces the old one on the mission once the
+ * CLI names it. The thread a person reads stays whole: only the model's context starts again, from
+ * the handoff the first message points to.
+ */
+async function startFreshGeneralSession(live: RunningAgent, handoffPath: string | null): Promise<void> {
+  const missionId = live.missionId;
+  if (running.get(missionId) !== live || live.turnActive || backendSwitches.has(missionId)) return;
+  const m = dbApi.getMission(missionId);
+  if (!m || m.status !== 'running') return;
+  backendSwitches.add(missionId);
+  try {
+    live.switching = true;
+    live.terminationIntent = 'stopped';
+    await stopProcessAndWait(live);
+    if (stoppedByPerson(missionId)) return;
+    if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
+    const payload = { reason: 'auto_compact', handoff: handoffPath };
+    const row = dbApi.insertEvent(missionId, 'context_fresh_session', payload);
+    bus.publish({ kind: 'event', missionId, type: 'context_fresh_session', timestamp: row.timestamp, payload });
+    try {
+      await spawnTurn({
+        missionId,
+        agentName: m.agent_name,
+        message: freshSessionKickoff(handoffPath),
+        resumeSession: null,
+        logUser: true,
+        origin: { kind: 'system', from: 'orchestrator' },
+      });
+    } catch (err) {
+      if (stoppedByPerson(missionId)) return;
+      dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
+      throw err;
+    }
   } finally {
     backendSwitches.delete(missionId);
   }
@@ -8887,6 +8935,22 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       agent.pendingModel = undefined;
       void applyHotModel(agent, queuedModel, null);
     }
+    // The General compacted during this turn and wrote its handoff in it: its next turn starts on
+    // a fresh session (`general-context-window.ts`). Not after a failed or cut turn (the handoff may
+    // be missing), not while a message waits in the CLI (it would be lost with the process), and
+    // not for a replay of the turn: the flag stays and the next clean end tries again.
+    if (agent.freshSessionDue && !failed && !cut && !replaying && !echo && !agent.rateLimited
+      && !agent.session?.hasQueuedTurn && !agent.terminationIntent && !agent.switching) {
+      agent.freshSessionDue = false;
+      const answer = (stored as { result?: unknown }).result;
+      void startFreshGeneralSession(agent, handoffPathOf(typeof answer === 'string' ? answer : null)).catch((err: unknown) => {
+        console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: fresh session after compaction failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
+  }
+  // The CLI compacted the General's context on its own: remembered until the turn is over.
+  if (isAutoCompactBoundary(type, payload) && isGeneralConversation(agent.missionId)) {
+    agent.freshSessionDue = true;
   }
   // system:init payloads from the Claude backend carry the full tools[]
   // and mcp_servers[] catalog — feed it into the MCP discovery cache.
