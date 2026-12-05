@@ -164,7 +164,10 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
     const inDir = join(launch.root, 'in');
     mkdirSync(inDir, { recursive: true });
     copyFileSync(start.bundle, join(inDir, 'base.bundle'));
-    openLanding({ task_id: start.taskId, mission_id: missionId, slot: launch.slot, base_branch: start.baseBranch, base_sha: start.baseSha });
+    if (!openLanding({ task_id: start.taskId, mission_id: missionId, slot: launch.slot, base_branch: start.baseBranch, base_sha: start.baseSha })) {
+      pending.delete(missionId);
+      throw new Error(`task ${start.taskId} holds a submitted result that has not landed yet: a new mission would erase it; the launch is refused`);
+    }
     pending.delete(missionId);
     // First launch: the slot root, where the mission clones `repo`.
     return {};
