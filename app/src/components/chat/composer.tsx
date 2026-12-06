@@ -80,7 +80,9 @@ import { thinkingBarFor, thinkingLabel } from '@/lib/thinking-bar';
 import { Slot, SlotSingle } from '@/lib/plugin-host/render';
 import { declareSlot, register, slotKind } from '@/lib/plugin-host/slots';
 import { contextLimitFor, nextStandardLimit } from './chat-format';
-import { isGeneralChat, useGeneralContextWindow, type GeneralHandoffStatus } from '@/lib/general-context-window';
+import {
+  generalHandoffStatusOf, isGeneralChat, useGeneralContextWindow,
+} from '@/lib/general-context-window';
 import { AccountUsageStatus } from '@/components/account-usage-status';
 import { useProviderAccess } from '@/hooks/use-me';
 import { useAfterConversation } from '@/lib/load-priority';
@@ -1286,9 +1288,13 @@ function ComposerContextGauge({
   const ctxPct = general ? ctxShare : Math.min(100, ctxShare);
   // From the threshold the handoff comes; the daemon's own events say when it runs or failed.
   const thresholdPct = generalLimit.thresholdPct;
-  const handoffStatus: GeneralHandoffStatus = general
-    ? (liveStats.generalHandoff ?? (ctxLimit && ctxShare >= thresholdPct ? 'coming' : null))
-    : null;
+  const handoffStatus = generalHandoffStatusOf({
+    general,
+    used: ctxUsed,
+    limit: ctxLimit,
+    thresholdPct,
+    reported: liveStats.generalHandoff ?? null,
+  });
   const handoffText = handoffStatus === 'coming' ? i18n('compact.handoffComing')
     : handoffStatus === 'running' ? i18n('compact.handoffRunning')
     : handoffStatus === 'failed' ? i18n('compact.handoffFailed') : null;
