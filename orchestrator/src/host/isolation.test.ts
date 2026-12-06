@@ -965,3 +965,16 @@ test('extraDirFenceProblem: the refusal names the reason, `fenceAccess` gives th
   });
   assert.match(missing ?? '', /does not exist/);
 });
+
+// Upstream ai-timon/timon 3c4fdc7d5.
+test('extraDirFenceProblem: a folder on another disk than the home is accepted (Windows)', { skip: process.platform !== 'win32' && 'drive letters are Windows paths' }, () => {
+  const home = 'C:\\Users\\tester';
+  const check = (path: string, isolation: Record<string, unknown> = {}) => extraDirFenceProblem(cfg(isolation), path, {
+    timonHome: `${home}\\.timon`, home, platform: 'win32', realpath: (p: string) => p, timonHomeEntries: [],
+  });
+  assert.equal(check('D:\\Agency\\client-site'), null, 'a folder of another disk');
+  assert.equal(check(`${home}\\projects\\library`), null, 'a folder of the home disk');
+  assert.match(check('D:\\') ?? '', /root of a disk/);
+  assert.match(check(`${home}\\.ssh`) ?? '', /credentials/);
+  assert.match(check('D:\\Private\\diary', { deny: ['D:\\Private'] }) ?? '', /credentials/, 'a refused folder of another disk stays refused');
+});
