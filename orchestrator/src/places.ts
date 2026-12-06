@@ -91,6 +91,11 @@ export type PlaceBoard = {
   /** `TIMON_REAP_GENERAL_IDLE_MS`: an idle General with no work out gives its slot back after it; 0 = never. */
   readonly generalIdleLimitMs: number;
   readonly places: readonly Place[];
+  /**
+   * What the machine allows now (plan 4.6): `dockerWindow` while Docker Desktop runs and starts go
+   * one worker at a time (`docker-window.ts`), `freeRamMb` for the low-memory hint. Absent in pure derivations.
+   */
+  readonly machine?: { readonly dockerWindow: boolean; readonly freeRamMb: number };
 };
 
 export type PlaceBoardInput = {

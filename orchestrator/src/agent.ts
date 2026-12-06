@@ -14,7 +14,8 @@ import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
 import { join, sep } from 'node:path';
-import { loadavg, cpus, homedir } from 'node:os';
+import { loadavg, cpus, freemem, homedir } from 'node:os';
+import { dockerWindowActive } from './docker-window.js';
 import { agentTrashEnabled, restoreAgentDir, setTrashedAgentRefs, trashAgentDir, type AgentTrashRefs, type AgentTrashRestore } from './agent-trash.js';
 import {
   AGENTS_DIR, GLOBAL_MEMORY_DIR, TIMON_HOME,
@@ -868,7 +869,7 @@ export function placeBoard(canSee: (missionId: string) => boolean, now = Date.no
       waitingOnWork, visible: canSee(id),
     });
   }
-  return derivePlaceBoard({
+  const board = derivePlaceBoard({
     now,
     slots: overview?.slots ?? null,
     generalSlot: overview?.generalSlot ?? null,
@@ -876,6 +877,7 @@ export function placeBoard(canSee: (missionId: string) => boolean, now = Date.no
     workerPlaces: workerPlaces(),
     generalIdleLimitMs: REAP_GENERAL_IDLE_MS(),
   });
+  return { ...board, machine: { dockerWindow: dockerWindowActive(), freeRamMb: Math.round(freemem() / (1024 * 1024)) } };
 }
 
 /** Slot reservations of starts under way, by mission: dropped where the mission becomes live, so a start counts once. */

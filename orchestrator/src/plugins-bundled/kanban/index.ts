@@ -18,6 +18,10 @@ import { registerRoutes as registerProjectTodoRoutes } from './project-todo-rout
 import { registerPlanRoutes } from './plan-routes.js';
 import { watchPlanChanges } from '../../plan-service.js';
 import { watchPlanSettling } from '../../plan-report.js';
+import { installDockerWindow } from '../../docker-window.js';
+import { topProgramsByRam } from '../../host/top-programs.js';
+import { liveWorkerSlotCount } from '../../agent.js';
+import { pendingStartCount } from '../../admission.js';
 import { seedBundledPipelines } from '../../pipelines.js';
 import { startDispatcher } from '../../dispatcher.js';
 import { startTaskChain } from '../../task-chain.js';
@@ -95,6 +99,8 @@ export function apply(ctx: Context): void {
   ctx.effect(() => watchPlanChanges());
   // A plan whose packages all settled asks the General once for its closing report.
   ctx.effect(() => watchPlanSettling());
+  // While Docker Desktop runs, one worker at a time (plan 4.6; Windows only).
+  ctx.effect(() => installDockerWindow({ programs: topProgramsByRam, running: liveWorkerSlotCount, reserved: pendingStartCount }));
   // Learns when the pull request of a job is merged or closed; reaches the
   // network only while one is open.
   ctx.effect(() => startIntegrationPoller());
