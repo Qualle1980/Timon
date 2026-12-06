@@ -52,6 +52,14 @@ export function scopedDb(viewer: DbViewer | null) {
     listTodoIntegrations: (todoIds: readonly number[]) => dbApi.listTodoIntegrations(todoIds, viewer),
     countProjectTodo: (opts: Omit<Parameters<typeof dbApi.countProjectTodo>[0] & object, 'viewer'> = {}) =>
       dbApi.countProjectTodo({ ...opts, viewer }),
+    getPlan: (id: string) => dbApi.getPlan(id, viewer),
+    listPlans: (project?: string | null, state?: 'open' | 'closed') => dbApi.listPlans(project, viewer, state),
+    listPlanItems: (planId: string) => dbApi.listPlanItems(planId, viewer),
+    createPlanWithItems: (p: Parameters<typeof dbApi.createPlanWithItems>[0]) =>
+      dbApi.createPlanWithItems({
+        ...p,
+        ownerUserId: p.ownerUserId !== undefined ? p.ownerUserId : viewer?.id ?? null,
+      }),
     insertProjectTodo: (t: Parameters<typeof dbApi.insertProjectTodo>[0]) =>
       dbApi.insertProjectTodo({
         ...t,

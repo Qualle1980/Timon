@@ -704,6 +704,30 @@ CREATE TABLE IF NOT EXISTS project_todo (
 );
 CREATE INDEX IF NOT EXISTS idx_project_todo_status ON project_todo(status, created_at);
 
+-- plans (06/12/2026, phase 3 "clockwork"): what the General writes before any
+-- worker starts. A plan only bundles TO DO ideas of one project (project_todo
+-- rows carrying plan_id / plan_pos) and owns their acceptance criteria; the
+-- stage of each package is computed from its task chain on every read
+-- (plan-stage.ts), never stored here. Not to be confused with general_plans
+-- (P13) nor with tasks.plan_group (model groups).
+CREATE TABLE IF NOT EXISTS plans (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  title TEXT NOT NULL,
+  goal TEXT,
+  state TEXT NOT NULL DEFAULT 'open',  -- open | closed
+  created_by_mission TEXT,
+  owner_user_id TEXT,
+  report TEXT,
+  -- Set BEFORE the General is woken for the closing report: a restart never
+  -- asks for it twice.
+  report_requested_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_plans_project ON plans(project, created_at);
+
 -- todo_external_ref: where an idea lives outside Timon (Discord thread, GitHub
 -- issue, Jira ticket…), written by plugins through ctx.kanban.todos.links.
 -- UNIQUE(provider, ref): an external ticket points at ONE idea, which is what
@@ -1875,6 +1899,22 @@ if (!todoLaterCols.includes('promoted_task_id')) db.exec(`ALTER TABLE project_to
 // ideas stay NULL: untagged, shown as plain "todo" without a stored value.
 if (!todoLaterCols.includes('urgency')) db.exec(`ALTER TABLE project_todo ADD COLUMN urgency TEXT`);
 if (!todoLaterCols.includes('progress')) db.exec(`ALTER TABLE project_todo ADD COLUMN progress TEXT`);
+// Plan items (06/12/2026): an idea becomes a package of a plan (`plans`). All
+// NULL on a free-standing idea, which keeps behaving as before. `acceptance` is
+// a JSON list of 1-3 criteria, `kind` code|research|doc|chore, `base` the git
+// base a code package starts from, `drop_reason` why the General or the person
+// struck the package (the package is then `dropped`, never `done`).
+if (!todoLaterCols.includes('plan_id')) db.exec(`ALTER TABLE project_todo ADD COLUMN plan_id TEXT`);
+if (!todoLaterCols.includes('plan_pos')) db.exec(`ALTER TABLE project_todo ADD COLUMN plan_pos INTEGER`);
+if (!todoLaterCols.includes('acceptance')) db.exec(`ALTER TABLE project_todo ADD COLUMN acceptance TEXT`);
+if (!todoLaterCols.includes('kind')) db.exec(`ALTER TABLE project_todo ADD COLUMN kind TEXT`);
+if (!todoLaterCols.includes('base')) db.exec(`ALTER TABLE project_todo ADD COLUMN base TEXT`);
+if (!todoLaterCols.includes('drop_reason')) db.exec(`ALTER TABLE project_todo ADD COLUMN drop_reason TEXT`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_project_todo_plan ON project_todo(plan_id, plan_pos) WHERE plan_id IS NOT NULL`);
+// The plan duty applies from the first start of a version that knows plans:
+// tasks created before it never fall under it (plan-gate.ts). Written once.
+db.prepare(`INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ('plan_gate_since', ?, ?)`)
+  .run(String(Date.now()), Date.now());
 // The outcome of an idea (resolution, public note, duplicate reference) moved
 // to the `@timon/todo-outcomes` plugin, in its own table. The move runs here,
 // whether the plugin is enabled or not, and renames the table it had under
@@ -5231,7 +5271,59 @@ export type ProjectTodoRow = {
   /** Progress tag, `null` = older than the tags (equivalent to `todo`). */
   progress: TodoProgress | null;
   owner_user_id: string | null;
+  /** Plan this idea is a package of (`plans.id`); absent / null on a free-standing idea. */
+  plan_id?: string | null;
+  /** Position of the package in its plan, from 1. */
+  plan_pos?: number | null;
+  /** JSON list of 1-3 acceptance criteria (`planItemAcceptance` reads it). */
+  acceptance?: string | null;
+  /** `code` | `research` | `doc` | `chore` for a package, null otherwise. */
+  kind?: string | null;
+  /** Git base a code package starts from. */
+  base?: string | null;
+  /** Why the package was struck; set = the package is dropped. */
+  drop_reason?: string | null;
 };
+
+/** Kinds of plan package (`project_todo.kind`). */
+export const PLAN_ITEM_KINDS = ['code', 'research', 'doc', 'chore'] as const;
+export type PlanItemKind = (typeof PLAN_ITEM_KINDS)[number];
+
+/** A plan of the General (`plans`, 06/12/2026). Its packages are `project_todo` rows. */
+export type PlanRow = {
+  id: string;
+  project: string;
+  title: string;
+  goal: string | null;
+  state: 'open' | 'closed';
+  created_by_mission: string | null;
+  owner_user_id: string | null;
+  report: string | null;
+  report_requested_at: number | null;
+  created_at: number;
+  updated_at: number;
+  closed_at: number | null;
+};
+
+/** One package as `createPlanWithItems` / `appendPlanItem` take it. */
+export type PlanItemInput = {
+  text: string;
+  notes?: string | null;
+  kind: PlanItemKind;
+  acceptance: readonly string[];
+  base?: string | null;
+};
+
+/** The acceptance criteria stored on a package; an unreadable value reads as none. */
+export function planItemAcceptance(row: Pick<ProjectTodoRow, 'acceptance'>): string[] {
+  if (!row.acceptance) return [];
+  try {
+    const parsed: unknown = JSON.parse(row.acceptance);
+    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 /** Statuses of an idea. `promoted` CANNOT be set by hand: an idea only becomes it
  *  through the promotion, which creates the task in the same move. */
@@ -5909,6 +6001,22 @@ function projectTodoWhere(f: ProjectTodoFilter): { sql: string[]; args: unknown[
   const owner = ownerSql(f.viewer, 'project_todo');
   if (owner.sql !== '1=1') { sql.push(owner.sql); args.push(...owner.params); }
   return { sql, args };
+}
+
+/** One package row of a plan; the caller holds the transaction. Returns the idea's id. */
+function insertPlanItem(
+  planId: string, project: string, pos: number, item: PlanItemInput,
+  ownerUserId: string | null, author: string | null, now: number,
+): number {
+  const r = db.prepare(
+    `INSERT INTO project_todo (text, project, author, status, notes, created_at, updated_at, owner_user_id, progress,
+       plan_id, plan_pos, acceptance, kind, base)
+     VALUES (?, ?, ?, 'open', ?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)`,
+  ).run(
+    item.text, project, author, item.notes ?? null, now, now, ownerUserId,
+    planId, pos, JSON.stringify(item.acceptance), item.kind, item.base ?? null,
+  );
+  return Number(r.lastInsertRowid);
 }
 
 export type BackendOverlayRow = {
@@ -10638,6 +10746,95 @@ export const dbApi = {
     });
     bus.publish({ kind: 'todo_deleted', todoId: id, todo });
     return true;
+  },
+
+  // ── plans (the General's plan, phase 3) ─────────────────────────────────────
+  /**
+   * A plan and its packages, in one transaction: a plan is never seen without
+   * its packages, nor a package without its plan. Each package is an idea of
+   * the project's TO DO notebook, owned like the plan.
+   */
+  createPlanWithItems(p: {
+    project: string; title: string; goal?: string | null;
+    createdByMission?: string | null; ownerUserId?: string | null; author?: string | null;
+    items: readonly PlanItemInput[];
+  }): { plan: PlanRow; items: ProjectTodoRow[] } {
+    const id = randomUUID();
+    const now = Date.now();
+    const ids = db.transaction((): number[] => {
+      db.prepare(
+        `INSERT INTO plans (id, project, title, goal, state, created_by_mission, owner_user_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+      ).run(id, p.project, p.title, p.goal ?? null, p.createdByMission ?? null, p.ownerUserId ?? null, now, now);
+      return p.items.map((item, i) => insertPlanItem(id, p.project, i + 1, item, p.ownerUserId ?? null, p.author ?? null, now));
+    })();
+    return {
+      plan: this.getPlan(id) as PlanRow,
+      items: ids.map((n) => this.getProjectTodo(n) as ProjectTodoRow),
+    };
+  },
+  /** One more package at the end of an open plan (the General may add, never rewrite). */
+  appendPlanItem(planId: string, item: PlanItemInput, author?: string | null): ProjectTodoRow | undefined {
+    const plan = this.getPlan(planId);
+    if (!plan) return undefined;
+    const now = Date.now();
+    const todoId = db.transaction((): number => {
+      const max = (db.prepare(`SELECT MAX(plan_pos) n FROM project_todo WHERE plan_id = ?`).get(planId) as { n: number | null }).n ?? 0;
+      db.prepare(`UPDATE plans SET updated_at = ? WHERE id = ?`).run(now, planId);
+      return insertPlanItem(planId, plan.project, max + 1, item, plan.owner_user_id, author ?? null, now);
+    })();
+    return this.getProjectTodo(todoId);
+  },
+  getPlan(id: string, viewer?: DbViewer | null): PlanRow | undefined {
+    // A plan is part of the TO DO notebook: it is seen under the notebook's owner rule.
+    return rowVisible(db.prepare(`SELECT * FROM plans WHERE id = ?`).get(id) as PlanRow | undefined, viewer, 'project_todo');
+  },
+  listPlans(project?: string | null, viewer?: DbViewer | null, state?: 'open' | 'closed'): PlanRow[] {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (project) { where.push('project = ?'); args.push(project); }
+    if (state) { where.push('state = ?'); args.push(state); }
+    const owner = ownerSql(viewer, 'project_todo');
+    if (owner.sql !== '1=1') { where.push(owner.sql); args.push(...owner.params); }
+    return db.prepare(
+      `SELECT * FROM plans ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY (state = 'open') DESC, created_at DESC LIMIT 200`,
+    ).all(...args) as PlanRow[];
+  },
+  /** The packages of a plan in plan order. */
+  listPlanItems(planId: string, viewer?: DbViewer | null): ProjectTodoRow[] {
+    const owner = ownerSql(viewer, 'project_todo');
+    const extra = owner.sql === '1=1' ? '' : ` AND ${owner.sql}`;
+    return db.prepare(`SELECT * FROM project_todo WHERE plan_id = ?${extra} ORDER BY plan_pos, id`)
+      .all(planId, ...(owner.sql === '1=1' ? [] : owner.params)) as ProjectTodoRow[];
+  },
+  /** Strikes a package: it leaves the plan's open work, with its reason. */
+  dropPlanItem(todoId: number, reason: string): ProjectTodoRow | undefined {
+    const now = Date.now();
+    db.prepare(
+      `UPDATE project_todo SET drop_reason = ?, status = 'done', done_at = ?, updated_at = ? WHERE id = ? AND plan_id IS NOT NULL`,
+    ).run(reason, now, now, todoId);
+    return this.getProjectTodo(todoId);
+  },
+  /**
+   * Records that the closing report was asked for. True only for the first
+   * caller: the stamp is what keeps a restart from asking twice.
+   */
+  markPlanReportRequested(id: string): boolean {
+    const now = Date.now();
+    return db.prepare(`UPDATE plans SET report_requested_at = ?, updated_at = ? WHERE id = ? AND report_requested_at IS NULL`)
+      .run(now, now, id).changes > 0;
+  },
+  /** Stores the closing report and closes the plan. */
+  setPlanReport(id: string, report: string): PlanRow | undefined {
+    const now = Date.now();
+    db.prepare(`UPDATE plans SET report = ?, state = 'closed', closed_at = ?, updated_at = ? WHERE id = ?`)
+      .run(report, now, now, id);
+    return this.getPlan(id);
+  },
+  /** When the plan duty started on this install (see the migration writing it). */
+  planGateSince(): number {
+    const raw = Number(this.getAllSettings().plan_gate_since);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
   },
 
   // ── todo_external_ref (where an idea lives outside Timon) ────────────────────

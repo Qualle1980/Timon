@@ -21,6 +21,7 @@ const OWNED_READS = [
   'listNotifications', 'getNotification', 'countActiveNotifications',
   'countActiveByType', 'listActiveNotifications',
   'listProjectTodo', 'getProjectTodo', 'countOpenProjectTodo', 'countProjectTodo', 'listTodoIntegrations',
+  'getPlan', 'listPlans', 'listPlanItems',
   'listInbox', 'listAllInbox', 'getMessage', 'listMessagesForMission', 'pickMessage',
   'listBrowserSessions', 'getBrowserSession',
   'listPendingProposals', 'getProposal',
