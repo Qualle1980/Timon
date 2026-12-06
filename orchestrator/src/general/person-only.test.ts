@@ -29,6 +29,18 @@ const positives: Case[] = [
   // deploy
   { name: 'deploy_rebuild', tool: 'deploy_rebuild', input: {}, expect: 'deploy' },
 
+  // package-publish
+  { name: 'Bash npm publish', tool: 'Bash', input: shell('npm publish --access public'), expect: 'package-publish' },
+  { name: 'Bash pnpm publish', tool: 'Bash', input: shell('pnpm publish -r'), expect: 'package-publish' },
+  { name: 'Bash yarn publish', tool: 'Bash', input: shell('yarn publish'), expect: 'package-publish' },
+  { name: 'Bash yarn npm publish', tool: 'Bash', input: shell('yarn npm publish'), expect: 'package-publish' },
+  { name: 'Bash cargo publish', tool: 'Bash', input: shell('cargo publish --allow-dirty'), expect: 'package-publish' },
+  { name: 'Bash twine upload', tool: 'Bash', input: shell('twine upload dist/*'), expect: 'package-publish' },
+  { name: 'Bash gem push', tool: 'Bash', input: shell('gem push foo-1.0.gem'), expect: 'package-publish' },
+  { name: 'PowerShell dotnet nuget push', tool: 'PowerShell', input: shell('dotnet nuget push pkg.nupkg'), expect: 'package-publish' },
+  { name: 'Bash npm.cmd publish after build', tool: 'Bash', input: shell('npm run build && npm.cmd publish'), expect: 'package-publish' },
+  { name: 'cmd wrapped npm publish', tool: 'PowerShell', input: shell('cmd /c "npm publish"'), expect: 'package-publish' },
+
   // delete — simple verbs
   { name: 'Bash rm', tool: 'Bash', input: shell('rm -rf /tmp/x'), expect: 'delete' },
   { name: 'Bash rmdir', tool: 'Bash', input: shell('rmdir foo'), expect: 'delete' },
@@ -163,6 +175,11 @@ const positives: Case[] = [
 // ---------------------------------------------------------------------------
 
 const negatives: Case[] = [
+  { name: 'npm install', tool: 'Bash', input: shell('npm install'), expect: null },
+  { name: 'npm view', tool: 'Bash', input: shell('npm view timon version'), expect: null },
+  { name: 'npm run publish script', tool: 'Bash', input: shell('npm run publish-docs'), expect: null },
+  { name: 'cargo build', tool: 'Bash', input: shell('cargo build --release'), expect: null },
+  { name: 'dotnet nuget list', tool: 'PowerShell', input: shell('dotnet nuget list source'), expect: null },
   { name: 'git status', tool: 'Bash', input: shell('git status'), expect: null },
   { name: 'git log', tool: 'Bash', input: shell('git log -1'), expect: null },
   { name: 'git diff', tool: 'Bash', input: shell('git diff HEAD'), expect: null },
@@ -202,6 +219,7 @@ test('PERSON_ONLY_REASONS lists every reason once', () => {
     'deploy',
     'delete',
     'git-publish',
+    'package-publish',
     'git-destroy',
     'acl',
     'mail-send',

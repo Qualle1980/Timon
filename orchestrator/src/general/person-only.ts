@@ -14,6 +14,7 @@ export type PersonOnlyReason =
   | 'deploy'
   | 'delete'
   | 'git-publish'
+  | 'package-publish'
   | 'git-destroy'
   | 'acl'
   | 'mail-send'
@@ -24,6 +25,7 @@ export const PERSON_ONLY_REASONS: readonly PersonOnlyReason[] = [
   'deploy',
   'delete',
   'git-publish',
+  'package-publish',
   'git-destroy',
   'acl',
   'mail-send',
@@ -171,6 +173,9 @@ function classifyShellSegment(segment: string): PersonOnlyReason | null {
     return 'git-publish';
   }
 
+  // --- package-publish (a package registry is as public as a pushed branch) ---
+  if (isPackagePublish(word, lowerTokens)) return 'package-publish';
+
   // --- git-destroy ---
   if (word === 'git' && lowerTokens[1] === 'reset' && lowerTokens.includes('--hard')) {
     return 'git-destroy';
@@ -203,6 +208,28 @@ function classifyShellSegment(segment: string): PersonOnlyReason | null {
   if (word === 'send-mailmessage') return 'mail-send';
 
   return null;
+}
+
+/**
+ * Uploads to a public package registry: npm, pnpm, yarn, bun, cargo, poetry,
+ * twine, gem, nuget and dotnet nuget. A dry-run flag still counts: it is easy
+ * to drop in a retry, and one extra card is the cheaper mistake.
+ * `npm.cmd` is how npm is often called on Windows, so the shim suffix is ignored.
+ */
+function isPackagePublish(rawWord: string, lowerTokens: string[]): boolean {
+  const word = rawWord.replace(/\.(cmd|bat|ps1)$/, '');
+  const sub = lowerTokens[1];
+  if (word === 'npm' || word === 'pnpm' || word === 'bun' || word === 'cargo' || word === 'poetry') {
+    return sub === 'publish';
+  }
+  if (word === 'yarn') {
+    // Yarn 1: `yarn publish`; Yarn 2 and later: `yarn npm publish`.
+    return sub === 'publish' || (sub === 'npm' && lowerTokens[2] === 'publish');
+  }
+  if (word === 'twine') return sub === 'upload';
+  if (word === 'gem' || word === 'nuget') return sub === 'push';
+  if (word === 'dotnet') return sub === 'nuget' && lowerTokens[2] === 'push';
+  return false;
 }
 
 const DELETE_WORDS: ReadonlySet<string> = new Set([
