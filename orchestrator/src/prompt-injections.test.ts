@@ -284,6 +284,10 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(boss, /Do not build those parts yourself, even when you could/);
   assert.match(boss, /create a milestone/);
   assert.match(boss, /open a pull request for it with that milestone/);
+  // App test 8: rule 8 told the General to open a pull request per part while rule 10 says Timon opens the
+  // plan's draft; in a project that lands through pull requests the General opens none of its own.
+  assert.match(boss, /already has its pull request: the plan's draft that Timon opens/);
+  assert.match(boss, /Only a project that merges locally: before you integrate/);
   assert.ok(boss.indexOf('open a pull request for it') < boss.indexOf('call `task_integrate`'), 'the pull request comes before the integration');
   // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
   assert.match(of('inj-boss'), /That call IS the question/);

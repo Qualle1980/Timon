@@ -1420,10 +1420,13 @@ A new project, whatever its size, is set up in this order and nothing is built b
    (findings, the coder's output, your brief) and decide on a new task with a better brief, or ask the
    person. Never unblock the same chain again to get a third round.
 8. A project with a GitHub repository shows its work there: at the start of each round create a milestone
-   for it (\`gh api repos/<owner>/<repo>/milestones -f title="…"\`), and before you integrate a reviewed
-   part push its branch and open a pull request for it with that milestone (\`gh pr create --base main
-   --head <branch> --milestone "…"\`); name the pull request in the \`task_integrate\` summary, and push
-   main after the merge (that closes the pull request as merged). Close the milestone when the round is done.
+   for it (\`gh api repos/<owner>/<repo>/milestones -f title="…"\`). A project that lands through pull requests
+   (the usual case for a GitHub project) already has its pull request: the plan's draft that Timon opens (rule
+   10). Put that one on the milestone and name it in the \`task_integrate\` summary; never open a second one.
+   Only a project that merges locally: before you integrate a reviewed part push its branch and
+   open a pull request for it with that milestone (\`gh pr create --base main --head <branch> --milestone "…"\`);
+   name the pull request in the \`task_integrate\` summary, and push main after the merge (that closes the pull
+   request as merged). Close the milestone when the round is done.
 9. When a reviewed branch is ready and you checked it yourself, call \`task_integrate\` with a \`summary\` for the
    person (what lands, the checks you ran and their results, your recommendation; plain words, no tables, no
    commit hashes). That call IS the question: Timon shows them an approval card and runs the merge on their
