@@ -80,6 +80,15 @@ export function PlanNextWidget({
             {t('planNext.empty')}
           </p>
         )}
+        {load.kind === 'closed' && (
+          <div data-plan-next-closed={load.plan.id} className="flex flex-col gap-1">
+            <p data-plan-next-title="" className="m-0 text-[13px] font-semibold">{load.plan.title}</p>
+            <p className="m-0 text-[11.5px] text-muted-foreground">{t('planNext.closed')}</p>
+            <p data-plan-next-report="" className="m-0 whitespace-pre-wrap break-words text-[12px] text-foreground">
+              {load.report}
+            </p>
+          </div>
+        )}
         {load.kind === 'ready' && (
           <>
             <div>
@@ -97,7 +106,9 @@ export function PlanNextWidget({
                 <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${pct}%` }} />
               </div>
             </div>
-            {load.next.length === 0 ? (
+            {load.reporting ? (
+              <p data-plan-next-reporting="" className="m-0 text-[12px] text-muted-foreground">{t('planNext.reporting')}</p>
+            ) : load.next.length === 0 ? (
               <p className="m-0 text-[12px] text-muted-foreground">{t('planNext.noneWaiting')}</p>
             ) : (
               <ol data-plan-next-list="" className="m-0 flex list-decimal flex-col gap-1.5 pl-4 text-[12.5px]">

@@ -100,12 +100,23 @@ export function planProgress(items: readonly PlanItem[]): { done: number; total:
 
 export type PlanNextLoad =
   | { kind: 'empty' }
-  | { kind: 'ready'; plan: Plan; next: PlanItem[]; done: number; total: number; more: number };
+  /** No open plan; the last closed one with its closing report (plan 6.7: the person sees it). */
+  | { kind: 'closed'; plan: Plan; report: string }
+  | {
+    kind: 'ready'; plan: Plan; next: PlanItem[]; done: number; total: number; more: number;
+    /** Every package settled and the daemon asked the General for its closing report. */
+    reporting: boolean;
+  };
 
 /** What the General "next packages" widget shows for a plans list. */
 export function planNextLoad(plans: readonly Plan[]): PlanNextLoad {
   const plan = plans.find((p) => p.state === 'open') ?? null;
-  if (!plan) return { kind: 'empty' };
+  if (!plan) {
+    const last = plans
+      .filter((p) => p.state === 'closed' && typeof p.report === 'string' && p.report.trim() !== '')
+      .sort((a, b) => (b.closed_at ?? b.updated_at) - (a.closed_at ?? a.updated_at))[0];
+    return last ? { kind: 'closed', plan: last, report: last.report!.trim() } : { kind: 'empty' };
+  }
   const items = plan.items ?? [];
   const next = nextTodoItems(items, PLAN_NEXT_LIMIT);
   const { done, total } = planProgress(items);
@@ -117,5 +128,6 @@ export function planNextLoad(plans: readonly Plan[]): PlanNextLoad {
     done,
     total,
     more: Math.max(0, todoCount - next.length),
+    reporting: typeof plan.report_requested_at === 'number' && plan.report_requested_at > 0,
   };
 }

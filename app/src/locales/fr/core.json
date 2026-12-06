@@ -3112,6 +3112,8 @@
     "empty": "Aucun plan – avant le prochain travail, le Général en crée un.",
     "progress": "{done}/{total}",
     "noneWaiting": "Aucun paquet en attente de démarrage.",
+    "reporting": "Tous les paquets sont réglés : le Général rédige le rapport de clôture.",
+    "closed": "Clôturé – rapport de clôture du Général :",
     "more": "+ {count} de plus → Kanban"
   },
   "workerJobs": {
