@@ -81,7 +81,17 @@ export type PullRequestInput = {
   head: string;
   title: string;
   body: string;
+  /** Opened as a draft: the plan's pull request is open from its first
+   *  package on, and only ready once every package was integrated. */
+  draft?: boolean;
 };
+
+export type MarkReadyOutcome = { ok: true } | ForgeReadFailure;
+
+/** Turns a draft pull request into one ready for review. */
+export interface ForgeReadyMarker {
+  markReady(repo: string, number: number): Promise<MarkReadyOutcome>;
+}
 
 export interface Forge {
   /** The login the configured credentials answer for: one call to the forge. */
@@ -1022,7 +1032,7 @@ function pullRequestFrom(text: string): PullRequestRef | null {
 export function githubForge(
   configDir: string | null, runners: ForgeRunners = {},
 ): Forge & ForgeReader & ForgeChecksReader & ForgeCheckLogReader & ForgeIssueReader & ForgeCommentWriter & ForgeBranchWriter
-  & ForgeReviewsReader
+  & ForgeReviewsReader & ForgeReadyMarker
   & ForgeIssueCloser & ForgeIssueStateReader {
   const gh = runners.gh ?? hostGh;
   // Read-only `gh` calls: one shape for every failure, nothing secret in it.
@@ -1345,6 +1355,7 @@ export function githubForge(
         `--head=${input.head}`,
         `--title=${input.title}`,
         `--body=${input.body}`,
+        ...(input.draft ? ['--draft'] : []),
       ];
       let result: ExecResult;
       try {
@@ -1367,6 +1378,16 @@ export function githubForge(
       const pr = pullRequestFrom(result.stdout);
       if (!pr) return { ok: false, code: 'unexpected_answer', reason: 'gh did not answer the address of a pull request' };
       return { ok: true, pr, existing: false };
+    },
+    async markReady(repo, number) {
+      const bad = badTarget(repo, number);
+      if (bad) return bad;
+      const out = await read(['pr', 'ready', String(number), `--repo=${repo}`]);
+      if (!out.ok) return out;
+      if (out.result.code === 0) return { ok: true };
+      // Already ready is what was asked for: not a failure to report.
+      if (/is not a draft|already .*ready/i.test(`${out.result.stderr}\n${out.result.stdout}`)) return { ok: true };
+      return failed(out.result);
     },
   };
 }
