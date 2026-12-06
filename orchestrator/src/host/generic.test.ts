@@ -7,7 +7,7 @@ import { test } from 'node:test';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-host-test-'));
 
 const { TimonConfigSchema } = await import('../config/schema.js');
-const { createGenericHost, unresolvedBinaryPath, execFileOutcome } = await import('./generic.js');
+const { createGenericHost, hiddenWindow, unresolvedBinaryPath, execFileOutcome } = await import('./generic.js');
 
 const host = createGenericHost(TimonConfigSchema.parse({}));
 
@@ -265,4 +265,72 @@ test('generic spawn: a binary planted in the cwd never runs in place of a missin
   });
   assert.equal(code, 'ENOENT');
   assert.equal(existsSync(witness), false);
+});
+
+/**
+ * Records the options every launch of the host hands to node, then runs the
+ * real call: the named imports of `generic.ts` follow the builtin once synced.
+ * Upstream ai-timon/timon e586e54dd.
+ */
+async function recordingLaunches(run: () => Promise<void>): Promise<Array<{ fn: string; windowsHide: unknown }>> {
+  const cp = (await import('node:child_process')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const real = { spawnSync: cp.spawnSync, execFile: cp.execFile, spawn: cp.spawn };
+  const seen: Array<{ fn: string; windowsHide: unknown }> = [];
+  const optionsOf = (rest: unknown[]): unknown => rest.find((a) => typeof a === 'object' && a !== null && !Array.isArray(a));
+  const record = (fn: string, rest: unknown[]) => {
+    const opts = optionsOf(rest) as { windowsHide?: unknown } | undefined;
+    seen.push({ fn, windowsHide: opts?.windowsHide });
+  };
+  cp.spawnSync = ((...a: Parameters<typeof real.spawnSync>) => { record('spawnSync', a.slice(1)); return real.spawnSync(...a); }) as typeof cp.spawnSync;
+  cp.execFile = ((...a: unknown[]) => { record('execFile', a.slice(1)); return (real.execFile as (...b: unknown[]) => unknown)(...a); }) as typeof cp.execFile;
+  cp.spawn = ((...a: unknown[]) => { record('spawn', a.slice(1)); return (real.spawn as (...b: unknown[]) => unknown)(...a); }) as typeof cp.spawn;
+  syncBuiltinESMExports();
+  try {
+    await run();
+  } finally {
+    Object.assign(cp, real);
+    syncBuiltinESMExports();
+  }
+  return seen;
+}
+
+const exitedChild = (child: import('node:child_process').ChildProcess) => new Promise<void>((resolve) => {
+  child.on('error', () => resolve());
+  child.on('close', () => resolve());
+});
+
+test('every launch of the host hides its console by default', async () => {
+  const quiet = ['-e', 'process.exit(0)'];
+  const seen = await recordingLaunches(async () => {
+    host.exec(process.execPath, quiet);
+    await host.execAsync(process.execPath, quiet);
+    await exitedChild(host.spawn(process.execPath, quiet, { stdio: 'ignore' }));
+    // git goes through its configuration scan first: the scan and the command both hide.
+    host.exec('git', ['-C', tmpdir(), 'rev-parse', '--git-dir']);
+    await host.execAsync('git', ['-C', tmpdir(), 'rev-parse', '--git-dir']);
+  });
+  assert.deepEqual(new Set(seen.map((s) => s.fn)), new Set(['spawnSync', 'execFile', 'spawn']));
+  assert.ok(seen.length >= 5, `every launch recorded: ${JSON.stringify(seen)}`);
+  assert.deepEqual(seen.filter((s) => s.windowsHide !== true), [], 'no launch leaves its console visible');
+});
+
+test('a caller that asks for a console window still gets one', async () => {
+  const quiet = ['-e', 'process.exit(0)'];
+  const seen = await recordingLaunches(async () => {
+    host.exec(process.execPath, quiet, { windowsHide: false });
+    await host.execAsync(process.execPath, quiet, { windowsHide: false });
+    await exitedChild(host.spawn(process.execPath, quiet, { stdio: 'ignore', windowsHide: false }));
+  });
+  assert.deepEqual(seen, [
+    { fn: 'spawnSync', windowsHide: false },
+    { fn: 'execFile', windowsHide: false },
+    { fn: 'spawn', windowsHide: false },
+  ]);
+});
+
+test('hiddenWindow: hidden unless the caller chose', () => {
+  assert.deepEqual(hiddenWindow({ cwd: '/x' }), { cwd: '/x', windowsHide: true });
+  assert.deepEqual(hiddenWindow({ windowsHide: undefined }), { windowsHide: true });
+  assert.deepEqual(hiddenWindow({ windowsHide: false }), { windowsHide: false });
 });

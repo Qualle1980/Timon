@@ -61,6 +61,18 @@ export function unresolvedBinaryPath(name: string, platform: NodeJS.Platform, ru
     : posix.join('/', '.timon-unresolved-binary', file);
 }
 
+/**
+ * Every launch of the host hides its console unless its caller asks for one.
+ * On Windows a console program started without it gets a `conhost.exe` of its
+ * own: each git the daemon runs cost one, hundreds a minute under a busy board,
+ * each one inspected by the antivirus (upstream ai-timon/timon e586e54dd, #343).
+ * With inherited stdio node keeps the console anyway, so a command meant for
+ * the user's terminal still reaches it.
+ */
+export function hiddenWindow<O extends { windowsHide?: boolean | undefined }>(opts: O): O {
+  return { ...opts, windowsHide: opts.windowsHide ?? true };
+}
+
 function resultOf(r: ReturnType<typeof spawnSync>): ExecResult {
   return {
     code: r.status ?? 1,
@@ -226,21 +238,22 @@ export function createGenericHost(
     const call = name === 'git' ? gitCallSync(file, args, opts) : { args, opts: nativeOpts(file, opts) };
     if ('failed' in call) return call.failed;
     const l = launch(file, call.args);
-    return resultOf(spawnSync(l.file, l.args, { ...call.opts, ...l.extra, encoding: 'utf8' }));
+    return resultOf(spawnSync(l.file, l.args, { ...hiddenWindow(call.opts), ...l.extra, encoding: 'utf8' }));
   };
   const execAsync = async (name: string, args: string[], opts: ExecOpts = {}): Promise<ExecResult> => {
     const file = bin(name);
     const call = name === 'git' ? await gitCallAsync(file, args, opts) : { args, opts: nativeOpts(file, opts) };
     if ('failed' in call) return call.failed;
     const l = launch(file, call.args);
-    return execFileResult(l.file, l.args, { ...call.opts, ...l.extra });
+    return execFileResult(l.file, l.args, { ...hiddenWindow(call.opts), ...l.extra });
   };
   // A spawn must NEVER fail with a synchronous exception: the callers
   // (agent.ts first of all) rely on the child's `error` event to
   // finalise cleanly. Unresolved binary → a path that cannot exist is passed
   // and node reports the ENOENT through that channel.
   const spawn = (name: string, args: string[], spawnOpts: SpawnOpts = {}): ChildProcess => {
-    const { scope, ...opts } = spawnOpts;
+    const { scope, ...rest } = spawnOpts;
+    const opts = hiddenWindow(rest);
     const start = scope && process.platform === 'linux' ? scopedSpawn(scope, bin) : nodeSpawn;
     let resolved: string | null = null;
     try { resolved = bin(name); } catch { /* ENOENT through the `error` event */ }
