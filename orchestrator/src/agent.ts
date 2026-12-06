@@ -790,6 +790,17 @@ export function liveWorkerCount(): number {
 }
 
 /**
+ * `liveWorkerCount` less the General working in its own Windows slot (`wg`): that slot is never one
+ * of the worker slots `maxParallel` stands for. Counting it left w3 empty while w1, w2 and the
+ * General were at work (C2, App-Test 8).
+ */
+export function liveWorkerSlotCount(): number {
+  let workers = 0;
+  for (const [id, live] of running) if (live.turnActive && !isWorkflowPilot(id) && !holdsGeneralSlot(live)) workers += 1;
+  return workers;
+}
+
+/**
  * Live missions that take one of the person's worker places (`worker-places.ts`): a task
  * mission, a helper an agent started, a wake of a worker. Not counted: the main agent (the
  * General thinks and decides, it builds nothing), a General plan mission, a workflow pilot,
@@ -968,8 +979,9 @@ export function canSpawnMission(deps: SpawnAdmissionDeps = {}): {
   }
   const platform = deps.platform ?? process.platform;
   // Starts admitted but still preparing fill slots: two of them cannot take the
-  // same last slot. The pilot of a workflow takes none (`liveWorkerCount`).
-  const admission = currentAdmission(deps, liveWorkerCount(), { reserved: pendingStartCount() });
+  // same last slot. The pilot of a workflow takes none, nor the General in its own
+  // slot (`liveWorkerSlotCount`).
+  const admission = currentAdmission(deps, liveWorkerSlotCount(), { reserved: pendingStartCount() });
   // P16a-2: the callers (dispatcher, wake) start unattended work. The launch
   // boundary would refuse it anyway; asked here, the spawner defers instead of
   // creating a mission that cannot start.
