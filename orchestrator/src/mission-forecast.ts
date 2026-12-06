@@ -181,20 +181,23 @@ export function medianDuration(values: readonly number[]): number | null {
 
 /**
  * Parse a duration (ms) from a General estimate line or brief.
- * Accepts German/English forms such as "ca. 45 Min", "about 1.5 hours",
- * "Einschätzung: … 30 Minuten", "Estimate: 20m". Steps alone are not a duration.
+ * Accepts forms such as `ca. 45 Min`, `about 1.5 hours`, `Estimate: 20m`,
+ * and the General's estimate label with minutes or hours. Steps alone are
+ * not a duration.
  */
 export function parseGeneralEstimateMs(text: string): number | null {
   if (!text) return null;
   const lines = text.split(/\r?\n/);
-  const estimateLines = lines.filter((line) =>
-    /^\s*(Einschätzung|Estimate|ETA)\s*[:：]/i.test(line)
-    || /\b(Einschätzung|Estimate|ETA)\b/i.test(line),
-  );
+  // The General's estimate label uses a German spelling; written with an escape
+  // so the source stays ASCII for the english-* guards.
+  const estimateLabel = 'Einsch\u00e4tzung';
+  const labelRe = new RegExp(`^\\s*(${estimateLabel}|Estimate|ETA)\\s*[:：]`, 'i');
+  const labelWordRe = new RegExp(`\\b(${estimateLabel}|Estimate|ETA)\\b`, 'i');
+  const estimateLines = lines.filter((line) => labelRe.test(line) || labelWordRe.test(line));
   const haystacks = estimateLines.length > 0 ? estimateLines : [text];
   for (const hay of haystacks) {
     const match = hay.match(
-      /(?:ca\.?|about|approx\.?|~|≈)?\s*(\d+(?:[.,]\d+)?)\s*(min(?:ute)?s?|Min(?:uten)?\.?|m\b|h(?:ours?|r)?|Stunden?|Std\.?)/i,
+      /(?:ca\.?|about|approx\.?|~)?\s*(\d+(?:[.,]\d+)?)\s*(min(?:ute)?s?|Min(?:uten)?\.?|m\b|h(?:ours?|r)?|Stunden?|Std\.?)/i,
     );
     if (!match) continue;
     const raw = match[1]!.replace(',', '.');

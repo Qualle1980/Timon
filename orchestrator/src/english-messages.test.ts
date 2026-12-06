@@ -85,6 +85,11 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment: 'Symptom, Ursache, Lösung, Geprüft durch',
     why: 'the German headings every Fehler/ note of the user\'s vault already uses; a proposed note keeps them',
   },
+  {
+    file: 'mission-forecast.ts',
+    fragment: 'Einschätzung',
+    why: "the General's German estimate line label that the Jobs forecast must recognise in a worker brief",
+  },
   ...['ä', 'ö', 'ü', 'für', 'über'].map((fragment) => ({
     file: 'vault-note-meta.ts',
     fragment,
@@ -109,6 +114,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
  */
 const FRENCH_ON_PURPOSE: Readonly<Record<string, string>> = {
   'agent.ts': 'names the German headings of the vault\'s Fehler/ notes (see LITERAL_EXCEPTIONS)',
+  'mission-forecast.ts': "matches the General's German estimate line label (see LITERAL_EXCEPTIONS)",
   'mission-titles.ts': 'strips the French quotes a model wraps a title in',
   'general-handoff.ts': "the German headings of the General's handoff and the request it is given (see LITERAL_EXCEPTIONS)",
   'agent-roles.ts': 'rewrites a French sentence of reviewer briefs seeded before TODO #523 (see LITERAL_EXCEPTIONS)',

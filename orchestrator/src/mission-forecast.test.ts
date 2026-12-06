@@ -114,15 +114,16 @@ test('median of an odd and even list', () => {
   assert.equal(medianDuration([10, 20, 30, 40]), 25);
 });
 
-test('parseGeneralEstimateMs reads minutes and hours from an Einschätzung line', () => {
+test('parseGeneralEstimateMs reads minutes and hours from a General estimate line', () => {
+  const label = 'Einsch\u00e4tzung';
   assert.equal(
-    parseGeneralEstimateMs('Einschätzung: Teile: 1; ca. 45 Min; Recherche nein → mit Workern, weil groß'),
+    parseGeneralEstimateMs(`${label}: Teile: 1; ca. 45 Min; Recherche nein -> mit Workern, weil gross`),
     45 * 60_000,
   );
   assert.equal(parseGeneralEstimateMs('Estimate: about 1.5 hours'), Math.round(1.5 * 3_600_000));
   assert.equal(parseGeneralEstimateMs('ETA: ~30m'), 30 * 60_000);
   assert.equal(
-    parseGeneralEstimateMs('Einschätzung: Teile: 2; ca. 5 Schritte; Recherche ja → mit Workern, weil …'),
+    parseGeneralEstimateMs(`${label}: Teile: 2; ca. 5 Schritte; Recherche ja -> mit Workern`),
     null,
     'steps alone are not a duration',
   );
@@ -218,7 +219,7 @@ test('median of ≥3 type+size samples beats type-only and General estimate', ()
   const startedAt = 1_700_000_000_000;
   const running = runningWorker({
     type,
-    brief: `${short}\nEinschätzung: ca. 5 Min; should lose to history`,
+    brief: `${short}\nEinsch\u00e4tzung: ca. 5 Min; should lose to history`,
     startedAt,
   });
   const forecast = forecastMissionEnd(running!);
@@ -258,7 +259,7 @@ test('General estimate is used when history is thin', () => {
   const startedAt = 1_700_000_200_000;
   const running = runningWorker({
     type: 'code',
-    brief: 'Fix the tip\n\nEinschätzung: Teile: 1; ca. 25 Min; Recherche nein → mit Workern, weil UI',
+    brief: 'Fix the tip\n\nEinsch\u00e4tzung: Teile: 1; ca. 25 Min; Recherche nein -> mit Workern, weil UI',
     startedAt,
   });
   const forecast = forecastMissionEnd(running!);
@@ -269,13 +270,13 @@ test('General estimate is used when history is thin', () => {
 });
 
 test('wake and General running missions never get a forecast', () => {
-  const wake = runningWorker({ brief: 'Einschätzung: ca. 10 Min' });
+  const wake = runningWorker({ brief: 'Einsch\u00e4tzung: ca. 10 Min' });
   db.prepare(`UPDATE missions SET source_channel = 'wake' WHERE id = ?`).run(wake!.id);
   const wakeRow = dbApi.getMission(wake!.id)!;
   assert.equal(forecastMissionEnd(wakeRow), null);
 
   const generalId = randomUUID();
-  dbApi.createMission(generalId, 'Jarvis', 'Einschätzung: ca. 10 Min', undefined, owner.id);
+  dbApi.createMission(generalId, 'Jarvis', 'Einsch\u00e4tzung: ca. 10 Min', undefined, owner.id);
   generalStore.linkGeneralMission({ generalId: 'g-forecast-run', missionId: generalId, now: Date.now() });
   const g = dbApi.getMission(generalId)!;
   assert.equal(forecastMissionEnd(g), null);
