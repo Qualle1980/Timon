@@ -86,6 +86,7 @@ import { ensureTaskBranch } from './host/windows-bundle.js';
 import { landingHolds } from './task-landings.js';
 import { awaitsGeneral } from './general-integrate.js';
 import { blockWithoutPlanItem, slippedPastPlanDuty } from './plan-duty.js';
+import { blockIfDraftPullRequestFails } from './plan-pr.js';
 
 /** Max number of Kanban tasks dispatched IN PARALLEL (bound on
  *  countInProgress, dispatched tasks only). Configurable via
@@ -1938,6 +1939,9 @@ async function dispatch(): Promise<void> {
       // worktree does: an integration branch is created from the remote here,
       // fail closed, and a missing base is a refusal, not the shared checkout.
       if (await blockIfBaseUnavailable(task)) continue;
+      // A plan package landed by pull request: the plan's draft pull request is
+      // opened before its worker starts, or the task blocks and nobody starts.
+      if (await blockIfDraftPullRequestFails(task)) continue;
 
       // Worktree handling: before the spawn, for code/review/merge
       // types, we resolve the worktree to use. If the agent runs in a

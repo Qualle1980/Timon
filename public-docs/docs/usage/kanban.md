@@ -163,6 +163,8 @@ Each package shows its honest stage, read from its tasks every time: **To do**, 
 
 When every package is done, struck or stuck, Timon asks the General once for a closing report that names every package; the plan closes with it. A review created by hand is refused while the General integrates: Timon writes the one review of each task itself, so reopen the existing review to check the work again. The switch **TIMON_PLAN_REQUIRED** (Settings, Permissions, advanced) turns the plan duty off. This work plan is separate from the dormant General plans (`general_plans`, `TIMON_GENERAL` off) and from the planner form above.
 
+In a project that lands through pull requests, the plan gets one branch (named after its title) and one pull request. When the first package starts, Timon writes an empty start commit on that branch, runs the usual pull request checks, pushes it and opens the pull request as a **draft**, before the worker begins; if that fails, the package is blocked with the reason and no worker starts. Each package whose review passed is integrated by the General into the plan's branch, after your approval on the card as for any merge, and the branch is pushed to the pull request. Once every package is integrated or struck, Timon marks the draft ready. Merging it into the target stays your act on the forge; Timon then sees the merge and closes the packages. A project that merges locally keeps landing package by package.
+
 ## Follow the queue by project
 
 The **Tasks** widget lists the missions running and the tasks waiting. Inside an

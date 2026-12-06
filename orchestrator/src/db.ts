@@ -1911,6 +1911,11 @@ if (!todoLaterCols.includes('kind')) db.exec(`ALTER TABLE project_todo ADD COLUM
 if (!todoLaterCols.includes('base')) db.exec(`ALTER TABLE project_todo ADD COLUMN base TEXT`);
 if (!todoLaterCols.includes('drop_reason')) db.exec(`ALTER TABLE project_todo ADD COLUMN drop_reason TEXT`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_project_todo_plan ON project_todo(plan_id, plan_pos) WHERE plan_id IS NOT NULL`);
+// The plan's branch (06/12/2026): in a project that lands through pull requests,
+// every code package of a plan goes to one integration branch, landed by one
+// pull request. Chosen when the first package starts, never changed after.
+const planCols = (db.prepare(`PRAGMA table_info(plans)`).all() as { name: string }[]).map((c) => c.name);
+if (!planCols.includes('branch')) db.exec(`ALTER TABLE plans ADD COLUMN branch TEXT`);
 // The plan duty applies from the first start of a version that knows plans:
 // tasks created before it never fall under it (plan-gate.ts). Written once.
 db.prepare(`INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ('plan_gate_since', ?, ?)`)
@@ -5303,6 +5308,10 @@ export type PlanRow = {
   created_at: number;
   updated_at: number;
   closed_at: number | null;
+  /** The integration branch of the plan's code packages in a project that lands
+   *  through pull requests; null until the first package starts (or for good in
+   *  a project that merges locally). */
+  branch?: string | null;
 };
 
 /** One package as `createPlanWithItems` / `appendPlanItem` take it. */
@@ -10823,6 +10832,22 @@ export const dbApi = {
     const now = Date.now();
     return db.prepare(`UPDATE plans SET report_requested_at = ?, updated_at = ? WHERE id = ? AND report_requested_at IS NULL`)
       .run(now, now, id).changes > 0;
+  },
+  /**
+   * Gives the plan its branch, once: the first caller's name wins and later
+   * calls get it back unchanged, so two packages started together share it.
+   */
+  claimPlanBranch(id: string, branch: string): string | null {
+    db.prepare(`UPDATE plans SET branch = ?, updated_at = ? WHERE id = ? AND branch IS NULL`).run(branch, Date.now(), id);
+    return (db.prepare(`SELECT branch FROM plans WHERE id = ?`).get(id) as { branch: string | null } | undefined)?.branch ?? null;
+  },
+  /** Whether a plan already took `branch`, before its first package even reached the dispatcher. */
+  planBranchTaken(branch: string): boolean {
+    return !!db.prepare(`SELECT 1 FROM plans WHERE branch = ? LIMIT 1`).get(branch);
+  },
+  /** The plan whose code packages land on `branch`. */
+  getPlanByBranch(project: string, branch: string): PlanRow | undefined {
+    return db.prepare(`SELECT * FROM plans WHERE project = ? AND branch = ? ORDER BY created_at DESC LIMIT 1`).get(project, branch) as PlanRow | undefined;
   },
   /** Stores the closing report and closes the plan. */
   setPlanReport(id: string, report: string): PlanRow | undefined {

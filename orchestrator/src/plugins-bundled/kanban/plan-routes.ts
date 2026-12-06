@@ -30,6 +30,7 @@ import { createTaskFromBody } from './routes.js';
 import { promoteTodoItem } from './todo-promote.js';
 import { planItemView, planView, publishPlanChanged } from '../../plan-service.js';
 import { requestPlanReportIfSettled } from '../../plan-report.js';
+import { planBranchFor } from '../../plan-pr.js';
 
 /** Packages in one plan, criteria in one package: small on purpose ("1 worker + 1 review"). */
 export const PLAN_MAX_ITEMS = 12;
@@ -227,6 +228,18 @@ export function registerPlanRoutes(app: Router): void {
       return;
     }
     const kind = item.kind ?? 'code';
+    // In a project that lands through pull requests, every code package goes to
+    // the plan's one branch (one pull request per plan): the package's own base
+    // names the target there, which a job never starts from.
+    let base = item.base ?? null;
+    if (kind === 'code') {
+      const landing = planBranchFor(plan);
+      if (landing.kind === 'refused') {
+        res.status(409).json(apiError('plan_item_branch_unavailable', `package #${item.id} cannot start: ${landing.reason}`, { detail: landing.reason }));
+        return;
+      }
+      if (landing.kind === 'pr') base = landing.branch;
+    }
     const outcome = promoteTodoItem(item, viewerFromRequest(req), plan.project, (spec) => createTaskFromBody(req, {
       title: spec.title,
       description: spec.description,
@@ -234,7 +247,7 @@ export function registerPlanRoutes(app: Router): void {
       type: kind,
       // A code package always goes through its review: the full pipeline.
       ...(kind === 'code' ? { pipeline: 'full' } : {}),
-      ...(item.base ? { base: item.base } : {}),
+      ...(base ? { base } : {}),
       ...(parsed.data.priority !== undefined ? { priority: parsed.data.priority } : {}),
       project: plan.project,
       todo_id: spec.todoId,

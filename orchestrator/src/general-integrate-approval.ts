@@ -44,7 +44,7 @@ function tellGeneral(general: { agent: string; missionId: string }, task: TaskRo
 }
 
 /** What an integration ended with, as the General's message needs it. */
-type Outcome = { ok: true; sha: string; base: string; branch: string } | { ok: false; reason: string };
+type Outcome = { ok: true; sha: string; base: string; branch: string; note?: string } | { ok: false; reason: string };
 
 /** What the General reads once the person answered. */
 export function answerMessage(task: Pick<TaskRow, 'id' | 'title'>, decision: PermissionDecision, result: Outcome | null): { title: string; body: string } {
@@ -60,6 +60,8 @@ export function answerMessage(task: Pick<TaskRow, 'id' | 'title'>, decision: Per
     return {
       title: `${task.title} is integrated`,
       body: `${INTEGRATE_WAKE_WORD} The person allowed it and Timon integrated ${name}: ${result.branch} is in ${result.base} at ${result.sha}. `
+        // A package of a work plan: what its pull request now shows.
+        + (result.note ? `Plan pull request: ${result.note}. ` : '')
         + 'Report it to the person in one line and go on with the job.',
     };
   }

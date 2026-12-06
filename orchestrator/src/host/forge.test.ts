@@ -110,6 +110,30 @@ test('gh pr create gets the branches, title and body, with the project folder an
   assert.ok(!run.calls[0]?.args.includes('--admin'));
 });
 
+test('a draft pull request adds --draft, and only when asked', async () => {
+  const run = recorder({ stdout: 'https://github.com/acme/app/pull/44\n' });
+  const forge = githubForge(null, { gh: run.run });
+  await forge.createPullRequest({ repo: 'acme/app', base: 'main', head: 'feat/plan', title: 'Plan', body: 'Why.', draft: true });
+  assert.equal(run.calls[0]?.args.at(-1), '--draft');
+  await forge.createPullRequest({ repo: 'acme/app', base: 'main', head: 'feat/plan', title: 'Plan', body: 'Why.' });
+  assert.ok(!run.calls[1]?.args.includes('--draft'));
+});
+
+test('marking a draft ready names the pull request and its repository; already ready is no failure', async () => {
+  const run = recorder({});
+  assert.deepEqual(await githubForge('/home/u/.config/gh-work', { gh: run.run }).markReady('acme/app', 44), { ok: true });
+  assert.deepEqual(run.calls[0]?.args, ['pr', 'ready', '44', '--repo=acme/app']);
+  assert.equal(run.calls[0]?.opts.env?.GH_CONFIG_DIR, '/home/u/.config/gh-work');
+  const ready = recorder({ code: 1, stderr: 'Pull request #44 is already "ready for review"' });
+  assert.deepEqual(await githubForge(null, { gh: ready.run }).markReady('acme/app', 44), { ok: true });
+  const denied = await githubForge(null, { gh: recorder({ code: 1, stderr: 'HTTP 403' }).run }).markReady('acme/app', 44);
+  assert.equal(denied.ok, false);
+  const odd = recorder({});
+  assert.equal((await githubForge(null, { gh: odd.run }).markReady('not a repo', 44)).ok, false);
+  assert.equal((await githubForge(null, { gh: odd.run }).markReady('acme/app', 0)).ok, false);
+  assert.equal(odd.calls.length, 0, 'a malformed target never reaches gh');
+});
+
 test('a pull request already open for the branch is returned, other failures are refusals', async () => {
   const exists = recorder({ code: 1, stderr: 'a pull request for branch "feat/x" into branch "main" already exists:\nhttps://github.com/acme/app/pull/7\n' });
   assert.deepEqual(
