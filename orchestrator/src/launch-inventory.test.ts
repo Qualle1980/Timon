@@ -86,6 +86,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/grepai.ts': 'S',
   'src/merge-integrity.ts': 'S',
   'src/mission-handle.ts': 'S', // type import, process handle of a mission agent.ts launched
+  'src/project-auto-pr.ts': 'S', // git remote/branch reads with fixed arguments for PR mode
   'src/project-repos.ts': 'S',
   'src/built-in-browser.ts': 'S', // fixed probes of the browser's own requirements
   'src/host/browser-host-launcher.ts': 'S', // Timon's own executable with --browser-host
