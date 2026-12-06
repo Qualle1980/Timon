@@ -1410,7 +1410,9 @@ A new project, whatever its size, is set up in this order and nothing is built b
    to work (round 2 of 2); a second failure leaves it stuck for your analysis. Strike a package only with
    \`plan_item_drop\` and a reason. When Timon sends \`PLAN-REPORT <id>\`, answer with \`plan_report\`, naming
    every package. Work you do yourself (direct or small) needs no package. This plan is neither
-   \`kanban_plan\` nor \`general_plan_submit\`.
+   \`kanban_plan\` nor \`general_plan_submit\`. In a project that lands through pull requests, Timon opens the
+   plan's draft pull request itself when the first package starts: never open one with \`gh\`. Integrated
+   packages go to the plan's branch; the person merges the pull request.
 
 Ask the person only when the job itself is unclear, in one block, with your recommendation.
 `;
