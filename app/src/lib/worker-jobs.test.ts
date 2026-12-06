@@ -6,6 +6,7 @@ import {
   formatWorkerJobUsd,
   workerJobCards,
   workerJobCost,
+  workerJobOverdue,
   workerJobProgress,
   workerJobQuietMinutes,
   workerJobTitle,
@@ -74,12 +75,41 @@ test('estimated_end_at is kept only when it is a finite number', () => {
     null,
   );
   assert.equal(withEnd[0]?.estimatedEndAt, 9_000);
+  assert.equal(withEnd[0]?.estimateSource, null);
   const without = workerJobCards(
     [mission({ id: 'm2', agent_name: 'coder', started_at: 1 })],
     projects,
     null,
   );
   assert.equal(without[0]?.estimatedEndAt, null);
+});
+
+test('estimate_source is kept only with a finite estimated_end_at', () => {
+  const history = workerJobCards(
+    [mission({ id: 'm1', agent_name: 'coder', started_at: 1, estimated_end_at: 9_000, estimate_source: 'history' })],
+    projects,
+    null,
+  );
+  assert.equal(history[0]?.estimateSource, 'history');
+  const general = workerJobCards(
+    [mission({ id: 'm2', agent_name: 'coder', started_at: 1, estimated_end_at: 9_000, estimate_source: 'general' })],
+    projects,
+    null,
+  );
+  assert.equal(general[0]?.estimateSource, 'general');
+  const orphan = workerJobCards(
+    [mission({ id: 'm3', agent_name: 'coder', started_at: 1, estimate_source: 'history' })],
+    projects,
+    null,
+  );
+  assert.equal(orphan[0]?.estimateSource, null);
+});
+
+test('workerJobOverdue is true only past the forecast end', () => {
+  assert.equal(workerJobOverdue(null, 100), false);
+  assert.equal(workerJobOverdue(100, 100), false);
+  assert.equal(workerJobOverdue(100, 99), false);
+  assert.equal(workerJobOverdue(100, 101), true);
 });
 
 test('the board project keeps its agents only; all keeps everything', () => {
