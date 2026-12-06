@@ -3126,7 +3126,13 @@
     "runtime": "{time}",
     "eta": "Ends ~ {time}",
     "percent": "{pct}%",
-    "steps": "{done}/{total}"
+    "steps": "{done}/{total}",
+    "costWithTokens": "{cost} · {tokens} Tokens",
+    "costOnly": "{cost}",
+    "tokensOnly": "{tokens} Tokens",
+    "prLink": "PR #{number}",
+    "prLinkLabel": "Open pull request #{number}",
+    "quietFor": "quiet for {minutes} min"
   },
   "missionStop": {
     "byGeneral": "stopped (by the General)",

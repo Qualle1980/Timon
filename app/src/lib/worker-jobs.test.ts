@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ALL_FILTER } from './kanban-filters';
 import {
+  formatWorkerJobTokens,
+  formatWorkerJobUsd,
   workerJobCards,
+  workerJobCost,
   workerJobProgress,
+  workerJobQuietMinutes,
   workerJobTitle,
   type WorkerJobMission,
 } from './worker-jobs';
@@ -100,4 +104,53 @@ test('workerJobTitle prefers title, then task_title, then the brief', () => {
     'Fix the build',
   );
   assert.equal(workerJobTitle(mission({ id: '4', agent_name: 'coder', started_at: 1 })), 'coder');
+});
+
+test('without cost fields the card has no cost line', () => {
+  const m = mission({ id: 'm1', agent_name: 'coder', started_at: 1, title: 'Ship' });
+  assert.equal(workerJobCost(m), null);
+  const [card] = workerJobCards([m], projects, null);
+  assert.ok(card);
+  assert.equal(card.cost, null);
+});
+
+test('cost_usd and tokens fill the cost line; subscription accounts keep tokens only', () => {
+  assert.deepEqual(
+    workerJobCost(mission({ id: 'a', agent_name: 'coder', started_at: 1, cost_usd: 0.42, tokens_in: 100_000, tokens_out: 20_000 })),
+    { costUsd: 0.42, tokens: 120_000 },
+  );
+  assert.deepEqual(
+    workerJobCost(mission({ id: 'b', agent_name: 'coder', started_at: 1, total_cost_usd: 1.5, input_tokens: 800 })),
+    { costUsd: 1.5, tokens: 800 },
+  );
+  assert.deepEqual(
+    workerJobCost(mission({ id: 'c', agent_name: 'coder', started_at: 1, tokens_in: 1200, tokens_out: 0 })),
+    { costUsd: null, tokens: 1200 },
+  );
+  assert.equal(formatWorkerJobUsd(0.42), '$0.42');
+  assert.equal(formatWorkerJobTokens(120_000), '120k');
+  const [card] = workerJobCards(
+    [mission({ id: 'd', agent_name: 'coder', started_at: 1, cost_usd: 0.42, tokens_in: 100_000, tokens_out: 20_000 })],
+    projects,
+    null,
+  );
+  assert.deepEqual(card?.cost, { costUsd: 0.42, tokens: 120_000 });
+});
+
+test('stalled_since marks the card; absent keeps it normal', () => {
+  const stalledAt = 1_700_000_000_000;
+  const [stalled] = workerJobCards(
+    [mission({ id: 'm1', agent_name: 'coder', started_at: 1, stalled_since: stalledAt })],
+    projects,
+    null,
+  );
+  assert.equal(stalled?.stalledSince, stalledAt);
+  assert.equal(workerJobQuietMinutes(stalledAt, stalledAt + 12 * 60_000), 12);
+  assert.equal(workerJobQuietMinutes(stalledAt, stalledAt + 30_000), 1);
+  const [plain] = workerJobCards(
+    [mission({ id: 'm2', agent_name: 'coder', started_at: 1 })],
+    projects,
+    null,
+  );
+  assert.equal(plain?.stalledSince, null);
 });

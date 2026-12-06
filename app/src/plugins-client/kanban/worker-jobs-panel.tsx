@@ -2,12 +2,13 @@
 
 /**
  * Running-worker cards for the Jobs panel: provider logo + model, task title,
- * start time, runtime, optional progress bar and optional forecast end.
- * Progress fields come from the mission list when the daemon sends them;
- * without them the card shows only "running for …", never an invented percent.
+ * start time, runtime, optional progress bar, optional forecast end, optional
+ * cost / tokens, optional PR link, and a yellow stall warning when the daemon
+ * sets `stalled_since`. Progress and cost fields come from the mission list
+ * when the daemon sends them; without them the card invents nothing.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { BrandMark } from '@/components/brand-mark';
 import { ChatLink } from '@/components/chat/chat-link';
 import { useChatRail } from '@/components/chat/chat-rails';
@@ -18,21 +19,38 @@ import { chatHref } from '@/lib/chat-island-params';
 import { formatElapsed } from '@/lib/elapsed';
 import { formatTime } from '@/lib/intl';
 import { t } from '@/lib/i18n';
+import { ALL_FILTER } from '@/lib/kanban-filters';
+import {
+  prWorkingByMission,
+  type PrWorkingLink,
+  type PrWorkingMission,
+  type PrWorkingPull,
+  type PrWorkingTask,
+} from '@/lib/pr-working';
 import { sharedGet } from '@/lib/shared-read';
 import { sseOn } from '@/lib/sse-stream';
 import { cn } from '@/lib/utils';
 import {
+  formatWorkerJobTokens,
+  formatWorkerJobUsd,
   workerJobCards,
+  workerJobQuietMinutes,
   type WorkerJobCard,
   type WorkerJobMission,
 } from '@/lib/worker-jobs';
+import { forgeHref } from './pull-request-page-api';
+import { aggregatePullAnswers, projectsForPullAggregation } from './pull-requests-aggregate';
+import type { PullRequestList } from './pull-requests-model';
 
 /** Slow catch-up only: mission start/end arrives on the stream. */
 const POLL_MS = 60_000;
 
+const projectPullsPath = (slug: string) => `/api/ui/projects/${encodeURIComponent(slug)}/pull-requests`;
+
 export function WorkerJobsPanel() {
   const [missions, setMissions] = useState<WorkerJobMission[]>([]);
   const [agentProjects, setAgentProjects] = useState<ReadonlyMap<string, string | null>>(new Map());
+  const [prByMission, setPrByMission] = useState<ReadonlyMap<string, PrWorkingLink>>(() => new Map());
   const [now, setNow] = useState(() => Date.now());
   const catalog = useBackendCatalog();
   const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
@@ -89,6 +107,52 @@ export function WorkerJobsPanel() {
     };
   }, []);
 
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refreshPrLinks() {
+      try {
+        const [tasksRes, pulls] = await Promise.all([
+          fetch('/api/ui/tasks?status=IN_PROGRESS', { cache: 'no-store' }),
+          loadPullsForJobs(slug),
+        ]);
+        if (!alive) return;
+        if (!tasksRes.ok) {
+          setPrByMission(new Map());
+          return;
+        }
+        const tj = (await tasksRes.json()) as { tasks?: PrWorkingTask[] };
+        if (!alive) return;
+        setPrByMission(prWorkingByMission(
+          pulls,
+          missions as PrWorkingMission[],
+          tj.tasks ?? [],
+        ));
+      } catch {
+        if (alive) setPrByMission(new Map());
+      }
+    }
+    void refreshPrLinks();
+    const bump = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { void refreshPrLinks(); }, 400);
+    };
+    const onProjects = () => { bump(); };
+    if (typeof window !== 'undefined') window.addEventListener('timon:projects-changed', onProjects);
+    const stops = [
+      sseOn('mission_started', bump),
+      sseOn('mission_complete', bump),
+      sseOn('task_done', bump),
+      sseOn('task_blocked', bump),
+    ];
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      if (typeof window !== 'undefined') window.removeEventListener('timon:projects-changed', onProjects);
+      for (const stop of stops) stop();
+    };
+  }, [missions, slug]);
+
   const cards = useMemo(
     () => workerJobCards(missions, agentProjects, slug),
     [missions, agentProjects, slug],
@@ -111,20 +175,52 @@ export function WorkerJobsPanel() {
   return (
     <ul data-worker-jobs="" className="flex flex-col gap-1.5" aria-label={t('workerJobs.listLabel')}>
       {cards.map((card) => (
-        <WorkerJobCardRow key={card.missionId} card={card} now={now} catalog={catalog} />
+        <WorkerJobCardRow
+          key={card.missionId}
+          card={card}
+          now={now}
+          catalog={catalog}
+          pr={prByMission.get(card.missionId) ?? null}
+        />
       ))}
     </ul>
   );
 }
 
-function WorkerJobCardRow({
+async function loadPullsForJobs(slug: string | null): Promise<PrWorkingPull[]> {
+  if (slug && slug !== ALL_FILTER) {
+    const res = await sharedGet(projectPullsPath(slug));
+    if (!res.ok) return [];
+    const list = (await res.json()) as PullRequestList;
+    return list.pulls ?? [];
+  }
+  const pr = await sharedGet('/api/ui/projects');
+  if (!pr.ok) return [];
+  const pj = (await pr.json().catch(() => ({}))) as { projects?: { slug: string }[] };
+  const slugs = projectsForPullAggregation((pj.projects ?? []).map((p) => p.slug));
+  const answers = await Promise.all(slugs.map(async (s) => {
+    try {
+      const res = await sharedGet(projectPullsPath(s));
+      if (!res.ok) return { slug: s, list: null as PullRequestList | null };
+      return { slug: s, list: (await res.json()) as PullRequestList };
+    } catch {
+      return { slug: s, list: null as PullRequestList | null };
+    }
+  }));
+  return aggregatePullAnswers(answers);
+}
+
+/** Exported for headless card tests (cost line, PR link, stall colour). */
+export function WorkerJobCardRow({
   card,
   now,
   catalog,
+  pr,
 }: {
   card: WorkerJobCard;
   now: number;
   catalog: BackendCatalog;
+  pr: PrWorkingLink | null;
 }) {
   const mark = card.backend
     ? taskModelMark(catalog, {
@@ -142,14 +238,26 @@ function WorkerJobCardRow({
     || card.modelLabel
     || providerName
     || t('workerJobs.unknownModel');
+  const stalled = card.stalledSince != null;
+  const quietMinutes = stalled ? workerJobQuietMinutes(card.stalledSince!, now) : null;
+  const costText = costLine(card);
+  const prHref = pr ? forgeHref(pr.url) : null;
 
   return (
-    <li>
+    <li
+      data-worker-job={card.missionId}
+      data-worker-job-stalled={stalled ? '' : undefined}
+      className={cn(
+        'rounded-xl border transition-colors',
+        stalled
+          ? 'border-[hsl(var(--warning)/0.55)] bg-[hsl(var(--warning)/0.10)] hover:border-[hsl(var(--warning)/0.75)] hover:bg-[hsl(var(--warning)/0.14)]'
+          : 'border-border/60 bg-card/70 hover:border-primary/60 hover:bg-card/90',
+      )}
+    >
       <ChatLink
         href={chatHref(card.agent, card.missionId)}
         title={t('workerJobs.open')}
-        data-worker-job={card.missionId}
-        className="block rounded-xl border border-border/60 bg-card/70 px-3 py-2 transition-colors hover:border-primary/60 hover:bg-card/90"
+        className="block px-3 pt-2 pb-1"
       >
         <div className="flex items-center gap-2">
           {!mark.empty ? (
@@ -196,7 +304,20 @@ function WorkerJobCardRow({
               {t('workerJobs.eta', { time: ends })}
             </span>
           )}
+          {quietMinutes != null && (
+            <span
+              data-worker-job-quiet=""
+              className="ml-2 text-[hsl(var(--warning))]"
+            >
+              {t('workerJobs.quietFor', { minutes: quietMinutes })}
+            </span>
+          )}
         </p>
+        {costText && (
+          <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground" data-worker-job-cost="">
+            {costText}
+          </p>
+        )}
         {card.progress && (
           <div className="mt-1.5" data-worker-job-progress="">
             <div className="mb-0.5 flex items-center justify-between text-[10.5px] tabular-nums text-muted-foreground">
@@ -224,6 +345,32 @@ function WorkerJobCardRow({
           </div>
         )}
       </ChatLink>
+      {pr && prHref && (
+        <div className="px-3 pb-2">
+          <a
+            href={prHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-worker-job-pr={String(pr.number)}
+            title={t('workerJobs.prLinkLabel', { number: pr.number })}
+            className="text-[11px] text-primary hover:underline"
+            onClick={(e: MouseEvent<HTMLAnchorElement>) => e.stopPropagation()}
+          >
+            {t('workerJobs.prLink', { number: pr.number })}
+          </a>
+        </div>
+      )}
     </li>
   );
+}
+
+function costLine(card: WorkerJobCard): string | null {
+  const cost = card.cost;
+  if (!cost) return null;
+  const usd = cost.costUsd != null ? formatWorkerJobUsd(cost.costUsd) : null;
+  const tokens = cost.tokens != null ? formatWorkerJobTokens(cost.tokens) : null;
+  if (usd && tokens) return t('workerJobs.costWithTokens', { cost: usd, tokens });
+  if (usd) return t('workerJobs.costOnly', { cost: usd });
+  if (tokens) return t('workerJobs.tokensOnly', { tokens });
+  return null;
 }

@@ -3515,7 +3515,13 @@
     "runtime": "{time}",
     "eta": "Ende ~ {time}",
     "percent": "{pct} %",
-    "steps": "{done}/{total}"
+    "steps": "{done}/{total}",
+    "costWithTokens": "{cost} · {tokens} Tokens",
+    "costOnly": "{cost}",
+    "tokensOnly": "{tokens} Tokens",
+    "prLink": "PR #{number}",
+    "prLinkLabel": "Pull Request #{number} öffnen",
+    "quietFor": "still seit {minutes} Min."
   },
   "missionStop": {
     "byGeneral": "gestoppt (vom General)",
