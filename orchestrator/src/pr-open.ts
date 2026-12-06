@@ -625,6 +625,101 @@ export async function openPullRequest(request: PrOpenRequest, deps: PrOpenDeps =
   }
 }
 
+// ─── A draft opened before the work starts ──────────────────────────────────
+
+export type DraftPrText = {
+  title: string;
+  body: string;
+  /** Message of the empty commit that starts the branch: a pull request needs
+   *  one commit beyond its target, and the work has not begun yet. */
+  startMessage: string;
+};
+
+export type DraftPrOutcome =
+  | { ok: true; pr: PullRequestRef; existing: boolean; opened: boolean }
+  | { ok: false; reason: string; checks?: PrCheck[] };
+
+/**
+ * Opens the pull request of an integration branch as a draft, before any work
+ * is on it (the plan's pull request, `plan-pr.ts`). When the branch brings
+ * nothing beyond its target yet, an empty start commit is written on it by
+ * reference only (`commit-tree` + `update-ref` with the old value: no checkout,
+ * no hook). Then the same checks as `openPullRequest`, a push never forced, a
+ * draft pull request, and the row goes 'open'. A pull request already open is
+ * answered as it is; one the forge already has for the branch is taken over.
+ */
+export async function openDraftPullRequest(
+  row: IntegrationRow, text: DraftPrText, chainIds: readonly string[], deps: PrOpenDeps = {},
+): Promise<DraftPrOutcome> {
+  if (row.branch.startsWith('sec/') || row.mode === 'branch') {
+    return { ok: false, reason: `${row.branch} is under embargo or lands by hand: Timon never pushes it` };
+  }
+  if (row.state === 'open' && row.pr_number && row.pr_url) {
+    return { ok: true, pr: { number: row.pr_number, url: row.pr_url }, existing: true, opened: false };
+  }
+  if (row.state !== 'branch') return { ok: false, reason: `the pull request of ${row.branch} is already ${row.state}` };
+  const resolved = pullRequestSetting(row, row.project);
+  if ('refusal' in resolved) return { ok: false, reason: resolved.refusal };
+  const { setting, remoteUrl, account, repository } = resolved;
+
+  const key = `${row.repo}\0${row.branch}`;
+  if (busy.has(key)) return { ok: false, reason: `a pull request is already being opened for ${row.branch}` };
+  busy.add(key);
+  try {
+    const started = await startCommit(row, text.startMessage);
+    if (!started.ok) return started;
+    const forge = (deps.forge ?? ((dir) => githubForge(dir, deps.runners)))(setting.gh_config_dir);
+    const transport = (deps.transport ?? ((r) => gitTransport(r, deps.runners)))(row.repo);
+    const { checks, head } = await runPrChecks({
+      row, chainIds, remoteUrl, account, forge, transport,
+      title: text.title, body: text.body, publicTree: deps.publicTree ?? runPublicTree,
+    });
+    const failed = checks.filter((c) => !c.ok);
+    if (failed.length > 0 || !head) {
+      return { ok: false, reason: failed.map((c) => `${c.name}: ${c.detail}`).join('; ') || `${row.branch} has no commit`, checks };
+    }
+    const pushed = await transport.pushBranch(remoteUrl, row.branch);
+    if (!pushed.ok) return { ok: false, reason: `${row.branch} was not pushed: ${pushed.reason}`, checks };
+    const created = await forge.createPullRequest({
+      repo: repository, base: row.target, head: row.branch, title: text.title, body: text.body, draft: true,
+    });
+    if (!created.ok) return { ok: false, reason: `${row.branch} was pushed, the draft pull request was not created: ${created.reason}`, checks };
+    dbApi.markIntegrationOpen(row.id, { number: created.pr.number, url: created.pr.url, headSha: head });
+    return { ok: true, pr: created.pr, existing: created.existing, opened: true };
+  } finally {
+    busy.delete(key);
+  }
+}
+
+/**
+ * The empty commit a draft needs when the branch is still its target's tip.
+ * A branch that already brings commits (a start replayed after a crash) is
+ * left as it is; one checked out somewhere is never moved under its files.
+ */
+async function startCommit(row: IntegrationRow, message: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const repo = row.repo;
+  const head = await refSha(repo, `refs/heads/${row.branch}`);
+  if (!head) return { ok: false, reason: `${row.branch} does not exist in the repository` };
+  const target = await refSha(repo, `refs/remotes/${row.remote}/${row.target}`);
+  if (!target) return { ok: false, reason: `${row.remote}/${row.target} was never fetched into the repository` };
+  const count = await gitRead(repo, ['rev-list', '--count', `${target}..${head}`]);
+  if (count.code !== 0) return { ok: false, reason: `cannot count the commits of ${row.branch}` };
+  if (Number(count.stdout.trim()) > 0) return { ok: true };
+  const worktrees = await gitRead(repo, ['worktree', 'list', '--porcelain']);
+  if (worktrees.code !== 0) return { ok: false, reason: 'cannot list the worktrees of the repository' };
+  if (worktrees.stdout.split('\n').some((line) => line.trim() === `branch refs/heads/${row.branch}`)) {
+    return { ok: false, reason: `${row.branch} is checked out in a worktree: its start commit is never written under its files` };
+  }
+  const commit = await gitRead(repo, ['commit-tree', `${head}^{tree}`, '-p', head, '-m', message]);
+  const sha = commit.stdout.trim();
+  if (commit.code !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) {
+    return { ok: false, reason: `the start commit of ${row.branch} could not be written: ${redactedOutput(commit.stderr) || 'git failed'}` };
+  }
+  const moved = await gitRead(repo, ['update-ref', '-m', 'timon: start the plan branch', `refs/heads/${row.branch}`, sha, head]);
+  if (moved.code !== 0) return { ok: false, reason: `${row.branch} moved while its start commit was written: start the package again` };
+  return { ok: true };
+}
+
 // ─── Pushing a repair ───────────────────────────────────────────────────────
 
 export type PrUpdateOutcome =
