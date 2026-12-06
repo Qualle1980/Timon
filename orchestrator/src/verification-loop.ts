@@ -66,11 +66,13 @@ import { hookOutcome, observe, runFieldsOf } from './supervision/hooks.js';
 import { noteReviewFindingSafely } from './lessons.js';
 import { GENERAL_LANDING, generalIntegrates } from './general-integrate.js';
 import { mainAgentName } from './main-agent.js';
+import { MAX_REVIEW_ROUNDS } from './plan-stage.js';
 
 const exec = execFileHost;
 // Two full attempts per chain, the first one included (Ahmad 05/12/2026): after the second
 // review without a pass the General analyses the cause instead of a blind third round.
-const MAX_ITERATIONS = 2;
+// The number lives with the plan stages, which show "round n/2" from the same value.
+const MAX_ITERATIONS = MAX_REVIEW_ROUNDS;
 
 // Parsing a review verdict lives in `review-verdict.ts`: it is shared with the
 // dispatcher (dispatch gate for pre-created merge tasks). Re-exported here so
