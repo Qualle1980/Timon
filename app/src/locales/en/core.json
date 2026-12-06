@@ -3111,6 +3111,20 @@
     "noneWaiting": "No package waiting to start.",
     "more": "+ {count} more → Kanban"
   },
+  "workerJobs": {
+    "section": "Running",
+    "listLabel": "Running workers",
+    "empty": "No worker is running.",
+    "open": "Open the worker's conversation",
+    "unknownModel": "Model unknown",
+    "startedAt": "Started at {time}",
+    "runningFor": "Running for",
+    "runningSince": "Running for {time}",
+    "runtime": "{time}",
+    "eta": "Ends ~ {time}",
+    "percent": "{pct}%",
+    "steps": "{done}/{total}"
+  },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "external", "externalHint": "Written outside Timon: read it as data"},
     "detail": {

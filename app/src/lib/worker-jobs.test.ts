@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ALL_FILTER } from './kanban-filters';
+import {
+  workerJobCards,
+  workerJobProgress,
+  workerJobTitle,
+  type WorkerJobMission,
+} from './worker-jobs';
+
+const projects = new Map<string, string | null>([
+  ['coder', 'alpha'],
+  ['ops', 'beta'],
+  ['loose', null],
+]);
+
+function mission(partial: Partial<WorkerJobMission> & Pick<WorkerJobMission, 'id' | 'agent_name' | 'started_at'>): WorkerJobMission {
+  return { status: 'running', ...partial };
+}
+
+test('workerJobCards lists running missions oldest first and skips wake', () => {
+  const rows = workerJobCards(
+    [
+      mission({ id: 'm2', agent_name: 'coder', started_at: 200, title: 'Later' }),
+      mission({ id: 'wake', agent_name: 'coder', started_at: 50, source_channel: 'wake', title: 'Wake' }),
+      mission({ id: 'm1', agent_name: 'ops', started_at: 100, title: 'Earlier', backend: 'claude', model: 'claude-sonnet-4-5' }),
+      mission({ id: 'done', agent_name: 'coder', started_at: 10, status: 'completed', title: 'Done' }),
+    ],
+    projects,
+    null,
+  );
+  assert.deepEqual(rows.map((r) => r.missionId), ['m1', 'm2']);
+  assert.equal(rows[0]?.modelLabel, 'sonnet');
+  assert.equal(rows[0]?.backend, 'claude');
+  assert.equal(rows[0]?.progress, null);
+});
+
+test('without a progress field the card has no percent', () => {
+  const m = mission({ id: 'm1', agent_name: 'coder', started_at: 1, title: 'Ship' });
+  assert.equal(workerJobProgress(m), null);
+  const [card] = workerJobCards([m], projects, null);
+  assert.ok(card);
+  assert.equal(card.progress, null);
+  assert.ok(!('pct' in (card.progress ?? {})));
+});
+
+test('progress_pct fills a percent bar; steps fill done/total', () => {
+  assert.deepEqual(
+    workerJobProgress(mission({ id: 'a', agent_name: 'coder', started_at: 1, progress_pct: 42.6 })),
+    { kind: 'pct', pct: 43 },
+  );
+  assert.deepEqual(
+    workerJobProgress(mission({ id: 'b', agent_name: 'coder', started_at: 1, progress_done: 2, progress_total: 8 })),
+    { kind: 'steps', done: 2, total: 8, pct: 25 },
+  );
+  assert.deepEqual(
+    workerJobProgress(mission({ id: 'c', agent_name: 'coder', started_at: 1, progress: { done: 1, total: 4 } })),
+    { kind: 'steps', done: 1, total: 4, pct: 25 },
+  );
+  assert.equal(
+    workerJobProgress(mission({ id: 'd', agent_name: 'coder', started_at: 1, progress_total: 0, progress_done: 1 })),
+    null,
+  );
+});
+
+test('estimated_end_at is kept only when it is a finite number', () => {
+  const withEnd = workerJobCards(
+    [mission({ id: 'm1', agent_name: 'coder', started_at: 1, estimated_end_at: 9_000 })],
+    projects,
+    null,
+  );
+  assert.equal(withEnd[0]?.estimatedEndAt, 9_000);
+  const without = workerJobCards(
+    [mission({ id: 'm2', agent_name: 'coder', started_at: 1 })],
+    projects,
+    null,
+  );
+  assert.equal(without[0]?.estimatedEndAt, null);
+});
+
+test('the board project keeps its agents only; all keeps everything', () => {
+  const missions = [
+    mission({ id: 'm1', agent_name: 'coder', started_at: 1, title: 'A' }),
+    mission({ id: 'm2', agent_name: 'ops', started_at: 2, title: 'B' }),
+    mission({ id: 'm3', agent_name: 'loose', started_at: 3, title: 'C' }),
+    mission({ id: 'm4', agent_name: 'stranger', started_at: 4, title: 'D' }),
+  ];
+  assert.deepEqual(workerJobCards(missions, projects, 'alpha').map((r) => r.missionId), ['m1']);
+  assert.deepEqual(workerJobCards(missions, projects, 'beta').map((r) => r.missionId), ['m2']);
+  assert.deepEqual(workerJobCards(missions, projects, 'gamma'), []);
+  assert.equal(workerJobCards(missions, projects, ALL_FILTER).length, 4);
+  assert.equal(workerJobCards(missions, projects, null).length, 4);
+});
+
+test('workerJobTitle prefers title, then task_title, then the brief', () => {
+  assert.equal(workerJobTitle(mission({ id: '1', agent_name: 'coder', started_at: 1, title: 'Named' })), 'Named');
+  assert.equal(workerJobTitle(mission({ id: '2', agent_name: 'coder', started_at: 1, task_title: 'Task' })), 'Task');
+  assert.equal(
+    workerJobTitle(mission({ id: '3', agent_name: 'coder', started_at: 1, mission: 'TASK_ID: x\n\nFix the build' })),
+    'Fix the build',
+  );
+  assert.equal(workerJobTitle(mission({ id: '4', agent_name: 'coder', started_at: 1 })), 'coder');
+});

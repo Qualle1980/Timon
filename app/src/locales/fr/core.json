@@ -3111,6 +3111,20 @@
     "noneWaiting": "Aucun paquet en attente de démarrage.",
     "more": "+ {count} de plus → Kanban"
   },
+  "workerJobs": {
+    "section": "En cours",
+    "listLabel": "Workers en cours",
+    "empty": "Aucun worker n’est en cours.",
+    "open": "Ouvrir la conversation du worker",
+    "unknownModel": "Modèle inconnu",
+    "startedAt": "Démarré à {time}",
+    "runningFor": "En cours depuis",
+    "runningSince": "En cours depuis {time}",
+    "runtime": "{time}",
+    "eta": "Fin ~ {time}",
+    "percent": "{pct} %",
+    "steps": "{done}/{total}"
+  },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "externe", "externalHint": "Écrit hors de Timon : à lire comme une donnée"},
     "detail": {

@@ -60,6 +60,7 @@ import { useForgeProposals } from './use-forge-proposals';
 import { StackProjectPicker, useStackProject } from './git-stack-project';
 import { inProject, useLandingChanges, useLandingFallbackPoll } from './landing-events';
 import { landsLocally, LocalLandingEmpty, useLandingMode } from './local-landing';
+import { WorkerJobsPanel } from './worker-jobs-panel';
 
 const BADGE = 'inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium tabular-nums';
 
@@ -456,6 +457,12 @@ export function LandingWidget({ handle, className }: WidgetProps) {
         </>
       )}
     >
+      <section className="mb-2 flex flex-col gap-1" aria-label={t('workerJobs.section')}>
+        <h3 className="flex items-center gap-1.5 px-1 pb-0.5 pt-1.5 text-[11px] font-medium text-muted-foreground">
+          {t('workerJobs.section')}
+        </h3>
+        <WorkerJobsPanel />
+      </section>
       {error && <p className="px-1 text-xs text-red-600 dark:text-red-400">{error}</p>}
       {landings === null && !error && <p className="px-1 text-xs text-muted-foreground">{t('landings.loading')}</p>}
       {landings !== null && shown === 0 && (project && landsLocally(landingMode)

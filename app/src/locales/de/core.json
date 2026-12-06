@@ -3500,6 +3500,20 @@
     "noneWaiting": "Kein Paket wartet auf den Start.",
     "more": "+ {count} weitere → Kanban"
   },
+  "workerJobs": {
+    "section": "Läuft",
+    "listLabel": "Laufende Worker",
+    "empty": "Kein Worker läuft.",
+    "open": "Gespräch des Workers öffnen",
+    "unknownModel": "Modell unbekannt",
+    "startedAt": "Gestartet um {time}",
+    "runningFor": "Läuft seit",
+    "runningSince": "Läuft seit {time}",
+    "runtime": "{time}",
+    "eta": "Ende ~ {time}",
+    "percent": "{pct} %",
+    "steps": "{done}/{total}"
+  },
   "projectTodo": {
     "origin": {
       "issue": "Issue {repo}#{number}",
