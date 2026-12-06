@@ -9,7 +9,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { PIPELINES, dbApi, isTaskType, type DbViewer, type ProjectTodoRow, type TaskType } from '../../db.js';
+import { PIPELINES, dbApi, isTaskType, planItemAcceptance, type DbViewer, type ProjectTodoRow, type TaskType } from '../../db.js';
+import { ACCEPTANCE_HEADING } from '../../plan-stage.js';
 import { loadConfig } from '../../agent-config.js';
 import { gitTaskRefusal, isPlausibleGitRef } from '../../task-git.js';
 import { scopedDb } from '../../users/scoped-db.js';
@@ -34,6 +35,16 @@ export type PromotionTaskSpec = {
 export type PromotionOutcome =
   | { ok: true; task: { id: string }; item: ReturnType<typeof withLinksOne<ProjectTodoRow>> | undefined }
   | ({ ok: false } & PromotionRefusal);
+
+/**
+ * The acceptance criteria of a plan package, numbered, for the worker's brief:
+ * the review judges each one by its number (phase 3). Empty for a plain idea.
+ */
+export function acceptanceSection(item: Pick<ProjectTodoRow, 'acceptance'>): string {
+  const criteria = planItemAcceptance(item);
+  if (!criteria.length) return '';
+  return `\n\n${ACCEPTANCE_HEADING}\n${criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`;
+}
 
 /** The link is authoritative, not the status: an idea set back to `open` by a PATCH
  *  would stay promoted, and a second promotion would orphan the first task. */
@@ -79,7 +90,7 @@ export function promoteTodoItem(
     title: item.text,
     // Provenance in the description too: the agent that receives this brief does not
     // read the database, and must be able to trace back to the idea.
-    description: [item.notes ?? '', `\n(Promoted from idea #${item.id} of the project's TO DO notebook.)`]
+    description: [item.notes ?? '', acceptanceSection(item), `\n(Promoted from idea #${item.id} of the project's TO DO notebook.)`]
       .join('').trim(),
     project: project || null,
     todoId: item.id,

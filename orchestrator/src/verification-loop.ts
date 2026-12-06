@@ -48,7 +48,7 @@
  *   - `chore`/`doc`/`research` tasks are ignored (code/review only).
  */
 import { randomUUID } from 'node:crypto';
-import { dbApi, isCodeOnlyPipeline, type TaskRow } from './db.js';
+import { dbApi, isCodeOnlyPipeline, planItemAcceptance, type TaskRow } from './db.js';
 import { loadConfig } from './agent.js';
 import { taskProjectSlug } from './task-project.js';
 import { readRoles } from './projects.js';
@@ -66,11 +66,13 @@ import { hookOutcome, observe, runFieldsOf } from './supervision/hooks.js';
 import { noteReviewFindingSafely } from './lessons.js';
 import { GENERAL_LANDING, generalIntegrates } from './general-integrate.js';
 import { mainAgentName } from './main-agent.js';
+import { ACCEPTANCE_HEADING, MAX_REVIEW_ROUNDS } from './plan-stage.js';
 
 const exec = execFileHost;
 // Two full attempts per chain, the first one included (Ahmad 05/12/2026): after the second
 // review without a pass the General analyses the cause instead of a blind third round.
-const MAX_ITERATIONS = 2;
+// The number lives with the plan stages, which show "round n/2" from the same value.
+const MAX_ITERATIONS = MAX_REVIEW_ROUNDS;
 
 // Parsing a review verdict lives in `review-verdict.ts`: it is shared with the
 // dispatcher (dispatch gate for pre-created merge tasks). Re-exported here so
@@ -408,6 +410,7 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     root.description ?? root.title,
     ``,
     ...generalInstructionsSection(task, root),
+    ...reviewCriteriaSection(root),
     `## How to judge (read this before you look at the code)`,
     `Judge ONLY against the mission above and the General's instructions: they are the acceptance criteria.`,
     `\`changes_requested\` only for: a requirement of the mission that is not met, a reproducible bug in the changed code`,
@@ -836,6 +839,25 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
   console.log(
     `[verification] review ${task.id} changes_requested → code ${codeId} (iter ${nextIter}, BLOCKED until the General checked the findings)`,
   );
+}
+
+/**
+ * The acceptance criteria of the plan package the chain works for (phase 3), and the duty to
+ * judge each one: a `pass` that says one is not met counts as `changes_requested`
+ * (`review-verdict.ts`). Nothing for a chain outside a plan.
+ */
+export function reviewCriteriaSection(root: TaskRow): string[] {
+  const item = root.todo_id ? dbApi.getProjectTodo(root.todo_id) : undefined;
+  const criteria = item?.plan_id ? planItemAcceptance(item) : [];
+  if (!criteria.length) return [];
+  return [
+    `${ACCEPTANCE_HEADING} (judge every one)`,
+    ...criteria.map((c, i) => `${i + 1}. ${c}`),
+    ``,
+    `For each criterion write one line in your closing comment: \`criterion <n>: met\` or \`criterion <n>: not met - why\`,`,
+    `and, in the JSON, \`"criteria": [{"n": 1, "met": true}]\`. A \`pass\` with any criterion not met counts as \`changes_requested\`.`,
+    ``,
+  ];
 }
 
 /** Where the General writes the coder's exact instructions in a correction task. */

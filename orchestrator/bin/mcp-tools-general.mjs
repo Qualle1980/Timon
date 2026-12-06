@@ -167,7 +167,9 @@ export const GENERAL_READ_TOOLS = Object.freeze([
  * Catalog tools only the General profile shows: an ordinary mission's `tools/list` leaves them
  * out and its calls to them are refused before the daemon. The daemon route stays the authority.
  */
-export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 'vault_search', 'vault_remember']);
+// The clockwork's work plan tools (phase 3): the General leads, so only its conversation plans.
+export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -185,7 +187,7 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_rem
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['vault_map', 'vault_search', 'vault_remember']);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS]);
 
 /** Only the arguments a route takes: an unknown key would be refused by the daemon anyway. */
 function pick(args, keys) {

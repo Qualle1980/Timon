@@ -64,6 +64,8 @@ import { dropHeldResult, landingHolds, landingOf, submitResult } from '../../tas
 import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../general-integrate.js';
 import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
+import { planItemRefusal } from '../../plan-duty.js';
+import { planItemOfTask, rootStage } from '../../plan-service.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -479,6 +481,22 @@ export function mergedShaRefusal(task: TaskRow, sha: string): string | null {
   if (task.type !== 'code' || isCodeOnlyPipeline(task.pipeline)) return null;
   if (shaInBase(taskRepo(task), task.base_branch, sha) !== 'not_contained') return null;
   return `Commit ${sha} is not in ${task.base_branch} of this repository. Check the sha of the merge.`;
+}
+
+/**
+ * Phase 3: in a plan's chain only the person may record a merge by hand. A sha
+ * on a full-pipeline code task skips its review, and on a merge task it skips
+ * the person's yes; an agent doing either would tick its package done.
+ */
+export function planMergedShaRefusal(req: express.Request, task: TaskRow): string | null {
+  if (isPersonAuth(req.auth)) return null;
+  // The operator at the CLI speaks for the person; an agent behind the daemon token names itself.
+  if (req.auth?.kind === 'daemon-token' && !req.header('X-TIMON-Agent') && !req.header('X-TIMON-Mission')) return null;
+  if (task.type === 'code' && isCodeOnlyPipeline(task.pipeline)) return null;
+  if (task.type !== 'code' && task.type !== 'merge') return null;
+  if (!planItemOfTask(task)) return null;
+  return `Task ${task.id.slice(0, 8)} works for a package of the work plan: its merge is proven by the review and the integration, `
+    + 'never recorded by hand by an agent. Only the person may mark it merged.';
 }
 
 /**
@@ -948,6 +966,14 @@ export function validateTaskBody(
     }
     type = body.type;
   }
+  // Phase 3 (B2): while the General integrates, the daemon writes the one
+  // review of each chain itself. A review created by hand sat outside every
+  // chain: nothing read its verdict, and its reviewer was resumed for days.
+  if (type === 'review' && generalIntegrates()) {
+    const detail = 'The daemon creates the review of a chain itself. To check work again, reopen its existing review task; '
+      + 'a pull request from outside goes through the external pull request review.';
+    return refused(409, { ...apiError('review_outside_chain', `review refused: ${detail}`, { detail }) });
+  }
   const landing = landingRefusal(body.landing, type);
   if (landing) return refused(400, { ...apiError('task_field_invalid', landing, { detail: landing }) });
   // Refused here rather than BLOCKED at dispatch: the caller learns at once
@@ -969,7 +995,46 @@ export function validateTaskBody(
   // Checked before the task exists: a refused link must not leave a task behind.
   const todo = parseTodoLink(req, body.todo_id);
   if (!todo.ok) return refused(400, { ...todo.body });
+  // The plan duty (phase 3): while the General leads, its worker tasks belong to a plan package.
+  const planRefusal = planItemRefusal({
+    callerAgent: callingMissionAgent(req),
+    type,
+    todoId: todo.value,
+    project: body.project || null,
+    pipeline: body.pipeline,
+  });
+  if (planRefusal) return refused(409, { ...apiError('plan_item_required', planRefusal, { detail: planRefusal }) });
   return { ok: true, value: { planGroup, scheduledAt: sched.value, schedWarning, type, base, todoId: todo.value } };
+}
+
+/**
+ * Phase 3: the honest stage of a chain, on its root card only (follow-ups stay
+ * plain cards): `chain_stage`, its review `round` of `max_rounds`, the `plan`
+ * package it works for, and the fenced `landing_state` of its current code task
+ * (handed in, or failed to land). The board sorts its columns by it; the
+ * General reads it through kanban_get / kanban_list.
+ */
+function chainStageFields(task: TaskRow, listChain: (rootId: string) => TaskRow[]): Record<string, unknown> {
+  if (!CHAIN_ROOT_TYPES.has(task.type) || task.verification_root_id || task.parent_task_id) return {};
+  const chain = listChain(task.id);
+  const { stage, plan } = rootStage(task, chain);
+  const current = chain.filter((c) => c.type === 'code').sort((a, b) => b.iteration - a.iteration || b.created_at - a.created_at)[0] ?? task;
+  return {
+    chain_stage: stage.stage,
+    round: stage.round,
+    max_rounds: stage.maxRounds,
+    plan,
+    landing_state: landingOf(current.id)?.state ?? null,
+  };
+}
+
+const CHAIN_ROOT_TYPES = new Set<string>(['code', 'research', 'doc', 'chore']);
+
+/** The agent of the mission behind a mission token, null for a person or the operator. */
+function callingMissionAgent(req: express.Request): string | null {
+  const auth = req.auth;
+  if (!isMissionAuth(auth)) return null;
+  return scopedDb(viewerFromRequest(req)).getMission(auth!.missionId!)?.agent_name ?? null;
 }
 
 /**
@@ -1390,7 +1455,13 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       modelBackend: new Map<string, string | null>(),
       routing: new Map<string, TaskRouting>(),
     };
-    const listChain = (rootId: string) => dbApi.listVerificationChain(rootId);
+    // One chain read per root and request: the merge flag and the stage share it.
+    const chains = new Map<string, TaskRow[]>();
+    const listChain = (rootId: string) => {
+      let chain = chains.get(rootId);
+      if (!chain) { chain = dbApi.listVerificationChain(rootId); chains.set(rootId, chain); }
+      return chain;
+    };
     // Only the number: the card shows a paperclip, the dialog reads the list.
     const attachmentCounts = countTaskAttachments(tasks);
     // `listed`, not `all`: a todo_id filter must not hide a task's dependents.
@@ -1407,6 +1478,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         ...(runner ? { run_by: runner } : {}),
         ...withPendingPermission(t, pending),
         ...(codeAwaitsMerge(t, listChain) ? { awaiting_merge: true } : {}),
+        ...chainStageFields(t, listChain),
         // Only on a chain merged into an integration branch: 'integrated'
         // until that branch lands, then 'landed' (or 'closed').
         ...(usesIntegrationBranch(t.integration_mode) ? { landing: chainLanding(t) } : {}),
@@ -1587,6 +1659,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         return;
       }
       if (mergedShaSubmits(task)) { answerSubmission(req, res, task, body.merged_sha); return; }
+      const planRefusal = planMergedShaRefusal(req, task);
+      if (planRefusal) { res.status(409).json(apiError('plan_item_closed_by_daemon', planRefusal, { detail: planRefusal })); return; }
       const shaRefusal = mergedShaRefusal(task, body.merged_sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: body.merged_sha, base: task.base_branch ?? '' })); return; }
     }
@@ -1642,6 +1716,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       res.status(400).json(apiError('task_not_mergeable', 'Only a code or merge task can be marked merged.'));
       return;
     }
+    const planRefusal = planMergedShaRefusal(req, task);
+    if (planRefusal) { res.status(409).json(apiError('plan_item_closed_by_daemon', planRefusal, { detail: planRefusal })); return; }
     if (usesIntegrationBranch(task.integration_mode)) {
       try {
         await markIntegrationMerged(req, res, task, rawSha.toLowerCase(), parsed.value.comment, deps);
@@ -1816,6 +1892,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     const attachments = taskAttachmentsWithInherited(task).map(publicTaskAttachment);
     res.json({ task: {
       ...task, effective_backend: backend, effective_model: model, attachments,
+      ...chainStageFields(task, (id) => dbApi.listVerificationChain(id)),
       ...(runner ? { run_by: runner } : {}),
       ...withPendingPermission(task, readablePendingPermissions([task], scope)),
     } });
@@ -1906,6 +1983,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       }
       // A submission writes nothing else of the body: the task stays as it is until it lands.
       if (mergedShaSubmits(task)) { answerSubmission(req, res, task, sha); return; }
+      const planRefusal = planMergedShaRefusal(req, task);
+      if (planRefusal) { res.status(409).json(apiError('plan_item_closed_by_daemon', planRefusal, { detail: planRefusal })); return; }
       const shaRefusal = mergedShaRefusal(task, sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha, base: task.base_branch ?? '' })); return; }
     }

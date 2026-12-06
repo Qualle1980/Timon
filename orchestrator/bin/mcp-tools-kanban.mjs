@@ -77,6 +77,90 @@ export const tools = [
       required: ['id', 'summary'],
     },
   },
+  // The clockwork's work plan (phase 3): only the General plans; ordinary missions never see these.
+  {
+    name: 'plan_submit',
+    title: 'Submit a work plan',
+    description:
+      'Before any worker starts, write the plan of the job: 1-12 packages, each with 1-3 checkable acceptance criteria '
+      + '(at least 10 characters; the review judges each one). A `code` package names its git `base`. The packages appear '
+      + 'at once in the project\'s TO DO column; no approval is needed. Start them one by one with `plan_item_start`. '
+      + 'With `plan_id` and `reason`: add packages to an open plan instead.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        plan_id: { type: 'string', description: 'Add to this open plan instead of creating one (needs `reason`).' },
+        reason: { type: 'string', minLength: 5, description: 'Why packages are added to an existing plan.' },
+        title: { type: 'string', description: 'Short title of the plan (new plan only).' },
+        project: { type: 'string', description: 'Project slug (new plan only).' },
+        goal: { type: 'string', description: 'What the whole plan achieves (new plan only).' },
+        items: {
+          type: 'array', minItems: 1, maxItems: 12,
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: 'Title of the package.' },
+              notes: { type: 'string', description: 'The brief for the worker (markdown).' },
+              kind: { type: 'string', enum: ['code', 'research', 'doc', 'chore'] },
+              acceptance: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string', minLength: 10 } },
+              base: { type: 'string', description: 'Git base branch; required for `code`.' },
+            },
+            required: ['text', 'kind', 'acceptance'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
+    name: 'plan_get',
+    title: 'Read a work plan',
+    description: 'Reads a plan with every package: stage (todo, in_progress, review, rework, integrate, done, stuck, dropped), '
+      + 'review round n/2, why it waits, its pull request and who works on it. Without `id`: the open plans of `project`.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: id('Plan'), project: { type: 'string', description: 'Project slug, to list its open plans.' } },
+    },
+  },
+  {
+    name: 'plan_item_start',
+    title: 'Start a plan package',
+    description: 'Starts one package of a plan: its task is created with the package\'s brief and acceptance criteria, a code '
+      + 'package always with its review. The only way to give a worker work while you lead: a task without a package is refused.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        plan_id: id('Plan'),
+        item_id: { type: 'integer', description: 'Package id (`id` of the item in plan_get).' },
+        agent_name: { type: 'string', description: 'Agent that runs the task.' },
+        priority: { type: 'integer', minimum: 0, maximum: 10 },
+      },
+      required: ['plan_id', 'item_id', 'agent_name'],
+    },
+  },
+  {
+    name: 'plan_item_drop',
+    title: 'Strike a plan package',
+    description: 'Strikes a package that is not running (to do, or stuck), with the reason you will name in the closing report. '
+      + 'A running package is stopped first; a done one never changes. Nobody ticks a package done: the daemon does, once its work landed.',
+    inputSchema: {
+      type: 'object',
+      properties: { plan_id: id('Plan'), item_id: { type: 'integer' }, reason: { type: 'string', minLength: 5 } },
+      required: ['plan_id', 'item_id', 'reason'],
+    },
+  },
+  {
+    name: 'plan_report',
+    title: 'Close a plan with its report',
+    description: 'The closing report of a plan, asked for by PLAN-REPORT once nothing moves any more. Name every package '
+      + '(`#<id>` or its title) with its outcome: review and merge for code, your evidence for research, docs and chores, '
+      + 'the reason for a struck or stuck one. Then the plan closes.',
+    inputSchema: {
+      type: 'object',
+      properties: { plan_id: id('Plan'), report: { type: 'string', minLength: 20 } },
+      required: ['plan_id', 'report'],
+    },
+  },
   {
     name: 'series_fallback_clear',
     title: 'Clear a series fallback',
@@ -288,6 +372,30 @@ export const handlers = {
   },
   async task_integrate(args, { call }) {
     return await call('POST', `/api/tasks/${enc(args.id)}/integrate`, { summary: String(args.summary ?? '').slice(0, 1200) });
+  },
+  async plan_submit(args, { call }) {
+    if (args.plan_id) {
+      return await call('POST', `/api/plans/${enc(args.plan_id)}/items`, { items: args.items, reason: args.reason });
+    }
+    const body = { title: args.title, project: args.project, items: args.items };
+    if (args.goal !== undefined) body.goal = args.goal;
+    return await call('POST', '/api/plans', body);
+  },
+  async plan_get(args, { call }) {
+    if (args.id) return await call('GET', `/api/plans/${enc(args.id)}`);
+    const query = args.project ? `?state=open&project=${enc(args.project)}` : '?state=open';
+    return await call('GET', `/api/plans${query}`);
+  },
+  async plan_item_start(args, { call }) {
+    const body = { agent_name: args.agent_name };
+    if (args.priority !== undefined) body.priority = args.priority;
+    return await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/start`, body);
+  },
+  async plan_item_drop(args, { call }) {
+    return await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/drop`, { reason: args.reason });
+  },
+  async plan_report(args, { call }) {
+    return await call('POST', `/api/plans/${enc(args.plan_id)}/report`, { report: args.report });
   },
   async series_fallback_clear(args, { call }) {
     const query = args.group ? `?group=${enc(args.group)}` : '';

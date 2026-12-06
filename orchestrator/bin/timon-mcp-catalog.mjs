@@ -141,7 +141,9 @@ const TOOLS = [
       'local todo-list and appears nowhere in TIMON). ' +
       'WARNING: a task created here is IMMEDIATELY eligible for dispatch — an agent ' +
       'may start coding it within the minute. For something that is only an idea, ' +
-      'park it with `project_todo_add`; promote it later with `project_todo_promote`.',
+      'park it with `project_todo_add`; promote it later with `project_todo_promote`. ' +
+      'When the General drives the work, a worker task needs the `todo_id` of a plan item: ' +
+      'use `plan_item_start` instead (a task without one is refused).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1463,6 +1465,9 @@ const KANBAN_LIST_COLUMNS = [
   'id', 'title', 'status', 'type', 'agent_name', 'project', 'priority', 'group_id',
   'pipeline', 'todo_id', 'mission_id', 'scheduled_at', 'created_at', 'updated_at',
   'awaiting_merge',
+  // The honest stage of a chain on its root card (phase 3): the General reads
+  // review / rework 2/2 / stuck here instead of guessing from the status.
+  'chain_stage', 'round', 'max_rounds', 'plan', 'landing_state',
 ];
 
 function kanbanListRow(task) {

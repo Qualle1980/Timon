@@ -471,6 +471,10 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_GENERAL_CONTEXT_WINDOW_TOKENS', type: 'int', default: 400_000, min: 100_000, max: 1_000_000, group: 'Permissions', advanced: true,
     label: "General's context limit (Claude CLI)",
     description: "The context limit of the General's conversation on the Claude CLI, in tokens. Once its context reaches the handoff threshold (a share of this limit, set below), the General is asked at the end of its turn to write its handoff, and its next turn starts on a fresh session that begins by reading it. The CLI's own compaction is only the safety net, at this limit plus 10 % (at least 80000 tokens above the threshold); after such a compaction the General also writes its handoff and goes on in a fresh session. Between 100000 and 1000000; the model's own window caps it. Applies to turns started after the change." },
+  // Phase 3 "clockwork" (06/12/2026): no worker starts without a package of the General's plan.
+  { key: 'TIMON_PLAN_REQUIRED', type: 'bool', default: true, group: 'Permissions', advanced: true,
+    label: 'Work plan required before a worker starts',
+    description: "On (with the worker fence on and a main agent seated): a task the General creates for a worker must belong to a package of its work plan, and the General starts packages with plan_item_start; a task without one is refused, and one that slipped through is blocked before it starts. Follow-up tasks of the daemon (review, merge, documentation), routines, triggers and the tasks you create yourself are never concerned. Off: the General may create tasks freely, as before." },
   { key: 'TIMON_GENERAL_HANDOFF_THRESHOLD_PCT', type: 'int', default: 80, min: 50, max: 95, group: 'Permissions', advanced: true,
     label: "General's handoff threshold (percent of its context limit)",
     description: "Once the context of the General's conversation on the Claude CLI reaches this share of its context limit, the General is asked, at the end of a turn and never in the middle of one, to write its handoff. Timon checks the file and starts its next turn on a fresh session that reads it. Between 50 and 95." },

@@ -1,0 +1,182 @@
+/**
+ * The work plan routes (phase 3): who may call them, what a plan must hold,
+ * and that a package is started, struck and reported on by the rules.
+ *
+ * `npm test -- src/plugins-bundled/kanban/plan-routes.test.ts`
+ */
+import '../../test-home.js';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { after, test } from 'node:test';
+import express from 'express';
+import { dbApi } from '../../db.js';
+import { registerPlanRoutes } from './plan-routes.js';
+import { registerRoutes } from './routes.js';
+
+const OWNER = randomUUID();
+const STRANGER = randomUUID();
+const ACTORS: Record<string, { actor: string; permissions: string[]; missionId?: string }> = {
+  writer: { actor: OWNER, permissions: ['kanban:read', 'kanban:write'] },
+  reader: { actor: OWNER, permissions: ['kanban:read'] },
+  stranger: { actor: STRANGER, permissions: ['kanban:read', 'kanban:write'] },
+  worker: { actor: OWNER, permissions: ['kanban:read', 'kanban:write'], missionId: 'mission-of-a-worker' },
+};
+
+const app = express();
+app.use((req, _res, next) => {
+  const who = ACTORS[req.header('x-test-as') ?? ''];
+  if (who) {
+    req.auth = { kind: 'api-token', isSuperadmin: false, actorId: who.actor, permissions: who.permissions, ...(who.missionId ? { missionId: who.missionId } : {}) };
+  }
+  next();
+});
+app.use(express.json());
+registerRoutes(app);
+registerPlanRoutes(app);
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+after(() => server.close());
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+dbApi.upsertProject('shop', { cwd: process.cwd() });
+
+async function call(method: string, path: string, as: string | null, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  const r = await fetch(`${base}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(as ? { 'x-test-as': as } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: r.status, json: (await r.json()) as Record<string, unknown> };
+}
+
+const goodPlan = () => ({
+  title: 'Shopping list',
+  project: 'shop',
+  goal: 'a list that keeps its items',
+  items: [
+    { text: 'Save the list', kind: 'code', acceptance: ['the list survives a reload of the page'], base: 'main' },
+    { text: 'Compare storage options', kind: 'research', acceptance: ['three options compared in a note', 'one recommendation with a reason'] },
+  ],
+});
+
+type ItemView = { id: number; stage: string; acceptance: string[]; plan_pos: number; round: number | null; max_rounds: number | null; drop_reason: string | null };
+type PlanJson = { id: string; state: string; items: ItemView[]; summary: { total: number; settled: boolean } };
+
+async function submit(): Promise<PlanJson> {
+  const r = await call('POST', '/api/plans', 'writer', goodPlan());
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  return r.json.plan as PlanJson;
+}
+
+test('every plan route refuses an anonymous request', async () => {
+  const plan = await submit();
+  const item = plan.items[0]!.id;
+  for (const [method, path] of [
+    ['POST', '/api/plans'], ['GET', '/api/plans'], ['GET', `/api/plans/${plan.id}`],
+    ['POST', `/api/plans/${plan.id}/items`], ['POST', `/api/plans/${plan.id}/items/${item}/start`],
+    ['POST', `/api/plans/${plan.id}/items/${item}/drop`], ['POST', `/api/plans/${plan.id}/report`],
+  ] as const) {
+    assert.equal((await call(method, path, null, method === 'POST' ? {} : undefined)).status, 401, `${method} ${path}`);
+  }
+});
+
+test('a plan is written with its packages, criteria and stages', async () => {
+  const plan = await submit();
+  assert.equal(plan.state, 'open');
+  assert.deepEqual(plan.items.map((i) => [i.plan_pos, i.stage]), [[1, 'todo'], [2, 'todo']]);
+  assert.deepEqual(plan.items[1]!.acceptance, ['three options compared in a note', 'one recommendation with a reason']);
+  assert.equal(plan.items[0]!.max_rounds, 2);
+  const read = await call('GET', `/api/plans/${plan.id}`, 'reader');
+  assert.equal(read.status, 200);
+  assert.equal((read.json.items as ItemView[]).length, 2);
+  const list = await call('GET', '/api/plans?project=shop', 'reader');
+  assert.ok((list.json.plans as PlanJson[]).some((p) => p.id === plan.id));
+});
+
+test('a plan breaking the rules is refused', async () => {
+  const cases: Array<[string, (p: ReturnType<typeof goodPlan>) => unknown]> = [
+    ['no criterion', (p) => { p.items[0]!.acceptance = []; return p; }],
+    ['four criteria', (p) => { p.items[0]!.acceptance = ['criterion one ok', 'criterion two ok', 'criterion three ok', 'criterion four ok']; return p; }],
+    ['short criterion', (p) => { p.items[0]!.acceptance = ['too short']; return p; }],
+    ['code without base', (p) => { delete (p.items[0] as { base?: string }).base; return p; }],
+    ['no package', (p) => ({ ...p, items: [] })],
+    ['thirteen packages', (p) => ({ ...p, items: Array.from({ length: 13 }, () => p.items[1]) })],
+    ['unknown field', (p) => ({ ...p, approve: true })],
+  ];
+  for (const [name, mutate] of cases) {
+    const r = await call('POST', '/api/plans', 'writer', mutate(goodPlan()));
+    assert.equal(r.status, 400, name);
+    assert.equal(r.json.code, 'plan_body_invalid', name);
+  }
+  assert.equal((await call('POST', '/api/plans', 'writer', { ...goodPlan(), project: 'nowhere' })).status, 400);
+});
+
+test('reading needs kanban:read, writing kanban:write; a worker mission never plans', async () => {
+  assert.equal((await call('POST', '/api/plans', 'reader', goodPlan())).status, 403);
+  // No main agent is seated here: any mission is a worker.
+  assert.equal((await call('POST', '/api/plans', 'worker', goodPlan())).status, 403);
+});
+
+test('another account sees nothing of the plan', async () => {
+  const plan = await submit();
+  assert.equal((await call('GET', `/api/plans/${plan.id}`, 'stranger')).status, 404);
+  const list = await call('GET', '/api/plans', 'stranger');
+  assert.ok(!(list.json.plans as PlanJson[]).some((p) => p.id === plan.id));
+  assert.equal((await call('POST', `/api/plans/${plan.id}/items/${plan.items[0]!.id}/start`, 'stranger', { agent_name: 'shop.coder' })).status, 404);
+});
+
+test('starting a package creates its task once; a started package cannot be struck', async () => {
+  const plan = await submit();
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const task = started.json.task as { id: string };
+  const created = dbApi.getTask(task.id)!;
+  assert.equal(created.type, 'code');
+  assert.equal(created.pipeline, 'full');
+  assert.equal(created.todo_id, item.id);
+  assert.equal(created.base_branch, 'main');
+  assert.equal((started.json.item as ItemView).stage, 'in_progress');
+  const again = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(again.status, 409);
+  const drop = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'not needed any more' });
+  assert.equal(drop.status, 409);
+});
+
+test('a package is struck with its reason, then the report must name every package', async () => {
+  const plan = await submit();
+  const [first, second] = plan.items as [ItemView, ItemView];
+  const noReason = await call('POST', `/api/plans/${plan.id}/items/${first.id}/drop`, 'writer', {});
+  assert.equal(noReason.status, 400);
+  // Packages still to do: no report yet.
+  assert.equal((await call('POST', `/api/plans/${plan.id}/report`, 'writer', { report: 'Nothing happened in this plan at all.' })).status, 409);
+  for (const it of [first, second]) {
+    const r = await call('POST', `/api/plans/${plan.id}/items/${it.id}/drop`, 'writer', { reason: 'the person changed the goal' });
+    assert.equal(r.status, 200);
+    assert.equal((r.json.item as ItemView).stage, 'dropped');
+  }
+  const partial = await call('POST', `/api/plans/${plan.id}/report`, 'writer', { report: `#${first.id} struck: the person changed the goal.` });
+  assert.equal(partial.status, 409);
+  const full = await call('POST', `/api/plans/${plan.id}/report`, 'writer', {
+    report: `#${first.id} struck: the person changed the goal.\n#${second.id} struck: same reason.`,
+  });
+  assert.equal(full.status, 200);
+  assert.equal((full.json.plan as PlanJson).state, 'closed');
+  // A closed plan takes nothing more.
+  assert.equal((await call('POST', `/api/plans/${plan.id}/items`, 'writer', { items: goodPlan().items, reason: 'one more thing' })).status, 409);
+});
+
+test('packages can be added with a reason, up to the cap', async () => {
+  const plan = await submit();
+  const added = await call('POST', `/api/plans/${plan.id}/items`, 'writer', { items: [goodPlan().items[1]], reason: 'the review showed a gap' });
+  assert.equal(added.status, 201);
+  const items = (added.json.plan as PlanJson).items;
+  assert.equal(items.length, 3);
+  assert.equal(items[2]!.plan_pos, 3);
+  const tooMany = await call('POST', `/api/plans/${plan.id}/items`, 'writer', {
+    items: Array.from({ length: 10 }, () => goodPlan().items[1]), reason: 'far too much at once',
+  });
+  assert.equal(tooMany.status, 409);
+});

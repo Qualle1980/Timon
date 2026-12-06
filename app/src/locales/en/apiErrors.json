@@ -815,6 +815,21 @@
     "integrate_failed": "The task branch could not be integrated.",
     "submission_not_current_mission": "Result refused: mission {mission} is not the one working on this task now ({current_mission}). Only the current mission submits its result.",
     "mission_task_moved_on": "This mission no longer holds its task: mission {current_mission} works on it now. Send the message there.",
-    "mission_result_submitted": "This mission already submitted its result, which is waiting to land. It takes no further turn."
+    "mission_result_submitted": "This mission already submitted its result, which is waiting to land. It takes no further turn.",
+    "plan_body_invalid": "This work plan was refused: {detail}",
+    "plan_not_found": "This work plan does not exist, or you may not see it.",
+    "plan_item_not_found": "This work plan has no such package.",
+    "plan_closed": "This work plan is closed. Start a new plan for more work.",
+    "plan_project_unknown": "The project \"{project}\" does not exist.",
+    "plan_too_many_items": "A work plan holds at most {max} packages. Start a new plan for the rest.",
+    "plan_item_dropped": "Package #{id} was struck and cannot start.",
+    "plan_item_already_started": "Package #{id} is already running.",
+    "plan_item_closed": "Package #{id} is closed.",
+    "plan_item_running": "Package #{id} is running ({stage}). Stop its work first, then strike it.",
+    "plan_not_settled": "Packages of this plan are still moving. Report once every package is done, struck or stuck.",
+    "plan_report_incomplete": "The closing report does not name every package: {missing}.",
+    "plan_item_closed_by_daemon": "Only Timon ticks off a package of a work plan, once its work is reviewed and landed: {detail}",
+    "plan_item_required": "No worker starts without a package of the work plan: {detail}",
+    "review_outside_chain": "Reviews are created by Timon itself while the General integrates: {detail}"
   }
 }
