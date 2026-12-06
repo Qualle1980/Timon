@@ -23,6 +23,7 @@ import { t } from '@/lib/i18n';
 import { subscribePendingPermissionChanges } from '@/lib/pending-permission-events';
 import { pendingApprovalRows, type ApprovalCard, type ApprovalMission, type PendingApprovalRow } from '@/lib/pending-approvals';
 import { sharedGet } from '@/lib/shared-read';
+import { cn } from '@/lib/utils';
 import { useEffect, useMemo, useState } from 'react';
 
 const POLL_MS = 60_000;
@@ -95,7 +96,17 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
   }, [waiting]);
 
   return (
-    <Tile title={t('cockpit.pendingApprovals.title')} subtitle={waiting ? String(rows.length) : null} actions={handle} className={className} bodyClassName="p-3">
+    <Tile
+      title={t('cockpit.pendingApprovals.title')}
+      subtitle={waiting ? String(rows.length) : null}
+      actions={handle}
+      data-waiting-on-you={waiting ? String(rows.length) : '0'}
+      className={cn(
+        waiting && 'border-[hsl(var(--warning))] bg-[hsl(var(--warning)/0.12)] shadow-[0_0_0_1px_hsl(var(--warning)/0.35)]',
+        className,
+      )}
+      bodyClassName="p-3"
+    >
       {waiting ? (
         <ul className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-none">
           {rows.map((row) => <ApprovalRow key={row.missionId} row={row} now={now} />)}

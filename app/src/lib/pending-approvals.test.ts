@@ -63,3 +63,18 @@ test('a mission the list flags before its card is listed still waits, without a 
   const rows = pendingApprovalRows([mission('m1', 'dev', 100)], [], projects, null);
   assert.deepEqual(rows, [{ missionId: 'm1', agent: 'dev', tool: null, since: 100, count: 1, title: null }]);
 });
+
+test('Waiting on you counts only open permission cards, never worker blockers', () => {
+  // Blocked Kanban tasks live under "Blocked". They must not make "Waiting on
+  // you" claim a count while no permission card is open for the person.
+  assert.equal(pendingApprovalRows([mission('idle', 'dev', null)], [], projects, null).length, 0);
+  const waiting = pendingApprovalRows(
+    [mission('m1', 'dev', 100, 'Needs a click')],
+    [card('m1', 'dev', 'Bash', 100)],
+    projects,
+    null,
+  );
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0]?.missionId, 'm1');
+  assert.equal(waiting[0]?.tool, 'Bash');
+});
