@@ -97,6 +97,12 @@ test('the brief names the commit, its own folder and cannot_review, and no path 
   assert.doesNotMatch(text, new RegExp(r.repo.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')));
 });
 
+test('a base carried under a ref that is no branch is fetched from `..\\base.bundle`, written as such (wrong: `\\b` in the template made a backspace of it)', () => {
+  const text = fencedReviewDirective('timon/task/x', 'a'.repeat(40), { sha: 'b'.repeat(40), ref: 'refs/remotes/origin/main' });
+  assert.ok(text.includes('git fetch ..\\base.bundle refs/remotes/origin/main'), text);
+  assert.equal(text.includes('\b'), false, 'no backspace character');
+});
+
 test('fence off: the hook answers nothing for a review start (Wrong: the switch does not gate it)', async () => {
   fence(true);
   const r = repoWithBranch();

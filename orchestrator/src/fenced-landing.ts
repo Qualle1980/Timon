@@ -351,7 +351,7 @@ export function fencedReviewDirective(branch: string, sha: string, carried: Bund
   // The bundle lies next to `repo` here, not in the slot's `in` folder.
   const base = !carried ? null : head
     ? { name: `origin/${head[1]}`, fetch: null }
-    : { name: 'FETCH_HEAD', fetch: `git fetch ..\base.bundle ${carried.ref}` };
+    : { name: 'FETCH_HEAD', fetch: `git fetch ..\\base.bundle ${carried.ref}` };
   return '\n\n## Worker slot: the commit under review\n\n'
     + 'You run as a separate Windows worker account. The user\'s repository and its worktrees are out of reach: ignore any path on another drive.\n'
     + `1. You start in your own review folder. Run \`git clone --branch ${branch} base.bundle repo\` and work in \`repo\` (later turns start there).\n`
