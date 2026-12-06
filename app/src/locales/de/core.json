@@ -1854,7 +1854,24 @@
     "filterAll": "alle",
     "filterSearch": "Suchen",
     "filterSearchPlaceholder": "Aufgaben suchen…",
+    "showChainSteps": "Einzelschritte zeigen",
     "resetFilters": "Filter zurücksetzen",
+    "chain": {
+      "step": {
+        "code": "Code",
+        "review": "Review",
+        "rework": "Korrektur",
+        "integrate": "Übernahme"
+      },
+      "rework": {
+        "waitingGeneral": "wartet auf Anweisung des Generals",
+        "running": "läuft",
+        "failed": "fehlgeschlagen"
+      },
+      "reworkBadge": "Runde {round}/{max} – Review nicht bestanden",
+      "integrateHint": "Bestanden – wartet auf Übernahme",
+      "prLink": "Pull Request öffnen"
+    },
     "modelChange": "Modell ändern (derzeit {model})",
     "modelSaveFailed": "Das Modell konnte nicht geändert werden: {error}",
     "title": "Kanban",
@@ -3509,6 +3526,8 @@
     "fieldProgress": "Fortschritt",
     "fieldLinkedTasks": "verknüpfte Aufgaben",
     "linkedTasksHint": "Die Idee schließt sich selbst, sobald ihre Arbeit gemergt ist.",
+    "fieldAcceptance": "Abnahmekriterien",
+    "acceptanceHint": "Was wahr sein muss, damit dieses Planpaket als erledigt gilt.",
     "fieldExternalLinks": "anderswo",
     "externalLinksHint": "Wo diese Idee außerhalb von Timon lebt, so wie das verknüpfende Plugin es festgehalten hat.",
     "urgency": {
