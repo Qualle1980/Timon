@@ -21,6 +21,9 @@ import { parseReviewVerdict } from './review-verdict.js';
 /** Review rounds of a code chain before it waits for the General (`verification-loop.ts`). */
 export const MAX_REVIEW_ROUNDS = 2;
 
+/** The heading of a package's numbered criteria in the worker's and the reviewer's brief. */
+export const ACCEPTANCE_HEADING = '## Acceptance criteria';
+
 export const PLAN_STAGES = ['todo', 'in_progress', 'review', 'rework', 'integrate', 'done', 'stuck', 'dropped'] as const;
 export type PlanStage = (typeof PLAN_STAGES)[number];
 

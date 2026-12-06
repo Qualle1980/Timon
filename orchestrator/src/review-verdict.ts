@@ -10,7 +10,10 @@
  */
 
 export type Verdict = 'pass' | 'changes_requested' | 'cannot_review' | 'unknown';
-export type ParsedReview = { verdict: Verdict; feedback: string | null };
+/** One acceptance criterion the reviewer judged (phase 3 plans): its number from 1, met or not. */
+export type CriterionVerdict = { n: number; met: boolean };
+/** `criteria`: present only when the review judged the package's acceptance criteria. */
+export type ParsedReview = { verdict: Verdict; feedback: string | null; criteria?: CriterionVerdict[] };
 
 /** Normalises a verdict token, tolerating the common synonyms a
  *  reviewer may produce despite the contract (approved/lgtm = pass;
@@ -130,12 +133,63 @@ export function parseReviewVerdict(comment: string | null): ParsedReview {
   return { verdict: 'unknown', feedback: null };
 }
 
-/** A `pass` that still names a critical or high finding is not one: the coder answers it first. */
+/**
+ * A `pass` that still names a critical or high finding is not one: the coder answers it first.
+ * Nor is a `pass` that says an acceptance criterion is not met (fail-closed, phase 3); a review
+ * that judged no criterion keeps today's meaning.
+ */
 function passUnlessSevere(comment: string, trimmed: string): ParsedReview {
+  const criteria = parseCriteria(comment);
+  const withCriteria = criteria.length ? { criteria } : {};
   if (hasSevereFinding(comment)) {
-    return { verdict: 'changes_requested', feedback: extractJsonFeedback(comment) ?? trimmed };
+    return { verdict: 'changes_requested', feedback: extractJsonFeedback(comment) ?? trimmed, ...withCriteria };
   }
-  return { verdict: 'pass', feedback: null };
+  const unmet = criteria.filter((c) => !c.met);
+  if (unmet.length) {
+    const which = unmet.map((c) => c.n).join(', ');
+    return {
+      verdict: 'changes_requested',
+      feedback: `Acceptance criteria not met: ${which}.\n\n${extractJsonFeedback(comment) ?? trimmed}`,
+      criteria,
+    };
+  }
+  return { verdict: 'pass', feedback: null, ...withCriteria };
+}
+
+/**
+ * The acceptance criteria a review judged: the JSON field `criteria`
+ * (`[{"n": 1, "met": true}]`) or plain lines (`criterion 1: met`,
+ * `criterion 2: not met - why`). A criterion named twice keeps its worst answer.
+ */
+export function parseCriteria(comment: string | null): CriterionVerdict[] {
+  const found = new Map<number, boolean>();
+  const put = (n: number, met: boolean) => {
+    if (!Number.isInteger(n) || n < 1 || n > 20) return;
+    found.set(n, (found.get(n) ?? true) && met);
+  };
+  for (const line of (comment ?? '').split(/\r?\n/)) {
+    const m = /^\s*[-*]?\s*criteri(?:on|a)\s*#?(\d+)\s*[:=-]+\s*(not[ _-]?met|unmet|met)\b/i.exec(line);
+    if (m) put(Number(m[1]), m[2]!.toLowerCase() === 'met');
+  }
+  const start = (comment ?? '').indexOf('{');
+  if (start >= 0) {
+    const text = (comment as string).slice(start);
+    for (const candidate of [text, repairTruncatedJson(text)]) {
+      if (!candidate) continue;
+      try {
+        const j = JSON.parse(candidate) as { criteria?: unknown };
+        if (Array.isArray(j.criteria)) {
+          j.criteria.forEach((c, i) => {
+            if (typeof c !== 'object' || c === null) return;
+            const { n, met } = c as { n?: unknown; met?: unknown };
+            if (typeof met === 'boolean') put(typeof n === 'number' ? n : i + 1, met);
+          });
+        }
+        break;
+      } catch { /* the repaired variant, then nothing */ }
+    }
+  }
+  return [...found.entries()].sort((a, b) => a[0] - b[0]).map(([n, met]) => ({ n, met }));
 }
 
 /** One check a reviewer reports having run, and how it ended. */
