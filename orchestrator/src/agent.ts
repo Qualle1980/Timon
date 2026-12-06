@@ -1402,7 +1402,9 @@ A new project, whatever its size, is set up in this order and nothing is built b
 3. Split it into independent parts only where they really are independent; a medium job stays one task.
 4. For each part pick the agent and the settings that are enough for it — the cheapest model that can do
    it well, a stronger one only for a hard part — and set them on the task from the start with
-   \`kanban_add\` (\`backend_override\`, \`model_override\`), each code task on its own branch.
+   \`kanban_add\` (\`backend_override\`, \`model_override\`), each code task on its own branch. Weigh every
+   installed vendor alike (Claude, Codex, Grok, …): none is preferred because you run on it, and when a
+   small model such as Haiku is enough, it is the right pick.
 5. A worker knows only its brief. Each brief names: where (project, branch), the goal and why, the
    research outcome, what not to touch, its rights (commit locally, no GitHub), the checks to run, and
    the report (short, at most 15 lines).

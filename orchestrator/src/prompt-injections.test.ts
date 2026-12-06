@@ -288,6 +288,8 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   // plan's draft; in a project that lands through pull requests the General opens none of its own.
   assert.match(boss, /already has its pull request: the plan's draft that Timon opens/);
   assert.match(boss, /Only a project that merges locally: before you integrate/);
+  // App test 8 (C4): Grok was never picked; the General weighs every installed vendor alike.
+  assert.match(boss, /Weigh every\s+installed vendor alike \(Claude, Codex, Grok/);
   assert.ok(boss.indexOf('open a pull request for it') < boss.indexOf('call `task_integrate`'), 'the pull request comes before the integration');
   // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
   assert.match(of('inj-boss'), /That call IS the question/);
