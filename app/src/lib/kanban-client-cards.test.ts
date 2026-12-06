@@ -127,6 +127,7 @@ test('a card shows its agent, model, idea tags, schedule and dependency counts',
     const wash = (label: string) => (document.querySelector(`section[aria-label="${label}"]`) as HTMLElement | null)?.style.backgroundImage ?? '';
     assert.match(wash('Pending'), /radial-gradient.*--warning/);
     assert.match(wash('In progress'), /--info/);
+    assert.match(wash('Review'), /--primary/);
     assert.match(wash('Done'), /--success/);
     assert.match(wash('Blocked'), /--destructive/);
   } finally {
