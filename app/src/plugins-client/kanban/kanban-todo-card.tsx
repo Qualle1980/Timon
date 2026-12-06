@@ -39,6 +39,13 @@ export function KanbanTodoCard({ card }: { card: KanbanTodoCardValue }): ReactEl
       corner={show.id ? `#${item.id}` : undefined}
       title={item.text}
       badges={hasBadges ? <TodoBadges item={item} /> : undefined}
+      context={(item.acceptance?.length ?? 0) > 0 ? (
+        <ul data-todo-acceptance="" className="m-0 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
+          {item.acceptance!.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : undefined}
       meta={<TodoMeta item={item} />}
       // Revealed under the pointer or the keyboard, dimmed on touch: three icons
       // on every card of a column competed with the titles.

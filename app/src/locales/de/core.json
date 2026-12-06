@@ -1894,6 +1894,8 @@
       "blocked": "Blockiert",
       "blockedEmpty": "Nichts blockiert"
     },
+    "planProgress": "{done} von {total} erledigt",
+
     "card": {
       "running": "Läuft",
       "runningJustNow": "gerade gestartet",

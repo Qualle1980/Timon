@@ -24,7 +24,11 @@ async function mount(filters: { agent: string; project: string; q: string }, cal
   }
   install('IS_REACT_ACT_ENVIRONMENT', true);
   install('fetch', async (input: string) => {
-    calls.push(String(input));
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('/api/ui/plans')) {
+      return Response.json({ plans: [] });
+    }
     return Response.json({
       items: page,
       counts: { byStatus: { open: 251, done: 737, promoted: 2 }, byUrgency: {} },
@@ -51,8 +55,11 @@ async function mount(filters: { agent: string; project: string; q: string }, cal
 test('the column shows the daemon\'s count of open ideas and says the page is cut', async () => {
   const calls: string[] = [];
   const { React, root } = await mount({ agent: '*', project: 'timon', q: '' }, calls);
-  // The board's project narrows on the daemon's side.
-  assert.deepEqual(calls, ['/api/ui/project-todo?status=open&project=timon&limit=500']);
+  // The board's project narrows on the daemon's side; plans load beside the notebook.
+  assert.deepEqual(calls, [
+    '/api/ui/project-todo?status=open&project=timon&limit=500',
+    '/api/ui/plans?project=timon',
+  ]);
   const header = document.querySelector('section')!.textContent!;
   assert.match(header, /251/);
   assert.doesNotMatch(header, /To do\s*200/);
@@ -63,7 +70,10 @@ test('the column shows the daemon\'s count of open ideas and says the page is cu
 test('a keyword counts the rows it keeps', async () => {
   const calls: string[] = [];
   const { React, root } = await mount({ agent: '*', project: '*', q: 'idea 12' }, calls);
-  assert.deepEqual(calls, ['/api/ui/project-todo?status=open&limit=500']);
+  assert.deepEqual(calls, [
+    '/api/ui/project-todo?status=open&limit=500',
+    '/api/ui/plans?',
+  ]);
   // "idea 12" and "idea 120 … 129": eleven cards.
   assert.equal(document.querySelectorAll('article').length, 11);
   assert.match(document.querySelector('section')!.textContent!, /^To do\s*11/);
