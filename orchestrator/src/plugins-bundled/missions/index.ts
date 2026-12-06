@@ -27,6 +27,7 @@ import { pruneEgressJournal } from '../../egress/journal.js';
 import { registerEgressRoutes } from '../../egress/routes.js';
 import { registerFenceGrantRoutes } from './fence-grant-routes.js';
 import { registerMissionExportRoutes } from '../../mission-export.js';
+import { watchMissionDurations } from '../../mission-forecast.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/missions',
@@ -135,6 +136,9 @@ export function apply(ctx: Context): void {
   // A conversation opened by hand gets a short title at the end of its first
   // turn (TODO #358); automated missions never do. Off the turn's path.
   ctx.effect(() => startMissionTitles().stop);
+
+  // Successful worker missions feed the duration ledger for Jobs-card forecasts.
+  ctx.effect(() => watchMissionDurations());
 
   // Missions' outbound traffic, journaled per mission, never blocked (TODO #590).
   ctx.effect(() => startEgressProxy());

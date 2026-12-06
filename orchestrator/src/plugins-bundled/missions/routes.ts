@@ -49,6 +49,7 @@ import {
 import { attachmentsRefusal } from '../../backends/capabilities.js';
 import { forkMission, summarizeMission } from '../../summary.js';
 import { CompactBodySchema, compactOperation, defaultCompactDeps, startCompaction, type CompactDeps } from '../../mission-compact.js';
+import { forecastFields } from '../../mission-forecast.js';
 import { join } from 'node:path';
 import { openGeneratedMedia } from '../../chat-media.js';
 import { sendMedia } from '../../media-send.js';
@@ -945,6 +946,8 @@ export function registerRoutes(
         // archive, so both stay clear for them.
         archived: own.archived_at !== null,
         archived_at: own.archived_at,
+        // Jobs-card forecast: start + median history (or General estimate).
+        ...forecastFields(m),
       };
     });
     // Per-row reads (liveness, pending work, event count, agent config).
@@ -1259,6 +1262,8 @@ export function registerRoutes(
       liveness: fine.liveness,
       interrupted_reason: fine.interrupted_reason,
       ...dbApi.missionPendingWork(m.id, m.agent_name, m.status),
+      // Jobs-card forecast on the same shape as the list (`estimated_end_at`).
+      ...forecastFields(m),
       ...(lightView ? {} : { events }),
       ...pageFields,
     };

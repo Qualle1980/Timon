@@ -32,6 +32,8 @@ export type WorkerJobMission = {
   progress?: { done?: number | null; total?: number | null } | null;
   /** Epoch ms of the forecast end; omitted until the daemon can estimate. */
   estimated_end_at?: number | null;
+  /** Where `estimated_end_at` came from when the daemon sent one. */
+  estimate_source?: 'general' | 'history' | null;
   /** Mission cost in USD when the provider bills per token. */
   cost_usd?: number | null;
   total_cost_usd?: number | null;
@@ -58,6 +60,8 @@ export type WorkerJobCost = {
   tokens: number | null;
 };
 
+export type WorkerJobEstimateSource = 'general' | 'history';
+
 export type WorkerJobCard = {
   missionId: string;
   agent: string;
@@ -71,11 +75,18 @@ export type WorkerJobCard = {
   /** Null when the daemon sent no progress — the card must not invent a percent. */
   progress: WorkerJobProgress | null;
   estimatedEndAt: number | null;
+  /** Null when the daemon sent no source with the estimate. */
+  estimateSource: WorkerJobEstimateSource | null;
   /** Null when neither cost nor tokens were reported. */
   cost: WorkerJobCost | null;
   /** Epoch ms when progress went quiet; null when the mission is not stalled. */
   stalledSince: number | null;
 };
+
+/** True once `now` is past the forecast end (finite numbers only). */
+export function workerJobOverdue(estimatedEndAt: number | null, now: number): boolean {
+  return estimatedEndAt != null && Number.isFinite(estimatedEndAt) && Number.isFinite(now) && now > estimatedEndAt;
+}
 
 function clampPct(n: number): number {
   if (!Number.isFinite(n)) return 0;
@@ -159,6 +170,13 @@ export function workerJobCards(
     if (slug && slug !== ALL_FILTER && project !== slug) continue;
     const model = m.model?.trim() || null;
     const stalled = finiteNumber(m.stalled_since);
+    const estimatedEndAt = typeof m.estimated_end_at === 'number' && Number.isFinite(m.estimated_end_at)
+      ? m.estimated_end_at
+      : null;
+    const rawSource = m.estimate_source;
+    const estimateSource = estimatedEndAt != null && (rawSource === 'general' || rawSource === 'history')
+      ? rawSource
+      : null;
     rows.push({
       missionId: m.id,
       agent: m.agent_name,
@@ -168,9 +186,8 @@ export function workerJobCards(
       model,
       modelLabel: model ? shortModelName(model) : null,
       progress: workerJobProgress(m),
-      estimatedEndAt: typeof m.estimated_end_at === 'number' && Number.isFinite(m.estimated_end_at)
-        ? m.estimated_end_at
-        : null,
+      estimatedEndAt,
+      estimateSource,
       cost: workerJobCost(m),
       stalledSince: stalled,
     });

@@ -1,5 +1,5 @@
 /**
- * Jobs worker card presentation: cost line, PR link and yellow stall warning.
+ * Jobs worker card presentation: cost line, PR link, stall warning, and ETA source.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -20,6 +20,7 @@ function card(extra: Partial<WorkerJobCard> = {}): WorkerJobCard {
     modelLabel: null,
     progress: null,
     estimatedEndAt: null,
+    estimateSource: null,
     cost: null,
     stalledSince: null,
     ...extra,
@@ -173,5 +174,57 @@ test('stalled_since paints the card yellow and shows quiet time', async () => {
     assert.ok(!/--warning/.test(root!.className));
   } finally {
     await plain.cleanup();
+  }
+});
+
+test('estimate source labels the ETA; overdue uses the warning token', async () => {
+  const history = await mount(card({
+    estimatedEndAt: NOW + 10 * 60_000,
+    estimateSource: 'history',
+  }));
+  try {
+    const eta = document.querySelector('[data-worker-job-eta]');
+    assert.ok(eta);
+    const source = document.querySelector('[data-worker-job-eta-source]');
+    assert.ok(source);
+    assert.match(source!.textContent ?? '', /from experience/);
+    assert.ok(!document.querySelector('[data-worker-job-overdue]'));
+  } finally {
+    await history.cleanup();
+  }
+
+  const general = await mount(card({
+    estimatedEndAt: NOW + 5 * 60_000,
+    estimateSource: 'general',
+  }));
+  try {
+    const source = document.querySelector('[data-worker-job-eta-source]');
+    assert.ok(source);
+    assert.match(source!.textContent ?? '', /General's estimate/);
+  } finally {
+    await general.cleanup();
+  }
+
+  const overdue = await mount(card({
+    estimatedEndAt: NOW - 2 * 60_000,
+    estimateSource: 'history',
+  }));
+  try {
+    const hint = document.querySelector('[data-worker-job-overdue]');
+    assert.ok(hint);
+    assert.match(hint!.textContent ?? '', /longer than expected/);
+    assert.match(hint!.className, /--warning/);
+    assert.ok(!/destructive|--danger|--error/.test(hint!.className));
+  } finally {
+    await overdue.cleanup();
+  }
+
+  const none = await mount(card());
+  try {
+    assert.ok(!document.querySelector('[data-worker-job-eta]'));
+    assert.ok(!document.querySelector('[data-worker-job-eta-source]'));
+    assert.ok(!document.querySelector('[data-worker-job-overdue]'));
+  } finally {
+    await none.cleanup();
   }
 });

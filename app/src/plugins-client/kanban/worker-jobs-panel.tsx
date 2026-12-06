@@ -34,6 +34,7 @@ import {
   formatWorkerJobTokens,
   formatWorkerJobUsd,
   workerJobCards,
+  workerJobOverdue,
   workerJobQuietMinutes,
   type WorkerJobCard,
   type WorkerJobMission,
@@ -234,6 +235,12 @@ export function WorkerJobCardRow({
   const runtime = formatElapsed(now - card.startedAt);
   const started = formatTime(card.startedAt);
   const ends = card.estimatedEndAt != null ? formatTime(card.estimatedEndAt) : null;
+  const estimateSourceLabel = card.estimateSource === 'general'
+    ? t('workerJobs.estimateGeneral')
+    : card.estimateSource === 'history'
+      ? t('workerJobs.estimateHistory')
+      : null;
+  const overdue = workerJobOverdue(card.estimatedEndAt, now);
   const modelLine = [providerName, card.modelLabel].filter(Boolean).join(' · ')
     || card.modelLabel
     || providerName
@@ -302,6 +309,19 @@ export function WorkerJobCardRow({
           {ends && (
             <span data-worker-job-eta="" className="ml-2">
               {t('workerJobs.eta', { time: ends })}
+              {estimateSourceLabel && (
+                <span data-worker-job-eta-source="" className="ml-1">
+                  ({estimateSourceLabel})
+                </span>
+              )}
+            </span>
+          )}
+          {overdue && (
+            <span
+              data-worker-job-overdue=""
+              className="ml-2 text-[hsl(var(--warning))]"
+            >
+              {t('workerJobs.overdue')}
             </span>
           )}
           {quietMinutes != null && (

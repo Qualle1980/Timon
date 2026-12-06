@@ -196,6 +196,10 @@ A General that holds its slot gives it back by itself once it has had no turn fo
 
 If you write to the General while an older conversation of it still holds its slot, the chat says so above the message box. When the older one is idle, **End it and continue here** stops it and sends your message again. When it is working or waiting on its workers, the chat tells you and offers to open it instead.
 
+### When a worker is expected to finish
+
+A running worker's card in the **Jobs** tab can show an estimated end time. Timon learns it from past successful worker runs of the same task type and size (the median of the last matching durations, once at least three exist). Until then it uses a duration written in the General's estimate line in the brief, when one is there. The card names the source (**from experience** or **General's estimate**) and, once the time has passed, says **longer than expected**. The missions list API gives the same values as `estimated_end_at` (epoch ms) and `estimate_source` (`history` or `general`). The General's own conversation and wake-loop missions never get an estimate and are never stored as samples.
+
 ## Stopping an agent or a whole project
 
 To stop one running mission, hover it in the chat's missions list and click the square, or right-click it and choose **Stop**; Timon asks you to confirm first.
