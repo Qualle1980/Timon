@@ -172,12 +172,15 @@ function redacted(text: string): string {
 
 /**
  * The login `gh` answers for with `configDir` (`gh api user`): one network
- * call to the forge, which the caller asks for explicitly.
+ * call to the forge, which the caller asks for explicitly. `timeoutMs`
+ * shortens the wait for a caller a person is waiting on.
  */
-export async function ghLogin(configDir: string | null, run: GhRunner = hostRunner): Promise<GhLoginOutcome> {
+export async function ghLogin(
+  configDir: string | null, run: GhRunner = hostRunner, timeoutMs: number = TIMEOUT_MS,
+): Promise<GhLoginOutcome> {
   let result: ExecResult;
   try {
-    result = await run(['api', 'user', '--jq', '.login'], { env: ghEnv(configDir), timeout: TIMEOUT_MS });
+    result = await run(['api', 'user', '--jq', '.login'], { env: ghEnv(configDir), timeout: timeoutMs });
   } catch {
     return { ok: false, code: 'gh_missing', reason: 'the GitHub CLI (gh) was not found on this machine' };
   }

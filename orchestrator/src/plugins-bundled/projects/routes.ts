@@ -13,7 +13,7 @@ import { ProjectHasAgentsError, removeProject, type AgentsFate } from '../../pro
 import { ensureProjectOrchestrator, inheritedLlm, previewRoleAgent, roleForTaskType } from '../../agent-seed.js';
 import { readProjectIcon, saveProjectIcon } from '../../uploads.js';
 import { createDemoProject } from '../../project-demo.js';
-import { isMissionAuth, rejectIfDenied } from '../../users/identity.js';
+import { isMissionAuth, isPersonAuth, rejectIfDenied } from '../../users/identity.js';
 import { agentConfigRefusal, agentWideningDenied, isPrivilegedCaller, newOrchestratorRefusal, overrideAuthority, rejectOverride } from '../../users/privileged-overrides.js';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -25,6 +25,11 @@ import { todoOriginFromRequest } from '../../todo-origin.js';
 import { createWorkspace, deleteWorkspace, getWorkspace, listWorkspaceRecords, updateWorkspace } from '../../workspaces.js';
 import { apiError } from '../../api-error.js';
 import { focusBoardAfterCreate } from '../../board-focus.js';
+import {
+  enablePrModeOnCreate, integrationOnCreate, type AutoPrDeps, type IntegrationOnCreateError, type ProjectIntegrationWarning,
+} from '../../project-auto-pr.js';
+import { ProjectIntegrationError, updateProjectIntegration, type ProjectIntegration } from '../../project-integration.js';
+import { auditRequest } from '../../users/audit-actor.js';
 
 const HEX_COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const AGENT_NAME = z.string().trim().min(1).max(120);
@@ -93,7 +98,12 @@ function roleLlmRefusal(req: Request, slug: string, role: string, spec: RoleSpec
 /** Who writes, as the shared operations need it. */
 const writerOf = (req: Request) => ({ privileged: isPrivilegedCaller(req), origin: todoOriginFromRequest(req) });
 
-export function registerRoutes(app: Router): void {
+export type ProjectRouteDeps = {
+  /** Stands in for gh and git when a new project's landing is chosen (tests). */
+  autoPr?: AutoPrDeps;
+};
+
+export function registerRoutes(app: Router, deps: ProjectRouteDeps = {}): void {
   app.get('/api/projects', (_req, res) => {
     // Returns the slugs + their aggregated meta to avoid an N+1 fan-out
     // on the UI side (agents canvas and workspace picker both call it).
@@ -193,11 +203,39 @@ export function registerRoutes(app: Router): void {
     if (refusal) rejectOverride(req, res, 'agent.config_denied', 'project:(new)', refusal);
     return refusal !== null;
   };
-  app.post('/api/projects', (req, res) => {
+  app.post('/api/projects', async (req, res) => {
     if (rejectIfDenied(req, res, 'projects:manage')) return;
     if ((req.body as { with_orchestrator?: unknown } | undefined)?.with_orchestrator === true && rejectNewOrchestrator(req, res)) return;
+    // The landing setting the caller sent wins over the daemon's choice; it
+    // is checked before the project exists, so a refusal leaves none behind.
+    let landing: ReturnType<typeof integrationOnCreate>;
     try {
-      const { project, warnings } = createProjectFromBody(req.body, writerOf(req));
+      landing = integrationOnCreate((req.body as { integration?: unknown } | undefined)?.integration, !!req.auth && isPersonAuth(req.auth));
+    } catch (err) {
+      const e = err as IntegrationOnCreateError;
+      if (e.code === 'person_required') res.status(403).json(apiError('person_required', e.message));
+      else res.status(400).json(apiError('project_refused', e.message, { detail: e.message }));
+      return;
+    }
+    try {
+      const { project, warnings: cwdWarnings } = createProjectFromBody(req.body, writerOf(req));
+      const warnings: Array<(typeof cwdWarnings)[number] | ProjectIntegrationWarning> = [...cwdWarnings];
+      let integration: ProjectIntegration | undefined;
+      if (landing.kind === 'given') {
+        try { integration = updateProjectIntegration(project.slug, landing.patch); } catch (err) {
+          // Checked above: only a project folder registered meanwhile can still refuse it.
+          const message = err instanceof ProjectIntegrationError ? err.message : 'the integration setting could not be stored';
+          warnings.push({ field: 'integration', code: 'pr_mode_not_enabled', message: `integration not set: ${message}` });
+        }
+      } else if (landing.kind === 'auto') {
+        const auto = await enablePrModeOnCreate(project.slug, project.cwd ?? null, deps.autoPr);
+        if (auto.kind === 'enabled') integration = auto.integration;
+        else if (auto.kind === 'warning') warnings.push(auto.warning);
+      }
+      if (integration) {
+        auditRequest(req, 'project.integration_set', `${project.slug}:${integration.mode}`);
+        announceProjectUpdated(project.slug, ['integration'], todoOriginFromRequest(req));
+      }
       // The onboarding tour asks for it: a project it creates has its own
       // orchestrator, under the main agent, for its coder to report to. Route
       // only — the plugin facade runs in jobs, which have no cwd to seed from.
@@ -208,6 +246,7 @@ export function registerRoutes(app: Router): void {
       res.json({
         project,
         ...(orchestrator !== undefined ? { orchestrator } : {}),
+        ...(integration ? { integration } : {}),
         ...(warnings.length ? { warnings } : {}),
       });
     } catch (err) { answerProjectError(req, res, err); }
