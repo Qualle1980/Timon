@@ -230,11 +230,13 @@ test('the directive names kanban_mark_as_done with merged_sha, not the missing C
   assert.match(d, /git rev-parse HEAD/);
   assert.match(d, /without `merged_sha` is refused/);
   assert.match(d, /git bundle create \.\.\\out\\result\.bundle HEAD/);
-  // A follow-up round keeps its own `repo` on this branch at this start; anything else is replaced.
-  assert.match(d, new RegExp(`git branch --show-current\` says ${branch.replace(/\//g, '\\/')}`));
-  assert.ok(d.includes(`\`git rev-parse HEAD\` says ${start}`));
-  assert.match(d, /keep it and work in it/);
+  // A later turn works in the `repo` already in its own folder; the first one clones it there.
+  assert.match(d, /this mission's own folder/);
+  assert.match(d, /already here, it is this mission's from an earlier turn: work in it/);
   assert.match(d, /git clone --branch timon\/task\/abc in\\base\.bundle repo/);
+  // A6 (App-Test 8): the brief once told the worker to delete the slot's shared `repo`.
+  assert.equal(/\bdelete\b|rm -rf|Remove-Item|rmdir/i.test(d), false, 'no instruction to delete a folder');
+  assert.match(d, /Remove no folder/);
   // No `git -C`: the task envelope does not read it as local and would ask the person.
   assert.equal(d.includes('git -C'), false);
 });

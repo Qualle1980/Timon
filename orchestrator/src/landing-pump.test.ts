@@ -8,7 +8,7 @@ import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -25,7 +25,7 @@ const { dbApi } = await import('./db.js');
 const { config, setConfig } = await import('./config/load.js');
 const { landingOf, moveLanding, openLanding, submitResult } = await import('./task-landings.js');
 const { pumpLandings, setLandingPumpDepsForTest, RESULT_BUNDLE_MAX_BYTES, RESULT_BUNDLE_REF } = await import('./landing-pump.js');
-const { carriedRefAfterClone, fencedDirective, fencedSlotChoice, fencedSlotLaunch, prepareFencedStart, projectBaseOf, winfenceGitDir } = await import('./fenced-landing.js');
+const { carriedRefAfterClone, fencedDirective, fencedSlotChoice, fencedSlotLaunch, missionWorkFolder, prepareFencedStart, projectBaseOf, resultBundlePath, winfenceGitDir } = await import('./fenced-landing.js');
 const { importResultBundle } = await import('./host/windows-bundle.js');
 const { WORKTREES_ROOT } = await import('./worktree.js');
 
@@ -338,18 +338,72 @@ test('slot hook: the first launch gets the base bundle and opens the row, later 
   fence(true);
   const start = await prepareFencedStart({ id: taskId }, repo, 'main');
   assert.equal(start.baseSha, a);
-  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '1'), slot: 'w2', root: slot }), {});
-  assert.ok(existsSync(join(slot, 'in', 'base.bundle')));
+  const work = missionWorkFolder(slot, start.missionId);
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '1'), slot: 'w2', root: slot }), { cwd: work });
+  assert.ok(existsSync(join(work, 'in', 'base.bundle')));
+  assert.ok(existsSync(join(work, 'out')), 'the result folder is there for the result bundle');
+  assert.equal(existsSync(join(slot, 'in')), false, 'nothing in the slot\'s shared folders');
   const row = landingOf(taskId);
   assert.equal(row?.mission_id, start.missionId);
   assert.equal(row?.slot, 'w2');
   assert.equal(row?.base_sha, a);
   // The mission cloned its base: the next turn starts there.
-  git(dir, 'clone', '-q', '--branch', 'main', join(slot, 'in', 'base.bundle'), join(slot, 'repo'));
-  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '2'), slot: 'w2', root: slot }), { cwd: join(slot, 'repo') });
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '2'), slot: 'w2', root: slot }), { cwd: work }, 'no clone yet: its own folder');
+  git(dir, 'clone', '-q', '--branch', 'main', join(work, 'in', 'base.bundle'), join(work, 'repo'));
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '3'), slot: 'w2', root: slot }), { cwd: join(work, 'repo') });
   // Any other launch (no mission unit, an unknown mission) starts in the slot root.
   assert.deepEqual(fencedSlotLaunch({ policyFile: join(dir, 'timon-script-abc.policy'), slot: 'w2', root: slot }), {});
   assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(randomUUID(), '3'), slot: 'w2', root: slot }), {});
+});
+
+test('two missions one after the other in the same slot: each its own folder, the first result stays and lands (Wrong: A6, App-Test 8, one `repo` and one `out` per slot, the next worker deletes or overwrites them)', async () => {
+  fence(true);
+  const dir = join(ROOT, `two-${++n}`);
+  const repo = join(dir, 'repo');
+  const slot = join(dir, 'w2');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(slot, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  const a = commit(repo, 'a.txt', 'a\n');
+  git(repo, 'checkout', '-q', '-b', 'side');
+  const policyFile = (missionId: string, seq: string) => join(dir, `timon-x-mission-${missionId.slice(0, 8)}-${seq}.policy`);
+
+  // The first mission clones, commits and hands in its result, then its process ends.
+  const firstTask = randomUUID();
+  dbApi.createTask(firstTask, 'first', 'p.coder', { type: 'merge', baseBranch: 'main' });
+  const first = await prepareFencedStart({ id: firstTask }, repo, 'main');
+  dbApi.createMission(first.missionId, 'p.coder', 'first');
+  dbApi.assignTaskMission(firstTask, first.missionId);
+  const firstWork = fencedSlotLaunch({ policyFile: policyFile(first.missionId, '1'), slot: 'w2', root: slot }).cwd!;
+  git(firstWork, 'clone', '-q', '--branch', 'main', join('in', 'base.bundle'), 'repo');
+  const b = commit(join(firstWork, 'repo'), 'b.txt', 'b\n');
+  git(join(firstWork, 'repo'), 'bundle', 'create', '-q', join('..', 'out', 'result.bundle'), 'HEAD');
+  submitResult(firstTask, b);
+  dbApi.finishMission(first.missionId, 'completed', 0);
+  const handedIn = readFileSync(join(firstWork, 'out', 'result.bundle'));
+
+  // The second mission gets the same slot before the first result landed.
+  const secondTask = randomUUID();
+  dbApi.createTask(secondTask, 'second', 'p.coder', { type: 'merge', baseBranch: 'main' });
+  const second = await prepareFencedStart({ id: secondTask }, repo, 'main');
+  dbApi.createMission(second.missionId, 'p.coder', 'second');
+  dbApi.assignTaskMission(secondTask, second.missionId);
+  const secondWork = fencedSlotLaunch({ policyFile: policyFile(second.missionId, '1'), slot: 'w2', root: slot }).cwd!;
+  assert.notEqual(secondWork, firstWork);
+  git(secondWork, 'clone', '-q', '--branch', 'main', join('in', 'base.bundle'), 'repo');
+  commit(join(secondWork, 'repo'), 'c.txt', 'c\n');
+  git(join(secondWork, 'repo'), 'bundle', 'create', '-q', join('..', 'out', 'result.bundle'), 'HEAD');
+
+  assert.deepEqual(readFileSync(join(firstWork, 'out', 'result.bundle')), handedIn, 'the first result is untouched');
+  assert.equal(git(join(firstWork, 'repo'), 'rev-parse', 'HEAD'), b, 'the first clone is untouched');
+  pumpFor({ repo, slot });
+  await pumpLandings();
+  assert.equal(landingOf(firstTask)?.state, 'landed');
+  assert.equal(git(repo, 'rev-parse', 'main'), b, 'the first mission\'s result landed, read from its own folder');
+  assert.equal(landingOf(secondTask)?.result_sha, null, 'the second is still at work');
+  assert.notEqual(a, b);
+  // Leaves no live mission bound to w2 behind for the slot choice test.
+  dbApi.finishMission(second.missionId, 'completed', 0);
 });
 
 test('a code task start carries its base: the directive names origin/main, the clone has it, a merge of it lands (Wrong: live test F8, a conflict fix with no main in the copy)', async () => {
@@ -378,20 +432,22 @@ test('a code task start carries its base: the directive names origin/main, the c
   assert.match(directive, /Do not rebase/);
   assert.equal(fencedDirective(branch, start).includes('origin/main'), false, 'no carried base, no promise of one');
 
-  fencedSlotLaunch({ policyFile: join(dir, `timon-x-mission-${fenced.missionId.slice(0, 8)}-1.policy`), slot: 'w3', root: slot });
-  // What the directive tells the worker, from the slot root.
-  git(slot, 'clone', '-q', '--branch', branch, join('in', 'base.bundle'), 'repo');
-  const clone = join(slot, 'repo');
+  const { cwd } = fencedSlotLaunch({ policyFile: join(dir, `timon-x-mission-${fenced.missionId.slice(0, 8)}-1.policy`), slot: 'w3', root: slot });
+  assert.equal(cwd, missionWorkFolder(slot, fenced.missionId));
+  // What the directive tells the worker, from its own folder.
+  git(cwd!, 'clone', '-q', '--branch', branch, join('in', 'base.bundle'), 'repo');
+  const clone = join(cwd!, 'repo');
   assert.equal(git(clone, 'rev-parse', carriedRefAfterClone('refs/heads/main').name), mainNow);
   spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', 'origin/main'], { cwd: clone });
   writeFileSync(join(clone, 'c.txt'), 'both\n');
   git(clone, 'add', 'c.txt');
   git(clone, 'commit', '-q', '--no-edit');
   const result = git(clone, 'rev-parse', 'HEAD');
-  mkdirSync(join(slot, 'out'), { recursive: true });
-  git(clone, 'bundle', 'create', '-q', join(slot, 'out', 'result.bundle'), 'HEAD');
+  // `..\out\result.bundle` from `repo`, as the directive says.
+  git(clone, 'bundle', 'create', '-q', join('..', 'out', 'result.bundle'), 'HEAD');
+  assert.equal(resultBundlePath(slot, fenced.missionId), join(cwd!, 'out', 'result.bundle'));
   const imported = await importResultBundle({
-    source: join(slot, 'out', 'result.bundle'), missionId: fenced.missionId, expectedSha: result, baseSha: start, branch: RESULT_BUNDLE_REF,
+    source: resultBundlePath(slot, fenced.missionId), missionId: fenced.missionId, expectedSha: result, baseSha: start, branch: RESULT_BUNDLE_REF,
     maxBytes: RESULT_BUNDLE_MAX_BYTES, quarantineDir: join(dir, 'quarantine'), stagingRepo: join(dir, 'staging.git'),
   });
   assert.equal(imported.ok, true, JSON.stringify(imported));

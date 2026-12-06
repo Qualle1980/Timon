@@ -27,7 +27,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { loadConfig } from './agent-config.js';
 import { daemonMessage } from './daemon-message.js';
 import { dbApi, type TaskRow } from './db.js';
-import { baseBundleDir, windowsFenceOn, winfenceGitDir } from './fenced-landing.js';
+import { baseBundleDir, resultBundlePath, windowsFenceOn, winfenceGitDir } from './fenced-landing.js';
 import { importResultBundle } from './host/windows-bundle.js';
 import { WindowsFenceManifestSchema, type WorkerSlotId } from './host/windows-fence-manifest.js';
 import { landStaged, landStagedOnBranch } from './host/windows-landing.js';
@@ -183,7 +183,7 @@ async function pumpOne(row: TaskLanding): Promise<void> {
     if (!root) return fail(row, state, `worker slot ${row.slot} is not in the fence manifest`);
     const baseBundle = join(baseBundleDir(task.id), 'base.bundle');
     const imported = await importResultBundle({
-      source: join(root, 'out', 'result.bundle'),
+      source: resultBundlePath(root, row.mission_id),
       missionId: row.mission_id,
       expectedSha: row.result_sha,
       baseSha: row.base_sha,

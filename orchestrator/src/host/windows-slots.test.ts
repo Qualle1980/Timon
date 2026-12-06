@@ -199,8 +199,8 @@ test('a required clone only for code and merge tasks (E2) (wrong: a research or 
   assert.equal(requiresClone('code'), true);
   assert.equal(requiresClone('merge'), true);
   for (const t of ['doc', 'chore', 'research', 'review', null, undefined, 'CODE']) assert.equal(requiresClone(t), false, String(t));
-  assert.deepEqual(slotWorkspace('code', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w1\\repo' });
-  assert.deepEqual(slotWorkspace('merge', 'D:\\TimonWorkers\\w2', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w2\\repo' });
+  assert.deepEqual(slotWorkspace('code', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\work\\repo' });
+  assert.deepEqual(slotWorkspace('merge', 'D:\\TimonWorkers\\w2', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w2\\missions\\abc-1\\work\\repo' });
   assert.deepEqual(slotWorkspace('review', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'review-bundle', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\review' });
   assert.deepEqual(slotWorkspace('research', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'scratch', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\work' });
   assert.deepEqual(slotWorkspace(null, 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'scratch', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\work' });

@@ -214,6 +214,10 @@ test('the workers root, a slot root and the runtime folder get exactly the plan\
     '$out.second = @($plan | ForEach-Object { Set-FenceProtectedAcl -Path $_.path -Entries $_.entries })',
     'foreach ($p in $plan) { $out[$p.name] = Read-Dacl $p.path }',
     '$out.child = Read-Dacl (Join-Path $A.runtime "old.mjs")',
+    // A mission's own folder, made by the daemon (the operator) after provisioning, as `fenced-landing.ts` does.
+    '$work = Join-Path $A.slot "missions\\m-1\\work\\in"',
+    '[void](New-Item -ItemType Directory -Path $work -Force)',
+    '$out.mission = Read-Dacl $work',
     // The owner of these folders takes them back, so the test can remove them.
     'foreach ($p in $plan) { [void](Set-FenceProtectedAcl -Path $p.path -Entries (Get-FenceAclEntries -Write @($mine))) }',
     '$out | ConvertTo-Json -Compress -Depth 5',
@@ -244,6 +248,12 @@ test('the workers root, a slot root and the runtime folder get exactly the plan\
   // A file that was there before inherits the new entries: the group reads it, and cannot delete or rename it.
   const child = dacl(out.child).aces.find((ace) => sidOf(ace) === GROUP);
   assert.equal(child?.rights.toLowerCase(), '0x1200a9', out.child);
+  // A6: each mission works in `<slot>\missions\<mission>\work`. The slot account has there, inherited,
+  // the same modify right it has on the slot root, and no one else gains a right.
+  const inherited = dacl(out.mission).aces.filter((ace) => ace.flags.includes('ID'));
+  assert.equal(dacl(out.mission).protected, false, out.mission);
+  assert.equal(inherited.find((ace) => sidOf(ace) === W1)?.rights.toLowerCase(), '0x1301bf', out.mission);
+  assert.deepEqual([...new Set(dacl(out.mission).aces.map(sidOf))].sort(), [ME, W1, SYSTEM, ADMINS].sort(), out.mission);
 });
 
 // ---------------------------------------------------------------------------

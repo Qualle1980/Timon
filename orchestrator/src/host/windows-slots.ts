@@ -323,7 +323,7 @@ export function requiresClone(taskType: string | null | undefined): boolean {
 }
 
 export type SlotWorkspace =
-  /** `wN\repo`, prepared from a bundle of the base (P16d-4). */
+  /** `wN\missions\<mission>\work\repo`, prepared from a bundle of the base (P16d-4); never shared with another mission. */
   | { readonly kind: 'clone'; readonly path: string }
   /** A bundle of the reviewed SHA, not an inherited worktree (L7). */
   | { readonly kind: 'review-bundle'; readonly path: string }
@@ -338,7 +338,7 @@ const MISSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
  */
 export function slotWorkspace(taskType: string | null | undefined, slotRoot: string, missionId: string): SlotWorkspace {
   if (!MISSION_ID.test(missionId)) throw new Error(`mission id ${JSON.stringify(missionId)} cannot name a folder in a worker slot`);
-  if (requiresClone(taskType)) return { kind: 'clone', path: win32.join(slotRoot, 'repo') };
+  if (requiresClone(taskType)) return { kind: 'clone', path: win32.join(slotRoot, 'missions', missionId, 'work', 'repo') };
   if (taskType === 'review') return { kind: 'review-bundle', path: win32.join(slotRoot, 'missions', missionId, 'review') };
   return { kind: 'scratch', path: win32.join(slotRoot, 'missions', missionId, 'work') };
 }
