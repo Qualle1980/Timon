@@ -66,6 +66,7 @@ import { SETTINGS_PARAM, useSettingsNavigation } from '@/lib/settings-navigation
 import { pluginGalleryLabel } from '@/lib/plugin-gallery';
 import { pluginCategoryItems, type PluginCatalogRow } from '@/lib/settings-plugin-categories';
 import { sseOn } from '@/lib/sse-stream';
+import { announceSettingsChanged } from '@/lib/settings-changed';
 import { cn } from '@/lib/utils';
 import { apiErrorMessage } from '@/lib/api-error';
 
@@ -184,6 +185,7 @@ function SettingsPanel({ onClose, unsavedRef }: { onClose: () => void; unsavedRe
       return;
     }
     toast.success(value === null ? t('settingsPage.resetToDefault') : t('settingsPage.saved'));
+    announceSettingsChanged(key);
     await load();
   }, [load]);
 

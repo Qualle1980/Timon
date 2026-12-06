@@ -427,7 +427,7 @@ In the conversation, a compaction is one quiet line: the tokens before and after
 
 ### The General's context limit
 
-In the chat of your main orchestrator on Claude Code (the General), the ring measures against the General's own **limit**, set in its panel: type `400k`, `1M` or any size between 100k and 1M and press **Save** (or Enter). The default is 400k, and the model's own window caps it. It is also in **Settings** as *General's context limit (Claude CLI)*.
+In the chat of your main orchestrator on Claude Code (the General), the ring measures against the General's own **limit**, set in its panel: type `400k`, `1M` or any size between 100k and 1M and press **Save** (or Enter). The default is 400k, and the model's own window caps it. It is also in **Settings** as *General's context limit (Claude CLI)*. A change made in the panel, in Settings or in another tab updates the ring at once, without reloading the page.
 
 Before the limit, at the **handoff threshold** (80 % of the limit by default, *General's handoff threshold* in **Settings**, between 50 and 95), Timon asks the General at the end of its turn to write its handoff: a file in the `handoff` folder of its working folder, with its state, open points, next steps and evidence. Timon checks that file and starts the General's next turn on a fresh context that begins by reading it, together with what Timon itself knows (running workers, open cards, waiting messages). A turn is never cut for it. From the threshold the ring turns amber and its panel says **Handoff coming**; a quiet line marks the request, and another where the fresh context began. The conversation you read stays whole.
 

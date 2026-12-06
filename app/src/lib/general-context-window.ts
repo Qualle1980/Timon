@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { parseContextWindow } from './context-window';
+import { onSettingsChanged, announceSettingsChanged } from './settings-changed';
 
 /**
  * The General's context limit (`TIMON_GENERAL_CONTEXT_WINDOW_TOKENS`, daemon side
@@ -37,6 +38,15 @@ export const GENERAL_HANDOFF_THRESHOLD_SETTING = 'TIMON_GENERAL_HANDOFF_THRESHOL
 /** The daemon's default, used while the settings answer is not there. */
 export const GENERAL_HANDOFF_THRESHOLD_DEFAULT_PCT = 80;
 
+/** Keys the General's ring re-reads when they change. */
+const GENERAL_RING_SETTINGS = new Set([
+  GENERAL_CONTEXT_WINDOW_SETTING,
+  GENERAL_HANDOFF_THRESHOLD_SETTING,
+]);
+
+/** Below this, coming back to the window does not ask the daemon again. */
+const RETURN_REFRESH_MIN_MS = 2_000;
+
 type SettingRow = { key: string; value: unknown };
 
 function settingNumberOf(body: unknown, key: string): number | null {
@@ -60,6 +70,25 @@ export function generalHandoffThresholdOf(body: unknown): number | null {
 /** Where the General's handoff stands, as its ring shows it. */
 export type GeneralHandoffStatus = 'coming' | 'running' | 'failed' | null;
 
+/**
+ * What the General's ring shows for its handoff. Only the General's chat; a
+ * status the daemon already reported wins; otherwise "coming" from the
+ * threshold (inclusive) of the configured limit.
+ */
+export function generalHandoffStatusOf(input: {
+  general: boolean;
+  used: number;
+  limit: number | null;
+  thresholdPct: number;
+  reported?: GeneralHandoffStatus;
+}): GeneralHandoffStatus {
+  if (!input.general) return null;
+  if (input.reported) return input.reported;
+  if (!input.limit || input.limit <= 0) return null;
+  const share = Math.round((input.used / input.limit) * 100);
+  return share >= input.thresholdPct ? 'coming' : null;
+}
+
 export type GeneralContextWindow = {
   /** The configured limit; null while loading, when unreadable, or off this chat. */
   tokens: number | null;
@@ -78,15 +107,45 @@ export function useGeneralContextWindow(enabled: boolean): GeneralContextWindow 
   useEffect(() => {
     if (!enabled) { setTokens(null); return; }
     let live = true;
-    void fetch('/api/ui/settings', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((body: unknown) => {
-        if (!live) return;
-        setTokens(generalContextWindowOf(body));
-        setThresholdPct(generalHandoffThresholdOf(body) ?? GENERAL_HANDOFF_THRESHOLD_DEFAULT_PCT);
-      })
-      .catch(() => { if (live) setTokens(null); });
-    return () => { live = false; };
+    let lastRefreshAt = 0;
+
+    const apply = (body: unknown) => {
+      if (!live) return;
+      setTokens(generalContextWindowOf(body));
+      setThresholdPct(generalHandoffThresholdOf(body) ?? GENERAL_HANDOFF_THRESHOLD_DEFAULT_PCT);
+    };
+
+    const refresh = () => {
+      lastRefreshAt = Date.now();
+      void fetch('/api/ui/settings', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((body: unknown) => { apply(body); })
+        .catch(() => { if (live) setTokens(null); });
+    };
+
+    refresh();
+
+    const stopSettings = onSettingsChanged((key) => {
+      if (key !== null && !GENERAL_RING_SETTINGS.has(key)) return;
+      refresh();
+    });
+
+    // Another tab or the daemon may have changed the limit: re-read when the
+    // user looks again. No polling under 30 s; focus/visibility only.
+    const onReturn = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() - lastRefreshAt < RETURN_REFRESH_MIN_MS) return;
+      refresh();
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+
+    return () => {
+      live = false;
+      stopSettings();
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
   }, [enabled]);
   const save = useCallback(async (value: number) => {
     setSaving(true);
@@ -96,7 +155,10 @@ export function useGeneralContextWindow(enabled: boolean): GeneralContextWindow 
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ key: GENERAL_CONTEXT_WINDOW_SETTING, value: String(value) }),
       });
-      if (r.ok) setTokens(value);
+      if (r.ok) {
+        setTokens(value);
+        announceSettingsChanged(GENERAL_CONTEXT_WINDOW_SETTING);
+      }
       return r.ok;
     } catch {
       return false;
