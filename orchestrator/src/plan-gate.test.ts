@@ -147,3 +147,19 @@ test('with the worker fence off there is no plan duty', async () => {
     fence(true);
   }
 });
+
+test('a review created by hand while the General integrates is refused with review_outside_chain', async () => {
+  for (const as of ['general', 'worker', 'person']) {
+    const r = await post('/api/tasks', as, task({ type: 'review', title: 'look at it' }));
+    assert.equal(r.status, 409, `${as}: ${JSON.stringify(r.json)}`);
+    assert.equal(r.json.code, 'review_outside_chain');
+    assert.match(String(r.json.error), /reopen its existing review/);
+  }
+  // Without the worker fence nobody integrates for the person: a review by hand stays possible.
+  fence(false);
+  try {
+    assert.equal((await post('/api/tasks', 'person', task({ type: 'review', title: 'look at it' }))).status, 201);
+  } finally {
+    fence(true);
+  }
+});

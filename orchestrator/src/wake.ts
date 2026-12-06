@@ -123,6 +123,7 @@ import { rateLimitFromEvent } from './rate-limit.js';
 import { type BeforeLaunch, assertBackgroundCallStillAllowed, BackgroundCallWithdrawnError, backgroundCallStillAllowed, backgroundCallAllowed, backgroundCallMade, backgroundCallUnknown } from './background-model-calls.js';
 import { integrationOfTask } from './chain-landing.js';
 import { awaitsGeneral } from './general-integrate.js';
+import { LaunchRefusedError } from './launch-boundary.js';
 import { integrationTargetLabel, usesIntegrationBranch } from './git-integration.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
@@ -316,6 +317,15 @@ const blockedWakes = new Map<string, { count: number; lastAt: number }>();
  *  be reset by the other one's deliveries and the fallback would never fire).
  *  Purged on delivery or fallback. */
 const routeDeferrals = new Map<string, number>();
+/** Launches of a target mission the fence refused (slot taken, fence not
+ *  ready), PER TARGET MISSION: the next attempt waits `notBefore` (growing
+ *  pause) instead of the 30 s sweep, and past MAX_LAUNCH_REFUSALS the messages
+ *  are set aside and the General is told (phase 3, B2). In memory: a restart
+ *  simply tries again. */
+const launchRefusals = new Map<string, { tries: number; notBefore: number }>();
+/** Fence refusals of one target mission before its messages are set aside:
+ *  30 s, 1, 2, 4, 8 min of pauses, about a quarter of an hour in all. */
+export const MAX_LAUNCH_REFUSALS = 6;
 
 function stateFor(agent: string): WakeState {
   let st = wakeStates.get(agent);
@@ -561,6 +571,96 @@ function resumablePilot(pilotMissionId: string | null): string | null {
 }
 
 /**
+ * The closed task behind `missionId`, or null when the mission may still be
+ * woken (phase 3, B2). A reviewer or worker whose task is DONE has nothing
+ * left to do: resuming it for a late message started a whole turn, under the
+ * fence even a slot, to answer about finished work. The pilot of a series is
+ * the exception: it created tasks of its own and keeps the plan.
+ */
+export function closedRecipientTask(missionId: string): TaskRow | null {
+  const mission = dbApi.getMission(missionId);
+  if (!mission?.task_id) return null;
+  const task = dbApi.getTask(mission.task_id);
+  if (task?.status !== 'DONE') return null;
+  if (dbApi.seriesIdForMission(missionId)) return null;
+  return task;
+}
+
+/**
+ * Set aside the messages for a mission whose task is closed, and tell each
+ * sender once, so a late but real answer is not lost without a word.
+ */
+function expireForClosedTask(agent: string, missionId: string, task: TaskRow, msgs: AgentMessageRow[]): void {
+  const n = dbApi.expirePendingMessages(msgs.map((m) => m.id));
+  console.warn(
+    `[wake] ${agent}: mission ${missionId.slice(0, 8)} belongs to closed task ${task.id.slice(0, 8)} — ` +
+    `${n} msg(s) expired instead of resuming it`,
+  );
+  const told = new Set<string>();
+  for (const m of msgs) {
+    // A recap of the wake-loop itself answers nobody: telling it would loop.
+    if (m.from_agent === WAKE_SENDER || told.has(m.from_mission)) continue;
+    told.add(m.from_mission);
+    enqueueRecap(
+      m.from_agent, m.from_mission, `Recipient's task is closed: ${task.title}`,
+      [
+        `Your message to \`${agent}\` was not delivered: the recipient's task \`${task.id}\` is closed (DONE),`,
+        `so its mission is not resumed. The message was set aside (status \`expired\`).`,
+        `If the work needs more, start a new task or reopen the existing review instead of writing to it.`,
+      ].join('\n'),
+      task.id, m.owner_user_id, { toMission: m.from_mission, fields: { wake_reason: 'recipient_closed' } },
+    );
+    scheduleWake(m.from_agent);
+  }
+}
+
+/**
+ * The fence refused to launch the target mission. Wait a growing pause before
+ * the next attempt; past MAX_LAUNCH_REFUSALS set the messages aside and tell
+ * the General that delegated the task (or the person). Before this, a taken
+ * slot made the 30 s sweep retry the same launch forever.
+ */
+function deferAfterLaunchRefusal(agent: string, missionId: string, msgs: AgentMessageRow[], err: LaunchRefusedError): void {
+  const tries = (launchRefusals.get(missionId)?.tries ?? 0) + 1;
+  if (tries < MAX_LAUNCH_REFUSALS) {
+    const pause = spawnRetryDelayMs(tries);
+    launchRefusals.set(missionId, { tries, notBefore: Date.now() + pause });
+    console.warn(
+      `[wake] ${agent}: launch of mission ${missionId.slice(0, 8)} refused (${err.code}, ${tries}/${MAX_LAUNCH_REFUSALS}) — ` +
+      `next attempt in ${Math.round(pause / 1000)} s`,
+    );
+    return;
+  }
+  launchRefusals.delete(missionId);
+  const n = dbApi.expirePendingMessages(msgs.map((m) => m.id));
+  console.warn(`[wake] ${agent}: launch of mission ${missionId.slice(0, 8)} refused ${tries} times — ${n} msg(s) expired`);
+  const mission = dbApi.getMission(missionId);
+  const task = mission?.task_id ? dbApi.getTask(mission.task_id) : null;
+  const general = task ? generalPilotOf(task) : null;
+  const body = [
+    `Messages for \`${agent}\` (mission \`${missionId}\`) were set aside (status \`expired\`): the fence refused`,
+    `to launch that mission ${tries} times in a row.`,
+    `Last refusal: ${err.reason} Next step: ${err.nextStep}`,
+  ].join('\n');
+  if (general) {
+    enqueueRecap(general.agent_name, missionId, `Delivery given up: ${agent}`, body, task?.id ?? null, task?.owner_user_id, {
+      toMission: general.id,
+      fields: { wake_reason: 'launch_refused', mission_id: missionId },
+    });
+    scheduleWake(general.agent_name);
+    return;
+  }
+  notifyUser(`Delivery given up: ${agent}`, body, {
+    message: daemonMessage('wake_abandoned', { agent, ceiling: tries, expired: n, error: err.reason }),
+  });
+}
+
+/** Test-only: when the next launch of this mission may be tried, null without a refusal. */
+export function launchRefusalOf(missionId: string): { tries: number; notBefore: number } | null {
+  return launchRefusals.get(missionId) ?? null;
+}
+
+/**
  * Deliver the messages into the mission that is waiting for them (`to_mission`).
  *
  * Returns the UNDELIVERED messages: those with no owner mission, and those
@@ -621,6 +721,14 @@ async function routeToOwnerMissions(
     // its work handed to a new wake mission: the messages stay pending until
     // the person writes to it again (`reopenMission` clears the cause).
     if (stoppedByPerson(missionId)) continue;
+    const closed = closedRecipientTask(missionId);
+    if (closed) {
+      expireForClosedTask(agent, missionId, closed, msgs);
+      continue;
+    }
+    // The fence refused this mission's launch a moment ago: its pause first.
+    const refused = launchRefusals.get(missionId);
+    if (refused && refused.notBefore > Date.now()) continue;
     // Turn in progress: injecting now would clobber the turn accounting
     // (turnActive/turnSince), the very one the hung and turn budget reaps read. We
     // defer — unless it lasts too long, in which case we fall back to spawn.
@@ -686,6 +794,7 @@ async function routeToOwnerMissions(
       }
       for (const m of msgs) dbApi.pickMessage(m.id);
       routeDeferrals.delete(missionId);
+      launchRefusals.delete(missionId);
       recordWakeEvidence(agent, msgs, 'delivered', `direct:${missionId}:${msgs.map((m) => m.id).join(',')}`);
       console.log(
         `[wake] ${agent}: ${msgs.length} msg(s) delivered into mission ${missionId.slice(0, 8)}`,
@@ -693,6 +802,12 @@ async function routeToOwnerMissions(
     } catch (err) {
       // Stopped while its agent was being restarted: same as above.
       if (err instanceof MissionStoppedError) continue;
+      // Refused by the fence (slot taken): the same launch works later, and a
+      // fresh wake mission would need a slot just the same.
+      if (err instanceof LaunchRefusedError) {
+        deferAfterLaunchRefusal(agent, missionId, msgs, err);
+        continue;
+      }
       console.error(
         `[wake] ${agent}: delivery to ${missionId.slice(0, 8)} : ` +
         `${(err as Error).message} — ${exactReply ? 'reply remains pending in its original mission' : 'falling back to a wake mission'}`,

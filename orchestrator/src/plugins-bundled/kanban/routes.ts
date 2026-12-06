@@ -966,6 +966,14 @@ export function validateTaskBody(
     }
     type = body.type;
   }
+  // Phase 3 (B2): while the General integrates, the daemon writes the one
+  // review of each chain itself. A review created by hand sat outside every
+  // chain: nothing read its verdict, and its reviewer was resumed for days.
+  if (type === 'review' && generalIntegrates()) {
+    const detail = 'The daemon creates the review of a chain itself. To check work again, reopen its existing review task; '
+      + 'a pull request from outside goes through the external pull request review.';
+    return refused(409, { ...apiError('review_outside_chain', `review refused: ${detail}`, { detail }) });
+  }
   const landing = landingRefusal(body.landing, type);
   if (landing) return refused(400, { ...apiError('task_field_invalid', landing, { detail: landing }) });
   // Refused here rather than BLOCKED at dispatch: the caller learns at once
