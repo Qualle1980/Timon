@@ -25,7 +25,7 @@
  * installing, publishing.
  */
 import { personOnlyReason } from './person-only.js';
-import { patternProgramOf as programOf, workerAllowPatternProblem } from '../config/schema.js';
+import { patternProgramOf as programOf, workerAllowPatternProblem } from './worker-allow.js';
 
 /** Why a tool use is inside the envelope, for the audit event. */
 export type EnvelopeReason = 'file-tool' | 'local-command' | 'project-allow';
@@ -70,7 +70,7 @@ const NPX_CHECKERS: ReadonlySet<string> = new Set(['tsc', 'eslint', 'vitest', 'j
  * publishing, pushing, rights, accounts) are refused before any pattern is read, Timon's own
  * tools cannot be listed, and a program that runs whatever follows it (a shell, `sudo`, `env`,
  * `xargs`…) or a bare interpreter or package runner cannot be a pattern. The rule a pattern
- * must meet lives with the configuration schema (`workerAllowPatternProblem`), which stays pure.
+ * must meet lives in `worker-allow.ts` (`workerAllowPatternProblem`), which the schema reads too.
  *
  * A command segment matches when it starts with a valid pattern's words, compared without case
  * (Windows paths).

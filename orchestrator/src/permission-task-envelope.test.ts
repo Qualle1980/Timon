@@ -27,7 +27,8 @@ const { spawnAgent, upsertAgent, setWorkerSlotFenceForTest } = await import('./a
 const { dbApi } = await import('./db.js');
 const { requestPermission, listPending, taskEnvelopeReason, resolvePermission, setGeneralDecideMsForTest } = await import('./permissions.js');
 const { envelopeAllows } = await import('./general/task-envelope.js');
-const { TimonConfigSchema, workerAllowPatternProblem } = await import('./config/schema.js');
+const { TimonConfigSchema } = await import('./config/schema.js');
+const { workerAllowPatternProblem } = await import('./general/worker-allow.js');
 const { config, setConfig } = await import('./config/load.js');
 const { setMainAgentName } = await import('./main-agent.js');
 
