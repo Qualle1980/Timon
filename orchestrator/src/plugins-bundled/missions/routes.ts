@@ -11,7 +11,7 @@
 import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
 import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js';
-import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
+import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, missionStalledSince, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { estimateCannotRelease } from '../../backends/quota-pool.js';
@@ -855,6 +855,7 @@ export function registerRoutes(
       }
       return forkSourceTitles.get(id) ?? null;
     };
+    const enrichNow = Date.now();
     const missions = rows.map((m) => {
       const pa = pendingByMission.get(m.id) ?? null;
       const cfg = cfgFor(m.agent_name);
@@ -900,7 +901,9 @@ export function registerRoutes(
         // mission (its own SSE stream), showing just one of two active missions.
         turn_active: turnActive,
         turn_complete: turnComplete,
-        // The four facts above, folded into one label (mission-liveness.ts).
+        // A worker silent mid-turn past TIMON_STALL_NOTICE_MS: its last sign of
+        // life, else null. Only a live mission inside a turn pays for the read.
+        stalled_since: alive && turnActive ? missionStalledSince(m.id, enrichNow) : null,
         liveness: fine.liveness,
         interrupted_reason: fine.interrupted_reason,
         ...dbApi.missionPendingWork(m.id, m.agent_name, m.status),
@@ -1235,6 +1238,9 @@ export function registerRoutes(
       turn_active: turnActive,
       turn_preparing: turnPreparing(m.id),
       turn_since: turn?.turnSince ?? null,
+      // A worker silent mid-turn past TIMON_STALL_NOTICE_MS: its last sign of life
+      // (mission-stall.ts). Derived each read, so it clears with the next one.
+      stalled_since: missionStalledSince(m.id),
       pending_action_at: pa?.created_at ?? null,
       pending_action_id: pa?.id ?? null,
       // Tool and clock only (TODO #1094): the CLI and MCP readers learn the

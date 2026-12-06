@@ -163,6 +163,7 @@ import type { WindowsAccountFence } from './host/windows-fence.js';
 import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation } from './general-conversation.js';
+import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import {
   contextTokensOfAssistant, freshSessionKickoff, generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct,
   generalHandoffThresholdTokens, handoffDue, handoffPathOf, isAutoCompactBoundary, isClaudeBackend,
@@ -828,6 +829,7 @@ export function placeBoard(canSee: (missionId: string) => boolean, now = Date.no
     ? fence as WindowsAccountFence : null;
   const overview = winfence?.slotOverview() ?? null;
   const main = mainAgentOrNull();
+  const stallLimitMs = stallNoticeMs();
   const live: PlaceLive[] = [];
   for (const [id, a] of running) {
     const row = dbApi.getMission(id);
@@ -839,11 +841,17 @@ export function placeBoard(canSee: (missionId: string) => boolean, now = Date.no
       waitingOnWork = work.liveChildren > 0 || work.openTasks > 0 || missionHasPendingPermission(id);
     }
     const task = row.task_id ? dbApi.getTask(row.task_id) : null;
+    const worker = !general && takesWorkerPlace(id, row, main);
+    const activityAt = lastActivityAt(a);
     live.push({
       missionId: id, agent: row.agent_name,
       slot: a.fence?.state === 'fenced' ? a.fence.slot ?? null : null,
-      turnActive: a.turnActive, turnSince: a.turnSince, lastActivityAt: lastActivityAt(a), startedAt: row.started_at,
-      general, worker: !general && takesWorkerPlace(id, row, main),
+      turnActive: a.turnActive, turnSince: a.turnSince, lastActivityAt: activityAt, startedAt: row.started_at,
+      general, worker,
+      stalledSince: stalledSince({
+        worker, general, wake: row.source_channel === 'wake', turnActive: a.turnActive, lastActivityAt: activityAt,
+        waitsOnPermission: () => missionHasPendingPermission(id),
+      }, now, stallLimitMs),
       title: row.title, project: task?.project ?? row.memory_project ?? null,
       waitingOnWork, visible: canSee(id),
     });
@@ -1009,6 +1017,25 @@ function lastActivityAt(live: RunningAgent): number {
 export function missionLiveness(missionId: string): { turnActive: boolean; lastActivityAt: number } | null {
   const live = running.get(missionId);
   return live ? { turnActive: live.turnActive, lastActivityAt: lastActivityAt(live) } : null;
+}
+
+/**
+ * Since when this live worker mission has been silent mid-turn (`mission-stall.ts`),
+ * or null: no process held, not a worker, the General, a wake mission, between
+ * turns, within the limit, or waiting on a permission. Cheap when not stalled:
+ * the DB is read only for a live mission inside a turn.
+ */
+export function missionStalledSince(missionId: string, now = Date.now(), limitMs = stallNoticeMs()): number | null {
+  const live = running.get(missionId);
+  if (!live || !live.turnActive || limitMs <= 0) return null;
+  const row = dbApi.getMission(missionId);
+  if (!row) return null;
+  const general = holdsGeneralSlot(live) || isGeneralConversation(missionId);
+  return stalledSince({
+    worker: !general && takesWorkerPlace(missionId, row, mainAgentOrNull()),
+    general, wake: row.source_channel === 'wake', turnActive: live.turnActive, lastActivityAt: lastActivityAt(live),
+    waitsOnPermission: () => missionHasPendingPermission(missionId),
+  }, now, limitMs);
 }
 
 /**

@@ -7245,16 +7245,19 @@ export const dbApi = {
   /** How many recaps of this `wake_reason` the wake loop wrote about this task's
    *  mission, and when the last one was written: the durable memory that keeps a
    *  watchdog from telling the same episode twice, across restarts. */
-  wakeRecapHistory(sender: string, taskId: string, reason: string, missionId: string): { count: number; lastAt: number | null } {
+  /** `lastSilentSince`: the newest `silent_since` a stall recap recorded (the start of
+   *  the silence it told), null when none did. */
+  wakeRecapHistory(sender: string, taskId: string, reason: string, missionId: string): { count: number; lastAt: number | null; lastSilentSince: number | null } {
     const row = db.prepare(
-      `SELECT COUNT(*) AS n, MAX(created_at) AS last FROM agent_messages
+      `SELECT COUNT(*) AS n, MAX(created_at) AS last,
+              MAX(CAST(json_extract(payload, '$.silent_since') AS INTEGER)) AS since FROM agent_messages
         WHERE from_agent = ? AND json_valid(payload)
           AND json_extract(payload, '$.kind') = 'wake_recap'
           AND json_extract(payload, '$.task_id') = ?
           AND json_extract(payload, '$.wake_reason') = ?
           AND json_extract(payload, '$.mission_id') = ?`,
-    ).get(sender, taskId, reason, missionId) as { n: number; last: number | null };
-    return { count: row.n, lastAt: row.last };
+    ).get(sender, taskId, reason, missionId) as { n: number; last: number | null; since: number | null };
+    return { count: row.n, lastAt: row.last, lastSilentSince: row.since };
   },
   /** Mark (or unmark) this mission's work return as already delivered to its pilot.
    *  Scoped to the CURRENT TURN: cleared when a turn starts, set when the return

@@ -255,6 +255,11 @@
       "description": "10 min by default, 0 never releases it. On Windows with the worker fence, the General runs in a slot of its own, and a new conversation with it is refused while an older one still holds that slot. The older one gives it back once it has had no turn for this long AND none of its work is still out: no helper or worker mission it started still running, no task it created queued or running, no question waiting for you. While its workers run, even for an hour, it keeps its slot. Only the process stops; the conversation stays resumable. Worker slots are not affected.",
       "unit": "ms"
     },
+    "TIMON_STALL_NOTICE_MS": {
+      "label": "Silent worker before the General is told",
+      "description": "10 min by default, 0 turns it off. A worker whose turn is still running but from which nothing came for this long (no output, no tool progress, no event) is marked as silent on its place and in the missions list, and the General that delegated to it is woken once, with the worker, its task and since when it is silent. The worker is not stopped; the mark goes away with its next sign of life. A turn waiting on a permission, the General's own conversation and inbox wake-ups are never marked.",
+      "unit": "ms"
+    },
     "TIMON_REAP_SLOT_CHAT_IDLE_MS": {
       "label": "Idle time before reaping chats, Windows worker slot",
       "description": "5 s by default. The same for a human chat whose CLI runs in a Windows worker slot: it gives its slot back once all its work is done (turn over, no job of its own running, no question waiting), because an idle chat would otherwise keep a whole worker slot. Only the process stops; the next message resumes the conversation, a few seconds slower. A backend that cannot resume its session keeps the chat idle time above.",

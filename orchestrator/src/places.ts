@@ -37,6 +37,8 @@ export type PlaceLive = {
   readonly general: boolean;
   /** Takes a worker place (a task, a helper, a woken worker) — `count` mode only. */
   readonly worker: boolean;
+  /** Silent mid-turn past `TIMON_STALL_NOTICE_MS` (`mission-stall.ts`): its last sign of life; else null. */
+  readonly stalledSince: number | null;
   readonly title: string | null;
   readonly project: string | null;
   /** The General still has work out (a live child, an open task, a question to the person). */
@@ -66,6 +68,8 @@ export type PlaceMission = {
   /** End of its last turn while idle; null while a turn runs. */
   readonly idleSince: number | null;
   readonly waitingOnWork: boolean;
+  /** A worker silent mid-turn: since its last sign of life; null otherwise. */
+  readonly stalledSince: number | null;
 };
 
 export type Place = {
@@ -107,6 +111,7 @@ function missionOf(l: PlaceLive): PlaceMission {
   return {
     id: l.missionId, agent: l.agent, title: l.title, project: l.project, startedAt: l.startedAt,
     lastActivityAt: l.lastActivityAt, idleSince: l.turnActive ? null : l.turnSince, waitingOnWork: l.waitingOnWork,
+    stalledSince: l.stalledSince,
   };
 }
 
