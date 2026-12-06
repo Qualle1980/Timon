@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fanIn, filesOfDiffStat, parseReviewRoles, requiredReviewRoles, type LensState, type ReviewRole } from './review-roles.js';
+import { correctionRoundRoles, fanIn, filesOfDiffStat, parseReviewRoles, requiredReviewRoles, type LensState, type ReviewRole } from './review-roles.js';
 
 const ALL: ReviewRole[] = ['code', 'security', 'ux', 'ui'];
 const passed = (role: ReviewRole, sha = 'abc'): LensState => ({ role, status: 'DONE', verdict: 'pass', sha });
@@ -51,4 +51,16 @@ test('diff stat and stored lenses are read safely', () => {
   assert.deepEqual(parseReviewRoles('["security","bogus"]'), ['security']);
   assert.deepEqual(parseReviewRoles('not json'), []);
   assert.deepEqual(parseReviewRoles(null), []);
+});
+
+test('a correction round repeats code and only the extra lenses that did not pass', () => {
+  const asked: ReviewRole[] = ['code', 'security', 'ui'];
+  assert.deepEqual(correctionRoundRoles(asked, [
+    { role: 'code', verdict: 'changes_requested' }, { role: 'security', verdict: 'pass' }, { role: 'ui', verdict: 'pass' },
+  ]), ['code'], 'code asked for changes: the passed lenses are not spent again');
+  assert.deepEqual(correctionRoundRoles(asked, [
+    { role: 'code', verdict: 'pass' }, { role: 'security', verdict: 'changes_requested' }, { role: 'ui', verdict: 'pass' },
+  ]), ['code', 'security'], 'security asked for changes: code (new commit) and security again');
+  assert.deepEqual(correctionRoundRoles(asked, [{ role: 'code', verdict: 'changes_requested' }]), asked, 'a lens absent from the round before still runs');
+  assert.deepEqual(correctionRoundRoles(asked, []), asked, 'no round before: every asked lens');
 });

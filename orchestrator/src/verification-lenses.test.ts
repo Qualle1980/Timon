@@ -90,3 +90,23 @@ test('a round where one lens asks for changes: one repair round with that lens\'
   assert.match(iteration.description ?? '', /### security\ndo not log the token/);
   assert.deepEqual(mergesOf([code, security]), [], 'no merge');
 });
+
+test('the correction round after a code-lens finding reviews code only, not the security lens that passed', async () => {
+  const { codeId, code, security } = await twoLensRound();
+  await close(security, 'verdict: pass\nchecks: read the diff for secrets -> pass');
+  await close(code, 'verdict: changes_requested\n{"suggested_fixes":"handle the empty cart"}');
+  const root = dbApi.getTask(codeId)!.verification_root_id ?? codeId;
+  const iteration = dbApi.listTasksByVerificationRoot(root).find((t) => t.type === 'code' && t.iteration === 2)!;
+  assert.ok(iteration, 'one repair round');
+  const repo = dbApi.getTask(codeId)!.worktree_path!;
+  execFileSync('git', ['-C', repo, 'commit', '-qam', 'fix', '--allow-empty'], {
+    stdio: 'ignore',
+    env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' },
+  });
+  dbApi.updateTaskStatus(iteration.id, 'DONE', { doneComment: 'fixed' });
+  await runVerificationChain(dbApi.getTask(iteration.id)!);
+  const roles = dbApi.listTasks()
+    .filter((t) => t.type === 'review' && t.parent_task_id === iteration.id)
+    .map((t) => t.review_role ?? 'code');
+  assert.deepEqual(roles, ['code'], 'one review: the security lens passed and is not run again');
+});
