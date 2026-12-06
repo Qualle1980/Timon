@@ -141,7 +141,9 @@ const TOOLS = [
       'local todo-list and appears nowhere in TIMON). ' +
       'WARNING: a task created here is IMMEDIATELY eligible for dispatch — an agent ' +
       'may start coding it within the minute. For something that is only an idea, ' +
-      'park it with `project_todo_add`; promote it later with `project_todo_promote`.',
+      'park it with `project_todo_add`; promote it later with `project_todo_promote`. ' +
+      'When the General drives the work, a worker task needs the `todo_id` of a plan item: ' +
+      'use `plan_item_start` instead (a task without one is refused).',
     inputSchema: {
       type: 'object',
       properties: {
