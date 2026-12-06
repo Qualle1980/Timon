@@ -184,6 +184,22 @@ export function nextHandoffState(machine: HandoffMachine, event: HandoffEvent): 
   }
 }
 
+/**
+ * The folder the General writes its handoff into: `<working folder>/handoff`. The working folder the
+ * CLI itself reported at start wins, because the mission fence starts the General in its own account
+ * folder (W:\wg on the maintainers' machine), not in the agent's configured folder: checking the
+ * configured one refused a handoff that sat in the right place (live test 2026-12-06). Then the
+ * mission's own folder, then the agent's configured one; null when none is known.
+ */
+export function handoffDirFor(input: {
+  readonly cliCwd?: string | null;
+  readonly missionCwd?: string | null;
+  readonly configCwd?: string | null;
+}): string | null {
+  const cwd = [input.cliCwd, input.missionCwd, input.configCwd].find((c) => typeof c === 'string' && c.trim() !== '');
+  return cwd ? join(cwd, 'handoff') : null;
+}
+
 /** The marker every handoff request and reminder opens with: the daemon finds its turn by it. */
 export function handoffRequestMarker(requestId: string): string {
   return `[TIMON-ÜBERGABE ${requestId}]`;
