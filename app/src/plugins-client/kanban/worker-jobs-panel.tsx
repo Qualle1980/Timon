@@ -27,7 +27,8 @@ import {
   type WorkerJobMission,
 } from '@/lib/worker-jobs';
 
-const POLL_MS = 15_000;
+/** Slow catch-up only: mission start/end arrives on the stream. */
+const POLL_MS = 60_000;
 
 export function WorkerJobsPanel() {
   const [missions, setMissions] = useState<WorkerJobMission[]>([]);
@@ -69,16 +70,21 @@ export function WorkerJobsPanel() {
       clearTimeout(timer);
       timer = setTimeout(() => { void refresh(); }, 400);
     };
+    const onProjects = () => { bump(); };
+    if (typeof window !== 'undefined') window.addEventListener('timon:projects-changed', onProjects);
     const stops = [
       sseOn('mission_started', bump),
       sseOn('mission_complete', bump),
       sseOn('turn_started', bump),
       sseOn('turn_complete', bump),
+      sseOn('task_done', bump),
+      sseOn('task_blocked', bump),
     ];
     return () => {
       alive = false;
       clearInterval(poll);
       clearTimeout(timer);
+      if (typeof window !== 'undefined') window.removeEventListener('timon:projects-changed', onProjects);
       for (const stop of stops) stop();
     };
   }, []);

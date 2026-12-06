@@ -25,6 +25,8 @@ When the General drives work through a plan, packages appear in the TO DO column
 
 The **Jobs** tab lists each running worker as a card: the provider's logo, the model name, the task title, when it started and how long it has been running. A progress bar and an estimated end appear only when the daemon reports them; otherwise the card says how long the worker has been running, without inventing a percentage.
 
+The **Pull requests** tab marks a row with **being worked** and the worker's name when a running mission belongs to that pull request's series (or is its pilot). A pull request with no matching mission stays unmarked. Both panels refresh when a mission starts or ends, and when a project is added.
+
 `PENDING` used to be called `TODO`. The old name is still accepted on input
 (API, CLI, MCP) as a **deprecated** alias, and is never returned in a response.
 Update your scripts: the board's idea column is named "TO DO", and only the

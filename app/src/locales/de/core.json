@@ -3439,6 +3439,8 @@
     "deletedAuthor": "gelöschtes Konto",
     "draft": "Entwurf",
     "workingItem": "wird bearbeitet · {title}",
+    "beingWorked": "wird bearbeitet · {agent}",
+    "beingWorkedLabel": "Wird bearbeitet von {agent}",
     "reviewBrief": "Review-Briefing",
     "briefPreparing": "Briefing wird geschrieben…",
     "reviewing": "Wird geprüft…",

@@ -3053,6 +3053,8 @@
     "deletedAuthor": "deleted account",
     "draft": "draft",
     "workingItem": "being worked · {title}",
+    "beingWorked": "being worked · {agent}",
+    "beingWorkedLabel": "Being worked by {agent}",
     "reviewBrief": "Review brief",
     "briefPreparing": "Writing the brief…",
     "reviewing": "Reviewing…",

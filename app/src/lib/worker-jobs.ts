@@ -15,6 +15,8 @@ export type WorkerJobMission = {
   status?: string;
   source_channel?: string | null;
   started_at: number;
+  /** Kanban task this mission runs, when the daemon linked one. */
+  task_id?: string | null;
   title?: string | null;
   task_title?: string | null;
   mission?: string | null;

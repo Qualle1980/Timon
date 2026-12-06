@@ -3053,6 +3053,8 @@
     "deletedAuthor": "compte supprimé",
     "draft": "brouillon",
     "workingItem": "en cours · {title}",
+    "beingWorked": "en cours · {agent}",
+    "beingWorkedLabel": "En cours par {agent}",
     "reviewBrief": "Brief de relecture",
     "briefPreparing": "Brief en préparation…",
     "reviewing": "En relecture…",
