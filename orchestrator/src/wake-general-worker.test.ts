@@ -90,9 +90,12 @@ test('a worker that moves then goes silent again is told again, up to the cap (w
   const g = generalMission();
   const { taskId, missionId } = runningTask(g.id, 'stall: relapses');
   g.link();
+  const start = Date.now();
   for (let i = 0; i < MAX_STALL_NOTICES_PER_MISSION + 2; i++) {
     // It did something after the last recap, then nothing for longer than the threshold.
-    const movedAt = Date.now() + 1;
+    // Each relapse has its own moment: two loop turns in the same millisecond would be one
+    // silence, told once, and the test would depend on the machine's speed.
+    const movedAt = start + (i + 1) * (STALL_NOTICE_MS + 120_000);
     noticeStalledGeneralWorkers(movedAt + STALL_NOTICE_MS + 60_000, silentSince(missionId, movedAt), never);
   }
   assert.equal(recaps(taskId).length, MAX_STALL_NOTICES_PER_MISSION);
