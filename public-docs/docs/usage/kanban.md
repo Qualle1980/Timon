@@ -155,6 +155,14 @@ The **Presets** bar sits at the top of the general settings, and in the panel of
 
 A preset whose model is no longer offered, or whose account is no longer connected, still applies its other roles: the planner names the roles it skipped under the bar, with the reason when you hover them. You can keep up to 50 presets.
 
+## The General's work plan
+
+While the General integrates the work of its workers (the Windows worker fence is on), it works through a work plan. Before the first worker starts, it writes the plan: 1 to 12 packages, each with 1 to 3 acceptance criteria that can be checked. The packages appear at once in the project's **TO DO**, in their order, and the General starts each one itself; Timon refuses a worker task of the General that carries no package.
+
+Each package shows its honest stage, read from its tasks every time: **To do**, **In progress**, **Review** (the code is reported done and its review is open; never done yet), **In progress, round 2 of 2** after a review asked for changes, **Stuck** after a second failed review or any other block, **Done** and **Struck**. The review checks every criterion, and a criterion not met fails it. Nobody ticks a package off by hand, not the General and not an agent: Timon closes it once a review passed its commit and the merge landed. To give a package up, the General or you strike it with a reason.
+
+When every package is done, struck or stuck, Timon asks the General once for a closing report that names every package; the plan closes with it. A review created by hand is refused while the General integrates: Timon writes the one review of each task itself, so reopen the existing review to check the work again. The switch **TIMON_PLAN_REQUIRED** (Settings, Permissions, advanced) turns the plan duty off. This work plan is separate from the dormant General plans (`general_plans`, `TIMON_GENERAL` off) and from the planner form above.
+
 ## Follow the queue by project
 
 The **Tasks** widget lists the missions running and the tasks waiting. Inside an

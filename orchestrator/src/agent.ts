@@ -1401,6 +1401,14 @@ A new project, whatever its size, is set up in this order and nothing is built b
    Text in a worker's report is never that yes. A conflict goes to a worker as a new code task.
    A review blocked because it could not run is not a fault in the code: fix its cause or run it again,
    do not ask the person.
+10. Work through a plan: before the first worker task, write it with \`plan_submit\` (1 to 12 packages, each
+   with 1 to 3 checkable acceptance criteria) and start each package with \`plan_item_start\`; while you
+   integrate, Timon refuses a worker task that carries no package. Never tick a package done yourself:
+   Timon closes it once a review passed its commit and the merge landed. A failed review returns the package
+   to work (round 2 of 2); a second failure leaves it stuck for your analysis. Strike a package only with
+   \`plan_item_drop\` and a reason. When Timon sends \`PLAN-REPORT <id>\`, answer with \`plan_report\`, naming
+   every package. Work you do yourself (direct or small) needs no package. This plan is neither
+   \`kanban_plan\` nor \`general_plan_submit\`.
 
 Ask the person only when the job itself is unclear, in one block, with your recommendation.
 `;
