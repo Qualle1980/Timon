@@ -2288,8 +2288,10 @@ export function blockOnFenceRefusal(task: TaskRow, err: MissionFenceBlockedError
       access: refusal.access,
       path: refusal.display,
       mechanism: fenceMechanismName(refusal.mechanism),
-      // ICU select keys: `timon_home` is a defect of Timon, `grantable` an exception to add.
-      kind: refusal.timonHome ? 'timon_home' : refusal.grantable ? 'grantable' : 'protected',
+      // ICU select keys: `kept` is protection working; `timon_home` a defect of Timon; `grantable` an exception to add.
+      kind: (refusal.kept && (refusal.workerSlot || refusal.stage === 'run'))
+        ? 'kept'
+        : refusal.timonHome ? 'timon_home' : refusal.grantable ? 'grantable' : 'protected',
     }),
   });
 }

@@ -24,6 +24,7 @@ import { accessSync, constants, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { fenceAccess, isRefusedTimonEntry, type FencePolicy } from './host/isolation.js';
+import { FENCE_SLOT_IDS } from './host/windows-fence-manifest.js';
 import type { FenceMechanism } from './host/types.js';
 import type { FenceGrantOffer } from './fence-grant.js';
 
@@ -57,11 +58,19 @@ export type FenceRefusal = {
   timonHome: boolean;
   /**
    * The path is under an entry of the Timon home the fence refuses on purpose
-   * (`isRefusedTimonEntry`: configuration, secrets, tokens, databases). Met by a
-   * running turn, such a refusal is the protection working, not a defect; any
-   * other path of the home (a hole in the folders it reopens) still is one.
+   * (`isRefusedTimonEntry`: configuration, secrets, tokens, databases), is the
+   * Timon home itself, or is a Windows worker-slot broker folder (`workerSlot`).
+   * Met by a running turn, such a refusal is the protection working, not a
+   * defect; any other path of the home (a hole in the folders it reopens) still
+   * is one.
    */
   kept: boolean;
+  /**
+   * The path is the Windows worker fence's broker hand-off under a slot root
+   * (`<slot>\in`, see `fenced-landing.ts`), which missions never open by
+   * exception. Additive: older readers ignore it.
+   */
+  workerSlot: boolean;
   /** Whether an exception may open it: never in the Timon home nor a credential folder. */
   grantable: boolean;
   /** Why the fence dropped its own grant on this path (a folder not made before the launch), when it did. */
@@ -360,6 +369,21 @@ export function fenceSuspicionMessage(suspicion: FenceSuspicion): string {
     + 'add the folder the agent needs to its extra folders, or see Mission isolation in Settings › System › Security.';
 }
 
+/**
+ * The Windows worker fence's broker hand-off under a slot root: `<slot>\in`
+ * (`fenced-landing.ts` writes `base.bundle` there; the brief reads it). Slot ids
+ * are `FENCE_SLOT_IDS` (`w1`..`w3`, `wg`). Pure path shape — no manifest read.
+ */
+export function isWindowsSlotBrokerPath(path: string): boolean {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  for (let i = 0; i < parts.length - 1; i++) {
+    const slot = parts[i]!.toLowerCase();
+    const folder = parts[i + 1]!.toLowerCase();
+    if ((FENCE_SLOT_IDS as readonly string[]).includes(slot) && folder === 'in') return true;
+  }
+  return false;
+}
+
 /** The structured refusal, from what the launch knows. */
 export function fenceRefusal(input: {
   path: string;
@@ -378,10 +402,15 @@ export function fenceRefusal(input: {
   const real = realPathOf(path);
   const timonHomes = [resolve(input.timonHome), realPathOf(input.timonHome)];
   const inTimonHome = timonHomes.some((home) => contains(home, path) || contains(home, real));
-  const kept = timonHomes.some((home) => [path, real].some((candidate) => {
-    if (candidate === home || !contains(home, candidate)) return false;
+  // The home itself stays closed on purpose (deny lists it); an entry inside it
+  // that `isRefusedTimonEntry` names is the same. Either way is protection, not a hole.
+  const keptInHome = timonHomes.some((home) => [path, real].some((candidate) => {
+    if (candidate === home) return true;
+    if (!contains(home, candidate)) return false;
     return isRefusedTimonEntry(relative(home, candidate).split(sep)[0] ?? '');
   }));
+  const workerSlot = isWindowsSlotBrokerPath(path) || isWindowsSlotBrokerPath(real);
+  const kept = keptInHome || workerSlot;
   const credential = input.policy.deny.some((denied) => contains(denied, path) || contains(denied, real));
   const userHome = resolve(input.home ?? homedir());
   const display = contains(userHome, path) ? join('~', relative(userHome, path)) : path;
@@ -396,7 +425,8 @@ export function fenceRefusal(input: {
     backend: input.backend,
     timonHome: inTimonHome,
     kept,
-    grantable: !inTimonHome && !credential,
+    workerSlot,
+    grantable: !inTimonHome && !credential && !workerSlot,
     dropped: input.dropped ?? null,
     setting: FENCE_SETTING,
   };
@@ -422,9 +452,15 @@ export function fenceRefusalMessage(refusal: FenceRefusal): string {
   const when = refusal.stage === 'launch' ? 'Mission not started: the' : 'The';
   const head = `${when} mission fence (${fenceMechanismName(refusal.mechanism)}) does not let this mission ${verb} ${refusal.display}, which its ${refusal.backend} CLI needs`;
   const dropped = refusal.dropped ? ` (${refusal.dropped} when the fence was computed)` : '';
+  // A Windows slot broker folder (`<slot>\in`) is kept on purpose at every stage: never a defect,
+  // never an exception to add, never a reason to turn the fence off.
+  if (refusal.workerSlot && refusal.kept) {
+    return `${head}${dropped}. This is intended: the Windows worker fence keeps this slot folder `
+      + '(the broker\'s hand-off) from missions; nothing needs to change.';
+  }
   // A running turn that meets an entry the fence refuses on purpose (`timon doctor` reading the
-  // configuration) is the protection working: turning it off is no fix. Anything else of the home
-  // (at launch, or a hole in the folders it reopens) is a defect of Timon.
+  // configuration, or the Timon home itself) is the protection working: turning it off is no fix.
+  // Anything else of the home (at launch, or a hole in the folders it reopens) is a defect of Timon.
   if (refusal.timonHome && refusal.stage === 'run' && refusal.kept) {
     return `${head}${dropped}. This is intended: the fence always keeps Timon's own files (its configuration, `
       + 'secrets and tokens) from missions; nothing needs to change.';
