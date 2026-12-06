@@ -65,6 +65,7 @@ import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../g
 import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
 import { planItemRefusal } from '../../plan-duty.js';
+import { planItemOfTask } from '../../plan-service.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -480,6 +481,22 @@ export function mergedShaRefusal(task: TaskRow, sha: string): string | null {
   if (task.type !== 'code' || isCodeOnlyPipeline(task.pipeline)) return null;
   if (shaInBase(taskRepo(task), task.base_branch, sha) !== 'not_contained') return null;
   return `Commit ${sha} is not in ${task.base_branch} of this repository. Check the sha of the merge.`;
+}
+
+/**
+ * Phase 3: in a plan's chain only the person may record a merge by hand. A sha
+ * on a full-pipeline code task skips its review, and on a merge task it skips
+ * the person's yes; an agent doing either would tick its package done.
+ */
+export function planMergedShaRefusal(req: express.Request, task: TaskRow): string | null {
+  if (isPersonAuth(req.auth)) return null;
+  // The operator at the CLI speaks for the person; an agent behind the daemon token names itself.
+  if (req.auth?.kind === 'daemon-token' && !req.header('X-TIMON-Agent') && !req.header('X-TIMON-Mission')) return null;
+  if (task.type === 'code' && isCodeOnlyPipeline(task.pipeline)) return null;
+  if (task.type !== 'code' && task.type !== 'merge') return null;
+  if (!planItemOfTask(task)) return null;
+  return `Task ${task.id.slice(0, 8)} works for a package of the work plan: its merge is proven by the review and the integration, `
+    + 'never recorded by hand by an agent. Only the person may mark it merged.';
 }
 
 /**
@@ -1604,6 +1621,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         return;
       }
       if (mergedShaSubmits(task)) { answerSubmission(req, res, task, body.merged_sha); return; }
+      const planRefusal = planMergedShaRefusal(req, task);
+      if (planRefusal) { res.status(409).json(apiError('plan_item_closed_by_daemon', planRefusal, { detail: planRefusal })); return; }
       const shaRefusal = mergedShaRefusal(task, body.merged_sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: body.merged_sha, base: task.base_branch ?? '' })); return; }
     }
@@ -1659,6 +1678,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       res.status(400).json(apiError('task_not_mergeable', 'Only a code or merge task can be marked merged.'));
       return;
     }
+    const planRefusal = planMergedShaRefusal(req, task);
+    if (planRefusal) { res.status(409).json(apiError('plan_item_closed_by_daemon', planRefusal, { detail: planRefusal })); return; }
     if (usesIntegrationBranch(task.integration_mode)) {
       try {
         await markIntegrationMerged(req, res, task, rawSha.toLowerCase(), parsed.value.comment, deps);
@@ -1923,6 +1944,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       }
       // A submission writes nothing else of the body: the task stays as it is until it lands.
       if (mergedShaSubmits(task)) { answerSubmission(req, res, task, sha); return; }
+      const planRefusal = planMergedShaRefusal(req, task);
+      if (planRefusal) { res.status(409).json(apiError('plan_item_closed_by_daemon', planRefusal, { detail: planRefusal })); return; }
       const shaRefusal = mergedShaRefusal(task, sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha, base: task.base_branch ?? '' })); return; }
     }

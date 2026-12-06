@@ -14,7 +14,9 @@
  *   - `code-self`  → the `code` task DONE with its sha (the coder merged it);
  *   - `code-group` → the final `merge` task, for every code task of the group;
  *   - `chore` / `doc` → their own closure;
- *   - `research`   → never closes: an idea studied is `analyzed`, not done.
+ *   - `research`   → never closes: an idea studied is `analyzed`, not done;
+ *                    except a research PACKAGE of a work plan (phase 3), which is
+ *                    done once researched (its evidence goes into the plan report).
  * A chain whose coder wrote `à tester Win/Mac` (rule 9) closes like any other
  * (the maintainer, 07/10/2026: a notebook that never goes down helps nobody). The owed OS
  * test is not lost: the closure carries `osTest`, the work return says so, and
@@ -210,9 +212,13 @@ export function planTodoClosure(task: TaskRow): TodoClosure[] {
       put(task.todo_id, 'done', false, waits);
       break;
     }
-    case 'research':
-      put(task.todo_id, 'analyzed');
+    case 'research': {
+      // A research package of a work plan is done once researched (phase 3): the General checks
+      // its criteria and names the evidence in the closing report. A plain idea stays `analyzed`.
+      const planned = task.todo_id ? !!dbApi.getProjectTodo(task.todo_id)?.plan_id : false;
+      put(task.todo_id, planned ? 'done' : 'analyzed');
       break;
+    }
     case 'review':
       break;
   }

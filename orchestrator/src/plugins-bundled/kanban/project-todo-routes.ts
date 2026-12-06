@@ -254,6 +254,14 @@ export function registerRoutes(app: Router): void {
       if (!existing) {
         res.status(404).json(apiError('todo_not_found', 'project-todo item not found')); return;
       }
+      // A package of a work plan is closed by the daemon alone, once its work landed
+      // (todo-closure.ts); striking it goes through the plan, with a reason.
+      if (existing.plan_id && (fields.status === 'done' || fields.progress === 'done')) {
+        res.status(409).json(apiError('plan_item_closed_by_daemon',
+          `idea #${id} is a package of a work plan: it closes on its own once its work landed; strike it with a reason instead (plan_item_drop)`,
+          { id: String(id) }));
+        return;
+      }
       // Fields owned by plugins (`project-todo-extensions.ts`) ride along in the body.
       // The writer rides along: a connector tells its own echo by it.
       const item = withTodoOrigin(todoOriginFromRequest(req), () => patchTodo(existing, fields, req.body ?? {}));

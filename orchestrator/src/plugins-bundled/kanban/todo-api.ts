@@ -483,6 +483,7 @@ function scopedTodos(scope: TodoCallerScope): ScopedTodoApi {
       const fields: TodoCoreFields = {};
       for (const [k, v] of Object.entries(parsed.data)) if (v !== undefined) (fields as Record<string, unknown>)[k] = v;
       const existing = mustSee(id);
+      if (existing.plan_id && (fields.status === 'done' || fields.progress === 'done')) refusePlanClose(id);
       let row: ProjectTodoRow | undefined;
       try { row = patchTodo(existing, fields, patch); } catch (err) { extensionRefusal(err); }
       if (!row) throw new TodoLinkError(`idea #${id} not found`, 'not_found');
@@ -496,6 +497,7 @@ function scopedTodos(scope: TodoCallerScope): ScopedTodoApi {
     close(id) {
       const existing = mustSee(id);
       if (existing.status === 'promoted') return withLinksOne(existing, scope.viewer);
+      if (existing.plan_id) refusePlanClose(id);
       const row = patchTodo(existing, { progress: 'done' }, {});
       if (!row) throw new TodoLinkError(`idea #${id} not found`, 'not_found');
       return withLinksOne(row, scope.viewer);
@@ -550,6 +552,11 @@ function scopedTodos(scope: TodoCallerScope): ScopedTodoApi {
  * registered extensions own. Throws `TodoExtensionError` before any write when
  * an extension refuses its part.
  */
+/** A package of a work plan closes on its own once its work landed (phase 3): never by a plugin. */
+function refusePlanClose(id: number): never {
+  throw new TodoLinkError(`idea #${id} is a package of a work plan: it closes on its own once its work landed`, 'conflict');
+}
+
 export function patchTodo(
   existing: ProjectTodoRow,
   fields: TodoCoreFields,
