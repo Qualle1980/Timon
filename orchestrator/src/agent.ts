@@ -2959,6 +2959,10 @@ async function spawnMissionProcess(
   // The General's own context limit (`general-context-window.ts`): set last, so neither the
   // daemon's environment nor the vault can leave the CLI on its whole model window.
   Object.assign(procEnv, generalContextWindowEnv({ backend: backend.name, general: isGeneralConversation(missionId) }));
+  // The claude.ai connectors of the signed-in account (livetest 06.12.2026: 77 tools at the General,
+  // Remote Desktop Commander among them) would reach past the fence and fill the context: a mission
+  // gets only the MCP servers Timon passes it.
+  if (baseBackendId(backend.name) === 'claude') procEnv.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
   if (launch.fence?.state === 'fenced') {
     // A `mktemp` lands in the mission's own folder, not in a /tmp every other
     // mission shares. And a CLI that updates itself writes where the fence

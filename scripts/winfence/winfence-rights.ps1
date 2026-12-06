@@ -99,6 +99,14 @@ function Add-FenceDenyMember([string]$Account) {
   }
 }
 
+function Remove-FenceDenyMember([string]$Account) {
+  if (-not (Get-LocalGroup -Name $FenceDenyGroup -ErrorAction SilentlyContinue)) { return }
+  $members = @(Get-LocalGroupMember -Group $FenceDenyGroup -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+  if ($members | Where-Object { $_ -like "*\$Account" -or $_ -eq $Account }) {
+    Remove-LocalGroupMember -Group $FenceDenyGroup -Member $Account
+  }
+}
+
 # Full deny for the group on each drive root, inherited by everything below.
 # Windows rewrites the inherited entries of the whole drive once (minutes on a
 # large drive); folders with their own protected DACL (a slot root) keep it.

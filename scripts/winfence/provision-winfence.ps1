@@ -341,8 +341,15 @@ function Invoke-ProvisionApply {
             Add-LocalGroupMember -Group $g -Member $account
           }
         }
-        # Denied on the operator's data drives (Set-FenceDriveDeny after the apply).
-        Add-FenceDenyMember -Account $account
+        # Workers are denied on the operator's data drives (Set-FenceDriveDeny after the apply).
+        # The General's slot (wg) is not: it creates and edits projects on D:, and only Timon's own
+        # folders there carry a deny for its account. A repeated run takes it out again (livetest
+        # 06.12.2026: a re-provision put timon-general back into the group and locked it out of D:).
+        if ([string]$step.slot -eq 'wg') {
+          Remove-FenceDenyMember -Account $account
+        } else {
+          Add-FenceDenyMember -Account $account
+        }
         # Never Administrators or Remote Desktop Users (fence rule).
         foreach ($banned in @('Administrators', 'Remote Desktop Users')) {
           try { Remove-LocalGroupMember -Group $banned -Member $account -ErrorAction SilentlyContinue } catch { }
