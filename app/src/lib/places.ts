@@ -20,6 +20,9 @@ export type PlaceMission = {
   lastActivityAt: number;
   idleSince: number | null;
   waitingOnWork: boolean;
+  /** A worker silent mid-turn past the daemon's limit (`TIMON_STALL_NOTICE_MS`): its last sign
+   *  of life. Absent from an older daemon, null when it is not stalled. */
+  stalledSince?: number | null;
 };
 
 export type Place = {
@@ -78,8 +81,10 @@ export function placeStatus(place: Place, serverNow: number): { key: string; var
   switch (place.state) {
     case 'free':
       return { key: 'cockpit.places.state.free' };
-    case 'working':
+    case 'working': {
+      if (isStalled(place)) return { key: 'cockpit.places.state.silent', vars: { minutes: minutesSince(place.mission!.stalledSince!, serverNow) ?? 0 } };
       return { key: 'cockpit.places.state.working' };
+    }
     case 'idle': {
       const minutes = minutesSince(place.mission?.idleSince ?? place.since, serverNow);
       if (place.mission?.waitingOnWork) return { key: 'cockpit.places.state.waiting', vars: { minutes: minutes ?? 0 } };
@@ -88,6 +93,12 @@ export function placeStatus(place: Place, serverNow: number): { key: string; var
     case 'locked':
       return { key: `cockpit.places.lock.${place.lock?.cause ?? 'locked'}` };
   }
+}
+
+/** A working place whose worker has been silent past the limit: shown in the warning colour.
+ *  The daemon clears the mark with the worker's next sign of life. */
+export function isStalled(place: Place): boolean {
+  return place.state === 'working' && typeof place.mission?.stalledSince === 'number';
 }
 
 /** Ending a place's mission asks first while it works or waits on its workers: work would be cut. */

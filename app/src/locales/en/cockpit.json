@@ -19,6 +19,7 @@
       "state": {
         "free": "Free",
         "working": "Working",
+        "silent": "Silent for {minutes} min",
         "idle": "Idle for {minutes} min",
         "waiting": "Waiting on its workers ({minutes} min)",
         "taken": "Taken"
