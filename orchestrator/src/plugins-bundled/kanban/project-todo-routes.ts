@@ -269,9 +269,8 @@ export function registerRoutes(app: Router): void {
       // A package of a work plan is closed by the daemon alone, once its work landed
       // (todo-closure.ts); striking it goes through the plan, with a reason.
       if (existing.plan_id && (fields.status === 'done' || fields.progress === 'done')) {
-        res.status(409).json(apiError('plan_item_closed_by_daemon',
-          `idea #${id} is a package of a work plan: it closes on its own once its work landed; strike it with a reason instead (plan_item_drop)`,
-          { id: String(id) }));
+        const detail = `idea #${id} is a package of a work plan: it closes on its own once its work landed; strike it with a reason instead (plan_item_drop)`;
+        res.status(409).json(apiError('plan_item_closed_by_daemon', detail, { detail }));
         return;
       }
       // Fields owned by plugins (`project-todo-extensions.ts`) ride along in the body.
