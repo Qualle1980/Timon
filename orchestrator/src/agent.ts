@@ -169,7 +169,7 @@ import {
   type FreshSessionReason,
 } from './general-context-window.js';
 import {
-  handoffFactsFor, handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile,
+  handoffDirFor, handoffFactsFor, handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile,
   type HandoffEvent, type HandoffPhase, type HandoffRequestInput,
 } from './general-handoff.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
@@ -504,6 +504,9 @@ export type RunningAgent = {
   contextTokens?: number;
   /** The handoff Timon asked the General for at its threshold (`general-handoff.ts`); absent = none asked. */
   handoff?: GeneralHandoff;
+  /** The working folder the CLI reported in its `system:init` event: under the mission fence it is the
+   *  fence account's folder, not `cfg.cwd`, and the General writes its handoff there. */
+  cliCwd?: string;
   /** The permission mode the CLI was launched with. A persistent CLI takes
    *  it as a launch argument (`--permission-mode`), so a level changed since
    *  then (`missions.permission_mode_override`) needs a relaunch on the same
@@ -4272,11 +4275,9 @@ function clearHandoffTimer(agent: RunningAgent): void {
 
 /** `<working folder of the mission>/handoff`, null when the mission has no working folder. */
 function handoffDirOf(agent: RunningAgent): string | null {
-  let cwd = dbApi.getMission(agent.missionId)?.cwd_override ?? null;
-  if (!cwd) {
-    try { cwd = loadConfig(agent.agentName).cwd ?? null; } catch { cwd = null; }
-  }
-  return cwd ? join(cwd, 'handoff') : null;
+  let configCwd: string | null = null;
+  try { configCwd = loadConfig(agent.agentName).cwd ?? null; } catch { configCwd = null; }
+  return handoffDirFor({ cliCwd: agent.cliCwd, missionCwd: dbApi.getMission(agent.missionId)?.cwd_override, configCwd });
 }
 
 function recordHandoffEvent(missionId: string, type: string, payload: Record<string, unknown>): void {
@@ -9224,6 +9225,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // Codex emits a synthetic system:init with empty arrays, so this is a
   // no-op there.
   if (type === 'system' && (payload as { subtype?: string }).subtype === 'init') {
+    const initCwd = (payload as { cwd?: unknown }).cwd;
+    if (typeof initCwd === 'string' && initCwd.trim() !== '') agent.cliCwd = initCwd;
     try { refreshToolsCacheFromInit(payload); } catch {}
     void captureCliBaseline(agent);
   }

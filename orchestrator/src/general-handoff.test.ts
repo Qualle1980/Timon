@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile } from './general-handoff.js';
+import { handoffDirFor, handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile } from './general-handoff.js';
 import type { HandoffMachine } from './general-handoff.js';
 
 const root = mkdtempSync(join(tmpdir(), 'timon-handoff-'));
@@ -161,4 +161,13 @@ test('the handoff request names the file folder, the seven headings and the HAND
   assert.match(reminder.split('\n')[0]!, /Abschnitt „Belege“ fehlt/);
   assert.match(handoffReminderPrompt(input, 'no_file'), /Keine Übergabe-Datei gefunden/);
   assert.match(handoffReminderPrompt(input, 'empty_section:Nächste Schritte'), /keinen Listenpunkt/);
+});
+
+test('handoffDirFor: the folder the CLI reported wins over the configured one (the fence moves the General)', () => {
+  const fenced = join(tmpdir(), 'fence-account');
+  const configured = join(tmpdir(), 'agent-home');
+  assert.equal(handoffDirFor({ cliCwd: fenced, missionCwd: null, configCwd: configured }), join(fenced, 'handoff'));
+  assert.equal(handoffDirFor({ cliCwd: null, missionCwd: null, configCwd: configured }), join(configured, 'handoff'));
+  assert.equal(handoffDirFor({ cliCwd: '  ', missionCwd: join(tmpdir(), 'task'), configCwd: configured }), join(tmpdir(), 'task', 'handoff'));
+  assert.equal(handoffDirFor({}), null);
 });
