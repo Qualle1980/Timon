@@ -1607,6 +1607,8 @@
       "pendingEmpty": "No task queued",
       "inProgress": "In progress",
       "inProgressEmpty": "Dispatcher idle",
+      "review": "Review",
+      "reviewEmpty": "Nothing in review",
       "done": "Done",
       "doneEmpty": "Nothing completed yet",
       "blocked": "Blocked",

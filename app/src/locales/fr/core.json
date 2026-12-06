@@ -1607,6 +1607,8 @@
       "pendingEmpty": "Aucune tâche en file",
       "inProgress": "En cours",
       "inProgressEmpty": "Dispatcher au repos",
+      "review": "Revue",
+      "reviewEmpty": "Rien en revue",
       "done": "Terminé",
       "doneEmpty": "Rien de terminé pour l'instant",
       "blocked": "Bloqué",

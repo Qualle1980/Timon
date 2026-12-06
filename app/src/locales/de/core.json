@@ -1870,6 +1870,8 @@
       "pendingEmpty": "Keine Aufgabe eingereiht",
       "inProgress": "In Arbeit",
       "inProgressEmpty": "Dispatcher untätig",
+      "review": "Review",
+      "reviewEmpty": "Nichts im Review",
       "done": "Erledigt",
       "doneEmpty": "Noch nichts abgeschlossen",
       "blocked": "Blockiert",

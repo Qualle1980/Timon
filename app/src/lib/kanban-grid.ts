@@ -1,5 +1,5 @@
 /**
- * Width of the Kanban grid — four status columns, plus those a plugin adds
+ * Width of the Kanban grid — five board columns, plus those a plugin adds
  * in `kanban.column`.
  *
  * In a module of its own, and not an interpolation in the JSX, for two
@@ -9,8 +9,8 @@
  * that can be tested without mounting the page.
  */
 
-/** PENDING / IN_PROGRESS / DONE / BLOCKED: the statuses of a task. */
-export const KANBAN_NATIVE_COLUMNS = 4;
+/** PENDING / IN_PROGRESS / REVIEW / DONE / BLOCKED: board lanes (Review is derived). */
+export const KANBAN_NATIVE_COLUMNS = 5;
 
 /** Literal classes, readable by Tailwind. */
 const GRID_CLASS: Readonly<Partial<Record<number, string>>> = Object.freeze({
