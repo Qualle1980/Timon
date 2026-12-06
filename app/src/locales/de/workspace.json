@@ -45,6 +45,9 @@
     "cwdWarnMissing": "Gespeichert, aber der Daemon findet diesen Ordner nicht: {path}",
     "cwdWarnDenied": "Gespeichert, aber dem Daemon wird der Zugriff auf diesen Ordner verweigert ({code}): {path}. Prüfe unter macOS Systemeinstellungen › Datenschutz & Sicherheit.",
     "cwdWarnNotDirectory": "Gespeichert, aber dieser Pfad ist kein Ordner: {path}",
+    "prModeOn": "Pull-Request-Modus ist an: Aufträge von {slug} landen per Pull Request als {account}.",
+    "prModeSignInMissing": "Erstellt, aber der Pull-Request-Modus ist nicht an: GitHub-Anmeldung fehlt. Führe gh auth login aus und schalte ihn dann in den Landungs-Einstellungen des Projekts ein.",
+    "prModeNotEnabled": "Erstellt, aber der Pull-Request-Modus ist nicht an: {detail}",
     "deleteConfirm": "Projekt „{slug}“ löschen?",
     "fateTitle": "Was passiert mit {count, plural, one {dem Agenten} other {den # Agenten}} von „{slug}“?",
     "fate": {

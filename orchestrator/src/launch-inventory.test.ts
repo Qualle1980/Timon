@@ -73,6 +73,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/backends/acp/transport.ts': 'S', // no production caller; Z when used
   'src/backends/acp/host-transport.ts': 'S',
   'src/browser-sessions.ts': 'S',
+  'src/project-auto-pr.ts': 'S', // git -C <project> remote/rev-parse with fixed arguments; gh login through host/gh.ts
   'src/browser-upload-relay-runner.ts': 'S', // runs inside the mission's own fence
   'src/code-gate.ts': 'S',
   'src/docker.ts': 'S',

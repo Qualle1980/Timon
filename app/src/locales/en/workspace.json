@@ -22,6 +22,9 @@
     "cwdWarnMissing": "Saved, but the daemon cannot find this folder: {path}",
     "cwdWarnDenied": "Saved, but the daemon is refused access to this folder ({code}): {path}. On macOS, check System Settings › Privacy & Security.",
     "cwdWarnNotDirectory": "Saved, but this path is not a folder: {path}",
+    "prModeOn": "Pull request mode is on: jobs of {slug} land through pull requests as {account}.",
+    "prModeSignInMissing": "Created, but pull request mode is not on: GitHub sign-in missing. Run gh auth login, then turn it on in the project's landing settings.",
+    "prModeNotEnabled": "Created, but pull request mode is not on: {detail}",
     "deleteConfirm": "Delete project \"{slug}\"?",
     "fateTitle": "What happens to {count, plural, one {the agent} other {the # agents}} of \"{slug}\"?",
     "fate": {

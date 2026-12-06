@@ -9,6 +9,12 @@ GitHub is the only forge Timon opens pull requests on for now, through the GitHu
 
 ## Set up the project
 
+### On by itself for a new project
+
+When you create a project whose folder is a git repository with a remote on github.com (`origin` first, otherwise the first remote that pushes there), Timon turns pull requests on right away: the remote's push URL, its default branch as the target, and the account `gh` is signed in as on the daemon's machine. It only reads that account, nothing is pushed. The setting is the same as one saved by hand below, and you can change it or go back to the local merge at any time. A project without a GitHub remote keeps merging locally.
+
+If `gh` is missing, not signed in or does not answer within a few seconds, the project is still created, keeps merging locally, and Timon says so: *pull request mode not turned on: GitHub sign-in missing*. Sign in with `gh auth login`, then turn it on as described below. Projects that already exist are never switched.
+
 ### From the app
 
 Open the project's window: **Edit** on its card in the agents grid, or, from a chat of the project, the project's name above the message box, then **Project settings…**. Under **Integrations**, the **Pull requests** row says how the project's jobs land, **Jobs merge locally** or the target branch and account of its pull requests (`Pull request to origin/main · account my-bot`). **Set up** (**Configure** once it is on) opens the fields:
