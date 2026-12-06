@@ -53,7 +53,7 @@ function fakeChild(): FakeChild {
   return child;
 }
 
-type Run = { spawned: string[]; released: string[]; confined: number };
+type Run = { spawned: string[]; released: string[]; confined: number; wrapped: string[] };
 
 /**
  * Runs `fn` with the host's fence, spawn and confine replaced: the fence is a
@@ -61,20 +61,24 @@ type Run = { spawned: string[]; released: string[]; confined: number };
  * unless `hang`, and `spawnFails` throws at the start.
  */
 async function withHost(
-  opts: { ready: boolean; lines?: string[]; hang?: boolean; spawnFails?: boolean },
+  opts: { ready: boolean; lines?: string[]; hang?: boolean; spawnFails?: boolean; bin?: (name: string) => string },
   fn: (run: Run) => Promise<void>,
 ): Promise<void> {
   const host = getHost();
-  const saved = { fence: host.fence, spawn: host.spawn, confine: host.confine };
-  const run: Run = { spawned: [], released: [], confined: 0 };
+  const saved = { fence: host.fence, spawn: host.spawn, confine: host.confine, bin: host.bin };
+  const run: Run = { spawned: [], released: [], confined: 0, wrapped: [] };
   const fence: HostFence = {
     mechanism: 'windows-account',
     probe: () => (opts.ready ? { available: true, abi: 0 } : { available: false, reason: 'no worker slot provisioned (test)', abi: 0 }),
-    wrap: (_policy, cmd, args, policyFile) => ({ cmd: HULL, args: ['run', '--request', policyFile, '--', cmd, ...args] }),
+    wrap: (_policy, cmd, args, policyFile) => {
+      run.wrapped.push(cmd);
+      return { cmd: HULL, args: ['run', '--request', policyFile, '--', cmd, ...args] };
+    },
     witness: async () => ({ ran: true, status: 0, stderr: '' }),
     release: (policyFile) => { run.released.push(policyFile); },
   };
   host.fence = fence;
+  if (opts.bin) host.bin = opts.bin;
   host.confine = ((cmd: string, args: string[]) => { run.confined += 1; return { cmd, args }; }) as typeof host.confine;
   host.spawn = ((cmd: string) => {
     run.spawned.push(cmd);
@@ -92,6 +96,7 @@ async function withHost(
     host.fence = saved.fence;
     host.spawn = saved.spawn;
     host.confine = saved.confine;
+    host.bin = saved.bin;
   }
 }
 
@@ -111,6 +116,31 @@ test('a one-shot in the worker hull starts as the hull, and its slot goes back o
     assert.deepEqual(run.spawned, [HULL]);
     assert.equal(run.confined, 0, 'no job around the hull');
     assert.equal(run.released.length, 1, run.released.join('\n'));
+  });
+});
+
+test('a fenced one-shot hands the fence the resolved CLI file, never its bare name', async () => {
+  // Wrong (B7, App-Test 8): the bare `claude` reached the Windows worker fence, which maps only a
+  // path of the operator's profile to the slot's own copy, and every lesson's wording was refused.
+  const resolved = 'C:\\Users\\operator\\.local\\bin\\claude.exe';
+  const bin = (name: string): string => {
+    if (name === 'claude') return resolved;
+    throw new Error(`binary "${name}" not found in PATH`);
+  };
+  await withHost({ ready: true, lines: ANSWER, bin }, async (run) => {
+    assert.equal(await oneShotPrompt('acme.summarizer', claudeCfg, 'Summarize this.', 'Be brief.'), 'The summary.');
+    await settle();
+    assert.deepEqual(run.wrapped, [resolved]);
+  });
+});
+
+test('a fenced one-shot whose CLI does not resolve hands the fence its name unchanged', async () => {
+  // Wrong: a throw before the fence, which then never names what is missing.
+  const bin = (name: string): string => { throw new Error(`binary "${name}" not found in PATH`); };
+  await withHost({ ready: true, lines: ANSWER, bin }, async (run) => {
+    assert.equal(await oneShotPrompt('acme.summarizer', claudeCfg, 'Summarize this.', 'Be brief.'), 'The summary.');
+    await settle();
+    assert.deepEqual(run.wrapped, ['claude']);
   });
 });
 
