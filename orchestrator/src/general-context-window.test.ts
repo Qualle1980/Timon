@@ -130,3 +130,14 @@ test("the kickoff of a handoff session carries the daemon's facts and the late m
   assert.equal(freshSessionKickoff('/h.md', { reason: 'auto_compact' }), freshSessionKickoff('/h.md'));
   assert.doesNotMatch(freshSessionKickoff('/h.md'), /Facts from Timon|still wrote/);
 });
+
+test('handoffDue: a fresh session that starts above the threshold is not asked until it grew 20k', () => {
+  // 100k at 50 % = 50k threshold; the General's base prompt alone is about 55k (live test 2026-12-06).
+  assert.equal(handoffDue({ tokens: 56_000, limit: 100_000, thresholdPct: 50, state: null, sessionStartTokens: 55_000 }), false);
+  assert.equal(handoffDue({ tokens: 74_999, limit: 100_000, thresholdPct: 50, state: null, sessionStartTokens: 55_000 }), false);
+  assert.equal(handoffDue({ tokens: 75_000, limit: 100_000, thresholdPct: 50, state: null, sessionStartTokens: 55_000 }), true);
+  // A long session that grew past the threshold is asked as before.
+  assert.equal(handoffDue({ tokens: 320_000, limit: 400_000, thresholdPct: 80, state: null, sessionStartTokens: 55_000 }), true);
+  // Unknown start: no growth check.
+  assert.equal(handoffDue({ tokens: 56_000, limit: 100_000, thresholdPct: 50, state: null, sessionStartTokens: null }), true);
+});
