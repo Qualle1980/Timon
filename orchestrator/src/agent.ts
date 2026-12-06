@@ -507,6 +507,8 @@ export type RunningAgent = {
   /** The working folder the CLI reported in its `system:init` event: under the mission fence it is the
    *  fence account's folder, not `cfg.cwd`, and the General writes its handoff there. */
   cliCwd?: string;
+  /** The General's context size at the first answer of its current CLI session (`handoffDue` growth check). */
+  sessionContextStart?: { readonly sessionId: string; readonly tokens: number };
   /** The permission mode the CLI was launched with. A persistent CLI takes
    *  it as a launch argument (`--permission-mode`), so a level changed since
    *  then (`missions.permission_mode_override`) needs a relaunch on the same
@@ -4398,7 +4400,7 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
   if (!h) {
     const limit = generalContextWindowTokens();
     const pct = generalHandoffThresholdPct();
-    if (handoffDue({ tokens: agent.contextTokens, limit, thresholdPct: pct, state: null })) {
+    if (handoffDue({ tokens: agent.contextTokens, limit, thresholdPct: pct, state: null, sessionStartTokens: agent.sessionContextStart?.tokens })) {
       requestGeneralHandoff(agent, agent.contextTokens!, limit, pct);
     }
     return;
@@ -9086,7 +9088,13 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
     const tokens = contextTokensOfAssistant(payload);
-    if (tokens !== null) agent.contextTokens = tokens;
+    if (tokens !== null) {
+      agent.contextTokens = tokens;
+      const sessionId = (payload as { session_id?: unknown }).session_id;
+      if (typeof sessionId === 'string' && sessionId && agent.sessionContextStart?.sessionId !== sessionId) {
+        agent.sessionContextStart = { sessionId, tokens };
+      }
+    }
   }
   // A path the fence refused, in what a tool printed: the turn goes on, but the thread names the fence
   // right after the output that met it, instead of only when a turn bounces (TODO #1167). Outside a

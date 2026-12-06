@@ -110,16 +110,30 @@ export function contextTokensOfAssistant(payload: unknown): number | null {
 /** Where a General's handoff stands; absent on the running agent means none was asked yet. */
 export type HandoffState = 'handoff_requested' | 'handoff_verified' | 'handoff_failed';
 
-/** Whether the General must be asked for its handoff now: nothing pending, context at the threshold. */
+/**
+ * How much a session's context must have grown since its first answer before a handoff is asked.
+ * A fresh session starts with the General's whole base prompt (about 55k tokens, 2026-12-06): with a
+ * low limit and threshold (100k at 50 %) it starts above the threshold, and asking at once handed off
+ * again and again without any work in between (live test 2026-12-06).
+ */
+export const HANDOFF_MIN_SESSION_GROWTH_TOKENS = 20_000;
+
+/** Whether the General must be asked for its handoff now: nothing pending, context at the threshold,
+ *  and, when the session's first context size is known, grown enough since then. */
 export function handoffDue(input: {
   readonly tokens: number | null | undefined;
   readonly limit: number;
   readonly thresholdPct: number;
   readonly state: HandoffState | null | undefined;
+  /** The context size at the session's first answer; unknown = no growth check. */
+  readonly sessionStartTokens?: number | null;
 }): boolean {
   if (input.state) return false;
   if (typeof input.tokens !== 'number' || !Number.isFinite(input.tokens) || input.tokens <= 0) return false;
-  return input.tokens >= generalHandoffThresholdTokens(input.limit, input.thresholdPct);
+  if (input.tokens < generalHandoffThresholdTokens(input.limit, input.thresholdPct)) return false;
+  const start = input.sessionStartTokens;
+  if (typeof start === 'number' && Number.isFinite(start) && input.tokens - start < HANDOFF_MIN_SESSION_GROWTH_TOKENS) return false;
+  return true;
 }
 
 /** The `system` event the Claude CLI emits once it compacted on its own (not a person's `/compact`). */
