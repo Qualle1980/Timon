@@ -29,6 +29,7 @@ import { isPlausibleGitRef } from '../../task-git.js';
 import { createTaskFromBody } from './routes.js';
 import { promoteTodoItem } from './todo-promote.js';
 import { planItemView, planView, publishPlanChanged } from '../../plan-service.js';
+import { requestPlanReportIfSettled } from '../../plan-report.js';
 
 /** Packages in one plan, criteria in one package: small on purpose ("1 worker + 1 review"). */
 export const PLAN_MAX_ITEMS = 12;
@@ -266,6 +267,8 @@ export function registerPlanRoutes(app: Router): void {
     }
     const dropped = dbApi.dropPlanItem(item.id, parsed.data.reason) ?? item;
     publishPlanChanged(plan);
+    // The last open package struck: the plan has settled, the General reports.
+    requestPlanReportIfSettled(plan.id);
     res.json({ item: planItemView(dropped) });
   });
 

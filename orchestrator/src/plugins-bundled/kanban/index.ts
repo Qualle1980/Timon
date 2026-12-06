@@ -17,6 +17,7 @@ import { registerRoutes } from './routes.js';
 import { registerRoutes as registerProjectTodoRoutes } from './project-todo-routes.js';
 import { registerPlanRoutes } from './plan-routes.js';
 import { watchPlanChanges } from '../../plan-service.js';
+import { watchPlanSettling } from '../../plan-report.js';
 import { seedBundledPipelines } from '../../pipelines.js';
 import { startDispatcher } from '../../dispatcher.js';
 import { startTaskChain } from '../../task-chain.js';
@@ -92,6 +93,8 @@ export function apply(ctx: Context): void {
   ctx.effect(() => startWake());
   // A move of a plan's task re-announces the plan: the board and the General's widget follow.
   ctx.effect(() => watchPlanChanges());
+  // A plan whose packages all settled asks the General once for its closing report.
+  ctx.effect(() => watchPlanSettling());
   // Learns when the pull request of a job is merged or closed; reaches the
   // network only while one is open.
   ctx.effect(() => startIntegrationPoller());

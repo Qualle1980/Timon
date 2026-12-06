@@ -265,6 +265,20 @@ function enqueueRecap(
   });
 }
 
+/**
+ * A recap the daemon writes to an agent outside any task return, and the wake
+ * that makes it read it (phase 3: the end-of-plan report request).
+ */
+export function sendDaemonRecap(
+  toAgent: string,
+  title: string,
+  body: string,
+  opts: { toMission?: string | null; ownerUserId?: string | null; fields?: Record<string, string> } = {},
+): void {
+  enqueueRecap(toAgent, null, title, body, null, opts.ownerUserId, { toMission: opts.toMission ?? null, fields: opts.fields });
+  scheduleWake(toAgent);
+}
+
 /** True if at least one of this agent's missions has a process actually alive. */
 function isAgentLive(agent: string): boolean {
   for (const m of dbApi.listMissions(50, [agent])) {
