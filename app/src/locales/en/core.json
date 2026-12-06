@@ -3052,6 +3052,7 @@
     "allAuthors": "All authors",
     "deletedAuthor": "deleted account",
     "draft": "draft",
+    "workingItem": "being worked · {title}",
     "reviewBrief": "Review brief",
     "briefPreparing": "Writing the brief…",
     "reviewing": "Reviewing…",

@@ -7,16 +7,21 @@ sidebar_position: 4
 
 A Kanban task carries a title, detailed description, assignee, type and priority. Add dependencies when one result must exist before another task starts. A task that depends on a `code` task of the default pipeline waits for that task's review **and** merge, not just for the code to be written. If that code task never gets a merge (no changes to review, no reviewer, or a branch you merged by hand), the dependent task waits indefinitely: remove the dependency to release it. Schedule work only after checking the intended date and timezone.
 
-The board uses four statuses:
+The board uses five columns. Four mirror a task's stored status; **Review** is derived from the verification chain when the daemon sends `chain_stage`:
 
-| Status | Meaning |
+| Column | Meaning |
 | --- | --- |
 | `PENDING` | Waiting for dispatch, scheduling or dependencies |
-| `IN_PROGRESS` | Work is being executed |
-| `DONE` | A result has been recorded |
-| `BLOCKED` | A reason prevents completion or continuation |
+| `IN_PROGRESS` | Work is being executed, or a failed review sent the package back for a fix |
+| `REVIEW` | Code is done and a review (or landing after a passed review) is under way |
+| `DONE` | The chain has landed; only then does a plan package count as finished |
+| `BLOCKED` | A reason prevents completion, or the chain is stuck |
 
-A task stored with any other status (left by an older version, for example `CANCELLED`) is listed in the **Done** column; the stored value is not changed.
+Without `chain_stage` (an older daemon), cards sort by status alone, as before. A task stored with any other status (for example `CANCELLED`) is listed in the **Done** column; the stored value is not changed.
+
+### Plans
+
+When the General drives work through a plan, packages appear in the TO DO column under the plan title, with acceptance criteria and progress. The General board's right rail shows the next three packages still waiting to start. Starting a package moves it onto the board; follow-up review and merge cards fold into the root card unless **Show individual steps** is on.
 
 `PENDING` used to be called `TODO`. The old name is still accepted on input
 (API, CLI, MCP) as a **deprecated** alias, and is never returned in a response.

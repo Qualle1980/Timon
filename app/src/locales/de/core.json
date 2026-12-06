@@ -3438,6 +3438,7 @@
     "allAuthors": "Alle Autoren",
     "deletedAuthor": "gelöschtes Konto",
     "draft": "Entwurf",
+    "workingItem": "wird bearbeitet · {title}",
     "reviewBrief": "Review-Briefing",
     "briefPreparing": "Briefing wird geschrieben…",
     "reviewing": "Wird geprüft…",

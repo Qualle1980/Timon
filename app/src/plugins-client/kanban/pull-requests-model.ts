@@ -42,6 +42,11 @@ export type PullRequestItem = {
   mergeStateStatus?: string;
   /** What the person may do about the branch (`forge-branch-update.ts`); absent from an older daemon. */
   gestures?: BranchGestures;
+  /**
+   * Plan package currently worked under this pull request (Uhrwerk).
+   * Absent when idle or from an older daemon — the row then shows no working line.
+   */
+  working_item?: { title: string } | null;
 };
 
 export type PullRequestList = { repo: string; pulls: PullRequestItem[] };

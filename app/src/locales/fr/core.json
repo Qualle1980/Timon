@@ -3052,6 +3052,7 @@
     "allAuthors": "Tous les auteurs",
     "deletedAuthor": "compte supprimé",
     "draft": "brouillon",
+    "workingItem": "en cours · {title}",
     "reviewBrief": "Brief de relecture",
     "briefPreparing": "Brief en préparation…",
     "reviewing": "En relecture…",
