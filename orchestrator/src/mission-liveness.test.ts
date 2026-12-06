@@ -130,3 +130,20 @@ test('the agent inbox is not credited to a finished mission, only what names it'
   dbApi.finishMission(id, 'completed', 0);
   assert.equal((await get<Listed>(`/api/missions/${id}?view=status`)).pending_messages, 1);
 });
+
+test('the list and the detail carry the step list fields under their exact names, null without a live process (phase 5.2)', async () => {
+  const id = randomUUID();
+  dbApi.createMission(id, 'ghost-agent', 'a brief');
+  dbApi.insertEvent(id, 'assistant', { type: 'assistant', message: { role: 'assistant', content: [
+    { type: 'tool_use', id: randomUUID(), name: 'TodoWrite', input: { todos: [{ content: 'a', status: 'completed', activeForm: 'a' }] } },
+  ] } });
+  type Progress = { id: string; progress_done?: number | null; progress_total?: number | null; progress_step?: string | null };
+  const row = (await get<{ missions: Progress[] }>('/api/missions')).missions.find((m) => m.id === id)!;
+  const detail = await get<Progress>(`/api/missions/${id}?view=status`);
+  for (const r of [row, detail]) {
+    assert.ok('progress_done' in r && 'progress_total' in r && 'progress_step' in r, 'the fields the Jobs card reads');
+    // No process holds it: the card shows live work only.
+    assert.equal(r.progress_done, null);
+    assert.equal(r.progress_total, null);
+  }
+});

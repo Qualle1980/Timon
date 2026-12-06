@@ -75,6 +75,9 @@ export type ReturnPayload = {
    *  the last text written by the agent, already shortened by the producer. A
    *  task does not carry one — its `done_comment` says the same thing. */
   final_text?: string | null;
+  /** The worker's own step list when it ended unfinished (`mission-progress.ts`):
+   *  how far it got. Absent without a list, or with every step done. */
+  progress?: { done: number; total: number; step: string | null } | null;
 };
 
 /** Mission ends that call for a General decision even when the task is still
@@ -251,6 +254,10 @@ function returnBody(p: ReturnPayload, share = Infinity, missionId: string | null
   }
   if (p.task_status === 'BLOCKED') {
     text(`Blocked reason: ${p.blocked_reason ?? '(not given)'}`);
+  }
+  // An unfinished step list: how far the worker got before it ended.
+  if (p.progress && typeof p.progress.done === 'number' && typeof p.progress.total === 'number') {
+    text(`Its step list: ${p.progress.done}/${p.progress.total} done${p.progress.step ? `, current step: ${String(p.progress.step)}` : ''}.`);
   }
   // Only when present: a return without one keeps its historic text.
   if (p.summary?.trim()) text(`Summary: ${p.summary.trim()}`);
