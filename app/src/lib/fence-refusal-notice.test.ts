@@ -94,8 +94,11 @@ test('windows-account is named in the refusal and the suspicion, in en, de and f
   setLocale('fr');
   // french-ok: the French Windows-account wording is what these lines check
   assert.match(fenceRefusalNotice(payload), /compte worker Windows/);
+  // french-ok: French "C'est voulu" confirms the kept worker-slot notice
   assert.match(fenceRefusalNotice(payload), /C’est voulu/);
+  // french-ok: French "défaut de Timon" must stay out of the kept notice
   assert.doesNotMatch(fenceRefusalNotice(payload), /Landlock|défaut de Timon|exceptions/);
+  // french-ok: French suspicion names the Windows worker account
   assert.match(fenceSuspicionNotice({ said: 'EPERM', mechanism: 'windows-account', backend: 'codex' }), /compte worker Windows/);
   setLocale('en');
 });
