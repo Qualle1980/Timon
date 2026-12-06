@@ -11,7 +11,7 @@ const ids = [
   MAIN_AGENT_WIDGET_ID,
   'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks', 'plugin:@timon/agents:places-card', 'plugin:@timon/ui-layout:clock',
   'plugin:@timon/missions:Missions', 'plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/workflows:trace', 'plugin:@timon/files-widget:Files',
-  'plugin:@timon/kanban:project-todo', 'plugin:@timon/kanban:todo',
+  'plugin:@timon/kanban:project-todo', 'plugin:@timon/kanban:plan-next', 'plugin:@timon/kanban:todo',
   'plugin:@timon/git:branches', 'plugin:@timon/git:graph', 'plugin:@timon/git:publish',
   'plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:github-issues:issues',
   ...ADD_WIDGET_IDS,
@@ -373,7 +373,7 @@ test('/general opens as the General\'s cockpit: the main agent in the centre, bo
   assert.deepEqual(column('gauche').map(w => w.id),
     ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks']);
   assert.deepEqual(column('droite').map(w => w.id),
-    ['plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:@timon/kanban:project-todo']);
+    ['plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:@timon/kanban:plan-next']);
   // Pull requests and Jobs open as one stack of two tabs, Pull requests in
   // front, under a name of their own: a chat opened here must not fold them
   // into its "Git" stack.
@@ -395,7 +395,7 @@ test('/general opens as the General\'s cockpit: the main agent in the centre, bo
   assert.ok(stored.filter(w => w.id !== MAIN_AGENT_WIDGET_ID).every(w => w.removed));
 
   // The cockpit at `/` is not touched by the General's arrangement: no chat,
-  // no project TO DO, no review stack.
+  // no project TO DO, no next packages, no review stack.
   const home = mergeWorkspaceWidgets(null, constraints, '/').filter(w => !w.removed);
-  assert.ok(home.every(w => w.id !== MAIN_AGENT_WIDGET_ID && !w.id.endsWith(':project-todo') && !w.group));
+  assert.ok(home.every(w => w.id !== MAIN_AGENT_WIDGET_ID && !w.id.endsWith(':project-todo') && !w.id.endsWith(':plan-next') && !w.group));
 });
