@@ -40,6 +40,8 @@ export function planReportRequest(plan: PlanRow, items: readonly PlanItemView[])
     `Your work plan "${plan.title}" (project \`${plan.project}\`) has settled: nothing in it moves on its own any more.`,
     `Write the closing report with plan_report: name EVERY package below by its number, say what was delivered`,
     `and with which evidence, and for each package not done why it stopped. The plan closes with the report.`,
+    `Then tell the person in the chat, in two or three plain sentences, what was delivered and what stays open`,
+    `(their board shows the full report): this is the end of the plan, not a question.`,
     ``,
     `| Package | Title | Stage | Review @ commit | Merge commit | Why open |`,
     `|---|---|---|---|---|---|`,

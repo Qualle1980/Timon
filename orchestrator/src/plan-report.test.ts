@@ -93,6 +93,8 @@ test('a settled plan asks the General once, with a table that names every packag
   for (const item of items) assert.match(body, new RegExp(`\\| #${item.id} \\|`));
   assert.match(body, /answered by the person/);
   assert.match(body, /plan_report/);
+  // Plan 6.7: the closing report reaches the person, not only the database.
+  assert.match(body, /Then tell the person in the chat, in two or three plain sentences/);
   // The stamp is durable: a restart reads it back and does not ask again.
   assert.ok(dbApi.getPlan(plan.id)?.report_requested_at);
 });
