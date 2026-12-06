@@ -3112,6 +3112,8 @@
     "empty": "No plan – before the next job the General creates one.",
     "progress": "{done}/{total}",
     "noneWaiting": "No package waiting to start.",
+    "reporting": "Every package has settled: the General is writing the closing report.",
+    "closed": "Closed – the General's closing report:",
     "more": "+ {count} more → Kanban"
   },
   "workerJobs": {
