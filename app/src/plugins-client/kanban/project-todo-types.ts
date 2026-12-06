@@ -59,6 +59,28 @@ export type ProjectTodo = {
   attachment_count?: number;
   /** `null` when no job of the idea has an integration branch; absent from an older daemon. */
   landing?: TodoLanding | null;
+  /** Plan this idea belongs to; absent from an older daemon or a free-standing idea. */
+  plan_id?: string | null;
+  /** Order inside the plan (1-based); absent without `plan_id`. */
+  plan_pos?: number | null;
+  /** 1–3 acceptance criteria; absent from an older daemon. */
+  acceptance?: string[] | null;
+  /** Kind of plan package; absent without a plan. */
+  kind?: 'code' | 'research' | 'doc' | 'chore' | null;
+  /**
+   * Derived stage when the daemon serves plan stages on the notebook row.
+   * Absent from an older daemon — the column then treats the row as today.
+   */
+  stage?:
+    | 'todo'
+    | 'in_progress'
+    | 'review'
+    | 'rework'
+    | 'integrate'
+    | 'done'
+    | 'stuck'
+    | 'dropped'
+    | null;
 };
 
 type TodoStatus = ProjectTodo['status'];

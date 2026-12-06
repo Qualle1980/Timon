@@ -68,6 +68,31 @@ export type Task = {
   todo_id?: number | null;
   /** Files attached to the task; the list itself is read by the dialog. */
   attachment_count?: number;
+  /**
+   * Derived verification-chain stage for a root task (`plan-stage` on the
+   * daemon). Absent from an older daemon — the board then sorts by `status`.
+   */
+  chain_stage?:
+    | 'todo'
+    | 'in_progress'
+    | 'review'
+    | 'rework'
+    | 'integrate'
+    | 'done'
+    | 'stuck'
+    | 'dropped'
+    | null;
+  /** Current review round (1-based); absent without `chain_stage`. */
+  round?: number | null;
+  /** Cap on review rounds (usually 2); absent without `chain_stage`. */
+  max_rounds?: number | null;
+  /** Plan this root belongs to; absent when the task is outside a plan. */
+  plan?: { id: string; pos: number } | null;
+  /**
+   * Landing of the chain (submitted / failed / …), from `task-landings`.
+   * Absent from an older daemon.
+   */
+  landing_state?: string | null;
 };
 
 /** What the board knows of an agent: `/api/ui/agents`, the agent's own sheet. */
