@@ -31,6 +31,7 @@ import { todoExtensionFields } from '../../project-todo-extensions.js';
 import { apiError } from '../../api-error.js';
 import { z } from 'zod';
 import { TODO_LANDING_STATES } from '../../todo-landing.js';
+import { planItemView } from '../../plan-service.js';
 
 /** Hard ceiling of one page: a client after more narrows the filters instead. */
 export const PROJECT_TODO_LIST_MAX_LIMIT = 1000;
@@ -80,6 +81,17 @@ function resolveTodoAuthor(req: Request, claimed: unknown): string {
   if (typeof claimed === 'string' && claimed.trim()) return claimed.trim();
   return 'user';
 }
+/**
+ * A package of a work plan carries its criteria as a list and its derived
+ * stage (phase 3), so the TO DO column can group and order plan packages;
+ * a plain idea is returned as it is.
+ */
+function withPlanFields<T extends ProjectTodoRow>(row: T): T | (Omit<T, 'acceptance'> & { acceptance: string[]; stage: string; round: number | null; max_rounds: number | null }) {
+  if (!row.plan_id) return row;
+  const view = planItemView(row);
+  return { ...row, acceptance: view.acceptance, stage: view.stage, round: view.round, max_rounds: view.max_rounds };
+}
+
 export function registerRoutes(app: Router): void {
   app.get('/api/project-todo', (req, res) => {
     try {
@@ -118,7 +130,7 @@ export function registerRoutes(app: Router): void {
         : counts.byStatus.open + counts.byStatus.done + counts.byStatus.promoted;
       res.json({
         // Links ride on the rows the caller may see: no second visibility rule.
-        items: withLinks(items, viewerFromRequest(req)),
+        items: withLinks(items, viewerFromRequest(req)).map(withPlanFields),
         counts,
         truncated: items.length < matching,
         // Kept for older clients: the caller's open ideas across EVERY

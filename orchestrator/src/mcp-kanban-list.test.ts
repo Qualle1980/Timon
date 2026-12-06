@@ -51,6 +51,18 @@ test('by default: the caller\'s project, a limit, no full text', async () => {
   assert.ok((row.blocked_reason as string).length <= 201);
 });
 
+test('a short row keeps the stage of its chain', async () => {
+  const { runTool } = await loadMcpCatalog();
+  const staged = { ...TASK, chain_stage: 'rework', round: 2, max_rounds: 2, plan: { id: 'p1', pos: 1 }, landing_state: null };
+  const { call } = recorder({ tasks: [staged], total: 1, truncated: false });
+  const rows = await runTool('kanban_list', {}, ctx(call)) as Array<Record<string, unknown>>;
+  assert.equal(rows[0]!.chain_stage, 'rework');
+  assert.equal(rows[0]!.round, 2);
+  assert.equal(rows[0]!.max_rounds, 2);
+  assert.deepEqual(rows[0]!.plan, { id: 'p1', pos: 1 });
+  assert.equal('landing_state' in rows[0]!, false, 'an empty landing state is left out');
+});
+
 test('project, status and limit are passed on; * lists every project', async () => {
   const { runTool } = await loadMcpCatalog();
   const { sent, call } = recorder({ tasks: [], total: 0, truncated: false });

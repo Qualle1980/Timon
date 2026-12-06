@@ -62,7 +62,9 @@ test('the default list trims long texts and keeps every column, in the database 
   const long = body.tasks.find((t) => t.id === longId)!;
   assert.deepEqual(
     Object.keys(long).sort(),
-    [...Object.keys(stored.find((t) => t.id === longId)!), 'effective_backend', 'effective_model', 'dependents', 'attachment_count'].sort(),
+    [...Object.keys(stored.find((t) => t.id === longId)!), 'effective_backend', 'effective_model', 'dependents', 'attachment_count',
+      // The stage of its chain (phase 3): the long task is a root card.
+      'chain_stage', 'round', 'max_rounds', 'plan', 'landing_state'].sort(),
   );
   assert.ok(long.description!.length <= TASK_PREVIEW_CHARS.description + 1);
   assert.ok(long.description!.endsWith('…'));

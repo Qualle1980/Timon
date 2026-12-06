@@ -1465,6 +1465,9 @@ const KANBAN_LIST_COLUMNS = [
   'id', 'title', 'status', 'type', 'agent_name', 'project', 'priority', 'group_id',
   'pipeline', 'todo_id', 'mission_id', 'scheduled_at', 'created_at', 'updated_at',
   'awaiting_merge',
+  // The honest stage of a chain on its root card (phase 3): the General reads
+  // review / rework 2/2 / stuck here instead of guessing from the status.
+  'chain_stage', 'round', 'max_rounds', 'plan', 'landing_state',
 ];
 
 function kanbanListRow(task) {

@@ -65,7 +65,7 @@ import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../g
 import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
 import { planItemRefusal } from '../../plan-duty.js';
-import { planItemOfTask } from '../../plan-service.js';
+import { planItemOfTask, rootStage } from '../../plan-service.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -999,6 +999,29 @@ export function validateTaskBody(
   return { ok: true, value: { planGroup, scheduledAt: sched.value, schedWarning, type, base, todoId: todo.value } };
 }
 
+/**
+ * Phase 3: the honest stage of a chain, on its root card only (follow-ups stay
+ * plain cards): `chain_stage`, its review `round` of `max_rounds`, the `plan`
+ * package it works for, and the fenced `landing_state` of its current code task
+ * (handed in, or failed to land). The board sorts its columns by it; the
+ * General reads it through kanban_get / kanban_list.
+ */
+function chainStageFields(task: TaskRow, listChain: (rootId: string) => TaskRow[]): Record<string, unknown> {
+  if (!CHAIN_ROOT_TYPES.has(task.type) || task.verification_root_id || task.parent_task_id) return {};
+  const chain = listChain(task.id);
+  const { stage, plan } = rootStage(task, chain);
+  const current = chain.filter((c) => c.type === 'code').sort((a, b) => b.iteration - a.iteration || b.created_at - a.created_at)[0] ?? task;
+  return {
+    chain_stage: stage.stage,
+    round: stage.round,
+    max_rounds: stage.maxRounds,
+    plan,
+    landing_state: landingOf(current.id)?.state ?? null,
+  };
+}
+
+const CHAIN_ROOT_TYPES = new Set<string>(['code', 'research', 'doc', 'chore']);
+
 /** The agent of the mission behind a mission token, null for a person or the operator. */
 function callingMissionAgent(req: express.Request): string | null {
   const auth = req.auth;
@@ -1424,7 +1447,13 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       modelBackend: new Map<string, string | null>(),
       routing: new Map<string, TaskRouting>(),
     };
-    const listChain = (rootId: string) => dbApi.listVerificationChain(rootId);
+    // One chain read per root and request: the merge flag and the stage share it.
+    const chains = new Map<string, TaskRow[]>();
+    const listChain = (rootId: string) => {
+      let chain = chains.get(rootId);
+      if (!chain) { chain = dbApi.listVerificationChain(rootId); chains.set(rootId, chain); }
+      return chain;
+    };
     // Only the number: the card shows a paperclip, the dialog reads the list.
     const attachmentCounts = countTaskAttachments(tasks);
     // `listed`, not `all`: a todo_id filter must not hide a task's dependents.
@@ -1441,6 +1470,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         ...(runner ? { run_by: runner } : {}),
         ...withPendingPermission(t, pending),
         ...(codeAwaitsMerge(t, listChain) ? { awaiting_merge: true } : {}),
+        ...chainStageFields(t, listChain),
         // Only on a chain merged into an integration branch: 'integrated'
         // until that branch lands, then 'landed' (or 'closed').
         ...(usesIntegrationBranch(t.integration_mode) ? { landing: chainLanding(t) } : {}),
@@ -1854,6 +1884,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     const attachments = taskAttachmentsWithInherited(task).map(publicTaskAttachment);
     res.json({ task: {
       ...task, effective_backend: backend, effective_model: model, attachments,
+      ...chainStageFields(task, (id) => dbApi.listVerificationChain(id)),
       ...(runner ? { run_by: runner } : {}),
       ...withPendingPermission(task, readablePendingPermissions([task], scope)),
     } });
