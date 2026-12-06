@@ -14,6 +14,7 @@ import express from 'express';
 import { dbApi } from '../../db.js';
 import { registerPlanRoutes } from './plan-routes.js';
 import { registerRoutes } from './routes.js';
+import { updateProjectIntegration } from '../../project-integration.js';
 
 const OWNER = randomUUID();
 const STRANGER = randomUUID();
@@ -143,6 +144,26 @@ test('starting a package creates its task once; a started package cannot be stru
   assert.equal(again.status, 409);
   const drop = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'not needed any more' });
   assert.equal(drop.status, 409);
+});
+
+test('in a project that lands through pull requests, every code package goes to the plan\'s one branch', async () => {
+  dbApi.upsertProject('shop-pr', { cwd: process.cwd() });
+  updateProjectIntegration('shop-pr', { mode: 'pr', account: 'ai-bot', remote_url: 'git@github.com:acme/shop.git' });
+  const body = goodPlan();
+  const r = await call('POST', '/api/plans', 'writer', {
+    ...body, project: 'shop-pr', title: 'Keep the shopping list',
+    items: [body.items[0], { ...body.items[0], text: 'Share the list' }],
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const plan = r.json.plan as PlanJson;
+  const bases: Array<string | null> = [];
+  for (const item of plan.items) {
+    const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+    assert.equal(started.status, 201, JSON.stringify(started.json));
+    bases.push(dbApi.getTask((started.json.task as { id: string }).id)!.base_branch);
+  }
+  assert.deepEqual(bases, ['feat/keep-the-shopping-list', 'feat/keep-the-shopping-list']);
+  assert.equal(dbApi.getPlan(plan.id)?.branch, 'feat/keep-the-shopping-list');
 });
 
 test('a package is struck with its reason, then the report must name every package', async () => {
