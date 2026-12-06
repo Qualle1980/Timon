@@ -62,6 +62,7 @@ import { windowsFenceOn } from '../../fenced-landing.js';
 import { pumpLandings } from '../../landing-pump.js';
 import { dropHeldResult, landingHolds, landingOf, submitResult } from '../../task-landings.js';
 import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../general-integrate.js';
+import { isGeneralConversation } from '../../general-conversation.js';
 import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
 import { planItemRefusal } from '../../plan-duty.js';
@@ -622,11 +623,19 @@ function rejectUnprovenClose(
   return false;
 }
 
+/**
+ * Whether the caller is the General, read from its mission token's binding only (never from a
+ * header or a body field a worker could set): a task it blocks is its own decision.
+ */
+function blockedByGeneral(auth: Parameters<typeof isMissionAuth>[0]): boolean {
+  return isMissionAuth(auth) && isGeneralConversation(auth?.missionId ?? '');
+}
+
 export function closeTask(
   taskId: string,
   task: TaskRow,
   status: 'DONE' | 'BLOCKED',
-  opts: { doneComment?: string; blockedReason?: string; summary?: string; byPerson?: boolean },
+  opts: { doneComment?: string; blockedReason?: string; summary?: string; byPerson?: boolean; byGeneral?: boolean },
 ): void {
   let doneComment = opts.doneComment;
   // Before the transition, like the merge sha: `task_done` builds the return
@@ -643,6 +652,7 @@ export function closeTask(
     blockedReason: opts.blockedReason,
     doneComment,
     byPerson: opts.byPerson,
+    byGeneral: opts.byGeneral,
   });
   // A dispatched task runs in a `persistentProcess` mission: after its
   // `result` the process keeps stdin open and stays idle indefinitely →
@@ -1635,7 +1645,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         res.status(400).json(apiError('task_reason_required', 'reason is required to mark a task as failed'));
         return;
       }
-      closeTask(taskId, task, 'BLOCKED', { blockedReason: reason, byPerson: isPersonAuth(req.auth) });
+      closeTask(taskId, task, 'BLOCKED', { blockedReason: reason, byPerson: isPersonAuth(req.auth), byGeneral: blockedByGeneral(req.auth) });
       res.json({ task: scope.getTask(taskId) });
       return;
     }
@@ -2043,6 +2053,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
             // Only a browser session: an agent, the CLI or a plugin blocking a
             // task still hands it to the pilot.
             byPerson: isPersonAuth(req.auth),
+            byGeneral: blockedByGeneral(req.auth),
           });
         } else {
           dbApi.updateTaskStatus(req.params.id, nextStatus as Parameters<typeof dbApi.updateTaskStatus>[1], {

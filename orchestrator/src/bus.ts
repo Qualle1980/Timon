@@ -155,7 +155,9 @@ export type BusEvent =
   // that no blocking path is forgotten. Consumed by recovery.ts.
   // `byPerson`: a person blocked it from the interface — the decision is
   // theirs, the wake loop does not hand it to the pilot.
-  | { kind: 'task_blocked'; taskId: string; reason: string | null; byPerson?: boolean }
+  // `byGeneral`: the General blocked it through its own mission token — its own
+  // decision, so no alert asks the person about it (notifications.ts).
+  | { kind: 'task_blocked'; taskId: string; reason: string | null; byPerson?: boolean; byGeneral?: boolean }
   // Emitted when an agent enqueues a message to another agent. `missionId`
   // serves the existing SSE routing (per mission) — for messages we broadcast,
   // so the source mission is taken. The inbox UI filters by `toAgent`.
