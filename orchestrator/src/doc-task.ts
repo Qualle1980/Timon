@@ -28,6 +28,64 @@ import { agentDir } from './paths.js';
 import { apiBaseUrl } from './api-url.js';
 import { pendingLanding } from './chain-landing.js';
 import { formatRule, readRulesStep, vaultLayout, writeTargets, type VaultLayout } from './vault-layout.js';
+import { getHost } from './host/index.js';
+import { config } from './config/load.js';
+import { hostFenceStatus } from './resources.js';
+import { configuredVaultRoot } from './vault-root.js';
+
+/**
+ * Whether the librarian's mission will run in a Windows worker slot: its working folder is then the
+ * slot, and the slot account reaches no vault folder (B7, App-Test 8). It goes through Timon's vault
+ * tools instead (`vault-librarian.ts`).
+ */
+function librarianRunsInWorkerSlot(): boolean {
+  const fence = getHost().fence;
+  if (fence?.mechanism !== 'windows-account') return false;
+  if (config().host.isolation.filesystem === 'off') return false;
+  return hostFenceStatus(fence).state === 'ready';
+}
+
+/**
+ * The doc prompt of a librarian in a worker slot: it reads with `vault_map` / `vault_search` and
+ * writes with `vault_propose`, whose proposal a person approves. No file path: none it could reach.
+ */
+export function buildVaultToolDocDescription(task: TaskRow, projectSlug: string | null): string {
+  const lines: string[] = [
+    `# Post-task documentation — ${task.title}`,
+    ``,
+    `**Task**: \`${task.id}\` (type \`${task.type}\`)`,
+    `**Title**: ${task.title}`,
+    projectSlug ? `**Project**: \`${projectSlug}\`` : `**Project**: (not set)`,
+  ];
+  if (task.branch_name) lines.push(`**Branch**: \`${task.branch_name}\``);
+  if (task.merged_commit_sha) lines.push(`**Merged SHA**: \`${task.merged_commit_sha}\``);
+  if (task.done_comment) lines.push(``, `**Summary of the change**:`, task.done_comment);
+  lines.push(
+    ``,
+    `## Where the vault is`,
+    `You run in a worker slot: your working folder is NOT the vault, and no vault file is reachable from it.`,
+    `Never write notes as files. Reach the vault only through the \`timon\` MCP tools below; every path is relative to the vault root.`,
+    ``,
+    `## What you must do`,
+    `1. Call \`vault_map\` to see the vault's folders and key notes; read its rules note (\`CLAUDE.md\`, \`AGENTS.md\`, \`_Start.md\`, \`00-Index.md\` or \`README.md\`) if it has one, through \`vault_search\`.`,
+    `2. Get the details of the parent mission through the \`timon\` MCP tools or`,
+    `   \`GET ${apiBaseUrl()}/api/tasks/${task.id}\` + related missions.`,
+    `3. Identify: (a) non-obvious decisions, (b) pitfalls/bugs, (c) reusable patterns.`,
+    `   **Ignore** anything derivable from \`git log\` or the source code.`,
+    `   Note: for a \`chore\` or \`research\` task, it is normal that nothing deserves recording — leave cleanly without writing if so.`,
+    `4. Search the vault (\`vault_search\`) for a note that already covers the lesson${projectSlug ? ` or the project \`${projectSlug}\`` : ''}.`,
+    `5. Propose ONE note with \`vault_propose\` (path ending in \`.md\`, full new text, one-sentence rationale): an update of the note found, else a new note in the existing folder whose notes match the lesson. Nothing is written until a person approves it.`,
+    `6. **If nothing is useful** → finish without proposing, and say why in your done_comment.`,
+    ``,
+    `## Hard rules`,
+    `- Follow the format of the existing notes (front matter, language, \`[[name]]\` cross-linking).`,
+    `- Updating a note: propose its WHOLE text, the existing content kept, never a fragment.`,
+    `- No code recap nor activity summary (git log + TIMON events do that).`,
+    `- 1 short, actionable note > 3 vague notes.`,
+    `- No speculative writing: if you have no concrete lesson, leave.`,
+  );
+  return lines.join('\n');
+}
 
 /** The name the librarian used to be REQUIRED to carry. Kept as a last
  *  resort for installs whose librarian predates roles. */
@@ -177,11 +235,24 @@ export async function maybeCreateDocTask(task: TaskRow): Promise<void> {
     return;
   }
 
+  // In a worker slot the librarian reaches the vault only through Timon: with no vault configured
+  // there, its doc task would write into the slot and be lost.
+  const inSlot = librarianRunsInWorkerSlot();
+  if (inSlot && !configuredVaultRoot()) {
+    console.warn(`[doc-task] skip ${task.id}: the librarian runs in a Windows worker slot, which reaches no vault folder, and no vault is configured for Timon's vault tools (setting TIMON_VAULT_PATH)`);
+    return;
+  }
+
   const docTaskId = randomUUID();
-  // The librarian writes in its own cwd: describe THAT vault's layout.
-  let librarianCwd: string | undefined;
-  try { librarianCwd = loadConfig(librarian).cwd; } catch { librarianCwd = undefined; }
-  const description = buildDocDescription(task, projectSlug, vaultLayout(librarianCwd));
+  let description: string;
+  if (inSlot) {
+    description = buildVaultToolDocDescription(task, projectSlug);
+  } else {
+    // The librarian writes in its own cwd: describe THAT vault's layout.
+    let librarianCwd: string | undefined;
+    try { librarianCwd = loadConfig(librarian).cwd; } catch { librarianCwd = undefined; }
+    description = buildDocDescription(task, projectSlug, vaultLayout(librarianCwd));
+  }
 
   // timon-task is injected in extra_skills so that the librarian can
   // close its task with `timon task done`. The librarian agent does not have this

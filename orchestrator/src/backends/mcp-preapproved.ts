@@ -131,6 +131,15 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__permission_decide',
 ]);
 
+/**
+ * MCP tools pre-approved only for the librarian's doc-task mission (`vault-librarian.ts`): its one
+ * way to write the vault from a worker slot. `vault_propose` writes nothing; the proposal is the
+ * person's decision, and a card in front of it would refuse it in an unattended mission.
+ */
+export const LIBRARIAN_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
+  'mcp__timon__vault_propose',
+]);
+
 /** A tool name a harness reports for one MCP tool: no wildcard, no shell syntax. */
 const MCP_TOOL_NAME = /^mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+$/;
 

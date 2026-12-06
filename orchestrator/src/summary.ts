@@ -528,6 +528,23 @@ function refuseOneShotAtLimit(name: string): void {
   if (findHeldUsageLimit(name, dbApi.listBackendCooldowns())) throw new OneShotAtLimitError(name);
 }
 
+/**
+ * The file a fenced one-shot starts, resolved as a mission's launch resolves it
+ * (`resolveBackendBin` in `agent.ts`): `config.host.binaries`, then the PATH.
+ * The Windows worker fence maps a CLI of the operator's profile to the slot's
+ * own copy, which it can only do for a path: handed the bare name `claude`,
+ * every unattended one-shot (a lesson's wording, B7 of App-Test 8) was refused
+ * with "the worker slot cannot run claude". Unresolved, the name goes through
+ * unchanged and the fence names what is missing.
+ */
+function oneShotProgram(cmd: string): string {
+  try {
+    return getHost().bin(cmd);
+  } catch {
+    return cmd;
+  }
+}
+
 async function runOneShot(
   agentName: string,
   agentCfg: AgentConfig,
@@ -620,7 +637,7 @@ async function runOneShot(
   try {
     const fenced: MissionLaunch = provenance.attended
       ? { cmd: spec.cmd, args: spec.args, fence: null }
-      : fenceMissionCommand(spec.cmd, spec.args, unit, {
+      : fenceMissionCommand(oneShotProgram(spec.cmd), spec.args, unit, {
         timonHome: TIMON_HOME,
         cwd: launchCwd,
         workspace: 'ro',
