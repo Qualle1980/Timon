@@ -25,9 +25,10 @@
  * installing, publishing.
  */
 import { personOnlyReason } from './person-only.js';
+import { patternProgramOf as programOf, workerAllowPatternProblem } from '../config/schema.js';
 
 /** Why a tool use is inside the envelope, for the audit event. */
-export type EnvelopeReason = 'file-tool' | 'local-command';
+export type EnvelopeReason = 'file-tool' | 'local-command' | 'project-allow';
 
 /** File tools: inside the fence they reach the slot copy only. */
 const FILE_TOOLS: ReadonlySet<string> = new Set([
@@ -58,10 +59,39 @@ const CHECK_SCRIPTS: ReadonlySet<string> = new Set([
 const NPX_CHECKERS: ReadonlySet<string> = new Set(['tsc', 'eslint', 'vitest', 'jest', 'mocha', 'prettier']);
 
 /**
- * Whether `toolName` with `input` is inside the envelope of a fenced code task.
- * Returns the reason, or null when someone has to decide.
+ * The project's own allowlist (`projects.<slug>.workerAllow` in the configuration, Ahmad
+ * 06/12/2026): what the owner allowed the workers of one project on top of the fixed list
+ * above, so the General is not asked about it every time. The idea is upstream's
+ * "Always allow covers the command" (ai-timon/timon f72b5c4a0): a shell pattern is a program
+ * and its subcommand or script (`npm run e2e`, `python scripts/check.py`) and covers every
+ * command line starting with those words; an MCP pattern is one tool's exact name.
+ *
+ * A pattern never widens past what the person keeps: person-only actions (deleting,
+ * publishing, pushing, rights, accounts) are refused before any pattern is read, Timon's own
+ * tools cannot be listed, and a program that runs whatever follows it (a shell, `sudo`, `env`,
+ * `xargs`…) or a bare interpreter or package runner cannot be a pattern. The rule a pattern
+ * must meet lives with the configuration schema (`workerAllowPatternProblem`), which stays pure.
+ *
+ * A command segment matches when it starts with a valid pattern's words, compared without case
+ * (Windows paths).
  */
-export function envelopeAllows(toolName: string, input: unknown): EnvelopeReason | null {
+function matchesPattern(tokens: readonly string[], patterns: readonly string[]): boolean {
+  if (tokens.length === 0) return false;
+  const program = programOf(tokens[0]!);
+  return patterns.some((pattern) => {
+    if (pattern.startsWith('mcp__') || workerAllowPatternProblem(pattern) !== null) return false;
+    const words = pattern.split(/ +/);
+    if (programOf(words[0]!) !== program || tokens.length < words.length) return false;
+    return words.slice(1).every((w, i) => tokens[i + 1]!.toLowerCase() === w.toLowerCase());
+  });
+}
+
+/**
+ * Whether `toolName` with `input` is inside the envelope of a fenced task.
+ * Returns the reason, or null when someone has to decide. `projectAllow` is the task's
+ * project allowlist (`workerAllow`), already read from the configuration by the caller.
+ */
+export function envelopeAllows(toolName: string, input: unknown, projectAllow: readonly string[] = []): EnvelopeReason | null {
   // A person-only action stays with the person, whatever the context. One exception:
   // the fence directive itself tells the worker to delete a `repo` folder left in its
   // slot before it clones (`fencedDirective`); Kreislauf test 3 put that card in front
@@ -72,10 +102,18 @@ export function envelopeAllows(toolName: string, input: unknown): EnvelopeReason
     if (personOnly !== 'delete' || command === null || !onlySlotRepoDeletes(command)) return null;
   }
   if (FILE_TOOLS.has(toolName)) return 'file-tool';
-  if (!SHELL_TOOLS.has(toolName)) return null;
+  if (!SHELL_TOOLS.has(toolName)) {
+    return toolName.startsWith('mcp__') && workerAllowPatternProblem(toolName) === null && projectAllow.includes(toolName)
+      ? 'project-allow'
+      : null;
+  }
   const command = commandOf(input);
   if (command === null) return null;
-  return localCommand(command, personOnly === 'delete') ? 'local-command' : null;
+  if (localCommand(command, personOnly === 'delete')) return 'local-command';
+  // The project's patterns: the same guards as the fixed list, each segment local or allowed.
+  const shellPatterns = projectAllow.filter((p) => !p.startsWith('mcp__'));
+  if (shellPatterns.length > 0 && personOnly === null && localCommand(command, false, shellPatterns)) return 'project-allow';
+  return null;
 }
 
 function commandOf(input: unknown): string | null {
@@ -85,7 +123,7 @@ function commandOf(input: unknown): string | null {
 }
 
 /** Every segment of the command is a known local one. */
-export function localCommand(command: string, slotRepoDeletes = false): boolean {
+export function localCommand(command: string, slotRepoDeletes = false, projectAllow: readonly string[] = []): boolean {
   // Substitutions and expansions run text this module cannot see.
   if (/\$\(|\$\{|`|<\(|>\(|%[A-Za-z_]|\/dev\/(tcp|udp)/.test(command)) return false;
   // An escaped quote would make the quote-aware splitter below disagree with the shell
@@ -100,7 +138,7 @@ export function localCommand(command: string, slotRepoDeletes = false): boolean 
   if (/(^|[^&])&([^&]|$)/.test(flat.replace(/"[^"]*"|'[^']*'/g, ' '))) return false;
   const segments = splitCommandSegments(flat);
   if (segments.length === 0) return false;
-  return segments.every((segment) => localSegment(segment, slotRepoDeletes));
+  return segments.every((segment) => localSegment(segment, slotRepoDeletes, projectAllow));
 }
 
 /**
@@ -170,7 +208,7 @@ function onlySlotRepoDeletes(command: string): boolean {
   return localCommand(command, true);
 }
 
-function localSegment(segment: string, slotRepoDeletes = false): boolean {
+function localSegment(segment: string, slotRepoDeletes = false, projectAllow: readonly string[] = []): boolean {
   if (slotRepoDeletes && slotRepoDelete(segment)) return true;
   // Redirections write inside the working copy; their target is not a command.
   const tokens = tokenize(segment.replace(/\d?>>?\s*("[^"]*"|'[^']*'|\S+)/g, ' '));
@@ -178,6 +216,7 @@ function localSegment(segment: string, slotRepoDeletes = false): boolean {
   if (head === undefined) return false;
   // `FOO=bar cmd` changes what the command reads: not judged here.
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) return false;
+  if (projectAllow.length > 0 && matchesPattern(tokens, projectAllow)) return true;
   const word = head.toLowerCase();
   const args = tokens.slice(1).map((t) => t.toLowerCase());
   // `rg --pre` runs a command on every file it searches.
