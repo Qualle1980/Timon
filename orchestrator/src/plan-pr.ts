@@ -29,8 +29,11 @@ import { loadConfig } from './agent-config.js';
 import { daemonMessage } from './daemon-message.js';
 import { dbApi, planItemAcceptance, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
 import { integrationBranchName, integrationBranchRefusal } from './git-integration.js';
-import { planItemOfTask } from './plan-service.js';
-import { openDraftPullRequest, type DraftPrText, type PrOpenDeps } from './pr-open.js';
+import { githubForge, type ForgeReadyMarker } from './host/forge.js';
+import { planItemOfTask, planItemView } from './plan-service.js';
+import {
+  openDraftPullRequest, pullRequestSetting, pushIntegrationUpdate, type DraftPrText, type PrOpenDeps,
+} from './pr-open.js';
 import { readProjectIntegration } from './project-integration.js';
 
 /** How the code packages of a plan land. */
@@ -148,6 +151,59 @@ export async function blockIfDraftPullRequestFails(task: TaskRow, deps: PrOpenDe
     blockedReasonCode: daemonMessage('draft_pr_failed', { branch: step.branch, detail: step.reason }),
   });
   return true;
+}
+
+export type PlanPublishDeps = PrOpenDeps & {
+  /** Stand-in for the forge that turns the draft ready: tests never reach GitHub. */
+  readyMarker?: (configDir: string | null) => ForgeReadyMarker;
+};
+
+/** The chain of a merge task works for a package of a plan whose branch is `base`. */
+export function planOfPlanBranch(task: TaskRow, base: string): PlanRow | null {
+  const found = planItemOfTask(task);
+  return found && found.plan.branch === base ? found.plan : null;
+}
+
+export type PlanPublishOutcome = { pushed: boolean; ready: boolean; detail: string };
+
+/**
+ * After the General integrated a package into the plan's branch: the branch is
+ * pushed to the plan's open pull request (never forced, the same checks as the
+ * opening), and once every package is integrated or struck, the draft is marked
+ * ready. Merging it stays the person's act on the forge. Never throws: the
+ * package is integrated locally whatever the forge answers, and the next
+ * integration pushes the branch again.
+ */
+export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanPublishDeps = {}): Promise<PlanPublishOutcome> {
+  const branch = plan.branch;
+  const row = branch ? dbApi.getIntegration(repo, branch) : undefined;
+  if (!branch || !row) return { pushed: false, ready: false, detail: 'the plan\'s branch has no integration record' };
+  if (row.state !== 'open') return { pushed: false, ready: false, detail: `the plan's pull request is ${row.state === 'branch' ? 'not open yet' : row.state}` };
+  const items = dbApi.listPlanItems(plan.id);
+  let pushed: Awaited<ReturnType<typeof pushIntegrationUpdate>>;
+  try {
+    pushed = await pushIntegrationUpdate(row, planChainIds(plan, items), deps);
+  } catch (err) {
+    return { pushed: false, ready: false, detail: `the push stopped: ${(err as Error).message.slice(0, 200)}` };
+  }
+  if (!pushed.ok) return { pushed: false, ready: false, detail: `${branch} was not pushed to its pull request: ${pushed.reason}` };
+  if (!allIntegrated(items)) return { pushed: true, ready: false, detail: `${branch} pushed to ${row.pr_url ?? 'its pull request'}` };
+  const setting = pullRequestSetting(row, row.project);
+  if ('refusal' in setting || !row.pr_number) {
+    return { pushed: true, ready: false, detail: `${branch} pushed; the draft stays a draft: ${'refusal' in setting ? setting.refusal : 'no pull request number'}` };
+  }
+  const marker = (deps.readyMarker ?? ((dir) => githubForge(dir, deps.runners)))(setting.setting.gh_config_dir);
+  const ready = await marker.markReady(setting.repository, row.pr_number);
+  if (!ready.ok) return { pushed: true, ready: false, detail: `${branch} pushed; the draft could not be marked ready: ${ready.reason}` };
+  console.log(`[plan-pr] plan ${plan.id}: every package integrated, ${row.pr_url ?? branch} marked ready`);
+  return { pushed: true, ready: true, detail: `every package is integrated: ${row.pr_url ?? branch} is ready for the person's merge` };
+}
+
+/** Every package is integrated into the plan's branch (or landed) or struck, and one at least was built. */
+function allIntegrated(items: readonly ProjectTodoRow[]): boolean {
+  const views = items.map(planItemView);
+  const built = views.filter((v) => v.stage !== 'dropped');
+  return built.length > 0 && built.every((v) => v.stage === 'done' || (v.stage === 'integrate' && v.waiting_on === 'landing'));
 }
 
 /** `first`, or `first-2` … when an earlier job already used the name. */

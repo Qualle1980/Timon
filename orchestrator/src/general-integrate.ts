@@ -18,8 +18,11 @@
  *      task closes DONE with the sha through the usual close, so the doc task
  *      and the job's landing follow as for any merge.
  *
- * Local only: a job that lands through a pull request or an integration branch
- * is refused with its reason, publishing on the forge is a later step.
+ * A package of a work plan landed by pull request (`plan-pr.ts`) is merged the
+ * same way into the plan's branch, which is then pushed to the plan's pull
+ * request; merging that pull request stays the person's act on the forge. Any
+ * other job that lands through a pull request or an integration branch is
+ * refused with its reason.
  */
 import { join } from 'node:path';
 import { dbApi, type TaskRow } from './db.js';
@@ -31,6 +34,7 @@ import { mergeBranchInTemp, moveBranchCas } from './host/windows-landing.js';
 import { integrateMergeMessage, WORKTREES_ROOT } from './worktree.js';
 import { usesIntegrationBranch } from './git-integration.js';
 import { apiError } from './api-error.js';
+import { planOfPlanBranch, publishPlanBranch, type PlanPublishDeps } from './plan-pr.js';
 
 /** `tasks.landing` of a merge task that waits for the General. */
 export const GENERAL_LANDING = 'general';
@@ -46,7 +50,8 @@ export function awaitsGeneral(task: Pick<TaskRow, 'type' | 'landing'>): boolean 
 }
 
 export type IntegrateResult =
-  | { ok: true; sha: string; base: string; branch: string }
+  /** `note`: what reaching the plan's pull request gave, for a package of a work plan. */
+  | { ok: true; sha: string; base: string; branch: string; note?: string }
   | { ok: false; status: 404 | 409; body: ReturnType<typeof apiError>; reason: string };
 
 /** Each caller builds its body with a literal code: the app's catalogue of codes reads them (`api-error-codes.test.ts`). */
@@ -60,7 +65,7 @@ function alreadyMerged(task: TaskRow): IntegrateResult {
 /** One integration at a time per repository: two would race for the same base. */
 const running = new Map<string, Promise<unknown>>();
 
-export async function integrateTaskBranch(taskId: string): Promise<IntegrateResult> {
+export async function integrateTaskBranch(taskId: string, publish: PlanPublishDeps = {}): Promise<IntegrateResult> {
   const task = dbApi.getTask(taskId);
   if (!task) return refuse(404, apiError('task_not_found', 'Task not found.'));
   if (!awaitsGeneral(task)) {
@@ -70,7 +75,7 @@ export async function integrateTaskBranch(taskId: string): Promise<IntegrateResu
   const repo = chainRepo(task);
   if (!repo) return refuse(409, apiError('integrate_no_repository', 'the task has no repository to integrate in'));
   const previous = running.get(repo) ?? Promise.resolve();
-  const turn = previous.catch(() => undefined).then(() => integrate(task, repo));
+  const turn = previous.catch(() => undefined).then(() => integrate(task, repo, publish));
   running.set(repo, turn);
   try {
     return await turn;
@@ -79,12 +84,17 @@ export async function integrateTaskBranch(taskId: string): Promise<IntegrateResu
   }
 }
 
-async function integrate(stale: TaskRow, repo: string): Promise<IntegrateResult> {
+async function integrate(stale: TaskRow, repo: string, publish: PlanPublishDeps): Promise<IntegrateResult> {
   // Read again inside the lock: an integration before this one may have closed it.
   const task = dbApi.getTask(stale.id) ?? stale;
   if (task.status === 'DONE') return alreadyMerged(task);
-  if (task.integration_mode === 'pr' || task.landing === 'pr' || usesIntegrationBranch(task.integration_mode)) {
-    return refuse(409, apiError('integrate_remote_not_yet', 'this job lands through a pull request or an integration branch: the General integrates local task branches only for now'));
+  // A package of a work plan landed by pull request goes into the plan's branch
+  // (one pull request per plan): a local merge there, then a push to the plan's
+  // pull request. Any other job on an integration branch is still refused.
+  const plan = task.integration_mode === 'pr' && task.landing !== 'pr' && task.base_branch
+    ? planOfPlanBranch(task, task.base_branch) : null;
+  if (!plan && (task.integration_mode === 'pr' || task.landing === 'pr' || usesIntegrationBranch(task.integration_mode))) {
+    return refuse(409, apiError('integrate_remote_not_yet', 'this job lands through a pull request or an integration branch: the General integrates local task branches and packages of a work plan only'));
   }
   const deps = depTasks(task);
   const open = deps.filter((d) => d.status !== 'DONE');
@@ -147,7 +157,13 @@ async function integrate(stale: TaskRow, repo: string): Promise<IntegrateResult>
   const { closeTask } = await import('./plugins-bundled/kanban/routes.js');
   closeTask(task.id, fresh, 'DONE', { doneComment: `Integrated by the General: ${branch} into ${base} as ${merged.mergeSha}` });
   console.log(`[general-integrate] merge ${task.id}: ${branch} → ${base} as ${merged.mergeSha}`);
-  return { ok: true, sha: merged.mergeSha, base, branch };
+  if (!plan) return { ok: true, sha: merged.mergeSha, base, branch };
+  // The package is in the plan's branch whatever the forge answers next: the
+  // pull request shows it once pushed, and reaches the target only by the
+  // person's merge there.
+  const published = await publishPlanBranch(dbApi.getPlan(plan.id) ?? plan, repo, publish);
+  if (!published.pushed) console.warn(`[general-integrate] merge ${task.id}: ${published.detail}`);
+  return { ok: true, sha: merged.mergeSha, base, branch, note: published.detail };
 }
 
 /**
