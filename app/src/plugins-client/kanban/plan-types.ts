@@ -97,3 +97,25 @@ export function planProgress(items: readonly PlanItem[]): { done: number; total:
   const done = items.filter((item) => item.stage === 'done' || item.stage === 'dropped' || item.status === 'done').length;
   return { done, total };
 }
+
+export type PlanNextLoad =
+  | { kind: 'empty' }
+  | { kind: 'ready'; plan: Plan; next: PlanItem[]; done: number; total: number; more: number };
+
+/** What the General "next packages" widget shows for a plans list. */
+export function planNextLoad(plans: readonly Plan[]): PlanNextLoad {
+  const plan = plans.find((p) => p.state === 'open') ?? null;
+  if (!plan) return { kind: 'empty' };
+  const items = plan.items ?? [];
+  const next = nextTodoItems(items, PLAN_NEXT_LIMIT);
+  const { done, total } = planProgress(items);
+  const todoCount = items.filter((i) => (i.stage ?? 'todo') === 'todo' && i.status !== 'done').length;
+  return {
+    kind: 'ready',
+    plan,
+    next,
+    done,
+    total,
+    more: Math.max(0, todoCount - next.length),
+  };
+}

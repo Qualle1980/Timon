@@ -2678,6 +2678,10 @@
       "title": "TO DO des Projekts",
       "description": "Das TO-DO-Notizbuch eines Projekts: Ideen zum Sortieren, zum Umwandeln in Aufgaben oder zum Schließen."
     },
+    "planNext": {
+      "title": "Nächste Pakete",
+      "description": "Die nächsten drei Pakete des offenen Plans, die noch starten sollen, mit Fortschritt bis erledigt."
+    },
     "pullRequests": {
       "title": "Pull Requests",
       "tab": "PR",
@@ -3487,6 +3491,13 @@
       "branchBusy": "Eine andere Änderung an diesem Branch wird gerade vorbereitet.",
       "reviewRunning": "Ein Review dieses Pull Requests läuft bereits."
     }
+  },
+  "planNext": {
+    "loading": "Wird geladen…",
+    "empty": "Kein Plan – vor dem nächsten Auftrag legt der General einen an.",
+    "progress": "{done}/{total}",
+    "noneWaiting": "Kein Paket wartet auf den Start.",
+    "more": "+ {count} weitere → Kanban"
   },
   "projectTodo": {
     "origin": {

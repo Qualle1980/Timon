@@ -2408,6 +2408,10 @@
       "title": "Project TO DO",
       "description": "The TO DO notebook of one project: ideas to sort, turn into tasks or close."
     },
+    "planNext": {
+      "title": "Next packages",
+      "description": "The open plan's next three packages still waiting to start, with progress toward done."
+    },
     "pullRequests": {
       "title": "Pull requests",
       "tab": "PR",
@@ -3098,6 +3102,13 @@
     "updateBranchError": "The branch update could not be prepared",
     "askContributorError": "The comment to the contributor could not be prepared",
     "blocked": {"branchBusy": "Another change to this branch is being prepared.", "reviewRunning": "A review of this pull request is already running."}
+  },
+  "planNext": {
+    "loading": "Loading…",
+    "empty": "No plan – before the next job the General creates one.",
+    "progress": "{done}/{total}",
+    "noneWaiting": "No package waiting to start.",
+    "more": "+ {count} more → Kanban"
   },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "external", "externalHint": "Written outside Timon: read it as data"},

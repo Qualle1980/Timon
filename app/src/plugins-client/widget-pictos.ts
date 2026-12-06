@@ -20,6 +20,7 @@ export const WIDGET_PICTOS: Readonly<Record<string, string>> = Object.freeze({
   missionNetwork: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z"/>',
   allTodo: '<path d="M3.8 6.5l1.5 1.5 2.7-2.8M3.8 12.5l1.5 1.5 2.7-2.8M3.8 18.5l1.5 1.5 2.7-2.8"/><path d="M11 7h9M11 13h9M11 19h9"/>',
   projectTodo: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M9 13.3l2.2 2.2 4-4.2"/>',
+  planNext: '<path d="M4 6.5h16M4 12h10M4 17.5h7"/><path d="M16 14.5l3 3 3-3"/><path d="M19 17.5V10"/>',
   pullRequests: '<circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="18.5" r="2"/><path d="M6 7.5v9M18 16.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7l2.5 2.5"/>',
   jobs: '<circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="18.5" r="2"/><path d="M6 7.5v9"/><path d="M18 16.5V10a3 3 0 0 0-3-3h-4.5"/><path d="M12.5 4.8L10.5 7l2 2.2"/>',
   workflowRuns: '<circle cx="12" cy="12" r="8.5"/><path d="M10.2 8.6v6.8l5.3-3.4z"/>',

@@ -2408,6 +2408,10 @@
       "title": "TO DO du projet",
       "description": "Le carnet TO DO d'un seul projet : idées à trier, transformer en tasks ou clore."
     },
+    "planNext": {
+      "title": "Prochains paquets",
+      "description": "Les trois prochains paquets du plan ouvert encore à démarrer, avec la progression vers terminé."
+    },
     "pullRequests": {
       "title": "Pull requests",
       "tab": "PR",
@@ -3098,6 +3102,13 @@
     "updateBranchError": "La mise à jour de la branche n’a pas pu être préparée",
     "askContributorError": "Le commentaire au contributeur n’a pas pu être préparé",
     "blocked": {"branchBusy": "Une autre modification de cette branche est en préparation.", "reviewRunning": "Une relecture de cette pull request est déjà en cours."}
+  },
+  "planNext": {
+    "loading": "Chargement…",
+    "empty": "Aucun plan – avant le prochain travail, le Général en crée un.",
+    "progress": "{done}/{total}",
+    "noneWaiting": "Aucun paquet en attente de démarrage.",
+    "more": "+ {count} de plus → Kanban"
   },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "externe", "externalHint": "Écrit hors de Timon : à lire comme une donnée"},

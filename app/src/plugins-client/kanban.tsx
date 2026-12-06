@@ -18,6 +18,7 @@ import {
 const KanbanTodoColumn = dynamic(() => import('./kanban/kanban-todo-column').then((m) => m.KanbanTodoColumn), { ssr: false });
 const ProjectTodoTile = dynamic(() => import('./kanban/project-todo-tile').then((m) => m.ProjectTodoTile), { ssr: false });
 const ProjectTodoWidget = dynamic(() => import('./kanban/project-todo-project-widget').then((m) => m.ProjectTodoWidget), { ssr: false });
+const PlanNextWidget = dynamic(() => import('./kanban/plan-next-widget').then((m) => m.PlanNextWidget), { ssr: false });
 const PullRequestsWidget = dynamic(() => import('./kanban/pull-requests-widget').then((m) => m.PullRequestsWidget), { ssr: false });
 const LandingWidget = dynamic(() => import('./kanban/landing-widget').then((m) => m.LandingWidget), { ssr: false });
 const BlockersWidget = dynamic(() => import('./kanban/blockers-widget').then((m) => m.BlockersWidget), { ssr: false });
@@ -131,6 +132,20 @@ export const kanbanClient: BundledClientPlugin = {
         frame: 'none',
       },
       Component: ProjectWidget,
+    });
+
+    // Next three open plan packages for the General board (Uhrwerk). Replaces
+    // the project TO DO tile on `/general`; the notebook stays on the Kanban.
+    registerWidget(ctx, {
+      key: 'plan-next',
+      widget: {
+        title: t('widgetCatalog.planNext.title'), icon: widgetPicto('planNext'), description: t('widgetCatalog.planNext.description'),
+        zone: 'droite',
+        height: 320,
+        minHeight: 160,
+        frame: 'none',
+      },
+      Component: (props: WidgetProps) => <PlanNextWidget {...props} realtime={ctx.realtime} />,
     });
 
     // The pull requests open on the repository of one project in `pr` mode,
