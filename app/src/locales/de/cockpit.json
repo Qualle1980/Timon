@@ -19,6 +19,7 @@
       "state": {
         "free": "Frei",
         "working": "Arbeitet",
+        "silent": "Still seit {minutes} Min.",
         "idle": "Ruht seit {minutes} Min.",
         "waiting": "Wartet auf seine Worker ({minutes} Min.)",
         "taken": "Belegt"

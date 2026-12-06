@@ -255,6 +255,11 @@
       "description": "Standard 10 Min., 0 gibt ihn nie frei. Unter Windows mit Worker-Zaun läuft der General in einem eigenen Slot, und ein neues Gespräch mit ihm wird abgelehnt, solange ein älteres diesen Slot noch hält. Das ältere gibt ihn frei, sobald es so lange keinen Turn hatte UND keine seiner Arbeiten mehr offen ist: keine von ihm gestartete Helfer- oder Worker-Mission läuft noch, keine von ihm angelegte Aufgabe wartet oder läuft, keine Frage wartet auf dich. Solange seine Worker laufen, auch eine Stunde lang, behält er seinen Slot. Nur der Prozess endet; das Gespräch bleibt fortsetzbar. Worker-Slots sind nicht betroffen.",
       "unit": "ms"
     },
+    "TIMON_STALL_NOTICE_MS": {
+      "label": "Stiller Worker, bis der General geweckt wird",
+      "description": "Standard 10 Min., 0 schaltet es aus. Ein Worker, dessen Turn noch läuft, von dem aber so lange nichts kam (keine Ausgabe, kein Werkzeug-Fortschritt, kein Ereignis), wird auf seinem Platz und in der Missionsliste als still markiert, und der General, der ihn beauftragt hat, wird einmal geweckt: mit dem Worker, seiner Aufgabe und seit wann er still ist. Der Worker wird nicht gestoppt; die Markierung verschwindet mit seinem nächsten Lebenszeichen. Ein Turn, der auf eine Freigabe wartet, das Gespräch des Generals selbst und Posteingangs-Weckungen werden nie markiert.",
+      "unit": "ms"
+    },
     "TIMON_REAP_SLOT_CHAT_IDLE_MS": {
       "label": "Leerlauf bis zum Beenden von Chats, Windows-Worker-Slot",
       "description": "Standard 5 s. Dasselbe für einen Chat einer Person, dessen CLI in einem Windows-Worker-Slot läuft: Er gibt seinen Slot frei, sobald seine Arbeit erledigt ist (Turn fertig, kein eigener Job läuft, keine Frage offen), weil ein ruhender Chat sonst einen ganzen Worker-Slot belegt. Nur der Prozess endet; die nächste Nachricht setzt das Gespräch fort, ein paar Sekunden langsamer. Ein Backend, das seine Sitzung nicht fortsetzen kann, behält die Chat-Leerlaufzeit oben.",

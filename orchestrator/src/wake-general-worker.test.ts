@@ -90,9 +90,12 @@ test('a worker that moves then goes silent again is told again, up to the cap (w
   const g = generalMission();
   const { taskId, missionId } = runningTask(g.id, 'stall: relapses');
   g.link();
+  const start = Date.now();
   for (let i = 0; i < MAX_STALL_NOTICES_PER_MISSION + 2; i++) {
     // It did something after the last recap, then nothing for longer than the threshold.
-    const movedAt = Date.now() + 1;
+    // Each relapse has its own moment: two loop turns in the same millisecond would be one
+    // silence, told once, and the test would depend on the machine's speed.
+    const movedAt = start + (i + 1) * (STALL_NOTICE_MS + 120_000);
     noticeStalledGeneralWorkers(movedAt + STALL_NOTICE_MS + 60_000, silentSince(missionId, movedAt), never);
   }
   assert.equal(recaps(taskId).length, MAX_STALL_NOTICES_PER_MISSION);
@@ -118,6 +121,72 @@ test('what is not a stall reaches nobody (wrong: the watchdog cries wolf)', () =
   };
   noticeStalledGeneralWorkers(now, liveness, (id) => id === permission.missionId);
   for (const t of [working, idle, permission, dead, notGeneral]) assert.equal(recaps(t.taskId).length, 0, t.taskId);
+});
+
+/** Phase 4.2 with a fake clock: the threshold is the setting's (10 min), the clock is `now`. */
+test('a worker silent 9 min is not reported; at 10 min the General is woken exactly once (wrong: too early, or a wake per sweep)', () => {
+  const g = generalMission();
+  const { taskId, missionId } = runningTask(g.id, 'stall: fake clock');
+  g.link();
+  const lastSign = Date.now();
+  const live = silentSince(missionId, lastSign);
+  assert.equal(noticeStalledGeneralWorkers(lastSign + 9 * 60_000, live, never, STALL_NOTICE_MS), 0);
+  assert.equal(noticeStalledGeneralWorkers(lastSign + 9 * 60_000 + 59_000, live, never, STALL_NOTICE_MS), 0);
+  assert.equal(recaps(taskId).length, 0, 'nothing before the limit');
+  assert.equal(noticeStalledGeneralWorkers(lastSign + 10 * 60_000, live, never, STALL_NOTICE_MS), 1);
+  // The following minutes of the same silence: still one.
+  for (let m = 11; m <= 20; m++) noticeStalledGeneralWorkers(lastSign + m * 60_000, live, never, STALL_NOTICE_MS);
+  const told = recaps(taskId);
+  assert.equal(told.length, 1);
+  assert.match(told[0]!.p.body ?? '', /no progress for 10 min/);
+  assert.match(told[0]!.p.body ?? '', new RegExp(`Silent since: ${new Date(lastSign).toISOString()}`));
+  assert.match(told[0]!.p.body ?? '', /stall: fake clock/, 'names the task');
+  assert.match(told[0]!.p.body ?? '', new RegExp(WORKER), 'names the worker');
+});
+
+test('activity ends the silence; a new silence wakes the General once more (wrong: never again, or at once)', () => {
+  const g = generalMission();
+  const { taskId, missionId } = runningTask(g.id, 'stall: second silence');
+  g.link();
+  // The fake clock runs ahead of the real one: recaps are matched on the silence they told.
+  const t0 = Date.now() + 60 * 60_000;
+  noticeStalledGeneralWorkers(t0 + 10 * 60_000, silentSince(missionId, t0), never, STALL_NOTICE_MS);
+  assert.equal(recaps(taskId).length, 1);
+  // It moved: a sign of life after the recap, then only 5 min of quiet.
+  const moved = t0 + 12 * 60_000;
+  assert.equal(noticeStalledGeneralWorkers(moved + 5 * 60_000, silentSince(missionId, moved), never, STALL_NOTICE_MS), 0);
+  // Silent again for the limit: one more wake, and only one.
+  assert.equal(noticeStalledGeneralWorkers(moved + 10 * 60_000, silentSince(missionId, moved), never, STALL_NOTICE_MS), 1);
+  noticeStalledGeneralWorkers(moved + 11 * 60_000, silentSince(missionId, moved), never, STALL_NOTICE_MS);
+  assert.equal(recaps(taskId).length, 2);
+});
+
+test('the General itself and an inbox wake-up are never reported, and a limit of 0 turns it off (wrong: the General woken about itself)', () => {
+  const g = generalMission();
+  // A task the General created whose mission is the General's own conversation.
+  const ownTaskId = randomUUID();
+  dbApi.createTask(ownTaskId, 'stall: General itself', GENERAL, { type: 'code', creatorMissionId: g.id, ownerUserId: owner.id });
+  dbApi.assignTaskMission(ownTaskId, g.id);
+  dbApi.updateTaskStatus(ownTaskId, 'IN_PROGRESS');
+  // A task running in a mission the wake loop started.
+  const wakeTaskId = randomUUID();
+  const wakeMissionId = randomUUID();
+  dbApi.createTask(wakeTaskId, 'stall: wake mission', WORKER, { type: 'code', creatorMissionId: g.id, ownerUserId: owner.id });
+  dbApi.createMission(wakeMissionId, WORKER, 'inbox wake', { channel: 'wake', meta: { parent_agent: WORKER } }, owner.id);
+  dbApi.setMissionLineage(wakeMissionId, { taskId: wakeTaskId });
+  dbApi.assignTaskMission(wakeTaskId, wakeMissionId);
+  dbApi.updateTaskStatus(wakeTaskId, 'IN_PROGRESS');
+  const plain = runningTask(g.id, 'stall: reported');
+  const off = runningTask(g.id, 'stall: off');
+  g.link();
+  const t0 = Date.now() - 60 * 60_000;
+  const allSilent = (_id: string) => ({ turnActive: true, lastActivityAt: t0 });
+  assert.equal(noticeStalledGeneralWorkers(Date.now(), allSilent, never, 0), 0);
+  assert.equal(recaps(off.taskId).length, 0, 'limit 0 = off');
+  noticeStalledGeneralWorkers(Date.now(), allSilent, never, STALL_NOTICE_MS);
+  assert.equal(recaps(ownTaskId).length, 0, 'the General is not a worker');
+  assert.equal(recaps(wakeTaskId).length, 0, 'an inbox wake-up is not a worker');
+  assert.equal(recaps(plain.taskId).length, 1, 'a real worker in the same sweep is reported');
 });
 
 /** A review that passed and the merge task it left for the General. */

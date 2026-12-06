@@ -10,12 +10,13 @@ import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-contex
 import { t } from '@/lib/i18n';
 import { chatHref } from '@/lib/chat-island-params';
 import {
-  canEnd, endNeedsConfirm, minutesSince, placeLabel, placeStatus, type Place, type PlaceState,
+  canEnd, endNeedsConfirm, isStalled, minutesSince, placeLabel, placeStatus, type Place, type PlaceState,
 } from '@/lib/places';
 import { placesNow, refreshPlaces, usePlaces } from '@/lib/places-store';
 import { cn } from '@/lib/utils';
 
-/** Green free, blue working (pulsing unless the person asked for less motion), yellow idle, red unavailable. */
+/** Green free, blue working (pulsing unless the person asked for less motion), yellow idle, red unavailable;
+ *  a silent worker takes the warning token instead (`STALLED_CLASS`). */
 const STATE_CLASS: Record<PlaceState, string> = {
   free: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
   working: 'bg-sky-500/20 text-sky-600 dark:text-sky-400',
@@ -28,6 +29,9 @@ const DOT_CLASS: Record<PlaceState, string> = {
   idle: 'bg-amber-500',
   locked: 'bg-red-500',
 };
+/** A worker silent mid-turn past the limit: the theme's warning token, no pulse (nothing is moving). */
+const STALLED_CLASS = 'bg-warning/20 text-warning';
+const STALLED_DOT_CLASS = 'bg-warning';
 
 function statusText(place: Place, now: number): string {
   const s = placeStatus(place, now);
@@ -81,6 +85,7 @@ function PlaceMarker({ place, now, wide = false }: { place: Place; now: number; 
   const router = useRouter();
   const status = statusText(place, now);
   const title = place.mission?.title ?? place.mission?.agent ?? null;
+  const stalled = isStalled(place);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -89,13 +94,13 @@ function PlaceMarker({ place, now, wide = false }: { place: Place; now: number; 
           className={cn(
             'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            STATE_CLASS[place.state],
+            stalled ? STALLED_CLASS : STATE_CLASS[place.state],
             wide && 'w-full justify-start rounded-lg px-2.5 py-1.5 text-xs',
           )}
           aria-label={t('cockpit.places.markerLabel', { place: placeLabel(place.id), status })}
           title={`${placeLabel(place.id)}: ${status}`}
         >
-          <span aria-hidden className={cn('size-1.5 rounded-full', DOT_CLASS[place.state])} />
+          <span aria-hidden className={cn('size-1.5 rounded-full', stalled ? STALLED_DOT_CLASS : DOT_CLASS[place.state])} />
           {placeLabel(place.id)}
           {wide && (
             <span className="min-w-0 truncate font-normal">

@@ -16,7 +16,7 @@ const MIN = 60_000;
 function live(over: Partial<PlaceLive> & { missionId: string }): PlaceLive {
   return {
     agent: 'coder', slot: null, turnActive: false, turnSince: NOW - MIN, lastActivityAt: NOW - MIN, startedAt: NOW - 5 * MIN,
-    general: false, worker: false, title: null, project: null, waitingOnWork: false, visible: true, ...over,
+    general: false, worker: false, stalledSince: null, title: null, project: null, waitingOnWork: false, visible: true, ...over,
   };
 }
 

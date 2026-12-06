@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canEnd, endNeedsConfirm, generalSlotOffer, isSlotBusyRefusal, minutesSince, parsePlaceBoard, placeLabel, placeStatus,
+  canEnd, endNeedsConfirm, generalSlotOffer, isSlotBusyRefusal, isStalled, minutesSince, parsePlaceBoard, placeLabel, placeStatus,
   type Place, type PlaceBoard, type PlaceMission,
 } from './places';
 
@@ -33,6 +33,18 @@ test('the state line: free, working, idle with minutes, waiting on workers, lock
     'wrong variant: a General waiting on its workers reads as merely idle');
   assert.equal(placeStatus(place({ mission: null, since: null }), NOW).key, 'cockpit.places.state.taken');
   assert.equal(placeStatus(place({ state: 'locked', mission: null, lock: { cause: 'over_limit', reason: null } }), NOW).key, 'cockpit.places.lock.over_limit');
+});
+
+test('a worker silent past the limit reads "silent" with its minutes, and only while working (wrong: shown as working)', () => {
+  const silent = place({ id: 'w1', kind: 'worker', state: 'working', mission: mission({ idleSince: null, stalledSince: NOW - 14 * MIN }) });
+  assert.equal(isStalled(silent), true);
+  assert.deepEqual(placeStatus(silent, NOW), { key: 'cockpit.places.state.silent', vars: { minutes: 14 } });
+  const moving = place({ id: 'w1', kind: 'worker', state: 'working', mission: mission({ idleSince: null, stalledSince: null }) });
+  assert.equal(isStalled(moving), false);
+  assert.equal(placeStatus(moving, NOW).key, 'cockpit.places.state.working');
+  // An older daemon sends no field: plain working.
+  assert.equal(isStalled(place({ state: 'working' })), false);
+  assert.equal(isStalled(place({ state: 'idle', mission: mission({ stalledSince: NOW - 20 * MIN }) })), false);
 });
 
 test('minutes are whole and never negative (a browser clock ahead of the daemon)', () => {

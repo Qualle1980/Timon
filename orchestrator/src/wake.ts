@@ -116,6 +116,7 @@ import { createNotification } from './notifications.js';
 import { sandboxCascadeNotice } from './sandbox-cascade.js';
 import { mainAgentName, mainAgentNameOrSeed } from './main-agent.js';
 import { settingNum } from './settings.js';
+import { STALL_NOTICE_DEFAULT_MS, stallNoticeMs, stalledSince } from './mission-stall.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
 import { missionLastTurnFailed } from './task-close-evidence.js';
@@ -1724,14 +1725,16 @@ export function handleMissionTurnComplete(missionId: string, status: 'completed'
   // the bus handler, as for a task return.
 }
 
-/** A worker the General delegated to, whose turn has been silent this long, is
- *  reported to the General. Well under the hung reap (45 min by default): the
- *  General can still help before the turn is killed. */
-export const STALL_NOTICE_MS = 10 * 60_000;
+/** Default silence before a worker the General delegated to is reported to it
+ *  (`TIMON_STALL_NOTICE_MS`, `mission-stall.ts`). Well under the hung reap (45 min
+ *  by default): the General can still help before the turn is killed. */
+export const STALL_NOTICE_MS = STALL_NOTICE_DEFAULT_MS;
 /** Stall notices per worker mission. Past it the hung reap and the person take
  *  over: a worker that goes silent again after every hint is not helped by a
  *  fourth one. */
 export const MAX_STALL_NOTICES_PER_MISSION = 3;
+/** The stall watchdog looks at most this often, whatever the inbox sweep's pace. */
+export const STALL_CHECK_EVERY_MS = 60_000;
 
 /** The General mission that delegated this task, or null when a General did not. */
 function generalPilotOf(task: TaskRow): MissionRow | null {
@@ -1747,42 +1750,61 @@ type Liveness = (missionId: string) => { turnActive: boolean; lastActivityAt: nu
  * test 2, 04/12/2026: the General said "I wait, their answers come by
  * themselves" while its workers hung, and nothing ever woke it for that).
  *
- * Read on every recurring sweep. A worker counts as stalled when its process
- * is alive, its turn is still running, and nothing came from it (output, tool
- * progress, event) for `STALL_NOTICE_MS`. Left out on purpose:
+ * Read on the recurring sweep, at most once a minute. A worker is the running
+ * mission of a task the General created (a General spawns no mission directly,
+ * P13 §2.1). It counts as stalled by the rule of `mission-stall.ts`: its
+ * process is alive, its turn is still running, and nothing came from it (output,
+ * tool progress, event) for `TIMON_STALL_NOTICE_MS`. Left out on purpose:
+ *   - the General itself and inbox wake-ups (`source_channel = 'wake'`);
  *   - no live process: its death goes through the interruption path (requeue,
  *     then a "Task blocked" recap at the cap);
  *   - turn over with the task open: the closure question and the idle reap
  *     handle it;
  *   - a turn waiting on a permission card: that wait has its own route.
+ * The worker is never stopped here; only the person is not told directly: the
+ * General decides whether they are needed.
  *
  * Once per silence, durably: the recap carries `wake_reason` and the worker's
- * mission, and a new one is written only if the worker did something after the
- * last one (`wakeRecapHistory`), so neither a restart nor the next sweep doubles
- * it. Returns how many workers it reported. Liveness is injectable for tests.
+ * mission and when its silence began (`silent_since`); a new one is written only
+ * for a later silence, after a sign of life (`wakeRecapHistory`), so neither a restart nor the next sweep doubles
+ * it. Returns how many workers it reported. Liveness and the limit are
+ * injectable for tests.
  */
 export function noticeStalledGeneralWorkers(
   now: number = Date.now(),
   liveness: Liveness = missionLiveness,
   waitsOnPermission: (missionId: string) => boolean = missionHasPendingPermission,
+  limitMs: number = stallNoticeMs(),
 ): number {
+  if (limitMs <= 0) return 0;
   let told = 0;
   for (const task of dbApi.listTasks('IN_PROGRESS')) {
     const missionId = task.mission_id;
     if (!missionId || isMirrorTask(task)) continue;
     const general = generalPilotOf(task);
     if (!general) continue;
+    const m = dbApi.getMission(missionId);
+    if (!m || m.status !== 'running') continue;
+    // Never the General itself, never an inbox wake-up: neither is a worker at work.
+    if (m.source_channel === 'wake' || generalStore.isGeneralMission(missionId)) continue;
     const live = liveness(missionId);
-    if (!live?.turnActive) continue;
-    const silentMs = now - live.lastActivityAt;
-    if (silentMs < STALL_NOTICE_MS || waitsOnPermission(missionId)) continue;
+    if (!live) continue;
+    const since = stalledSince({
+      worker: true, general: false, wake: false, turnActive: live.turnActive, lastActivityAt: live.lastActivityAt,
+      waitsOnPermission: () => waitsOnPermission(missionId),
+    }, now, limitMs);
+    if (since === null) continue;
     const history = dbApi.wakeRecapHistory(WAKE_SENDER, task.id, 'stalled', missionId);
-    if (history.lastAt !== null && history.lastAt >= live.lastActivityAt) continue;
+    // Told about this silence already: the recap recorded its start. An older recap
+    // without that field falls back to its own date (written during the silence).
+    const toldUpTo = history.lastSilentSince ?? history.lastAt;
+    if (toldUpTo !== null && toldUpTo >= since) continue;
     if (history.count >= MAX_STALL_NOTICES_PER_MISSION) continue;
-    const minutes = Math.round(silentMs / 60_000);
+    const minutes = Math.round((now - since) / 60_000);
     const body = [
       `Worker SILENT: \`${task.agent_name}\` on task \`${task.id}\` (type \`${task.type}\`) has made no progress for ${minutes} min.`,
       `Title: ${task.title}`,
+      `Silent since: ${new Date(since).toISOString()}`,
       `Its turn is still running, but nothing came from it: no output, no tool progress, no event.`,
       `Worker mission: \`${missionId}\``,
       task.branch_name ? `Branch: \`${task.branch_name}\` (base \`${task.base_branch ?? 'main'}\`)` : '',
@@ -1790,11 +1812,11 @@ export function noticeStalledGeneralWorkers(
       `What to do now: look at its last events (mission_status). If it is stuck, send it a hint`,
       `(mission_send), or stop it (mission_kill) and requeue the task, on another agent or backend if`,
       `the same one would hang again. If it is legitimately busy (a long test run), leave it: you are`,
-      `told once per silence. Do not wait for it to report back by itself.`,
+      `told once per silence. Do not wait for it to report back by itself. Tell the person only if you need them.`,
     ].filter(Boolean).join('\n');
     enqueueRecap(general.agent_name, missionId, `Worker silent: ${task.title}`, body, task.id, task.owner_user_id, {
       toMission: general.id,
-      fields: { wake_reason: 'stalled', mission_id: missionId },
+      fields: { wake_reason: 'stalled', mission_id: missionId, silent_since: String(since) },
     });
     scheduleWake(general.agent_name);
     console.log(`[wake] task ${task.id}: worker ${missionId.slice(0, 8)} silent ${minutes} min → General ${general.id.slice(0, 8)} told`);
@@ -2475,11 +2497,15 @@ export function startWake(): () => void {
   // flushWake's single-flight; messages already delivered are picked so
   // invisible here. The BLOCKED-task sweep stays at boot (durable state
   // re-derived), no need to replay it on every tick.
+  let stallCheckedAt = 0;
   const sweeper = setInterval(() => {
     try { reconcileRequestReplies(false, isStopping); }
     catch (err) { console.error(`[wake] request reconciliation failed: ${(err as Error).message}`); }
-    try { noticeStalledGeneralWorkers(); }
-    catch (err) { console.error(`[wake] stall watchdog failed: ${(err as Error).message}`); }
+    if (Date.now() - stallCheckedAt >= STALL_CHECK_EVERY_MS) {
+      stallCheckedAt = Date.now();
+      try { noticeStalledGeneralWorkers(); }
+      catch (err) { console.error(`[wake] stall watchdog failed: ${(err as Error).message}`); }
+    }
     sweepInboxes('recurring sweep');
   }, SWEEP_INTERVAL_MS());
 
