@@ -195,9 +195,24 @@ test('a doc task never wakes the pilot on its own', () => {
   assert.equal(isUrgentReturn(ret({ task_type: 'doc' }), false), false);
 });
 
-test('a task not closed (system requeue) does not wake; a free sub-mission does', () => {
+test('a plain PENDING requeue without an end reason stays quiet; a free sub-mission wakes', () => {
   assert.equal(isUrgentReturn(ret({ task_status: 'PENDING', task_type: 'code' }), false), false);
   assert.equal(isUrgentReturn({ kind: 'mission_complete', task_id: null, status: 'completed' }, false), true);
+});
+
+test('a worker mission that ended killed or crashed wakes even while the task is PENDING', () => {
+  assert.equal(
+    isUrgentReturn(ret({ kind: 'mission_complete', task_status: 'PENDING', task_type: 'code', end_reason: 'killed', status: 'terminated' }), false),
+    true,
+  );
+  assert.equal(
+    isUrgentReturn(ret({ kind: 'mission_complete', task_status: 'PENDING', task_type: 'code', end_reason: 'crash', status: 'failed' }), false),
+    true,
+  );
+  assert.equal(
+    isUrgentReturn(ret({ kind: 'mission_complete', task_status: 'IN_PROGRESS', task_type: 'code', status: 'failed' }), false),
+    true,
+  );
 });
 
 /** Part 3 (card #101): the final report of a mission WITHOUT a task is the only

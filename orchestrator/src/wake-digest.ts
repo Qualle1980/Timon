@@ -44,6 +44,10 @@ export type ReturnPayload = {
   mission_id?: string | null;
   agent?: string | null;
   status?: string | null;
+  /** Why the mission ended (`missions.interrupted_reason`): killed, crash,
+   *  user_stop, timeout… Present on `mission_complete` from a death; absent
+   *  on a clean `task_closed`. */
+  end_reason?: string | null;
   task_id?: string | null;
   task_title?: string | null;
   task_status?: string | null;
@@ -72,6 +76,15 @@ export type ReturnPayload = {
    *  task does not carry one — its `done_comment` says the same thing. */
   final_text?: string | null;
 };
+
+/** Mission ends that call for a General decision even when the task is still
+ *  PENDING (system requeue) or IN_PROGRESS: a kill, crash, stop or failed
+ *  status. A plain PENDING without these is a quiet auto-requeue. */
+const URGENT_END_REASONS = new Set([
+  'killed', 'crash', 'timeout', 'turn_budget', 'stopped', 'user_stop', 'unknown',
+  'permission_denied',
+]);
+const URGENT_END_STATUSES = new Set(['failed', 'terminated']);
 
 const RETURN_KINDS = new Set(['mission_complete', 'task_closed']);
 
@@ -396,10 +409,16 @@ export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boole
   // A non-blocked doc calls for no decision: produced after the fact, with no
   // follow-up. A wake for it is pure noise.
   if (p.task_type === 'doc') return false;
-  // Task not closed (PENDING/IN_PROGRESS): the mission is dead but the work
-  // goes on or was automatically queued again — nothing to decide. It is the
-  // same rule as "no task_blocked on a system requeue".
-  if (p.task_status !== 'DONE') return false;
+  // Worker mission ended without DONE (killed, crash, stop…): the General must
+  // hear it. A plain PENDING/IN_PROGRESS with no end reason stays quiet (auto
+  // requeue with nothing to decide). A stop the General itself caused already
+  // woke via `task_blocked` and marked the return notified, so this path is
+  // not reached twice (B8 / A4).
+  if (p.task_status !== 'DONE') {
+    if (p.end_reason && URGENT_END_REASONS.has(p.end_reason)) return true;
+    if (p.status && URGENT_END_STATUSES.has(p.status)) return true;
+    return false;
+  }
 
   const chainContinues = followUpExists || !isCodeOnly(p.pipeline);
   switch (p.task_type) {

@@ -63,6 +63,7 @@ import { rejectGeneralForm } from '../../general-guard.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
+import { interruptionMessage } from '../../interruption.js';
 import { buildTraceView } from '../../trace-view.js';
 import { forbidden, isMissionAuth, rejectIfDenied, rejectUnlessAny, requireAuth } from '../../users/identity.js';
 import { RESTRICTED, canonicalPermissionMode, isKnownPermissionMode, overrideAuthority, permissionModeRefusal, rejectOverride } from '../../users/privileged-overrides.js';
@@ -335,6 +336,15 @@ export function agentCallerOrigin(req: Request): UserEventOrigin | null {
 export function personWrote(req: Pick<Request, 'auth'>, origin: UserEventOrigin | null): boolean {
   if (origin !== null) return false;
   return req.auth ? isPersonAuth(req.auth) : anonymousCallerIsPerson(config());
+}
+
+/** Kanban sentence for a DELETE stop: the General's token vs a person at the screen. */
+function missionStopBlockedReason(req: Pick<Request, 'auth'>): string {
+  const auth = req.auth;
+  if (auth?.kind === 'api-token' && auth.missionId && generalStore.isGeneralMission(auth.missionId)) {
+    return 'stopped by the General';
+  }
+  return 'stopped by the person';
 }
 
 /**
@@ -1476,10 +1486,22 @@ export function registerRoutes(
   app.delete('/api/missions/:id', (req, res) => {
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
-    // A mission's own token is an agent's stop, not a person's.
-    const person = req.auth?.kind !== 'api-token';
+    // A stop through this route (person or General) is never a system death:
+    // the task must not be requeued as `killed` (A4 / B8). System kills
+    // (reaper, timeout, crash) do not use this path. Block the task first so
+    // `mission_complete` finds it already terminal and does not requeue.
+    const viewerDb = scopedDb(viewerFromRequest(req));
+    const row = viewerDb.getMission(owned.id);
+    if (row?.status === 'running' && row.task_id) {
+      const task = viewerDb.getTask(row.task_id);
+      if (task && (task.status === 'PENDING' || task.status === 'IN_PROGRESS')) {
+        dbApi.setTaskInterrupted(
+          row.task_id, 'user_stop', missionStopBlockedReason(req), null, interruptionMessage('user_stop'),
+        );
+      }
+    }
     const outcome = killAgent(owned.id, {
-      source: 'DELETE /api/missions/:id', actor: requestActor(req), ...(person ? { reason: 'user_stop' as const } : {}),
+      source: 'DELETE /api/missions/:id', actor: requestActor(req), reason: 'user_stop',
     });
     if (outcome !== 'not_found') auditRequest(req, 'mission.kill', owned.id);
     if (outcome === 'not_found') {

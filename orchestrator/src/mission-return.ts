@@ -55,6 +55,10 @@ export function enqueueMissionReturn(
   if (dbApi.isMissionReturnNotified(missionId)) return false;
 
   const finalText = task ? null : dbApi.getMissionFinalText(missionId);
+  // Why the mission ended (`interrupted_reason`): killed, crash, user_stop…
+  // The wake digest uses it to wake the General when a worker dies without
+  // DONE, instead of merging the return into the next digest (B8).
+  const endReason = m.interrupted_reason ?? null;
   dbApi.enqueueMessage({
     id: randomUUID(),
     fromMission: missionId,
@@ -67,6 +71,7 @@ export function enqueueMissionReturn(
       mission_id: missionId,
       agent: m.agent_name,
       status,
+      end_reason: endReason,
       task_id: m.task_id ?? null,
       task_title: task?.title ?? null,
       task_status: task?.status ?? null,
