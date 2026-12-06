@@ -22,6 +22,8 @@ export type PrWorkingTask = {
 
 export type PrWorkingPull = {
   number: number;
+  /** Forge URL of the pull request; needed when the Jobs card links to it. */
+  url?: string | null;
   links?: {
     series_id?: string | null;
     pilot_mission_id?: string | null;
@@ -32,6 +34,12 @@ export type PrWorkingMark = {
   pullNumber: number;
   agent: string;
   missionId: string;
+};
+
+/** Open pull request a running Jobs card may link to. */
+export type PrWorkingLink = {
+  number: number;
+  url: string;
 };
 
 function isRunningMission(m: PrWorkingMission): boolean {
@@ -89,6 +97,30 @@ export function prWorkingMarks(
         out.set(pull.number, { pullNumber: pull.number, agent: worker.agent_name, missionId: worker.id });
       }
     }
+  }
+  return out;
+}
+
+/**
+ * Same match as {@link prWorkingMarks}, keyed by mission id for the Jobs card.
+ * A pull without a usable `url` is skipped so the card never invents a link.
+ */
+export function prWorkingByMission(
+  pulls: readonly PrWorkingPull[],
+  missions: readonly PrWorkingMission[],
+  tasks: readonly PrWorkingTask[],
+): Map<string, PrWorkingLink> {
+  const marks = prWorkingMarks(pulls, missions, tasks);
+  const urlByNumber = new Map<number, string>();
+  for (const pull of pulls) {
+    const url = typeof pull.url === 'string' ? pull.url.trim() : '';
+    if (url) urlByNumber.set(pull.number, url);
+  }
+  const out = new Map<string, PrWorkingLink>();
+  for (const mark of marks.values()) {
+    const url = urlByNumber.get(mark.pullNumber);
+    if (!url) continue;
+    out.set(mark.missionId, { number: mark.pullNumber, url });
   }
   return out;
 }

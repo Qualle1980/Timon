@@ -4,11 +4,12 @@
  * (Phase 5.2). Pure, so the progress and empty-state rules are tested headless.
  */
 
+import { formatTokens } from '@/lib/agent-injections';
 import { shortModelName } from '@/lib/kanban-card';
 import { ALL_FILTER } from '@/lib/kanban-filters';
 
 /** A running mission as `/api/ui/missions?status=running` returns it today, plus
- *  optional progress fields the daemon may add later. */
+ *  optional progress / cost / stall fields the daemon may add later. */
 export type WorkerJobMission = {
   id: string;
   agent_name: string;
@@ -31,11 +32,31 @@ export type WorkerJobMission = {
   progress?: { done?: number | null; total?: number | null } | null;
   /** Epoch ms of the forecast end; omitted until the daemon can estimate. */
   estimated_end_at?: number | null;
+  /** Mission cost in USD when the provider bills per token. */
+  cost_usd?: number | null;
+  total_cost_usd?: number | null;
+  tokens_in?: number | null;
+  tokens_out?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  /**
+   * Epoch ms when the daemon last saw progress. Set while the mission looks
+   * hung (Phase 4.2); absent or null means the card stays normal.
+   */
+  stalled_since?: number | null;
 };
 
 export type WorkerJobProgress =
   | { kind: 'pct'; pct: number }
   | { kind: 'steps'; done: number; total: number; pct: number };
+
+/** Cost / token figures known for a mission; null when the daemon sent none. */
+export type WorkerJobCost = {
+  /** Null on subscription accounts that only report tokens. */
+  costUsd: number | null;
+  /** Sum of known in/out tokens; null when neither side was reported. */
+  tokens: number | null;
+};
 
 export type WorkerJobCard = {
   missionId: string;
@@ -50,11 +71,19 @@ export type WorkerJobCard = {
   /** Null when the daemon sent no progress — the card must not invent a percent. */
   progress: WorkerJobProgress | null;
   estimatedEndAt: number | null;
+  /** Null when neither cost nor tokens were reported. */
+  cost: WorkerJobCost | null;
+  /** Epoch ms when progress went quiet; null when the mission is not stalled. */
+  stalledSince: number | null;
 };
 
 function clampPct(n: number): number {
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function finiteNumber(n: unknown): number | null {
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
 }
 
 /** Progress from optional daemon fields; null when none are present or usable. */
@@ -68,6 +97,38 @@ export function workerJobProgress(m: WorkerJobMission): WorkerJobProgress | null
     return { kind: 'steps', done: Math.max(0, Math.floor(done)), total: Math.floor(total), pct: clampPct((100 * done) / total) };
   }
   return null;
+}
+
+/**
+ * Cost and tokens from whatever field names the mission list carries.
+ * Missing fields stay out of the card — nothing is invented.
+ */
+export function workerJobCost(m: WorkerJobMission): WorkerJobCost | null {
+  const costUsd = finiteNumber(m.cost_usd) ?? finiteNumber(m.total_cost_usd);
+  const tokensIn = finiteNumber(m.tokens_in) ?? finiteNumber(m.input_tokens);
+  const tokensOut = finiteNumber(m.tokens_out) ?? finiteNumber(m.output_tokens);
+  const tokens = tokensIn !== null || tokensOut !== null
+    ? (tokensIn ?? 0) + (tokensOut ?? 0)
+    : null;
+  if (costUsd === null && tokens === null) return null;
+  return { costUsd, tokens };
+}
+
+/** Short USD label for a Jobs card (`$0.42`); null when there is no dollar figure. */
+export function formatWorkerJobUsd(costUsd: number): string {
+  if (costUsd > 0 && costUsd < 0.0001) return '<$0.0001';
+  return `$${costUsd.toFixed(costUsd >= 0.01 || costUsd === 0 ? 2 : 4)}`;
+}
+
+/** Short token count for a Jobs card (`120k`); null when tokens were not reported. */
+export function formatWorkerJobTokens(tokens: number): string {
+  return formatTokens(Math.max(0, Math.floor(tokens)));
+}
+
+/** Minutes since `stalledSince`, at least 1 once the field is set. */
+export function workerJobQuietMinutes(stalledSince: number, now: number): number {
+  if (!Number.isFinite(stalledSince) || !Number.isFinite(now)) return 1;
+  return Math.max(1, Math.round((now - stalledSince) / 60_000));
 }
 
 /** First useful line of a mission brief, skipping the TASK_ID preamble. */
@@ -97,6 +158,7 @@ export function workerJobCards(
     const project = projectByAgent.get(m.agent_name) ?? null;
     if (slug && slug !== ALL_FILTER && project !== slug) continue;
     const model = m.model?.trim() || null;
+    const stalled = finiteNumber(m.stalled_since);
     rows.push({
       missionId: m.id,
       agent: m.agent_name,
@@ -109,6 +171,8 @@ export function workerJobCards(
       estimatedEndAt: typeof m.estimated_end_at === 'number' && Number.isFinite(m.estimated_end_at)
         ? m.estimated_end_at
         : null,
+      cost: workerJobCost(m),
+      stalledSince: stalled,
     });
   }
   return rows.sort((a, b) => a.startedAt - b.startedAt || a.missionId.localeCompare(b.missionId));

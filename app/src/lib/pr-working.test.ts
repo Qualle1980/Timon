@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prWorkingMarks, type PrWorkingMission, type PrWorkingPull, type PrWorkingTask } from './pr-working';
+import {
+  prWorkingByMission,
+  prWorkingMarks,
+  type PrWorkingMission,
+  type PrWorkingPull,
+  type PrWorkingTask,
+} from './pr-working';
 
 const mission = (partial: Partial<PrWorkingMission> & Pick<PrWorkingMission, 'id' | 'agent_name'>): PrWorkingMission => ({
   status: 'running',
@@ -73,4 +79,23 @@ test('an IN_PROGRESS task on another series does not mark the PR', () => {
     tasks,
   );
   assert.ok(!marks.has(2));
+});
+
+test('prWorkingByMission links a Jobs card only when the PR match has a url', () => {
+  const pulls: PrWorkingPull[] = [
+    { number: 12, url: 'https://github.com/acme/app/pull/12', links: { series_id: 's1', pilot_mission_id: 'pilot-1' } },
+    { number: 13, url: null, links: { series_id: 's2', pilot_mission_id: 'pilot-2' } },
+  ];
+  const byMission = prWorkingByMission(
+    pulls,
+    [
+      mission({ id: 'pilot-1', agent_name: 'orch' }),
+      mission({ id: 'pilot-2', agent_name: 'orch' }),
+      mission({ id: 'other', agent_name: 'coder', task_id: 't-x' }),
+    ],
+    [],
+  );
+  assert.deepEqual(byMission.get('pilot-1'), { number: 12, url: 'https://github.com/acme/app/pull/12' });
+  assert.ok(!byMission.has('pilot-2'));
+  assert.ok(!byMission.has('other'));
 });
