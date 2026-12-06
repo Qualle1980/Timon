@@ -1490,9 +1490,10 @@ export function registerRoutes(
     // the task must not be requeued as `killed` (A4 / B8). System kills
     // (reaper, timeout, crash) do not use this path. Block the task first so
     // `mission_complete` finds it already terminal and does not requeue.
-    const row = dbApi.getMission(owned.id);
+    const viewerDb = scopedDb(viewerFromRequest(req));
+    const row = viewerDb.getMission(owned.id);
     if (row?.status === 'running' && row.task_id) {
-      const task = dbApi.getTask(row.task_id);
+      const task = viewerDb.getTask(row.task_id);
       if (task && (task.status === 'PENDING' || task.status === 'IN_PROGRESS')) {
         dbApi.setTaskInterrupted(
           row.task_id, 'user_stop', missionStopBlockedReason(req), null, interruptionMessage('user_stop'),
