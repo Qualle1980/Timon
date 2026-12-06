@@ -16,6 +16,8 @@
       "end": "End",
       "hidden": "Taken by a mission you can't see.",
       "countMode": "No worker fence on this machine: the worker places are counted from the running work.",
+      "dockerWindow": "Docker Desktop is running: one worker at a time until it is closed.",
+      "lowMemory": "Little free memory ({gb} GB): close what you do not need so the workers can start.",
       "state": {
         "free": "Free",
         "working": "Working",

@@ -40,10 +40,35 @@ export type PlaceBoard = {
   computedAt: number;
   generalIdleLimitMs: number;
   places: Place[];
+  /** What the machine allows now (plan 4.6); absent from an older daemon. */
+  machine?: { dockerWindow: boolean; freeRamMb: number };
 };
+
+/** Below this much free memory the cockpit says so (plan 4.6). */
+export const LOW_MEMORY_MB = 1536;
+
+/** The machine's notes under the places: Docker's one-worker window, little free memory. */
+export function machineNotes(board: PlaceBoard | null): Array<{ key: string; vars?: Record<string, string | number> }> {
+  const m = board?.machine;
+  if (!m) return [];
+  const notes: Array<{ key: string; vars?: Record<string, string | number> }> = [];
+  if (m.dockerWindow) notes.push({ key: 'cockpit.places.dockerWindow' });
+  if (m.freeRamMb > 0 && m.freeRamMb < LOW_MEMORY_MB) {
+    notes.push({ key: 'cockpit.places.lowMemory', vars: { gb: (m.freeRamMb / 1024).toFixed(1) } });
+  }
+  return notes;
+}
 
 const IDS: readonly PlaceId[] = ['g', 'w1', 'w2', 'w3'];
 const STATES: readonly PlaceState[] = ['free', 'working', 'idle', 'locked'];
+
+/** The machine block, checked: anything not in shape is dropped, the board stays. */
+function parseMachine(raw: unknown): { dockerWindow: boolean; freeRamMb: number } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.dockerWindow !== 'boolean' || typeof m.freeRamMb !== 'number' || !Number.isFinite(m.freeRamMb)) return null;
+  return { dockerWindow: m.dockerWindow, freeRamMb: m.freeRamMb };
+}
 
 /** The daemon's answer, checked: a field it does not send in the expected shape drops the board. */
 export function parsePlaceBoard(raw: unknown): PlaceBoard | null {
@@ -62,6 +87,7 @@ export function parsePlaceBoard(raw: unknown): PlaceBoard | null {
     computedAt: typeof b.computedAt === 'number' ? b.computedAt : Date.now(),
     generalIdleLimitMs: typeof b.generalIdleLimitMs === 'number' ? b.generalIdleLimitMs : 0,
     places,
+    ...(parseMachine(b.machine) ? { machine: parseMachine(b.machine)! } : {}),
   };
 }
 

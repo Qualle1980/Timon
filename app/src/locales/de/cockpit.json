@@ -16,6 +16,8 @@
       "end": "Beenden",
       "hidden": "Belegt von einer Mission, die du nicht sehen kannst.",
       "countMode": "Auf diesem Rechner gibt es keinen Worker-Zaun: die Worker-Plätze werden aus der laufenden Arbeit gezählt.",
+      "dockerWindow": "Docker Desktop läuft: nur ein Worker gleichzeitig, bis es geschlossen ist.",
+      "lowMemory": "Wenig freier Arbeitsspeicher ({gb} GB): schließe, was du nicht brauchst, damit die Worker starten können.",
       "state": {
         "free": "Frei",
         "working": "Arbeitet",
