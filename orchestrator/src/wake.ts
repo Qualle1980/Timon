@@ -117,6 +117,7 @@ import { sandboxCascadeNotice } from './sandbox-cascade.js';
 import { mainAgentName, mainAgentNameOrSeed } from './main-agent.js';
 import { settingNum } from './settings.js';
 import { STALL_NOTICE_DEFAULT_MS, stallNoticeMs, stalledSince } from './mission-stall.js';
+import { missionStepProgress, progressLine } from './mission-progress.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
 import { missionLastTurnFailed } from './task-close-evidence.js';
@@ -1417,6 +1418,8 @@ export function handleTaskBlocked(taskId: string, reason: string | null, opts: {
     `Task BLOCKED: \`${task.id}\` (type \`${task.type}\`, agent \`${task.agent_name}\`)`,
     `Title: ${task.title}`,
     `Reason: ${reasonText}`,
+    // How far the worker got by its own step list, when it kept one.
+    task.mission_id ? progressLine(missionStepProgress(task.mission_id)) ?? '' : '',
     task.branch_name ? `Branch: \`${task.branch_name}\` (base \`${task.base_branch ?? 'main'}\`)` : '',
     task.group_id ? `Group: \`${task.group_id}\`` : '',
     crashLoopNotice(task),
@@ -1807,6 +1810,8 @@ export function noticeStalledGeneralWorkers(
       `Silent since: ${new Date(since).toISOString()}`,
       `Its turn is still running, but nothing came from it: no output, no tool progress, no event.`,
       `Worker mission: \`${missionId}\``,
+      // Where it stopped, from its own step list (mission-progress.ts); nothing without one.
+      progressLine(missionStepProgress(missionId)) ?? '',
       task.branch_name ? `Branch: \`${task.branch_name}\` (base \`${task.base_branch ?? 'main'}\`)` : '',
       ``,
       `What to do now: look at its last events (mission_status). If it is stuck, send it a hint`,

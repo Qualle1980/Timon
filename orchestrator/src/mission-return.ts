@@ -27,8 +27,15 @@ import { randomUUID } from 'node:crypto';
 import { dbApi } from './db.js';
 import { decodeDaemonMessage } from './daemon-message.js';
 import { truncateFinalReport } from './wake-digest.js';
+import { missionStepProgress } from './mission-progress.js';
 
 export type MissionReturnStatus = 'completed' | 'failed' | 'terminated';
+
+/** The mission's step list when steps are left on it, else null. */
+function unfinishedProgress(missionId: string): { done: number; total: number; step: string | null } | null {
+  const p = missionStepProgress(missionId);
+  return p && p.done < p.total ? { done: p.done, total: p.total, step: p.step } : null;
+}
 
 /**
  * Enqueue the return of `missionId` into its pilot's inbox, unless it has
@@ -96,6 +103,9 @@ export function enqueueMissionReturn(
       // this text IS the deliverable, no task holds it in full, and the pointer
       // has to name a command that actually opens it.
       final_text: finalText ? truncateFinalReport(finalText, missionId) : null,
+      // How far it got by its own step list, only when unfinished: a list done to
+      // the end says nothing the return does not (mission-progress.ts).
+      progress: unfinishedProgress(missionId),
     }),
   });
   // Idempotence on both levels: a re-emitted `mission_complete` (retry, boot

@@ -18,6 +18,7 @@ const {
   handleTaskBlocked, evaluateGroupCompleteForTask, leadingMainMission, takeOverContext,
 } = await import('./wake.js');
 const { GENERAL_LANDING } = await import('./general-integrate.js');
+const { noteStepEvent } = await import('./mission-progress.js');
 
 /** No agent of these names exists: a wake flush never spawns a CLI. */
 const GENERAL = 'gw-general';
@@ -187,6 +188,44 @@ test('the General itself and an inbox wake-up are never reported, and a limit of
   assert.equal(recaps(ownTaskId).length, 0, 'the General is not a worker');
   assert.equal(recaps(wakeTaskId).length, 0, 'an inbox wake-up is not a worker');
   assert.equal(recaps(plain.taskId).length, 1, 'a real worker in the same sweep is reported');
+});
+
+/** The worker writes its step list, as `processEvent` stores and notes it. */
+function stepList(missionId: string, statuses: string[]): void {
+  const payload = {
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: randomUUID(), name: 'TodoWrite', input: {
+      todos: statuses.map((status, i) => ({ content: `step ${i + 1}`, status, activeForm: `step ${i + 1}` })),
+    } }] },
+  };
+  dbApi.insertEvent(missionId, 'assistant', payload);
+  noteStepEvent(missionId, 'assistant', payload);
+}
+
+test('the silent-worker notice names where the worker stands by its step list, and says nothing of one it never kept (phase 5.2)', () => {
+  const g = generalMission();
+  const listed = runningTask(g.id, 'stall: with a step list');
+  const bare = runningTask(g.id, 'stall: without a step list');
+  g.link();
+  stepList(listed.missionId, ['completed', 'completed', 'in_progress', 'pending', 'pending', 'pending', 'pending']);
+  const now = Date.now();
+  const silent = (id: string) => (id === listed.missionId || id === bare.missionId
+    ? { turnActive: true, lastActivityAt: now - STALL_NOTICE_MS - 60_000 } : null);
+  assert.equal(noticeStalledGeneralWorkers(now, silent, never), 2, 'one notice each, no extra wake');
+  assert.match(recaps(listed.taskId)[0]?.p.body ?? '', /Its step list: 2\/7 done, current step: step 3\./);
+  assert.doesNotMatch(recaps(bare.taskId)[0]?.p.body ?? '', /Its step list/);
+});
+
+test('a blocked task tells the General how far its worker got by its step list (phase 5.2)', () => {
+  const g = generalMission();
+  const { taskId, missionId } = runningTask(g.id, 'blocked: half way');
+  g.link();
+  stepList(missionId, ['completed', 'in_progress', 'pending']);
+  dbApi.updateTaskStatus(taskId, 'BLOCKED', { blockedReason: 'tests fail' });
+  handleTaskBlocked(taskId, 'tests fail');
+  const [recap] = blockedRecaps(taskId);
+  assert.ok(recap, 'the General has the blocked recap');
+  assert.match(recap.p.body ?? '', /Its step list: 1\/3 done, current step: step 2\./);
 });
 
 /** A review that passed and the merge task it left for the General. */

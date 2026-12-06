@@ -164,6 +164,7 @@ import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } 
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation } from './general-conversation.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
+import { noteStepEvent } from './mission-progress.js';
 import {
   contextTokensOfAssistant, freshSessionKickoff, generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct,
   generalHandoffThresholdTokens, handoffDue, handoffPathOf, isAutoCompactBoundary, isClaudeBackend,
@@ -9114,6 +9115,9 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // to fail it — `recordSpans` swallows everything (§12.1).
   recordSpans(agent.backend, agent.spans, stored === payload ? ev : { type, payload: stored }, row.id);
   if (type === 'assistant') journalDirectSkillReads(agent.missionId, payload);
+  // The worker's own step list (TodoWrite, a codex plan…): the Jobs card and the
+  // General's notices read its progress, at no token cost (mission-progress.ts).
+  noteStepEvent(agent.missionId, type, stored);
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
     const tokens = contextTokensOfAssistant(payload);
