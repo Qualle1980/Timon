@@ -6333,6 +6333,8 @@ export const dbApi = {
       blockedReasonCode?: DaemonMessage | null;
       doneComment?: string | null;
       byPerson?: boolean;
+      /** The General blocked it (its mission token): carried on `task_blocked` so no alert rings the person. */
+      byGeneral?: boolean;
     } = {},
   ): void {
     const prev = getTaskStmt.get(id) as TaskRow | undefined;
@@ -6372,7 +6374,11 @@ export const dbApi = {
       // death of the stopped mission, nor a re-presentation at the next boot
       // (the same marker `scope-stop.ts` writes).
       if (opts.byPerson) markReturnNotifiedStmt.run(1, id);
-      bus.publish({ kind: 'task_blocked', taskId: id, reason: g.blockedReason, ...(opts.byPerson ? { byPerson: true } : {}) });
+      bus.publish({
+        kind: 'task_blocked', taskId: id, reason: g.blockedReason,
+        ...(opts.byPerson ? { byPerson: true } : {}),
+        ...(opts.byGeneral && !opts.byPerson ? { byGeneral: true } : {}),
+      });
     }
     if (g.status !== 'BLOCKED' && prev?.status === 'BLOCKED') {
       bus.publish({ kind: 'task_unblocked', taskId: id });

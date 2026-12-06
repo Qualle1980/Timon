@@ -287,6 +287,18 @@ An agent's **allowed tools** (`timon agent update <name> --allowed-tools …`) r
 
 In **auto** mode, Claude Code ignores a rule that pre-allows every shell command (`Bash`, `Bash(*)`, `PowerShell`) and lets its classifier judge each command instead. A command the classifier cannot judge then waits for an approval, and an unattended mission is denied once the card's delay runs out. To keep such a rule, run the agent in **acceptEdits**, and its project role too if that role sets a mode: a Kanban task runs in its role's mode, not in the agent's. Narrow patterns such as `Bash(git:*)` keep working in auto mode. An agent that sets no permission mode starts in the default mode of Claude Code's own settings (`permissions.defaultMode` in its `settings.json`): where that is auto, the same rule is ignored, so give such an agent an explicit mode. A Kanban task can also run on another agent than the one it names (a role pinned to an agent, or a task the agent created for itself goes to the project's agent for that role): it then has that agent's allowed tools, not the named one's. Timon warns you when you save such an agent, on the **Permissions** tab of the agent editor (and in the answer of `timon agent create|update`), and once per agent in the notifications when one of its missions starts in auto mode or when its task runs on an agent without the rule.
 
+### What a worker runs without asking
+
+While the Windows worker fence is on, a worker on a code, review or doc task, live in its worker place, checks its work without a card and without asking the General: reading and editing its files, running the project's tests, linter and type check, and `git status`, `diff`, `log`, `add` and `commit` in its own copy. Nothing that installs, downloads, reaches the network or deletes is on that list. A merge task, the General itself and a mission outside a worker place ask as before.
+
+Add what one project's workers need on top of it in the configuration file, under `projects.<slug>.workerAllow`:
+
+```json
+{ "projects": { "pizza": { "workerAllow": ["npm run e2e", "python scripts/check.py", "mcp__playwright__browser_navigate"] } } }
+```
+
+A shell entry is a program with its subcommand or script, and covers every command line that starts with those words (`npm run e2e -- --grep cart`); in a line of several commands, each one must be covered. An `mcp__` entry is one tool's exact name. Timon refuses at load an entry that would cover anything: a shell, `sudo`, `env` or `xargs`, a bare `npm`, `node`, `python` or `git` without its subcommand or script, quotes, variables or wildcards, a subcommand that publishes, pushes, deletes, signs in or pays (`npm publish`, `docker push`, `terraform destroy`), an MCP tool whose name says it creates, writes, sends, runs code or opens a pull request, and Timon's own tools. Deleting, publishing, pushing, rights and accounts always stay with you, whatever the list says. A request answered by these rules leaves a `permission_auto_allowed` event in the worker's mission and nothing in the General's conversation.
+
 Codex has no permission cards: its rights are fixed by its sandbox when the mission starts. Agents that remember approvals themselves, such as Hermes, keep doing so on their side.
 
 ### Agents read this documentation

@@ -35,6 +35,24 @@ export function requiredReviewRoles(requested: readonly unknown[] | null, _chang
   return REVIEW_ROLES.filter((r) => roles.has(r));
 }
 
+/**
+ * The lenses of a correction round (iteration 2+). `code` always: the correction changed the
+ * code, so its correctness is judged again. An extra lens (security, ux, ui) only when it did not
+ * pass the round before, or was not part of it: a lens that passed is not spent again on a fix
+ * another lens asked for (Ahmad 06/12/2026, one review per task unless the General decides).
+ */
+export function correctionRoundRoles(
+  required: readonly ReviewRole[],
+  previous: readonly { role: ReviewRole; verdict: LensVerdict }[],
+): ReviewRole[] {
+  if (previous.length === 0) return [...required];
+  return required.filter((role) => {
+    if (role === 'code') return true;
+    const before = previous.filter((p) => p.role === role);
+    return before.length === 0 || before.some((p) => p.verdict !== 'pass');
+  });
+}
+
 /** The changed paths of a `git diff --stat` output (`path | 12 ++--` lines; the summary line is left out). */
 export function filesOfDiffStat(stat: string): string[] {
   return stat

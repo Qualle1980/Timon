@@ -16,6 +16,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
 import { DEFAULT_ADMISSION_LIMITS } from '../admission-defaults.js';
+import { workerAllowPatternProblem } from '../general/worker-allow.js';
 
 /**
  * Where this daemon is installed, inferred from the location of its own code.
@@ -497,6 +498,20 @@ export const TelemetrySchema = z.object({
   }),
 });
 
+/**
+ * Per-project settings, keyed by project slug. `workerAllow`: what the workers of that project
+ * may run in their worker slot without asking the General or the person (`general/task-envelope.ts`).
+ * Strict: a misspelt key would otherwise be dropped, and the owner would believe a rule holds.
+ */
+export const WorkerAllowPatternSchema = z.string().superRefine((value, ctx) => {
+  const problem = workerAllowPatternProblem(value);
+  if (problem) ctx.addIssue({ code: 'custom', message: `workerAllow "${value}": ${problem}` });
+});
+
+export const ProjectSettingsSchema = z.object({
+  workerAllow: z.array(WorkerAllowPatternSchema).max(100).default([]).describe("Commands (program and subcommand or script, e.g. `npm run e2e`) and MCP tools (exact name) this project's workers may use without asking; deleting, publishing, pushing, rights and Timon's own tools always stay asked."),
+}).strict();
+
 export const TimonConfigSchema = z.object({
   version: z.literal(CONFIG_VERSION).default(CONFIG_VERSION).describe("Configuration schema version."),
   profile: ProfileSchema.default(() => profileForPlatform(process.platform)).describe("Host platform profile; defaults to the profile of the running operating system."),
@@ -528,6 +543,7 @@ export const TimonConfigSchema = z.object({
   telemetry: TelemetrySchema.prefault({}).describe("Anonymous usage statistics sent to the Timon team."),
   /** Overrides of the `settings.ts` registry, same `TIMON_*` keys. */
   settings: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}).describe("Registry overrides keyed by setting name; environment overrides still take precedence."),
+  projects: z.record(z.string().min(1).max(100), ProjectSettingsSchema).default({}).describe("Per-project settings keyed by project slug."),
 });
 
 export type TimonConfig = z.infer<typeof TimonConfigSchema>;

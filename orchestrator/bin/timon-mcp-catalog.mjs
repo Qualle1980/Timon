@@ -271,9 +271,12 @@ const TOOLS = [
           type: 'array',
           items: { type: 'string', enum: ['security', 'ux', 'ui'] },
           description:
-            'Extra review lenses for this code task (`code` is always reviewed). Leave empty ' +
-            'for a normal change. Add `security` for anything touching sign-in, permissions, ' +
-            'secrets or the network; `ux`/`ui` only for a change the person will see on screen.',
+            'Extra review lenses for this code task (`code` is always reviewed, ONE review is ' +
+            'the default). Leave empty unless you decided, for this task, that one more worker ' +
+            'mission is worth it, or the person asked for it: e.g. `security` for a change to ' +
+            'sign-in, secrets or isolation code, `ux`/`ui` for a screen the person will use. ' +
+            'Say your decision in one line. A correction round re-reviews `code` and only the ' +
+            'lenses that asked for changes.',
         },
         project: {
           type: 'string',

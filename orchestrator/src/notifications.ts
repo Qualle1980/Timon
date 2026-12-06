@@ -269,6 +269,26 @@ export function sweepExpiredNotifications(now = Date.now()): number {
 
 const EXPIRY_SWEEP_MS = 60_000;
 
+/** Daemon codes of a block that waits for the General by design: never the person's news. */
+const GENERAL_BLOCK_CODES: ReadonlySet<string> = new Set(['review_findings_for_general']);
+
+/**
+ * Whether a blocked task is the General's own business, so no card is raised: the General
+ * blocked it itself (its decision), or, with the General seated, the daemon parked it for the
+ * General by design (a review's correction round waits for its instructions). Everything else
+ * still makes a card.
+ */
+function generalOwnsBlock(
+  ev: Extract<BusEvent, { kind: 'task_blocked' }>,
+  task: { blocked_reason_code: string | null } | undefined,
+  generalSeated: boolean,
+): boolean {
+  if (ev.byGeneral === true) return true;
+  if (!generalSeated || !task) return false;
+  const code = decodeDaemonMessage(task.blocked_reason_code)?.code;
+  return code !== undefined && GENERAL_BLOCK_CODES.has(code);
+}
+
 export function startNotificationResolver(): () => void {
   const onBusEvent = (ev: BusEvent) => {
     // An agent's card set to close on the human's answer: the human wrote in
@@ -299,11 +319,13 @@ export function startNotificationResolver(): () => void {
       const reasonCode = task && !cascade && ev.reason === task.blocked_reason
         ? decodeDaemonMessage(task.blocked_reason_code)
         : null;
-      // With the General integrating, a blocked work task is the General's to sort out first: the
-      // wake loop hands it the same reason. The card stays in the list, without the urgent mark
-      // (cycle test 3c, 04/12/2026: a review blocked on its slot rang the person). A blocked merge
-      // stays urgent: it comes after the person's yes.
-      const forGeneral = generalSeatedOverFence() && task !== undefined && task.type !== 'merge';
+      // With the General integrating, a blocked task is the General's to sort out first: the wake
+      // loop hands it the same reason. The card stays in the list, without the urgent mark (cycle
+      // test 3c, 04/12/2026: a review blocked on its slot rang the person; test 8, 05/12/2026: a
+      // merge the General held rang too). Only `ask_person`/`notify` and the person's own approvals
+      // are urgent then (Ahmad 06/12/2026: an alert only when he is needed).
+      const forGeneral = generalSeatedOverFence();
+      if (generalOwnsBlock(ev, task, forGeneral)) return;
       createNotification({
         type: 'alert',
         urgent: !forGeneral,

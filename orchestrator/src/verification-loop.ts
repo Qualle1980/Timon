@@ -58,7 +58,7 @@ import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
 import { parseReviewVerdict, reviewRanChecks } from './review-verdict.js';
 import { windowsFenceOn } from './fenced-landing.js';
-import { LENS_BRIEF, REVIEW_ROLES, fanIn, filesOfDiffStat, isReviewRole, parseReviewRoles, requiredReviewRoles, type ReviewRole } from './review-roles.js';
+import { LENS_BRIEF, REVIEW_ROLES, correctionRoundRoles, fanIn, filesOfDiffStat, isReviewRole, parseReviewRoles, requiredReviewRoles, type ReviewRole } from './review-roles.js';
 import { execFileHost } from './host/index.js';
 import { integrateMergeMessage } from './worktree.js';
 import { branchWork, correctionUnchanged, outsideGit, reviewBinding, taskRepo } from './code-gate.js';
@@ -365,9 +365,18 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
   const rootId = chainRootId;
   const root = dbApi.getTask(rootId) ?? task;
 
-  // The lenses this round needs (`code` always, the ones the pilot asked for on the root, `security`
-  // on a sensitive path) minus those already created: one review task per missing lens.
-  const roles = requiredReviewRoles(parseReviewRoles(root.review_roles), filesOfDiffStat(diff.stat));
+  // The lenses this round needs (`code` always, the ones the pilot asked for on the root) minus
+  // those already created: one review task per missing lens. A correction round repeats only the
+  // extra lenses that did not pass the round before (`correctionRoundRoles`).
+  const asked = requiredReviewRoles(parseReviewRoles(root.review_roles), filesOfDiffStat(diff.stat));
+  const roles = iteration > 1
+    ? correctionRoundRoles(asked, dbApi.listTasksByVerificationRoot(chainRootId)
+      .filter((t) => t.type === 'review' && t.iteration === iteration - 1)
+      .map((t) => ({
+        role: (isReviewRole(t.review_role) ? t.review_role : 'code') as ReviewRole,
+        verdict: parseReviewVerdict(t.done_comment).verdict,
+      })))
+    : asked;
   const have = new Set(ownReviews.map((t) => t.review_role ?? 'code'));
   const missing = roles.filter((r) => !have.has(r));
   if (missing.length === 0) return;

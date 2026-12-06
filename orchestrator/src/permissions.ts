@@ -53,6 +53,7 @@ import type { ApprovalScope } from './backends/types.js';
 import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
 import { personOnlyReason } from './general/person-only.js';
 import { envelopeAllows } from './general/task-envelope.js';
+import { config } from './config/load.js';
 import { mainAgentName } from './main-agent.js';
 import { WAKE_SENDER } from './user-origin.js';
 import { loadConfig } from './agent-config.js';
@@ -859,20 +860,38 @@ export function scriptChangedMessage(paths: readonly string[]): string {
     + 'Run the same command again to get a new card that shows the current content.';
 }
 
+/** Task types whose fenced worker gets the envelope: the ones that work in a slot and land nothing by themselves. */
+const ENVELOPE_TYPES: ReadonlySet<string> = new Set(['code', 'review', 'doc']);
+
+/** The project's `workerAllow` patterns (config), none when unset or unreadable. */
+function projectWorkerAllow(project: string | null | undefined): readonly string[] {
+  if (!project) return [];
+  try {
+    return config().projects[project]?.workerAllow ?? [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Why a request is inside its task's envelope, or null. Only a code task's mission,
- * live in a worker slot, whose task already works on its own `timon/task/` branch
- * (`prepareFencedTaskStart`): a chat, a review, the General or an unfenced run asks
- * as before.
+ * Why a request is inside its task's envelope, or null. Only the mission of a code, review
+ * or doc task, live in a worker slot: a code task also already works on its own `timon/task/`
+ * branch (`prepareFencedTaskStart`); a review reads a bundle of the commit and a doc task
+ * hands nothing back through the landing (Ahmad 06/12/2026: their checks flooded the General
+ * with requests). A chat, a merge, the General or an unfenced run asks as before. The
+ * project's own allowlist (`projects.<slug>.workerAllow`) is read here, before any routing to
+ * the General; a person-only tool is never inside, whatever the list says.
  */
 export function taskEnvelopeReason(input: Pick<RequestInput, 'mission_id' | 'tool_name' | 'input'>): string | null {
-  const reason = envelopeAllows(input.tool_name, input.input);
-  if (!reason) return null;
+  if (PERSON_ONLY_TOOLS.has(input.tool_name)) return null;
   if (!runsInWorkerSlot(input.mission_id)) return null;
   const task = dbApi.getTaskByMission(input.mission_id);
-  if (!task || task.type !== 'code' || !task.branch_name?.startsWith('timon/task/')) return null;
-  if (task.branch_name === task.base_branch) return null;
-  return reason;
+  if (!task || !ENVELOPE_TYPES.has(task.type)) return null;
+  if (task.type === 'code') {
+    if (!task.branch_name?.startsWith('timon/task/')) return null;
+    if (task.branch_name === task.base_branch) return null;
+  }
+  return envelopeAllows(input.tool_name, input.input, projectWorkerAllow(task.project));
 }
 
 /**
