@@ -4802,9 +4802,15 @@
     "new": "Neu"
   },
   "compact": {
-    "freshSession": "Kontextgrenze erreicht: Der General hat seine Übergabe geschrieben und macht mit frischem Kontext weiter.",
+    "freshSessionCompacted": "Kontextgrenze erreicht: Der General hat seine Übergabe geschrieben und macht mit frischem Kontext weiter.",
+    "freshSession": "Übergabe geprüft: Der General macht mit frischem Kontext weiter.",
+    "handoffComing": "Übergabe kommt",
+    "handoffRunning": "Übergabe läuft",
+    "handoffFailed": "Übergabe fehlgeschlagen – Notverdichtung",
+    "handoffRequested": "Der General schreibt jetzt seine Übergabe (Kontext bei {pct} %).",
+    "handoffFailedNotice": "Der General hat keine gültige Übergabe geschrieben; sein Kontext wird an der Grenze verdichtet.",
     "generalLimit": "Grenze",
-    "generalLimitHint": "Ab dieser Größe schreibt der General seine Übergabe und macht mit frischem Kontext weiter.",
+    "generalLimitHint": "Ab {pct} % dieser Größe schreibt der General seine Übergabe und macht mit frischem Kontext weiter; die Verdichtung greift nur darüber.",
     "generalLimitSave": "Speichern",
     "generalLimitInvalid": "Zwischen {min} und {max}, zum Beispiel 400k.",
     "generalLimitFailed": "Die Grenze konnte nicht gespeichert werden.",

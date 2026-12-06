@@ -2,8 +2,9 @@ import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  GENERAL_CONTEXT_WINDOW_SETTING, freshSessionKickoff, generalContextWindowEnv, generalContextWindowTokens,
-  handoffPathOf, isAutoCompactBoundary, isClaudeBackend,
+  GENERAL_CONTEXT_WINDOW_SETTING, GENERAL_HANDOFF_THRESHOLD_SETTING, contextTokensOfAssistant, freshSessionKickoff,
+  generalContextWindowEnv, generalContextWindowTokens, generalEmergencyWindowTokens, generalHandoffThresholdPct,
+  generalHandoffThresholdTokens, handoffDue, handoffPathOf, isAutoCompactBoundary, isClaudeBackend,
 } from './general-context-window.js';
 import { resolve } from './settings.js';
 
@@ -58,4 +59,74 @@ test('the first message of the fresh session points to the handoff before anythi
   assert.match(named, /fresh session/);
   assert.match(named, /Read your handoff first: W:\\wg\\handoff\\a\.md/);
   assert.match(freshSessionKickoff(null), /newest handoff/);
+});
+
+test('the handoff threshold is 80 % of the limit by default and clamped to 50–95', () => {
+  const def = resolve(GENERAL_HANDOFF_THRESHOLD_SETTING)?.def;
+  assert.ok(def, 'setting registered');
+  assert.equal(def.default, 80);
+  assert.equal(def.min, 50);
+  assert.equal(def.max, 95);
+  assert.equal(generalHandoffThresholdPct(), 80);
+  assert.equal(generalHandoffThresholdTokens(400_000), 320_000);
+  assert.equal(generalHandoffThresholdTokens(150_000, 80), 120_000);
+  assert.equal(generalHandoffThresholdPct(() => 20), 50);
+  assert.equal(generalHandoffThresholdPct(() => 99), 95);
+  assert.equal(generalHandoffThresholdPct(() => Number.NaN), 80);
+  assert.equal(generalHandoffThresholdPct(() => { throw new Error('registry down'); }), 80);
+  assert.equal(handoffDue({ tokens: 320_000, limit: 400_000, thresholdPct: 80, state: null }), true);
+  assert.equal(handoffDue({ tokens: 319_999, limit: 400_000, thresholdPct: 80, state: null }), false);
+  assert.equal(handoffDue({ tokens: 390_000, limit: 400_000, thresholdPct: 80, state: 'handoff_requested' }), false, 'once asked, not again');
+  assert.equal(handoffDue({ tokens: 390_000, limit: 400_000, thresholdPct: 80, state: 'handoff_failed' }), false);
+  assert.equal(handoffDue({ tokens: undefined, limit: 400_000, thresholdPct: 80, state: null }), false, 'nothing measured yet');
+});
+
+test('the emergency window is the limit plus 10 %, and never closer than 80k above the threshold', () => {
+  const at = (limit: number) => generalEmergencyWindowTokens(limit, generalHandoffThresholdTokens(limit, 80));
+  assert.equal(at(400_000), 440_000);
+  assert.equal(at(150_000), 200_000);
+  assert.equal(at(100_000), 160_000);
+  assert.equal(at(1_000_000), 1_000_000);
+});
+
+test("the General's launch gets the emergency window, not the limit", () => {
+  // Defaults: limit 400k, threshold 80 % = 320k, emergency window 440k.
+  assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: true }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '440000' });
+  assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: false }), {});
+});
+
+test('context size is the last main-chain assistant usage, input plus both cache figures', () => {
+  const assistant = (usage: unknown, parent: string | null = null) => ({ type: 'assistant', parent_tool_use_id: parent, message: { usage } });
+  assert.equal(contextTokensOfAssistant(assistant({ input_tokens: 12, cache_read_input_tokens: 300_000, cache_creation_input_tokens: 4_000, output_tokens: 900 })), 304_012);
+  assert.equal(contextTokensOfAssistant(assistant({ input_tokens: 5 })), 5);
+  // A sub-agent works in its own context.
+  assert.equal(contextTokensOfAssistant(assistant({ input_tokens: 9, cache_read_input_tokens: 9 }, 'toolu_1')), null);
+  assert.equal(contextTokensOfAssistant(assistant(undefined)), null);
+  assert.equal(contextTokensOfAssistant(assistant({ output_tokens: 10 })), null);
+  assert.equal(contextTokensOfAssistant({ type: 'assistant', message: { content: [] } }), null);
+  assert.equal(contextTokensOfAssistant(null), null);
+});
+
+test("a result's summed usage is never taken for the context size", () => {
+  const result = { type: 'result', subtype: 'success', usage: { input_tokens: 40, cache_read_input_tokens: 2_400_000, cache_creation_input_tokens: 10_000 } };
+  assert.equal(contextTokensOfAssistant(result), null);
+  assert.equal(contextTokensOfAssistant({ ...result, message: { usage: result.usage } }), null);
+});
+
+test("the kickoff of a handoff session carries the daemon's facts and the late messages", () => {
+  const facts = '- Mission: m-1\n- Running worker missions: none';
+  const kickoff = freshSessionKickoff('/wg/handoff/2026-12-05-2330.md', { reason: 'handoff_threshold', facts, lateMessages: ['Bitte auch den Test 9 vorbereiten.'] });
+  const lines = kickoff.split('\n');
+  assert.match(lines[0]!, /fresh session after your handoff/);
+  assert.equal(lines[1], 'Read your handoff first: /wg/handoff/2026-12-05-2330.md', 'the handoff comes before anything else');
+  assert.ok(kickoff.includes(facts), 'the facts are given whole');
+  assert.match(kickoff, /these are right/);
+  assert.match(kickoff, /the person still wrote[^\n]*\nBitte auch den Test 9 vorbereiten\./);
+  assert.match(kickoff, /step 1 of its next steps/);
+  // Late messages are capped: they must not take the fresh context.
+  const long = freshSessionKickoff('/h.md', { reason: 'handoff_threshold', lateMessages: ['x'.repeat(5_000)] });
+  assert.ok(long.length < 3_000);
+  // The compaction path keeps its wording, and a call without options stays valid.
+  assert.equal(freshSessionKickoff('/h.md', { reason: 'auto_compact' }), freshSessionKickoff('/h.md'));
+  assert.doesNotMatch(freshSessionKickoff('/h.md'), /Facts from Timon|still wrote/);
 });

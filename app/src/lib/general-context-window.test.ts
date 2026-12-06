@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  GENERAL_CONTEXT_WINDOW_SETTING, generalContextWindowOf, isGeneralChat, parseGeneralContextWindow,
+  GENERAL_CONTEXT_WINDOW_SETTING, GENERAL_HANDOFF_THRESHOLD_SETTING, generalContextWindowOf, generalHandoffThresholdOf,
+  isGeneralChat, parseGeneralContextWindow,
 } from './general-context-window';
 
 test('only the install\'s orchestrator on the Claude CLI has the General\'s limit', () => {
@@ -30,4 +31,15 @@ test('the limit is read from the settings answer, and nothing else passes for it
   assert.equal(generalContextWindowOf({ settings: [] }), null);
   assert.equal(generalContextWindowOf(null), null);
   assert.equal(generalContextWindowOf({ error: 'forbidden' }), null);
+});
+
+test('the threshold is read from the settings answer', () => {
+  const body = (value: unknown) => ({ settings: [{ key: GENERAL_CONTEXT_WINDOW_SETTING, value: 400_000 }, { key: GENERAL_HANDOFF_THRESHOLD_SETTING, value }] });
+  assert.equal(generalHandoffThresholdOf(body(80)), 80);
+  assert.equal(generalHandoffThresholdOf(body(65)), 65);
+  // Outside what the daemon accepts, or not a number: the caller keeps its default.
+  assert.equal(generalHandoffThresholdOf(body(20)), null);
+  assert.equal(generalHandoffThresholdOf(body('80')), null);
+  assert.equal(generalHandoffThresholdOf({ settings: [{ key: GENERAL_CONTEXT_WINDOW_SETTING, value: 400_000 }] }), null);
+  assert.equal(generalHandoffThresholdOf(null), null);
 });

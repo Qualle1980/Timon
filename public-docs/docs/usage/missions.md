@@ -427,7 +427,9 @@ In the conversation, a compaction is one quiet line: the tokens before and after
 
 In the chat of your main orchestrator on Claude Code (the General), the ring measures against the General's own **limit**, set in its panel: type `400k`, `1M` or any size between 100k and 1M and press **Save** (or Enter). The default is 400k, and the model's own window caps it. It is also in **Settings** as *General's context limit (Claude CLI)*.
 
-When the General's context reaches the limit, Claude Code compacts it, the General writes a handoff, and its next turn starts on a fresh context that begins by reading that handoff, so it never carries on from a summary of a summary. The conversation you read stays whole; a quiet line marks where the fresh context began. A **Compact** you press yourself keeps the same context, as before.
+Before the limit, at the **handoff threshold** (80 % of the limit by default, *General's handoff threshold* in **Settings**, between 50 and 95), Timon asks the General at the end of its turn to write its handoff: a file in the `handoff` folder of its working folder, with its state, open points, next steps and evidence. Timon checks that file and starts the General's next turn on a fresh context that begins by reading it, together with what Timon itself knows (running workers, open cards, waiting messages). A turn is never cut for it. From the threshold the ring turns amber and its panel says **Handoff coming**; a quiet line marks the request, and another where the fresh context began. The conversation you read stays whole.
+
+If the General writes no valid handoff, it is reminded once; after that its panel says **Handoff failed: emergency compaction** and the session goes on. Claude Code then compacts it a little above the limit (the limit plus 10 %, at least 80k above the threshold), the General writes its handoff and continues on a fresh context as before, so it never carries on from a summary of a summary. Past the limit the ring stays full and red on the limit itself. A **Compact** you press yourself keeps the same context, as before.
 
 ## Permission mode of a conversation
 

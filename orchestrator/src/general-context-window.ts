@@ -12,6 +12,12 @@
  *     message asks it to read that handoff. The CLI offers no `/clear` in stream-json mode, and no
  *     hook can trigger one: a launch without `--resume` is the documented fresh session.
  *
+ * The compaction is only the safety net. Before it, at the handoff threshold (a share of the limit),
+ * Timon asks the General at the end of a turn to write its handoff, checks the file
+ * (`general-handoff.ts`) and starts the fresh session itself: the General writes its handoff with
+ * its whole context still in view, not after the CLI summarised it. For that, the window handed to
+ * the CLI is the emergency window above the limit, not the limit itself.
+ *
  * Only the General's conversation: a worker's context ends with its mission anyway.
  */
 import { baseBackendId } from './backends/instance-id.js';
@@ -31,6 +37,35 @@ export function generalContextWindowTokens(read: (key: string) => number = setti
   return Math.min(GENERAL_CONTEXT_WINDOW_MAX, Math.max(GENERAL_CONTEXT_WINDOW_MIN, Math.round(value)));
 }
 
+export const GENERAL_HANDOFF_THRESHOLD_SETTING = 'TIMON_GENERAL_HANDOFF_THRESHOLD_PCT';
+export const GENERAL_HANDOFF_THRESHOLD_MIN_PCT = 50;
+export const GENERAL_HANDOFF_THRESHOLD_MAX_PCT = 95;
+const DEFAULT_THRESHOLD_PCT = 80;
+/** The CLI compacts about 33k below its window, and the handoff turn itself costs 10-40k. */
+const EMERGENCY_MARGIN_TOKENS = 80_000;
+
+/** The configured threshold in percent, clamped to 50-95 (env and config skip the setting's check). */
+export function generalHandoffThresholdPct(read: (key: string) => number = settingInt): number {
+  let value: number;
+  try { value = read(GENERAL_HANDOFF_THRESHOLD_SETTING); } catch { value = DEFAULT_THRESHOLD_PCT; }
+  if (!Number.isFinite(value)) return DEFAULT_THRESHOLD_PCT;
+  return Math.min(GENERAL_HANDOFF_THRESHOLD_MAX_PCT, Math.max(GENERAL_HANDOFF_THRESHOLD_MIN_PCT, Math.round(value)));
+}
+
+/** The context size, in tokens, from which the General is asked for its handoff. */
+export function generalHandoffThresholdTokens(limit: number, pct: number = generalHandoffThresholdPct()): number {
+  return Math.round(limit * pct / 100);
+}
+
+/**
+ * The window handed to the CLI: the limit plus 10 %, and never closer than 80k above the threshold,
+ * so that the CLI's compaction (about 33k below its window) stays above the handoff turn. Without
+ * the second bound a 100k limit would compact at 77k, under its own 80k threshold.
+ */
+export function generalEmergencyWindowTokens(limit: number, threshold: number): number {
+  return Math.min(GENERAL_CONTEXT_WINDOW_MAX, Math.max(Math.round(limit * 1.1), threshold + EMERGENCY_MARGIN_TOKENS));
+}
+
 /** Whether `backend` (an account instance `claude@<id>` included) is the Claude CLI. */
 export function isClaudeBackend(backend: string): boolean {
   return baseBackendId(backend) === 'claude';
@@ -43,7 +78,48 @@ export function generalContextWindowEnv(input: {
   readonly window?: number;
 }): Record<string, string> {
   if (!input.general || !isClaudeBackend(input.backend)) return {};
-  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(input.window ?? generalContextWindowTokens()) };
+  const window = input.window ?? (() => {
+    const limit = generalContextWindowTokens();
+    return generalEmergencyWindowTokens(limit, generalHandoffThresholdTokens(limit));
+  })();
+  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) };
+}
+
+/**
+ * The size of the context the model was just given, from an `assistant` event of the Claude CLI:
+ * its fresh input plus both cache figures, which together are the whole prompt of that request.
+ * Only the main chain counts (a sub-agent has its own context), and never a `result`: its usage is
+ * summed over every request of the turn and would read several times the real size. Null when the
+ * event names no usage.
+ */
+export function contextTokensOfAssistant(payload: unknown): number | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const p = payload as { type?: unknown; parent_tool_use_id?: unknown; message?: unknown };
+  if (p.type !== undefined && p.type !== 'assistant') return null;
+  if (p.parent_tool_use_id !== undefined && p.parent_tool_use_id !== null && p.parent_tool_use_id !== '') return null;
+  const message = p.message;
+  if (!message || typeof message !== 'object') return null;
+  const usage = (message as { usage?: unknown }).usage;
+  if (!usage || typeof usage !== 'object') return null;
+  const u = usage as Record<string, unknown>;
+  const n = (key: string): number => (typeof u[key] === 'number' && Number.isFinite(u[key]) ? u[key] as number : 0);
+  const total = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens');
+  return total > 0 ? total : null;
+}
+
+/** Where a General's handoff stands; absent on the running agent means none was asked yet. */
+export type HandoffState = 'handoff_requested' | 'handoff_verified' | 'handoff_failed';
+
+/** Whether the General must be asked for its handoff now: nothing pending, context at the threshold. */
+export function handoffDue(input: {
+  readonly tokens: number | null | undefined;
+  readonly limit: number;
+  readonly thresholdPct: number;
+  readonly state: HandoffState | null | undefined;
+}): boolean {
+  if (input.state) return false;
+  if (typeof input.tokens !== 'number' || !Number.isFinite(input.tokens) || input.tokens <= 0) return false;
+  return input.tokens >= generalHandoffThresholdTokens(input.limit, input.thresholdPct);
 }
 
 /** The `system` event the Claude CLI emits once it compacted on its own (not a person's `/compact`). */
@@ -68,14 +144,39 @@ export function handoffPathOf(text: string | null | undefined): string | null {
   return found && found.length <= 1_000 ? found : null;
 }
 
-/** First message of the fresh session: where the handoff is, and what to do before anything else. */
-export function freshSessionKickoff(handoffPath: string | null): string {
+/** Why the fresh session starts: the CLI compacted, or the General handed off at the threshold. */
+export type FreshSessionReason = 'auto_compact' | 'handoff_threshold';
+
+/** The most a fresh session is given of the person's messages that came after the handoff. */
+const LATE_MESSAGES_MAX_CHARS = 2_000;
+
+/**
+ * First message of the fresh session: where the handoff is, and what to do before anything else.
+ * After a handoff Timon asked for, it also carries the daemon's own facts (they win where the
+ * handoff disagrees) and what the person wrote after the handoff was written.
+ */
+export function freshSessionKickoff(handoffPath: string | null, opts: {
+  readonly reason?: FreshSessionReason;
+  readonly facts?: string | null;
+  readonly lateMessages?: readonly string[];
+} = {}): string {
   const where = handoffPath
     ? `Read your handoff first: ${handoffPath}`
     : 'Read the newest handoff you wrote first (your instructions say where you keep them).';
+  const handedOff = opts.reason === 'handoff_threshold';
+  const opening = handedOff
+    ? 'Your context neared its limit and you wrote your handoff. This is a fresh session after your handoff: nothing of the earlier one is in your context any more.'
+    : 'Your context reached its limit and was compacted; you wrote your handoff. This is a fresh session: nothing of the earlier one is in your context any more.';
+  const facts = opts.facts?.trim();
+  const late = (opts.lateMessages ?? []).map((m) => m.trim()).filter(Boolean).join('\n---\n');
+  const lateShown = late.length > LATE_MESSAGES_MAX_CHARS ? `${late.slice(0, LATE_MESSAGES_MAX_CHARS)} [...]` : late;
   return [
-    'Your context reached its limit and was compacted; you wrote your handoff. This is a fresh session: nothing of the earlier one is in your context any more.',
+    opening,
     where,
-    'Then re-check the state it describes (Git branch and status, running workers, open plans) and carry on with the next open step. Do not repeat work the handoff marks as done.',
+    ...(facts ? ['', 'Facts from Timon, read from its own records (where your handoff says otherwise, these are right):', facts] : []),
+    ...(lateShown ? ['', 'After your handoff, the person still wrote (answered in the earlier session, not in your handoff):', lateShown] : []),
+    handedOff
+      ? 'Then re-check the state it describes (Git branch and status, mission_list) and carry on with step 1 of its next steps. Do not start a worker for anything that already runs above or that the handoff says not to repeat. Do not report to the person unless they are needed.'
+      : 'Then re-check the state it describes (Git branch and status, running workers, open plans) and carry on with the next open step. Do not repeat work the handoff marks as done.',
   ].join('\n');
 }
