@@ -17,6 +17,7 @@ import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { daemonMessageText } from '@/lib/api-error';
 import { effectiveProject, useBoardProject } from '@/lib/board-project';
 import { blockerRows, taskHref, type BlockedTask, type BlockerRow } from '@/lib/blockers';
+import { preferStopReason } from '@/lib/stop-reason';
 import { formatElapsed } from '@/lib/elapsed';
 import { t } from '@/lib/i18n';
 import { sharedGet } from '@/lib/shared-read';
@@ -77,7 +78,12 @@ export function BlockersWidget({ handle, className }: WidgetProps) {
   }, []);
 
   const rows = useMemo(
-    () => blockerRows(tasks, agentProjects, slug, { fallback: t('cockpit.blockers.noReason'), readReason: daemonMessageText }),
+    () => blockerRows(tasks, agentProjects, slug, {
+      fallback: t('cockpit.blockers.noReason'),
+      // Prefer "stopped (by the General)" over a coded user_stop that only
+      // says "stopped by hand".
+      readReason: (code, text) => preferStopReason(text, daemonMessageText(code, text)),
+    }),
     [tasks, agentProjects, slug],
   );
   const blocked = rows.length > 0;

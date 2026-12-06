@@ -1823,6 +1823,7 @@
     "interruptionPermissionDenied": "Mission beendet: Berechtigung für eine Tool-Nutzung verweigert",
     "interruptionKilled": "Mission beendet: Prozess gestoppt",
     "interruptionStopped": "Turn im Chat von Hand gestoppt (die Unterhaltung bleibt fortsetzbar)",
+    "interruptionUserStop": "Mission von Hand gestoppt — die Arbeit wird nicht erneut gestartet",
     "interruptionTimeout": "Mission beendet: Turn zu lange stumm",
     "interruptionTurnBudget": "Mission gestoppt: Turn-Budget erreicht, während sie noch arbeitete",
     "interruptionCrash": "Mission beendet: unerwarteter Stopp",
@@ -3439,6 +3440,8 @@
     "deletedAuthor": "gelöschtes Konto",
     "draft": "Entwurf",
     "workingItem": "wird bearbeitet · {title}",
+    "beingWorked": "wird bearbeitet · {agent}",
+    "beingWorkedLabel": "Wird bearbeitet von {agent}",
     "reviewBrief": "Review-Briefing",
     "briefPreparing": "Briefing wird geschrieben…",
     "reviewing": "Wird geprüft…",
@@ -3499,6 +3502,24 @@
     "progress": "{done}/{total}",
     "noneWaiting": "Kein Paket wartet auf den Start.",
     "more": "+ {count} weitere → Kanban"
+  },
+  "workerJobs": {
+    "section": "Läuft",
+    "listLabel": "Laufende Worker",
+    "empty": "Kein Worker läuft.",
+    "open": "Gespräch des Workers öffnen",
+    "unknownModel": "Modell unbekannt",
+    "startedAt": "Gestartet um {time}",
+    "runningFor": "Läuft seit",
+    "runningSince": "Läuft seit {time}",
+    "runtime": "{time}",
+    "eta": "Ende ~ {time}",
+    "percent": "{pct} %",
+    "steps": "{done}/{total}"
+  },
+  "missionStop": {
+    "byGeneral": "gestoppt (vom General)",
+    "byPerson": "gestoppt (von dir)"
   },
   "projectTodo": {
     "origin": {

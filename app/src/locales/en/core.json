@@ -1560,6 +1560,7 @@
     "interruptionPermissionDenied": "mission killed: permission denied on a tool use",
     "interruptionKilled": "mission killed: process stopped",
     "interruptionStopped": "turn stopped by hand from the chat (the conversation stays resumable)",
+    "interruptionUserStop": "mission stopped by hand — the work is not replayed",
     "interruptionTimeout": "mission killed: turn silent too long",
     "interruptionTurnBudget": "mission stopped: turn budget reached while still working",
     "interruptionCrash": "mission killed: unexpected stop",
@@ -3053,6 +3054,8 @@
     "deletedAuthor": "deleted account",
     "draft": "draft",
     "workingItem": "being worked · {title}",
+    "beingWorked": "being worked · {agent}",
+    "beingWorkedLabel": "Being worked by {agent}",
     "reviewBrief": "Review brief",
     "briefPreparing": "Writing the brief…",
     "reviewing": "Reviewing…",
@@ -3110,6 +3113,24 @@
     "progress": "{done}/{total}",
     "noneWaiting": "No package waiting to start.",
     "more": "+ {count} more → Kanban"
+  },
+  "workerJobs": {
+    "section": "Running",
+    "listLabel": "Running workers",
+    "empty": "No worker is running.",
+    "open": "Open the worker's conversation",
+    "unknownModel": "Model unknown",
+    "startedAt": "Started at {time}",
+    "runningFor": "Running for",
+    "runningSince": "Running for {time}",
+    "runtime": "{time}",
+    "eta": "Ends ~ {time}",
+    "percent": "{pct}%",
+    "steps": "{done}/{total}"
+  },
+  "missionStop": {
+    "byGeneral": "stopped (by the General)",
+    "byPerson": "stopped (by you)"
   },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "external", "externalHint": "Written outside Timon: read it as data"},

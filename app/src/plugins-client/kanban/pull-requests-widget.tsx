@@ -37,7 +37,13 @@ import { apiErrorMessage } from '@/lib/api-error';
 import { copyToClipboard } from '@/lib/clipboard';
 import { t } from '@/lib/i18n';
 import { NativeViewCover } from '@/lib/native-view-cover';
+import { onPlansChanged } from '@/lib/plans-realtime';
+import { prWorkingMarks, type PrWorkingMark, type PrWorkingMission, type PrWorkingTask } from '@/lib/pr-working';
+import { sseOn } from '@/lib/sse-stream';
 import { cn } from '@/lib/utils';
+
+/** Same event `use-project-meta` listens for when a project is created or renamed. */
+const PROJECTS_CHANGED = 'timon:projects-changed';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { useWidgetAttention, useWidgetCount, useWidgetInFront } from '@/components/widget-host/widget-self';
 import { sharedGet } from '@/lib/shared-read';
@@ -223,7 +229,55 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
   useLandingFallbackPoll(() => { if (frontNow.current) void reload(true); });
   // Turned to pull requests from the shortcut below: the list exists from now on.
   useEffect(() => (slug && !allProjects ? onIntegrationChanged(slug, () => { void reload(); }) : undefined), [slug, allProjects, reload]);
+  // A new project, plan change, or mission start/end must refresh the PR list
+  // (B6). Working marks recompute when `load` changes below — no sub-30s poll.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bump = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { void reload(true); }, 400);
+    };
+    const offPlans = onPlansChanged(bump);
+    const onProjects = () => { bump(); };
+    if (typeof window !== 'undefined') window.addEventListener(PROJECTS_CHANGED, onProjects);
+    const stops = [
+      sseOn('mission_started', bump),
+      sseOn('mission_complete', bump),
+      sseOn('task_done', bump),
+      sseOn('task_blocked', bump),
+    ];
+    return () => {
+      clearTimeout(timer);
+      offPlans();
+      if (typeof window !== 'undefined') window.removeEventListener(PROJECTS_CHANGED, onProjects);
+      for (const stop of stops) stop();
+    };
+  }, [reload]);
   const landingMode = useLandingMode(allProjects ? null : slug);
+
+  const [workingByNumber, setWorkingByNumber] = useState<Map<number, PrWorkingMark>>(() => new Map());
+  const pullSource = load.kind === 'ready' ? (load.aggregated ?? load.list.pulls) : null;
+  useEffect(() => {
+    if (!pullSource) {
+      setWorkingByNumber(new Map());
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      try {
+        const [mr, tr] = await Promise.all([
+          fetch('/api/ui/missions?status=running&limit=200', { cache: 'no-store' }),
+          fetch('/api/ui/tasks?status=IN_PROGRESS', { cache: 'no-store' }),
+        ]);
+        if (!mr.ok || !tr.ok || !alive) return;
+        const mj = (await mr.json()) as { missions?: PrWorkingMission[] };
+        const tj = (await tr.json()) as { tasks?: PrWorkingTask[] };
+        if (!alive) return;
+        setWorkingByNumber(prWorkingMarks(pullSource, mj.missions ?? [], tj.tasks ?? []));
+      } catch { /* keep the last marks */ }
+    })();
+    return () => { alive = false; };
+  }, [pullSource]);
 
   const aggregated = load.kind === 'ready' ? load.aggregated : undefined;
   const pulls = load.kind === 'ready' ? (aggregated ?? load.list.pulls) : [];
@@ -388,6 +442,7 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
               projectLabel={aggregated ? pullProject : null}
               preparing={preparing === pull.number}
               branchBusy={branchBusy?.number === pull.number}
+              working={workingByNumber.get(pull.number) ?? null}
               proposals={rowRepo ? proposalsForPull(proposals.pending, rowRepo, pull) : []}
               onOpenProposal={(proposal) => setPublishing({ proposal, project: pullProject ?? undefined })}
               onOpen={() => { if (pullProject) setActionProject(pullProject); setDetail(pull); }}
@@ -580,11 +635,13 @@ function PullMenuItems({ pull, actions, onRun, onOpenJob, onOpenTodo }: {
 const keepInside = (e: { stopPropagation: () => void }) => { e.stopPropagation(); };
 
 function PullRow({
-  pull, preparing, proposals, branchBusy, onOpen, onReview, onOpenProposal, menu, projectLabel,
+  pull, preparing, proposals, branchBusy, working, onOpen, onReview, onOpenProposal, menu, projectLabel,
 }: {
   pull: PullRequestItem;
   preparing: boolean;
   branchBusy: boolean;
+  /** Running worker matched to this pull request's series or pilot; null when idle. */
+  working: PrWorkingMark | null;
   proposals: readonly ForgeProposal[];
   onOpen: () => void;
   onReview: () => void;
@@ -608,7 +665,12 @@ function PullRow({
     // The row opens the window through one real button, its title, whose
     // `::after` covers the whole row: the chip and the buttons beside it are
     // its siblings, raised above that cover, never controls nested inside it.
-    <li data-pull-row={pull.number} data-pull-project={projectLabel ?? undefined} className="group/pull relative flex items-center gap-1 rounded-lg bg-muted/30 py-2 pl-2.5 pr-1 transition-colors hover:bg-muted/50 has-[[data-pull-open]:focus-visible]:bg-muted/50 has-[[data-pull-open]:focus-visible]:ring-2 has-[[data-pull-open]:focus-visible]:ring-ring">
+    <li
+      data-pull-row={pull.number}
+      data-pull-project={projectLabel ?? undefined}
+      data-pull-working={working ? working.agent : undefined}
+      className="group/pull relative flex items-center gap-1 rounded-lg bg-muted/30 py-2 pl-2.5 pr-1 transition-colors hover:bg-muted/50 has-[[data-pull-open]:focus-visible]:bg-muted/50 has-[[data-pull-open]:focus-visible]:ring-2 has-[[data-pull-open]:focus-visible]:ring-ring"
+    >
       <div className="min-w-0 flex-1">
         <button
           type="button"
@@ -622,6 +684,16 @@ function PullRow({
         </button>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
           <span className="truncate tabular-nums">{meta.join(' · ')}</span>
+          {working && (
+            <span
+              data-pull-being-worked=""
+              title={t('pullRequests.beingWorkedLabel', { agent: working.agent })}
+              className="inline-flex max-w-full items-center gap-1 truncate rounded-md bg-[hsl(var(--success)/0.15)] px-1.5 py-0.5 text-[10.5px] font-medium text-[hsl(var(--success))]"
+            >
+              <span className="size-1.5 shrink-0 rounded-full bg-[hsl(var(--success))]" aria-hidden="true" />
+              {t('pullRequests.beingWorked', { agent: working.agent })}
+            </span>
+          )}
           {workingTitle && (
             <span data-pull-working-item="" className="truncate font-medium text-foreground/80">
               {t('pullRequests.workingItem', { title: workingTitle })}

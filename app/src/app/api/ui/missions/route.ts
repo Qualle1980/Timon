@@ -12,6 +12,9 @@ export async function GET(req: Request): Promise<Response> {
   const agent = url.searchParams.get('agent');
   if (agent) qs.set('agent', agent);
   // Validated by the daemon (400 on an unknown value).
+  const status = url.searchParams.get('status');
+  if (status) qs.set('status', status);
+  // Validated by the daemon (400 on an unknown value).
   const origin = url.searchParams.get('origin');
   if (origin) qs.set('origin', origin);
   // hide | only | include, the person's own archive; validated by the daemon too.

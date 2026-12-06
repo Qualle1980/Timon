@@ -55,3 +55,12 @@ test('notifications without recognized metadata remain byte-for-byte unchanged',
     { title: 'My provider notes', body: null },
   ]) assert.deepEqual(systemNotificationText(original), original);
 });
+
+test('a General stop is labelled stopped, never killed', () => {
+  const display = systemNotificationText({
+    title: 'Task blocked: Ship it',
+    body: 'stopped by the General',
+  });
+  assert.equal(display.body, 'stopped (by the General)');
+  assert.ok(display.body && !/kill/i.test(display.body));
+});
