@@ -1436,7 +1436,7 @@ for (const m of EXTRA_MODULES) TOOLS.push(...m.tools);
 
 /**
  * P13 S8 (D47): the names a profile shows, or null for no profile (the whole catalog). The daemon
- * sets `TIMON_MCP_PROFILE=general` for a General mission and `main` for the person's conversation with
+ * sets `TIMON_MCP_PROFILE=general` for a General mission, `librarian` for a librarian's doc task and `main` for the person's conversation with
  * the main agent; an unknown value shows nothing.
  */
 function profileToolNames(profile) {
@@ -1448,6 +1448,12 @@ function profileToolNames(profile) {
   if (profile === 'main') {
     return new Set(TOOLS.map((t) => t.name).filter((name) =>
       !generalTools.GENERAL_ONLY_TOOLS.includes(name) || generalTools.MAIN_CONVERSATION_TOOLS.includes(name)));
+  }
+  // The librarian on a doc task (src/vault-librarian.ts): an ordinary mission's catalog plus the
+  // vault reads; it writes through `vault_propose` only, never `vault_remember`.
+  if (profile === 'librarian') {
+    return new Set(TOOLS.map((t) => t.name).filter((name) =>
+      !generalTools.GENERAL_ONLY_TOOLS.includes(name) || generalTools.LIBRARIAN_TOOLS.includes(name)));
   }
   return new Set();
 }

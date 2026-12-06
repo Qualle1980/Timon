@@ -189,6 +189,13 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_rem
  */
 export const MAIN_CONVERSATION_TOOLS = Object.freeze(['vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS]);
 
+/**
+ * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the
+ * vault through Timon from a worker slot that reaches no vault folder. The vault routes check the
+ * same rule at call time (`src/vault-librarian.ts`).
+ */
+export const LIBRARIAN_TOOLS = Object.freeze(['vault_map', 'vault_search']);
+
 /** Only the arguments a route takes: an unknown key would be refused by the daemon anyway. */
 function pick(args, keys) {
   const body = {};

@@ -28,7 +28,8 @@ import { startStdioBridge } from '../mcp-stdio-bridges.js';
 import { COMMAND_POLICY } from './command-policy.js';
 import { backendTakesHttpMcp } from './registry.js';
 import type { LaunchSeal } from './launch-seal.js';
-import { GENERAL_PRE_APPROVED_MCP_TOOLS, PRE_APPROVED_MCP_TOOLS, configuredPreApprovedMcpTools } from './mcp-preapproved.js';
+import { GENERAL_PRE_APPROVED_MCP_TOOLS, LIBRARIAN_PRE_APPROVED_MCP_TOOLS, PRE_APPROVED_MCP_TOOLS, configuredPreApprovedMcpTools } from './mcp-preapproved.js';
+import { isVaultLibrarianMission } from '../vault-librarian.js';
 import type { McpLaunchServer } from './mcp-serialize.js';
 import type { ProviderMcpOptions, ProviderMcpPlan, ProviderMcpServer } from './provider-services.js';
 import type { BuildSpawnOpts } from './types.js';
@@ -92,7 +93,11 @@ export async function providerMcpPlan(input: {
   // The launcher decides it (`spawn.mainConversation`): importing that rule here would close an
   // import cycle through agent.ts and fenced-landing.ts.
   const mainConversation = !general && spawn.mainConversation === true;
-  const profile = general ? 'general' : mainConversation ? 'main' : null;
+  // The librarian on a doc task reaches the vault through Timon only (`vault-librarian.ts`): it
+  // sees the vault reads, and its proposals go without a card, since a proposal writes nothing
+  // until a person approves it (an unattended card would only refuse it).
+  const librarian = !general && !mainConversation && isVaultLibrarianMission(spawn.missionId);
+  const profile = general ? 'general' : mainConversation ? 'main' : librarian ? 'librarian' : null;
   // Timon's own servers, unless the backend declares `timonMcp: false`.
   if (spawn.timonMcp !== false) {
     // The Node the daemon itself runs on when packaged (Electron's binary as Node): a CLI
@@ -183,6 +188,7 @@ export async function providerMcpPlan(input: {
       ...claudeAskToolNames(),
       ...PRE_APPROVED_MCP_TOOLS,
       ...(general || mainConversation ? GENERAL_PRE_APPROVED_MCP_TOOLS : []),
+      ...(librarian ? LIBRARIAN_PRE_APPROVED_MCP_TOOLS : []),
       ...configuredPreApprovedMcpTools(settingStr('TIMON_PREAPPROVED_MCP_TOOLS')),
     ]),
     excludedServers: Object.freeze(seal ? listMcp().flatMap((summary) => {
