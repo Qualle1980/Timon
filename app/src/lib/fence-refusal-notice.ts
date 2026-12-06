@@ -20,11 +20,24 @@ export type FenceRefusedPayload = {
   timonHome?: unknown;
   /** An entry of the Timon home the fence refuses on purpose (configuration, secrets, tokens), computed by the daemon. */
   kept?: unknown;
+  /** A Windows worker-slot broker folder (`<slot>\in`) kept on purpose. Additive: older payloads omit it. */
+  workerSlot?: unknown;
   grantable?: unknown;
 };
 
 function text(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() ? value : fallback;
+}
+
+/**
+ * ICU select key for the fence's name. The daemon's `windows-account` becomes
+ * `windowsAccount` (ICU select keys cannot hold a hyphen). Anything unknown
+ * stays on `other` (Landlock) so a damaged payload still reads.
+ */
+export function fenceMechanismSelectKey(mechanism: unknown): 'seatbelt' | 'windowsAccount' | 'landlock' {
+  if (mechanism === 'seatbelt') return 'seatbelt';
+  if (mechanism === 'windows-account') return 'windowsAccount';
+  return 'landlock';
 }
 
 /** Payload of the `fence_suspected` event: a refusal that named no path, inside the fence. Read defensively. */
@@ -42,7 +55,7 @@ export type FenceSuspectedPayload = {
 export function fenceSuspicionNotice(payload: FenceSuspectedPayload): string {
   return t('chatPage.fenceSuspected', {
     said: text(payload.said, 'Operation not permitted'),
-    mechanism: payload.mechanism === 'seatbelt' ? 'seatbelt' : 'landlock',
+    mechanism: fenceMechanismSelectKey(payload.mechanism),
     backend: text(payload.backend, '?'),
     settingsPath: settingsPath('system', 'security'),
   });
@@ -57,15 +70,18 @@ export function fenceRefusalNotice(payload: FenceRefusedPayload): string {
   const vars = {
     path: text(payload.display, text(payload.path, '?')),
     access: payload.access === 'write' ? 'write' : 'read',
-    mechanism: payload.mechanism === 'seatbelt' ? 'seatbelt' : 'landlock',
+    mechanism: fenceMechanismSelectKey(payload.mechanism),
     backend: text(payload.backend, '?'),
     stage: payload.stage === 'launch' ? 'launch' : 'run',
     settingsPath: settingsPath('system', 'security'),
   };
-  // The gesture depends on where the path is: an entry of the Timon home kept on purpose, met by a
-  // running turn, needs nothing; any other path of the home (at launch, or a hole in what the fence
-  // reopens) is a defect of Timon with a workaround; a credential folder has none; any other folder
-  // takes an exception.
+  // The gesture depends on where the path is: a Windows slot broker folder kept on purpose needs
+  // nothing at any stage; an entry of the Timon home kept on purpose, met by a running turn, needs
+  // nothing; any other path of the home (at launch, or a hole in what the fence reopens) is a defect
+  // of Timon with a workaround; a credential folder has none; any other folder takes an exception.
+  if (payload.workerSlot === true && payload.kept === true) {
+    return t('chatPage.fenceRefusedWorkerSlotKept', vars);
+  }
   if (payload.timonHome === true) {
     const kept = payload.kept === true && vars.stage === 'run';
     return t(kept ? 'chatPage.fenceRefusedTimonHomeKept' : 'chatPage.fenceRefusedTimonHome', vars);

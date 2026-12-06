@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { config } from './config/load.js';
 import { resolveFence, systemWritableFolders, type FencePolicy } from './host/isolation.js';
 import {
-  fencePreflight, fenceRefusal, fenceRefusalInOutput, fenceRefusalMessage, fenceSuspicionMessage, launchFenceNeeds,
+  fencePreflight, fenceRefusal, fenceRefusalInOutput, fenceRefusalMessage, fenceSuspicionMessage, isWindowsSlotBrokerPath, launchFenceNeeds,
   pathlessRefusalIn, toolResultTexts,
 } from './fence-refusal.js';
 
@@ -176,6 +176,7 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   const inHome = fenceRefusal({ ...base, path: join(TH, 'daemon-token'), access: 'read' });
   assert.equal(inHome.timonHome, true);
   assert.equal(inHome.grantable, false);
+  assert.equal(inHome.workerSlot, false);
   assert.equal(inHome.display, join('~', '.timon', 'daemon-token'));
   // Met by a turn while running (`timon doctor --report` in a mission): the protection working, not a defect.
   assert.equal(inHome.kept, true);
@@ -189,6 +190,13 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   assert.match(config, /keeps Timon's own files/);
   assert.doesNotMatch(config, /defect of Timon|Off/, 'never offers to turn the fence off');
   assert.equal(fenceRefusal({ ...base, path: join(TH, 'timon.config.json.bak-1'), access: 'read' }).kept, true, 'a copy a prefix catches');
+  // The Timon home itself, met while running: kept on purpose (deny lists it), never a defect.
+  const homeItself = fenceRefusal({ ...base, path: TH, access: 'read' });
+  assert.equal(homeItself.timonHome, true);
+  assert.equal(homeItself.kept, true);
+  assert.equal(homeItself.grantable, false);
+  assert.match(fenceRefusalMessage(homeItself), /This is intended/);
+  assert.doesNotMatch(fenceRefusalMessage(homeItself), /defect of Timon|Off/);
   // A hole in the folders the fence reopens, met while running: still a defect of Timon.
   const hole = fenceRefusal({ ...base, path: join(TH, 'provider-runs', 'x', 'y'), access: 'write' });
   assert.equal(hole.timonHome, true);
@@ -211,6 +219,34 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   assert.equal(cache.grantable, true);
   assert.match(fenceRefusalMessage(cache), /writable exceptions in Settings › System › Security/);
   assert.deepEqual(cache.setting, { category: 'system', tab: 'security' });
+});
+
+test('a Windows slot broker folder (`<slot>\\in`) is kept on purpose: never a defect nor a grant', () => {
+  assert.equal(isWindowsSlotBrokerPath('W:\\w1\\in'), true);
+  assert.equal(isWindowsSlotBrokerPath('W:\\w1\\in\\base.bundle'), true);
+  assert.equal(isWindowsSlotBrokerPath('W:\\wg\\in'), true);
+  assert.equal(isWindowsSlotBrokerPath('W:\\w1\\out'), false, 'out is the mission\'s delivery folder');
+  assert.equal(isWindowsSlotBrokerPath('W:\\w1\\repo'), false);
+  assert.equal(isWindowsSlotBrokerPath('W:\\w1\\missions\\x\\in'), false, 'per-mission mirrors are not the broker hand-off');
+  const p = policy();
+  const base = {
+    stage: 'run' as const, policy: p, mechanism: 'windows-account' as const,
+    missionId: MISSION, agent: 'a', backend: 'codex', timonHome: TH, home: HOME,
+  };
+  const broker = fenceRefusal({ ...base, path: 'W:\\w1\\in', access: 'read' });
+  assert.equal(broker.timonHome, false);
+  assert.equal(broker.workerSlot, true);
+  assert.equal(broker.kept, true);
+  assert.equal(broker.grantable, false);
+  const message = fenceRefusalMessage(broker);
+  assert.match(message, /Windows worker account/);
+  assert.match(message, /This is intended/);
+  assert.match(message, /broker's hand-off/);
+  assert.doesNotMatch(message, /defect of Timon|Off|writable exceptions/);
+  // At launch too: never a defect (unlike a kept Timon-home entry handed to the CLI).
+  const atLaunch = fenceRefusalMessage(fenceRefusal({ ...base, stage: 'launch', path: 'W:\\w2\\in\\base.bundle', access: 'write' }));
+  assert.match(atLaunch, /This is intended/);
+  assert.doesNotMatch(atLaunch, /defect of Timon|Off/);
 });
 
 test('the text of each tool result of a normalised user event, as a string or as text blocks', () => {

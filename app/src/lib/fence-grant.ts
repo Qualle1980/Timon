@@ -27,7 +27,8 @@ export type FenceGrantView = {
   /** The refused path, as displayed (`~` for the home). */
   display: string;
   access: FenceGrantMode;
-  mechanism: 'landlock' | 'seatbelt';
+  /** ICU select key: `windowsAccount` stands for the daemon's `windows-account`. */
+  mechanism: 'landlock' | 'seatbelt' | 'windowsAccount';
   stage: 'launch' | 'run';
   /** The folder an accord adds, and the access it gives. */
   folder: { path: string; display: string; mode: FenceGrantMode };
@@ -88,7 +89,7 @@ export function parseFenceGrant(raw: unknown): FenceGrantView | null {
     agent,
     display: str(p.display) ?? str(p.path) ?? folderPath,
     access,
-    mechanism: p.mechanism === 'seatbelt' ? 'seatbelt' : 'landlock',
+    mechanism: p.mechanism === 'seatbelt' ? 'seatbelt' : p.mechanism === 'windows-account' ? 'windowsAccount' : 'landlock',
     stage: p.stage === 'launch' ? 'launch' : 'run',
     folder: { path: folderPath, display: str(grant?.display) ?? folderPath, mode: folderMode },
     status: 'pending',

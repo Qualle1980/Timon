@@ -74,3 +74,37 @@ test('a refusal naming no path: the words of the CLI, the fence as the likely ca
   assert.match(fenceSuspicionNotice({ said: 'EPERM', mechanism: 'landlock', backend: 'codex' }), /clôture des missions \(Landlock\)/);
   setLocale('en');
 });
+
+test('windows-account is named in the refusal and the suspicion, in en, de and fr', () => {
+  const payload = {
+    path: 'W:\\w1\\in', display: 'W:\\w1\\in', access: 'read', mechanism: 'windows-account',
+    backend: 'codex', stage: 'run', timonHome: false, kept: true, workerSlot: true, grantable: false,
+  };
+  setLocale('en');
+  assert.match(fenceRefusalNotice(payload), /Windows worker account/);
+  assert.match(fenceRefusalNotice(payload), /This is intended/);
+  assert.match(fenceRefusalNotice(payload), /broker/);
+  assert.doesNotMatch(fenceRefusalNotice(payload), /Landlock|defect of Timon|Off|writable exceptions/);
+  assert.match(fenceSuspicionNotice({ said: 'EPERM', mechanism: 'windows-account', backend: 'codex' }), /Windows worker account/);
+  setLocale('de');
+  assert.match(fenceRefusalNotice(payload), /Windows-Worker-Konto/);
+  assert.match(fenceRefusalNotice(payload), /gewollt/);
+  assert.doesNotMatch(fenceRefusalNotice(payload), /Landlock|Fehler von Timon|Ausnahmen/);
+  assert.match(fenceSuspicionNotice({ said: 'EPERM', mechanism: 'windows-account', backend: 'codex' }), /Windows-Worker-Konto/);
+  setLocale('fr');
+  // french-ok: the French Windows-account wording is what these lines check
+  assert.match(fenceRefusalNotice(payload), /compte worker Windows/);
+  // french-ok: French "C'est voulu" confirms the kept worker-slot notice
+  assert.match(fenceRefusalNotice(payload), /C’est voulu/);
+  // french-ok: French "défaut de Timon" must stay out of the kept notice
+  assert.doesNotMatch(fenceRefusalNotice(payload), /Landlock|défaut de Timon|exceptions/);
+  // french-ok: French suspicion names the Windows worker account
+  assert.match(fenceSuspicionNotice({ said: 'EPERM', mechanism: 'windows-account', backend: 'codex' }), /compte worker Windows/);
+  setLocale('en');
+});
+
+test('an unknown mechanism falls back safely; a hole in the home stays a defect', () => {
+  setLocale('en');
+  assert.match(fenceRefusalNotice({ ...BASE, mechanism: 'not-a-fence', stage: 'run', timonHome: true, kept: false }), /Landlock/);
+  assert.match(fenceRefusalNotice({ ...BASE, stage: 'run', timonHome: true, kept: false, grantable: false }), /defect of Timon/);
+});
