@@ -95,6 +95,23 @@ export function slotsByMissionPrefix<S extends SlotSite>(slots: readonly S[], pr
   return { mine, others };
 }
 
+/**
+ * How much of other work a slot holds, for the choice among free slots (C2, App-Test 8: every slot
+ * held some, so the choice fell back on the configured order and w3 never ran): every folder under
+ * `missions` that is not of the mission `prefix` names, and the shared `repo` a mission left in the
+ * slot root before missions had folders of their own. Links count too: they are not this mission's.
+ */
+export function foreignFolderCount(root: string, prefix: string, fs: SlotFs): number {
+  const wanted = winFold(prefix);
+  const dir = missionsDir(root);
+  let names: string[] = [];
+  if (fs.kind(dir) === 'dir') {
+    try { names = fs.list(dir); } catch { names = []; }
+  }
+  const others = names.filter((name) => wanted === '' || !winFold(name).startsWith(wanted)).length;
+  return others + (fs.kind(win32.join(normalizeWinPath(root), 'repo')) !== null ? 1 : 0);
+}
+
 export type SlotMissionHome = { readonly slot: SlotSite; readonly missionId: string; readonly pluginId: string; readonly dir: string };
 
 /** Every plugin's folder of every mission that keeps a home in one of `slots`. */

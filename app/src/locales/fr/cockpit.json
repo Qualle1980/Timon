@@ -26,6 +26,7 @@
       },
       "lock": {
         "locked": "Verrouillée",
+        "lockedWith": "{place} verrouillée ({reason})",
         "failed": "Verrouillée : le slot a échoué",
         "not_configured": "Non configurée",
         "over_limit": "Non autorisée (limite des places de worker)"

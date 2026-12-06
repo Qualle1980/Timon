@@ -6,12 +6,18 @@
  * its slot, and hands its result back as `out\result.bundle` with
  * `timon task done --merged-sha` (a submission, `landing-pump.ts` lands it).
  *
+ * Every mission works in a folder of its own, `<slot>\missions\<mission>\work`
+ * with `in`, `repo` and `out` (`missionWorkFolder`): two missions that run one
+ * after the other in the same slot never share, overwrite or delete each
+ * other's clone or result (App-Test 8, 05/12/2026: one `<slot>\repo` for all,
+ * and a brief that told the next worker to delete it).
+ *
  * The slot is only known inside the fence's `wrap()`, at the launch itself:
  * the dispatcher decides the mission id, writes the base bundle into Timon's
  * own folder and leaves a pending start here; the slot hook (set on import)
- * copies the bundle into `<slot>\in\` and opens the landing row when the
- * launch of that mission takes its slot. Every later launch of the mission
- * starts in its clone, `<slot>\repo`, once it exists.
+ * copies the bundle into the mission's `work\in\` and opens the landing row
+ * when the launch of that mission takes its slot. Every later launch of the
+ * mission starts in its clone, `work\repo`, once it exists.
  *
  * Everything here hangs on `host.isolation.windows.enabled`: off, no start is
  * fenced, no row is opened and the hook answers nothing.
@@ -70,6 +76,24 @@ export function fencedReviewApplies(task: Pick<TaskRow, 'type'>): boolean {
 /** A fenced review's own folder in its slot, never the slot's `repo` (a coder's clone may lie there). */
 export function reviewFolder(slotRoot: string, missionId: string): string {
   return join(slotRoot, 'missions', missionId, 'review');
+}
+
+/**
+ * A fenced code/merge mission's own folder in its slot: `in` (the base bundle), `repo` (its clone),
+ * `out` (its result bundle). Not `missions\<id>\in` itself: that folder holds the copies a launch
+ * makes (`prepareSlotLaunch`) and is swept at every launch in the slot (`clearSlotMirrors`).
+ */
+export function missionWorkFolder(slotRoot: string, missionId: string): string {
+  return join(slotRoot, 'missions', missionId, 'work');
+}
+
+/**
+ * Where the landing reads a mission's result. A mission that started before missions had folders
+ * of their own (a result submitted across the update, not landed yet) wrote it to the slot's `out`.
+ */
+export function resultBundlePath(slotRoot: string, missionId: string): string {
+  const work = missionWorkFolder(slotRoot, missionId);
+  return existsSync(work) ? join(work, 'out', 'result.bundle') : join(slotRoot, 'out', 'result.bundle');
 }
 
 /** Starts the dispatcher prepared, by mission id, until their launch takes a slot. */
@@ -161,16 +185,18 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
       pending.delete(missionId);
       return { cwd: dir };
     }
-    const inDir = join(launch.root, 'in');
+    const work = missionWorkFolder(launch.root, missionId);
+    const inDir = join(work, 'in');
     mkdirSync(inDir, { recursive: true });
+    mkdirSync(join(work, 'out'), { recursive: true });
     copyFileSync(start.bundle, join(inDir, 'base.bundle'));
     if (!openLanding({ task_id: start.taskId, mission_id: missionId, slot: launch.slot, base_branch: start.baseBranch, base_sha: start.baseSha })) {
       pending.delete(missionId);
       throw new Error(`task ${start.taskId} holds a submitted result that has not landed yet: a new mission would erase it; the launch is refused`);
     }
     pending.delete(missionId);
-    // First launch: the slot root, where the mission clones `repo`.
-    return {};
+    // First launch: the mission's own folder, where it clones `repo`.
+    return { cwd: work };
   }
   const rows = landingsOfMissionPrefix(prefix);
   if (rows.length !== 1) return laterReviewLaunch(launch.root, prefix);
@@ -178,8 +204,10 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
     console.warn(`[fenced-landing] mission ${rows[0]!.mission_id.slice(0, 8)} cloned in ${rows[0]!.slot} but this launch got ${launch.slot}: it starts in the slot root`);
     return {};
   }
-  const clone = join(launch.root, 'repo');
-  return existsSync(clone) ? { cwd: clone } : {};
+  const work = missionWorkFolder(launch.root, rows[0]!.mission_id);
+  const clone = join(work, 'repo');
+  if (existsSync(clone)) return { cwd: clone };
+  return existsSync(work) ? { cwd: work } : {};
 }
 
 /**
@@ -201,8 +229,8 @@ setSlotLaunchHook(fencedSlotLaunch);
 
 /**
  * The slot choice hook: a mission with a landing row keeps its slot (its
- * clone is there); a new fenced start avoids slots whose clone belongs to
- * another live mission (its brief would delete that `repo`).
+ * clone is there); a new fenced start avoids slots bound to another live
+ * mission, so that mission finds its slot free at its next turn.
  */
 export function fencedSlotChoice(policyFile: string): SlotChoice {
   if (!windowsFenceOn()) return {};
@@ -295,13 +323,12 @@ export function fencedDirective(branch: string, baseSha: string, carried: Bundle
     : '';
   return '\n\n## Worker slot: base bundle in, result bundle out\n\n'
     + 'You run as a separate Windows worker account in your own slot folder; the user\'s repository is out of reach, and there is no remote.\n'
-    // B7 (05/12/2026): a follow-up round on the same slot found its own `repo` and
-    // deleted it. Kept only when it is exactly this start: the landing needs it in
-    // the result. Plain `git branch` / `git rev-parse` inside `repo`, which the
-    // task envelope already reads as local (`git -C` it does not).
-    + `1. On your first turn you start in the slot root. If a \`repo\` folder is already there, look inside it (\`cd repo\`): when \`git branch --show-current\` says ${branch} `
-    + `and \`git rev-parse HEAD\` says ${baseSha}, it is yours from an earlier round: keep it and work in it. `
-    + `Otherwise go back to the slot root, delete the \`repo\` folder, run \`git clone --branch ${branch} in\\base.bundle repo\` and work in \`repo\`. Later turns start in \`repo\`.\n`
+    // A6 (App-Test 8, 05/12/2026): one `repo` per slot, and a brief that told the next
+    // worker to delete it. Each mission has a folder of its own now: nothing to delete.
+    + '1. You start in this mission\'s own folder: `in` holds the base, `out` takes your result. '
+    + 'If a `repo` folder is already here, it is this mission\'s from an earlier turn: work in it. '
+    + `Otherwise run \`git clone --branch ${branch} in\\base.bundle repo\` and work in \`repo\`. Later turns start in \`repo\`. `
+    + 'Remove no folder, here or elsewhere in the slot: what you did not create belongs to other work.\n'
     + `2. Commit your work in \`repo\` on ${own ? `your task branch ${branch}` : branch} (it was ${baseSha} when this task started). Stay on it: do not switch to, merge into or create another branch, and do not push.\n`
     + baseLine
     // B7 (05/12/2026): there is no `timon` CLI in the slot (exit 127); every worker
@@ -324,7 +351,7 @@ export function fencedReviewDirective(branch: string, sha: string, carried: Bund
   // The bundle lies next to `repo` here, not in the slot's `in` folder.
   const base = !carried ? null : head
     ? { name: `origin/${head[1]}`, fetch: null }
-    : { name: 'FETCH_HEAD', fetch: `git fetch ..\base.bundle ${carried.ref}` };
+    : { name: 'FETCH_HEAD', fetch: `git fetch ..\\base.bundle ${carried.ref}` };
   return '\n\n## Worker slot: the commit under review\n\n'
     + 'You run as a separate Windows worker account. The user\'s repository and its worktrees are out of reach: ignore any path on another drive.\n'
     + `1. You start in your own review folder. Run \`git clone --branch ${branch} base.bundle repo\` and work in \`repo\` (later turns start there).\n`

@@ -26,6 +26,7 @@
       },
       "lock": {
         "locked": "Locked",
+        "lockedWith": "{place} locked ({reason})",
         "failed": "Locked: the slot failed",
         "not_configured": "Not set up",
         "over_limit": "Not allowed (worker place limit)"

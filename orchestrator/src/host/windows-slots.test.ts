@@ -199,8 +199,8 @@ test('a required clone only for code and merge tasks (E2) (wrong: a research or 
   assert.equal(requiresClone('code'), true);
   assert.equal(requiresClone('merge'), true);
   for (const t of ['doc', 'chore', 'research', 'review', null, undefined, 'CODE']) assert.equal(requiresClone(t), false, String(t));
-  assert.deepEqual(slotWorkspace('code', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w1\\repo' });
-  assert.deepEqual(slotWorkspace('merge', 'D:\\TimonWorkers\\w2', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w2\\repo' });
+  assert.deepEqual(slotWorkspace('code', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\work\\repo' });
+  assert.deepEqual(slotWorkspace('merge', 'D:\\TimonWorkers\\w2', 'abc-1'), { kind: 'clone', path: 'D:\\TimonWorkers\\w2\\missions\\abc-1\\work\\repo' });
   assert.deepEqual(slotWorkspace('review', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'review-bundle', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\review' });
   assert.deepEqual(slotWorkspace('research', 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'scratch', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\work' });
   assert.deepEqual(slotWorkspace(null, 'D:\\TimonWorkers\\w1', 'abc-1'), { kind: 'scratch', path: 'D:\\TimonWorkers\\w1\\missions\\abc-1\\work' });
@@ -398,4 +398,86 @@ test('a slot its broker locked takes out that slot only, and a lock of any slot 
   const none = make().probe();
   assert.equal(none.available, false);
   assert.match(none.reason ?? '', /w1: .*w2: /);
+});
+
+test('a locked slot is never handed out and never counts as free; the refusal names it with its reason and the unlock step (wrong: C5/C1a, App-Test 8, a locked w3 counted as free and read "w3 failed (unknown)")', () => {
+  const locks = new Map<WorkerSlotId, string>([['w3', 'a process ran outside its job']]);
+  const h = harness({ slots: ['w1', 'w2', 'w3'] }, { locked: (id) => locks.get(id) ?? null });
+  assert.equal(granted(h.slots.acquire('m-1')), 'w1');
+  assert.equal(granted(h.slots.acquire('m-2')), 'w2');
+  // w3 is free, but locked: no start gets it, and the admission sees no free place.
+  const third = h.slots.acquire('m-3');
+  assert.equal(third.ok, false);
+  assert.equal(h.slots.slotOf('m-3'), null);
+  const admission = h.slots.admission();
+  assert.equal(admission.ok, false);
+  const reason = admission.ok ? '' : admission.reason;
+  const nextStep = admission.ok ? '' : admission.nextStep;
+  assert.match(reason, /w3 locked \(a process ran outside its job\)/);
+  assert.doesNotMatch(reason, /failed \(unknown\)/);
+  assert.match(reason, /w1 busy, w2 busy/);
+  assert.match(nextStep, /timon doctor --unlock-slot w3/);
+
+  // Through the admission seam too: a start is held back with that sentence, not tried.
+  const remove = registerAdmissionSource('windows-slots', windowsSlotsSource(h.slots, { active: () => true }));
+  try {
+    const seen = sourceAdmission();
+    assert.equal(seen.ok, false);
+    assert.match(seen.ok ? '' : seen.reason, /w3 locked/);
+  } finally {
+    remove();
+  }
+
+  // Unlocked, it is a free place again and the next start takes it.
+  locks.delete('w3');
+  assert.deepEqual(h.slots.admission(), { ok: true });
+  assert.equal(granted(h.slots.acquire('m-3')), 'w3');
+});
+
+test('a reader of the locks that throws locks nothing (wrong: one broken probe takes every slot out of use)', () => {
+  const h = harness({}, { locked: () => { throw new Error('probe cache gone'); } });
+  assert.equal(granted(h.slots.acquire('m-1')), 'w1');
+});
+
+test('among free slots the one with the lowest rank is taken, the configured order breaking ties (wrong: C2, always w1 then w2, and w3 never runs)', () => {
+  const h = harness({ slots: ['w1', 'w2', 'w3'] });
+  const foreign: Record<string, number> = { w1: 20, w2: 22, w3: 7 };
+  assert.equal(granted(h.slots.acquire('m-1', undefined, undefined, (id) => foreign[id]!)), 'w3');
+  assert.equal(granted(h.slots.acquire('m-2', undefined, undefined, (id) => foreign[id]!)), 'w1');
+  assert.equal(granted(h.slots.acquire('m-3', undefined, undefined, (id) => foreign[id]!)), 'w2');
+  const even = harness({ slots: ['w1', 'w2', 'w3'] });
+  assert.equal(granted(even.slots.acquire('m-1', undefined, undefined, () => 1)), 'w1', 'equal ranks: the configured order');
+  // A rank never makes a locked or excluded slot usable.
+  const locked = harness({ slots: ['w1', 'w2', 'w3'] }, { locked: (id) => (id === 'w3' ? 'locked by its broker' : null) });
+  assert.equal(granted(locked.slots.acquire('m-1', (id) => id !== 'w2', undefined, (id) => foreign[id]!)), 'w1');
+});
+
+test('the fence tells the allocator which slot its broker locked, so the admission holds a start back with that slot named (wrong: C5, the admission counted a locked slot as a free place and the start failed in the launch)', () => {
+  const home = join(realpathSync.native(mkdtempSync(join(tmpdir(), 'winfence-locked-'))), '.timon');
+  const settings: WindowsAccountSettings = { enabled: true, job: true, jobMemoryMb: 4096, maxProcesses: 64 };
+  const binding = buildReadinessBinding({ manifest: MANIFEST, configProtectedPaths: PROTECTED, taskXmlSha256: {}, acceptancePassedAt: '2026-11-30T01:00:00.000Z' });
+  const pipe = (args: readonly string[]) => args[args.indexOf('--pipe') + 1];
+  const hull = (args: readonly string[]): HullRun => pipe(args) === 'timon-winfence-w2'
+    ? { status: 0, stdout: 'status state=out_of_job running=0 known=1 write-guard=off\n', stderr: '' }
+    : { status: 0, stdout: 'status state=ready running=0 known=0 write-guard=off\n', stderr: '' };
+  let fence: ReturnType<typeof createWindowsAccountFence> | null = null;
+  // Wired as `attachWindowsFence` wires it.
+  const slots = createWindowsSlots({
+    settings: () => settings, jobState: (slot, holder) => fence!.jobState(slot, holder), locked: (slot) => fence?.lockedReason(slot) ?? null,
+  });
+  fence = createWindowsAccountFence({
+    settings: () => settings, timonHome: () => home, readManifest: () => MANIFEST, readBinding: () => binding,
+    sha256File: () => 'a'.repeat(64), runHull: (_f, args) => hull(args), env: () => ({ PATH: 'C:\\Windows' }),
+    protectedPaths: () => PROTECTED, windowsBuild: () => '26100', slots,
+  });
+  assert.equal(fence.lockedReason('w1'), null);
+  assert.ok(fence.lockedReason('w2'));
+  assert.deepEqual(slots.admission(), { ok: true }, 'w1 is free');
+  const first = fencePolicyFile(home, 'locked-admission-a');
+  assert.equal(pipe(fence.wrap({} as never, 'C:\\Tools\\node.exe', [], first).args), 'timon-winfence-w1');
+  const held = slots.admission();
+  assert.equal(held.ok, false, 'no free place left: w2 is locked');
+  assert.match(held.ok ? '' : held.reason, /w1 busy, w2 locked \(/);
+  assert.match(held.ok ? '' : held.nextStep, /timon doctor --unlock-slot w2/);
+  fence.release(first);
 });

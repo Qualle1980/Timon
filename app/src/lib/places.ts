@@ -91,6 +91,10 @@ export function placeStatus(place: Place, serverNow: number): { key: string; var
       return minutes === null ? { key: 'cockpit.places.state.taken' } : { key: 'cockpit.places.state.idle', vars: { minutes } };
     }
     case 'locked':
+      // C1a (App-Test 8): a slot its broker locked says which and why, "W3 locked (<reason>)".
+      if (place.lock?.cause === 'locked' && place.lock.reason) {
+        return { key: 'cockpit.places.lock.lockedWith', vars: { place: placeLabel(place.id), reason: place.lock.reason } };
+      }
       return { key: `cockpit.places.lock.${place.lock?.cause ?? 'locked'}` };
   }
 }

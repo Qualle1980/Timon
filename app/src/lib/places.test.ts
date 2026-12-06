@@ -33,6 +33,12 @@ test('the state line: free, working, idle with minutes, waiting on workers, lock
     'wrong variant: a General waiting on its workers reads as merely idle');
   assert.equal(placeStatus(place({ mission: null, since: null }), NOW).key, 'cockpit.places.state.taken');
   assert.equal(placeStatus(place({ state: 'locked', mission: null, lock: { cause: 'over_limit', reason: null } }), NOW).key, 'cockpit.places.lock.over_limit');
+  // C1a (App-Test 8): a slot its broker locked names itself and the reason, not just "Locked".
+  assert.deepEqual(
+    placeStatus(place({ id: 'w3', state: 'locked', mission: null, lock: { cause: 'locked', reason: 'a process ran outside its job' } }), NOW),
+    { key: 'cockpit.places.lock.lockedWith', vars: { place: 'W3', reason: 'a process ran outside its job' } },
+  );
+  assert.equal(placeStatus(place({ state: 'locked', mission: null, lock: { cause: 'locked', reason: null } }), NOW).key, 'cockpit.places.lock.locked');
 });
 
 test('a worker silent past the limit reads "silent" with its minutes, and only while working (wrong: shown as working)', () => {

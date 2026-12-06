@@ -26,6 +26,7 @@
       },
       "lock": {
         "locked": "Gesperrt",
+        "lockedWith": "{place} gesperrt ({reason})",
         "failed": "Gesperrt: der Slot ist ausgefallen",
         "not_configured": "Nicht eingerichtet",
         "over_limit": "Nicht erlaubt (Grenze der Worker-Plätze)"

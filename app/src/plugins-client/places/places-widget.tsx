@@ -64,7 +64,7 @@ function MissionFacts({ place, now }: { place: Place; now: number }) {
   if (!m) {
     return (
       <p className="px-2 pb-1 text-xs text-muted-foreground">
-        {place.hidden ? t('cockpit.places.hidden') : place.lock?.reason ?? statusText(place, now)}
+        {place.hidden ? t('cockpit.places.hidden') : place.lock?.cause === 'locked' ? statusText(place, now) : place.lock?.reason ?? statusText(place, now)}
       </p>
     );
   }

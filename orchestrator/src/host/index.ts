@@ -34,7 +34,12 @@ export function attachWindowsFence(cfg: TimonConfig, host: Host): Host {
   if (cfg.host.isolation.windows.enabled !== true) return host;
   const settings = () => config().host.isolation.windows;
   let fence: WindowsAccountFence | null = null;
-  const slots = createWindowsSlots({ settings, jobState: (slot, id) => fence?.jobState(slot, id) ?? 'unreachable' });
+  const slots = createWindowsSlots({
+    settings,
+    jobState: (slot, id) => fence?.jobState(slot, id) ?? 'unreachable',
+    // A slot its broker locked is no free place to the admission either (C5).
+    locked: (slot) => fence?.lockedReason(slot) ?? null,
+  });
   fence = createWindowsAccountFence({ settings, slots });
   registerAdmissionSource('windows-slots', windowsSlotsSource(slots, { active: () => settings().enabled === true }));
   return { ...host, fence };

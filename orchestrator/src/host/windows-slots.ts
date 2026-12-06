@@ -72,6 +72,12 @@ export interface WindowsSlotsDeps {
   jobState(slot: WorkerSlotId, holder: string): JobEmptiness;
   /** The system commit as the launcher reads it; null or absent = unknown (holds nothing back). */
   systemCommit?(): { usedMb: number; limitMb: number } | null;
+  /**
+   * Why the slot's broker refuses launches (it locked the slot after a process outside its job, or does
+   * not answer), or null. Absent: no slot is locked. A locked slot is never handed out and never counts
+   * as free to the admission (C5, App-Test 8: a locked w3 counted as free).
+   */
+  locked?(slot: WorkerSlotId): string | null;
   now?(): number;
 }
 
@@ -88,9 +94,16 @@ export interface WindowsSlots {
   /**
    * A free slot for `holder` (the same one again if it already holds one), or why none. `usable` narrows the
    * candidates. `pool`: the slots to choose from instead of the configured worker slots (the General's own
-   * slot, which never counts as a worker slot to the admission).
+   * slot, which never counts as a worker slot to the admission). `rank`: among the free candidates the one
+   * with the lowest rank is taken, the configured order breaking ties (C2: the slot with the fewest folders of
+   * other missions, instead of always the first).
    */
-  acquire(holder: string, usable?: (slot: WorkerSlotId) => boolean, pool?: readonly WorkerSlotId[]): { readonly ok: true; readonly slot: WorkerSlotId } | SlotRefusal;
+  acquire(
+    holder: string,
+    usable?: (slot: WorkerSlotId) => boolean,
+    pool?: readonly WorkerSlotId[],
+    rank?: (slot: WorkerSlotId) => number,
+  ): { readonly ok: true; readonly slot: WorkerSlotId } | SlotRefusal;
   /** Gives back a slot whose launch never started (nothing ran in it): free at once. */
   abandon(slot: WorkerSlotId, holder: string): void;
   /** The holder's mission ended: freed only once its broker confirms the job empty. */
@@ -154,23 +167,46 @@ export function createWindowsSlots(deps: WindowsSlotsDeps): WindowsSlots {
     }
   };
 
-  const describe = (id: WorkerSlotId): string => {
+  /** The broker's reason for refusing launches in `id`, or null; a reader that throws locks nothing. */
+  const lockOf = (id: WorkerSlotId): string | null => {
+    try {
+      return deps.locked?.(id) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  /** Free, not locked, and one `usable` allows. */
+  const open = (id: WorkerSlotId, usable: (id: WorkerSlotId) => boolean): boolean =>
+    entry(id).phase === 'free' && usable(id) && lockOf(id) === null;
+
+  const describe = (id: WorkerSlotId, usable: (id: WorkerSlotId) => boolean): string => {
     const e = entry(id);
     if (e.phase === 'busy') return `${id} busy`;
     if (e.phase === 'draining') return `${id} waiting for its job to end`;
-    return `${id} failed (${e.reason ?? 'unknown'})`;
+    if (e.phase === 'failed') return `${id} failed (${e.reason ?? 'unknown'})`;
+    // C1a (App-Test 8): a free slot its broker locked read "w3 failed (unknown)".
+    const lock = lockOf(id);
+    if (lock !== null) return `${id} locked (${lock})`;
+    return usable(id) ? `${id} free` : `${id} kept for other work`;
   };
 
   /** Why a new start cannot have a slot now, or null. */
   const refusal = (usable: (id: WorkerSlotId) => boolean, ids: readonly WorkerSlotId[] = configured()): SlotRefusal | null => {
-    const free = ids.filter((id) => entry(id).phase === 'free' && usable(id));
+    const free = ids.filter((id) => open(id, usable));
     if (free.length === 0) {
       const anyFailed = ids.some((id) => entry(id).phase === 'failed');
+      const locked = ids.filter((id) => entry(id).phase === 'free' && lockOf(id) !== null);
+      const steps = [
+        ...(anyFailed ? ['A failed slot stays out of use until its broker is checked and the slot is reset.'] : []),
+        ...locked.map((id) => `${id} runs nothing until it is unlocked: check what ran outside its job, then run "timon doctor --unlock-slot ${id}".`),
+      ];
       return {
         ok: false, code: 'slot_busy',
-        reason: `All ${ids.length} Windows worker slot(s) are taken: ${ids.map(describe).join(', ')}.`,
-        nextStep: anyFailed
-          ? `${RUNNING_CONTINUES}. A failed slot stays out of use until its broker is checked and the slot is reset.`
+        reason: locked.length > 0
+          ? `No Windows worker slot can take a new start: ${ids.map((id) => describe(id, usable)).join(', ')}.`
+          : `All ${ids.length} Windows worker slot(s) are taken: ${ids.map((id) => describe(id, usable)).join(', ')}.`,
+        nextStep: steps.length > 0
+          ? `${RUNNING_CONTINUES}. ${steps.join(' ')}`
           : `${RUNNING_CONTINUES} until a worker slot's job is confirmed empty.`,
       };
     }
@@ -222,12 +258,18 @@ export function createWindowsSlots(deps: WindowsSlotsDeps): WindowsSlots {
   };
 
   return {
-    acquire(holder, usable = () => true, pool = configured()) {
+    acquire(holder, usable = () => true, pool = configured(), rank) {
       const held = slotOf(holder);
       if (held) return { ok: true, slot: held };
       const refused = refusal(usable, pool);
       if (refused) return refused;
-      const id = pool.find((s) => entry(s).phase === 'free' && usable(s))!;
+      const candidates = pool.filter((s) => open(s, usable));
+      const rankOf = (s: WorkerSlotId): number => {
+        const r = rank?.(s) ?? 0;
+        return Number.isFinite(r) ? r : 0;
+      };
+      // A stable choice: the lowest rank, and among equals the first in the pool's order.
+      const id = candidates.reduce((best, s) => (rankOf(s) < rankOf(best) ? s : best));
       const e = entry(id);
       set(e, 'busy', null);
       e.holder = holder;
@@ -323,7 +365,7 @@ export function requiresClone(taskType: string | null | undefined): boolean {
 }
 
 export type SlotWorkspace =
-  /** `wN\repo`, prepared from a bundle of the base (P16d-4). */
+  /** `wN\missions\<mission>\work\repo`, prepared from a bundle of the base (P16d-4); never shared with another mission. */
   | { readonly kind: 'clone'; readonly path: string }
   /** A bundle of the reviewed SHA, not an inherited worktree (L7). */
   | { readonly kind: 'review-bundle'; readonly path: string }
@@ -338,7 +380,7 @@ const MISSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
  */
 export function slotWorkspace(taskType: string | null | undefined, slotRoot: string, missionId: string): SlotWorkspace {
   if (!MISSION_ID.test(missionId)) throw new Error(`mission id ${JSON.stringify(missionId)} cannot name a folder in a worker slot`);
-  if (requiresClone(taskType)) return { kind: 'clone', path: win32.join(slotRoot, 'repo') };
+  if (requiresClone(taskType)) return { kind: 'clone', path: win32.join(slotRoot, 'missions', missionId, 'work', 'repo') };
   if (taskType === 'review') return { kind: 'review-bundle', path: win32.join(slotRoot, 'missions', missionId, 'review') };
   return { kind: 'scratch', path: win32.join(slotRoot, 'missions', missionId, 'work') };
 }

@@ -50,7 +50,7 @@ import {
   clearSlotMirrors, nodeSlotFs, prepareSlotLaunch, slotCanRead, SlotLaunchRefusal, type SlotFs, type SlotReach,
 } from './windows-slot-files.js';
 import {
-  exposeSlotSignIn, listSlotMissionHomes, openSlotMissionHome, slotMissionHomeDir, slotMissionHomeRoot, slotsByMissionPrefix, slotsHoldingMission,
+  exposeSlotSignIn, foreignFolderCount, listSlotMissionHomes, openSlotMissionHome, slotMissionHomeDir, slotMissionHomeRoot, slotsByMissionPrefix, slotsHoldingMission,
   seedSlotMissionHome, tidySlotMissionHomes, type SlotMissionHome,
 } from './windows-slot-home.js';
 import { generalMissionHook, missionPrefixOfUnit, slotChoiceHook, slotLaunchHook, type SlotChoice } from './windows-slot-launch.js';
@@ -198,6 +198,11 @@ export interface WindowsAccountFence extends HostFence {
    * not provisioned. Reads caches only: no broker is asked.
    */
   slotOverview(): WinfenceSlotOverview | null;
+  /**
+   * Why the slot's broker refuses launches (locked, or not answering), from the probe cache; null when it
+   * is ready or not known yet. What the slot allocator and so the admission read (C5).
+   */
+  lockedReason(slot: WorkerSlotId): string | null;
 }
 
 /** What `slotOverview` reports. */
@@ -701,7 +706,10 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     const phases = new Map((deps.slots?.snapshot().slots ?? []).map((s) => [s.id, s.phase]));
     const free = (s: { id: WorkerSlotId }): boolean => (phases.get(s.id) ?? 'free') === 'free';
     const spared = new Set(slotsByMissionPrefix(slotsOf(manifest, false), missionId, slotFs).others.map((s) => s.id));
-    return pool.find((s) => free(s) && !spared.has(s.id)) ?? pool.find(free) ?? pool.find((s) => !spared.has(s.id)) ?? pool[0]!;
+    // Among equals the slot with the least of other work in it (C2), the configured order breaking ties.
+    const foreign = new Map(pool.map((s) => [s.id, foreignFolderCount(s.root, missionId, slotFs)] as const));
+    const ranked = [...pool].sort((a, b) => foreign.get(a.id)! - foreign.get(b.id)!);
+    return ranked.find((s) => free(s) && !spared.has(s.id)) ?? ranked.find(free) ?? ranked.find((s) => !spared.has(s.id)) ?? ranked[0]!;
   };
 
   const hullArgs = (manifest: WindowsFenceManifest, slot: { id: WorkerSlotId; sid: string }, op: readonly string[]): string[] => [
@@ -793,6 +801,12 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     staleBinding: () => lastStale,
 
     unlockSlot: (slot) => journal.unlock(slot),
+
+    lockedReason(slot) {
+      if (deps.settings().enabled !== true) return null;
+      const probe = lockedSlot(slot);
+      return probe ? probe.reason ?? 'its broker refuses launches' : null;
+    },
 
     slotOverview() {
       if (deps.settings().enabled !== true) return null;
@@ -889,7 +903,18 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         const pool = general && choice.only ? [choice.only] : undefined;
         // A mission bound to no slot leaves the slots that hold other missions' folders to them while another is free.
         const spared = new Set(only ? [] : homes.others.map((s) => s.id));
-        let grant = deps.slots.acquire(requestId, (id) => usable(id) && !spared.has(id), pool);
+        // C2 (App-Test 8): every slot held other missions' folders, so the choice fell back on the configured
+        // order and w3 never ran. Among the free slots the one with the least of other work in it goes first.
+        const prefix = missionPrefixOfUnit(policyFile) ?? '\0';
+        const foreign = new Map<WorkerSlotId, number>();
+        const rank = (id: WorkerSlotId): number => {
+          if (!foreign.has(id)) {
+            const entry = first.manifest.slots.find((s) => s.id === id);
+            foreign.set(id, entry ? foreignFolderCount(entry.root, prefix, slotFs) : 0);
+          }
+          return foreign.get(id)!;
+        };
+        let grant = deps.slots.acquire(requestId, (id) => usable(id) && !spared.has(id), pool, rank);
         if (!grant.ok && spared.size > 0) {
           // Every slot account is shared by the missions it runs: a mission placed beside another's
           // folder can read and change it. Never silent: `wait` holds it back, `allow` says so.
@@ -901,7 +926,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
               true,
             );
           }
-          grant = deps.slots.acquire(requestId, usable);
+          grant = deps.slots.acquire(requestId, usable, undefined, rank);
           if (grant.ok) {
             warn(`[winfence] ${requestId} runs in the worker slot ${grant.slot} beside the folders of other missions (host.isolation.windows.shareSlots: allow): the slot account can reach them`);
           }

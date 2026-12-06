@@ -24,7 +24,7 @@ import { buildReadinessBinding, type WindowsFenceManifest } from './windows-fenc
 import { createWindowsAccountFence, slotProgram, windowsClaudeHome, type HullRun, type WindowsAccountFence, type WindowsAccountSettings } from './windows-fence.js';
 import { SlotLaunchRefusal, type SlotFs, type SlotReach } from './windows-slot-files.js';
 import { runtimeScripts } from './windows-slot-runtime.js';
-import { slotMcpServers, slotProfileText } from './windows-slot-home.js';
+import { foreignFolderCount, slotMcpServers, slotProfileText } from './windows-slot-home.js';
 import { createWindowsSlots } from './windows-slots.js';
 
 /** Where the daemon writes its request files: a real folder of this machine. */
@@ -692,4 +692,29 @@ test('C0: only CLAUDE_CONFIG_DIR may name the mission\'s folder (wrong: a home a
   fence.wrap({} as never, CLAUDE, ['--input-format', 'stream-json'], policyFile);
   assert.throws(() => fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {}, home: { dir: home.dir, signIns: [], configDir: { env: 'CLAUDE_CODE_OAUTH_TOKEN', seed: [] } } }),
     (err: unknown) => err instanceof SlotLaunchRefusal && /bug of the daemon/.test(err.nextStep));
+});
+
+test('a new mission takes the free slot with the least of other work in it, not always w1 (wrong: C2, App-Test 8, w1 and w2 again and again while w3 stayed empty)', () => {
+  // w1 holds the folders of two earlier missions and the shared clone of before; w2 one folder.
+  const fs = machine({
+    extra: {
+      [`${W1}\\missions\\11111111-0000-4000-8000-000000000001\\work\\out\\result.bundle`]: 'r1',
+      [`${W1}\\missions\\22222222-0000-4000-8000-000000000002\\work\\repo\\a.txt`]: 'a',
+      [`${W1}\\repo\\a.txt`]: 'a',
+      [`${W2}\\missions\\33333333-0000-4000-8000-000000000003\\work\\repo\\a.txt`]: 'a',
+    },
+  });
+  assert.equal(foreignFolderCount(W1, MISSION, fs), 3);
+  assert.equal(foreignFolderCount(W2, MISSION, fs), 1);
+  assert.equal(foreignFolderCount(W2, '33333333', fs), 0, 'its own folder is no other work');
+  const { fence, slots } = fenceOn(fs);
+  const first = request(MISSION);
+  fence.wrap({} as never, NODE, [], first);
+  assert.deepEqual(slots.snapshot().slots.filter((s) => s.phase === 'busy').map((s) => s.id), ['w2'], 'the emptier slot first');
+  // w2 taken: the next one goes to w1 all the same.
+  const second = request(OTHER);
+  fence.wrap({} as never, NODE, [], second);
+  assert.deepEqual(slots.snapshot().slots.map((s) => s.phase), ['busy', 'busy']);
+  fence.release(first);
+  fence.release(second);
 });
