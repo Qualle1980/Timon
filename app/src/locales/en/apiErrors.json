@@ -830,7 +830,7 @@
     "plan_report_incomplete": "The closing report does not name every package: {missing}.",
     "plan_item_closed_by_daemon": "Only Timon ticks off a package of a work plan, once its work is reviewed and landed: {detail}",
     "plan_item_required": "No worker starts without a package of the work plan: {detail}",
-    "plan_branch_unavailable": "This package cannot start, because the plan's branch is unavailable: {detail}",
+    "plan_item_branch_unavailable": "This package cannot start, because the plan's branch is unavailable: {detail}",
     "review_outside_chain": "Reviews are created by Timon itself while the General integrates: {detail}"
   }
 }

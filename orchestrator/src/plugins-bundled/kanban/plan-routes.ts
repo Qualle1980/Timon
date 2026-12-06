@@ -235,7 +235,7 @@ export function registerPlanRoutes(app: Router): void {
     if (kind === 'code') {
       const landing = planBranchFor(plan);
       if (landing.kind === 'refused') {
-        res.status(409).json(apiError('plan_branch_unavailable', `package #${item.id} cannot start: ${landing.reason}`, { detail: landing.reason }));
+        res.status(409).json(apiError('plan_item_branch_unavailable', `package #${item.id} cannot start: ${landing.reason}`, { detail: landing.reason }));
         return;
       }
       if (landing.kind === 'pr') base = landing.branch;
