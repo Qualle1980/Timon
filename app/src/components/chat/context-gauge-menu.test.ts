@@ -265,7 +265,7 @@ test(`the General's ring keeps its limit above 100 % and says "Übergabe kommt" 
       const ring = document.querySelector('#gauge [role="meter"]')!;
       assert.equal(ring.getAttribute('data-tone'), 'neutral');
       await ui.openPanel();
-      assert.equal(document.querySelector('[data-general-handoff]'), null);
+      assert.ok(!document.querySelector('[data-general-handoff]'), 'no handoff line below the threshold');
       assert.doesNotMatch(document.body.textContent ?? '', /Kompaktieren wird empfohlen/, 'the General is not told to compact');
     } finally {
       await ui.unmount();
