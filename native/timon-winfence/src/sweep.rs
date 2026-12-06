@@ -11,8 +11,15 @@
 //
 // The list comes from WTSEnumerateProcessesExW, which names each process's
 // user without opening it: a process that narrowed its own DACL cannot hide.
+//
+// The broker's own console host is an exception: FreeConsole at start leaves
+// conhost.exe of the slot account outside every job for a short time. Skipping
+// it needs the parent id (Toolhelp) and both creation times (GetProcessTimes),
+// so a reused parent pid cannot hide a foreign conhost.
 use crate::ffi::*;
+use crate::peer;
 use crate::token::Sid;
+use crate::wire;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
@@ -36,6 +43,84 @@ fn list_name(name: *const u16) -> String {
     String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(name, len) })
 }
 
+fn same_image_path(a: &str, b: &str) -> bool {
+    let strip = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).to_string();
+    wire::win_fold(&wire::normalize(&strip(a))) == wire::win_fold(&wire::normalize(&strip(b)))
+}
+
+fn system32_conhost(system_root: &str) -> String {
+    let root = system_root.trim_end_matches(['\\', '/']);
+    format!("{root}\\System32\\conhost.exe")
+}
+
+/// True when `found` is the broker's (or a job member's) own System32 console host.
+///
+/// Pure decision: the caller supplies parent id and creation stamps (FILETIME ticks
+/// or any comparable creation value). A missing fact fails closed (not own).
+/// When `image_path` is known it must be `%SystemRoot%\System32\conhost.exe`;
+/// when unknown, the list's bare name `conhost.exe` is enough for the name check.
+pub fn is_own_console_host(
+    found: &Found,
+    image_path: Option<&str>,
+    parent: Option<u32>,
+    parent_created: Option<u64>,
+    child_created: Option<u64>,
+    broker_pid: u32,
+    job_pids: &[u32],
+    system_root: &str,
+) -> bool {
+    if !found.name.eq_ignore_ascii_case("conhost.exe") {
+        return false;
+    }
+    if let Some(path) = image_path {
+        if !same_image_path(path, &system32_conhost(system_root)) {
+            return false;
+        }
+    }
+    let Some(parent_pid) = parent else {
+        return false;
+    };
+    if parent_pid != broker_pid && !job_pids.contains(&parent_pid) {
+        return false;
+    }
+    match (parent_created, child_created) {
+        (Some(parent_t), Some(child_t)) if parent_t < child_t => true,
+        _ => false,
+    }
+}
+
+fn creation_ticks(pid: u32) -> Option<u64> {
+    let process = peer::open_limited(pid).ok()?;
+    let zero = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut creation, mut exit, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+    if unsafe { GetProcessTimes(process.0, &mut creation, &mut exit, &mut kernel, &mut user) } == FALSE {
+        return None;
+    }
+    Some(((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64)
+}
+
+/// Live check: parent via Toolhelp, creation times via GetProcessTimes, image via QueryFullProcessImageNameW.
+fn looks_like_own_console_host(found: &Found, broker_pid: u32, job_pids: &[u32]) -> bool {
+    if !found.name.eq_ignore_ascii_case("conhost.exe") {
+        return false;
+    }
+    let parent = peer::parent_of(found.pid).ok();
+    let child_created = creation_ticks(found.pid);
+    let parent_created = parent.and_then(creation_ticks);
+    let image_path = peer::open_limited(found.pid).ok().and_then(|h| peer::image_of(h.0).ok());
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    is_own_console_host(
+        found,
+        image_path.as_deref(),
+        parent,
+        parent_created,
+        child_created,
+        broker_pid,
+        job_pids,
+        &system_root,
+    )
+}
+
 /// The processes of the slot account outside `allowed` (the broker and its jobs' members).
 pub fn outside(slot: &Sid, allowed: &[u32]) -> Result<Vec<Found>, String> {
     let mut level = 1u32;
@@ -52,7 +137,13 @@ pub fn outside(slot: &Sid, allowed: &[u32]) -> Result<Vec<Found>, String> {
             continue;
         }
         if slot.equals(p.pUserSid) {
-            found.push(Found { pid: p.ProcessId, session: p.SessionId, name: list_name(p.pProcessName) });
+            let candidate = Found { pid: p.ProcessId, session: p.SessionId, name: list_name(p.pProcessName) };
+            // FreeConsole leaves the broker's own conhost outside every job briefly; a job
+            // child's conhost may still be joining. Foreign conhosts stay outside.
+            if looks_like_own_console_host(&candidate, me, allowed) {
+                continue;
+            }
+            found.push(candidate);
         }
     }
     unsafe { WTSFreeMemoryExW(WTS_TYPE_PROCESS_INFO_LEVEL1, info as *mut c_void, count) };
@@ -122,5 +213,49 @@ mod tests {
         // Wrong: a process outside on both looks is let go.
         assert_eq!(in_both(&first, &first), first.to_vec());
         assert!(in_both(&first, &[]).is_empty());
+    }
+
+    #[test]
+    fn own_console_host_of_the_broker_is_skipped() {
+        // Wrong: FreeConsole's dying conhost locks the slot at broker start.
+        let host = found(50, "conhost.exe");
+        let system = r"C:\Windows";
+        let path = r"C:\Windows\System32\conhost.exe";
+        assert!(is_own_console_host(&host, Some(path), Some(7), Some(100), Some(200), 7, &[], system));
+        // Parent is a job member, not the broker itself.
+        assert!(is_own_console_host(&host, Some(path), Some(9), Some(100), Some(200), 7, &[9], system));
+        // Path unknown: the list name is enough when the parent facts hold.
+        assert!(is_own_console_host(&host, None, Some(7), Some(100), Some(200), 7, &[], system));
+        // \\?\ prefix and different casing still match System32\conhost.exe.
+        assert!(is_own_console_host(
+            &found(50, "CONHOST.EXE"),
+            Some(r"\\?\C:\windows\system32\conhost.exe"),
+            Some(7),
+            Some(1),
+            Some(2),
+            7,
+            &[],
+            system,
+        ));
+    }
+
+    #[test]
+    fn foreign_or_reused_console_host_stays_outside() {
+        let host = found(50, "conhost.exe");
+        let system = r"C:\Windows";
+        let path = r"C:\Windows\System32\conhost.exe";
+        // Wrong: a conhost whose parent is neither the broker nor a job member is let go.
+        assert!(!is_own_console_host(&host, Some(path), Some(99), Some(100), Some(200), 7, &[8, 9], system));
+        // Wrong: a reused parent pid (parent created after the child) is treated as own.
+        assert!(!is_own_console_host(&host, Some(path), Some(7), Some(300), Some(200), 7, &[], system));
+        assert!(!is_own_console_host(&host, Some(path), Some(7), Some(200), Some(200), 7, &[], system));
+        // Wrong: a missing creation time still skips (PID reuse cannot be ruled out).
+        assert!(!is_own_console_host(&host, Some(path), Some(7), None, Some(200), 7, &[], system));
+        assert!(!is_own_console_host(&host, Some(path), Some(7), Some(100), None, 7, &[], system));
+        assert!(!is_own_console_host(&host, Some(path), None, Some(100), Some(200), 7, &[], system));
+        // Wrong: a conhost outside System32, or another image, is skipped.
+        assert!(!is_own_console_host(&host, Some(r"C:\Temp\conhost.exe"), Some(7), Some(100), Some(200), 7, &[], system));
+        assert!(!is_own_console_host(&found(50, "cmd.exe"), Some(path), Some(7), Some(100), Some(200), 7, &[], system));
+        assert!(!is_own_console_host(&found(50, "notepad.exe"), None, Some(7), Some(100), Some(200), 7, &[], system));
     }
 }
