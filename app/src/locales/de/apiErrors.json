@@ -815,9 +815,9 @@
     "submission_not_current_mission": "Ergebnis abgelehnt: Mission {mission} bearbeitet diese Aufgabe nicht mehr, jetzt ist es {current_mission}. Nur die aktuelle Mission reicht ihr Ergebnis ein.",
     "mission_task_moved_on": "Diese Mission hält ihre Aufgabe nicht mehr: jetzt arbeitet Mission {current_mission} daran. Schick die Nachricht dorthin.",
     "mission_result_submitted": "Diese Mission hat ihr Ergebnis schon eingereicht, es wartet auf die Übernahme. Sie nimmt keinen weiteren Auftrag an.",
-    "plan_item_required": "Eine Worker-Aufgabe braucht ein Planpaket: starte eines mit plan_item_start, oder schalte den Plan-Zaun aus.",
-    "plan_item_closed_by_daemon": "Ein Planpaket schließt sich erst, wenn seine Arbeit gelandet ist. Es lässt sich nicht von Hand abhaken.",
-    "review_outside_chain": "Solche Reviews legt Timon selbst in der Prüfungskette an. Öffne das bestehende Review erneut, oder nutze ein externes Pull-Request-Review.",
+    "plan_item_required": "Ohne Paket aus dem Arbeitsplan startet kein Worker: {detail}",
+    "plan_item_closed_by_daemon": "Nur Timon hakt ein Paket des Arbeitsplans ab, sobald seine Arbeit geprüft und gelandet ist: {detail}",
+    "review_outside_chain": "Reviews legt Timon selbst an, während der General zusammenführt: {detail}",
     "draft_pr_failed": "Der Entwurfs-Pull-Request konnte vor dem Worker-Start nicht angelegt werden. Korrigiere die Forge-Einrichtung und starte das Paket erneut."
   }
 }

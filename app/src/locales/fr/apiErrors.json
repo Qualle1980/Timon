@@ -763,9 +763,9 @@
     "conflict_outside_files": "La résolution change plus que les fichiers en conflit : {detail}",
     "conflict_suggest_unavailable": "Aucun agent ne peut proposer de résolution sans outils ici : {detail}",
     "conflict_suggest_failed": "La proposition a échoué : {detail}",
-    "plan_item_required": "Une tâche worker a besoin d'un paquet de plan : démarrez-en un avec plan_item_start, ou désactivez le verrou de plan.",
-    "plan_item_closed_by_daemon": "Un paquet de plan ne se ferme que lorsque son travail a atterri. On ne peut pas le cocher à la main.",
-    "review_outside_chain": "Ce genre de revue est ouvert par Timon sur la chaîne de vérification. Rouvrez la revue existante, ou utilisez une revue de pull request externe.",
+    "plan_item_required": "Aucun worker ne démarre sans un paquet du plan de travail : {detail}",
+    "plan_item_closed_by_daemon": "Seul Timon coche un paquet du plan de travail, une fois son travail revu et intégré : {detail}",
+    "review_outside_chain": "Les revues sont créées par Timon lui-même pendant que le Général intègre : {detail}",
     "draft_pr_failed": "La pull request brouillon n'a pas pu être ouverte avant le démarrage du worker. Corrigez la forge, puis relancez le paquet."
   }
 }
