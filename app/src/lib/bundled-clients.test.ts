@@ -165,6 +165,8 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
       // it was in the days of `@timon/backlog`.
       ['plugin:@timon/kanban:todo', 'All-projects TO DO', 'droite', 320, 160],
       ['plugin:@timon/kanban:project-todo', 'Project TO DO', 'droite', 300, 160],
+      // The next three packages of the open work plan, for the General.
+      ['plugin:@timon/kanban:plan-next', 'Next packages', 'droite', 320, 160],
       // A project's open pull requests and their read-only review, next to
       // its notebook.
       ['plugin:@timon/kanban:pull-requests', 'Pull requests', 'droite', 320, 160],
@@ -251,7 +253,7 @@ test('the notebook is a Kanban column, with no setting to move it out', () => {
   // module added since.
   assert.deepEqual(
     slotEntries('cockpit.widget').filter((e) => e.pluginId === '@timon/kanban').map((e) => e.key),
-    ['todo', 'project-todo', 'pull-requests', 'landings', 'blockers'],
+    ['todo', 'project-todo', 'plan-next', 'pull-requests', 'landings', 'blockers'],
   );
 });
 

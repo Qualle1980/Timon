@@ -97,7 +97,7 @@ const STARTERS: Record<string, Record<string, Starter>> = {
     [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
     'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review', activeTab: true },
     'plugin:@timon/kanban:landings': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
-    'plugin:@timon/kanban:project-todo': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
+    'plugin:@timon/kanban:plan-next': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
   },
 };
 

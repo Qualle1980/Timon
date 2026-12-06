@@ -24,7 +24,8 @@ import { useSlotEntries } from '@/lib/plugin-host/render';
 import { PluginBoundary } from '@/lib/plugin-host/plugin-boundary';
 import { kanbanGridClass } from '@/lib/kanban-grid';
 import { deleteKanbanTask } from '@/lib/kanban-delete';
-import { groupByColumn } from '@/lib/kanban-columns';
+import { groupByColumn, type BoardColumn } from '@/lib/kanban-columns';
+import { foldedTaskIds } from '@/lib/kanban-chain-fold';
 import {
   ALL_FILTER,
   DEFAULT_KANBAN_FILTERS,
@@ -52,12 +53,13 @@ import { taskIdFromSearch } from '@/lib/blockers';
 import { useSearchParams } from 'next/navigation';
 
 /** `tint`: the theme token (an HSL triple) the column's corner wash is drawn with. */
-type ColumnDef = { key: TaskStatus; labelKey: string; emptyKey: string; dot: string; tint: string };
+type ColumnDef = { key: BoardColumn; labelKey: string; emptyKey: string; dot: string; tint: string };
 
-// Column dots are theme tokens: the four statuses read the same in light and dark.
+// Column dots are theme tokens: the lanes read the same in light and dark.
 const COLUMNS: ColumnDef[] = [
   { key: 'PENDING', labelKey: 'kanbanPage.columns.pending', emptyKey: 'kanbanPage.columns.pendingEmpty', dot: 'bg-warning', tint: '--warning' },
   { key: 'IN_PROGRESS', labelKey: 'kanbanPage.columns.inProgress', emptyKey: 'kanbanPage.columns.inProgressEmpty', dot: 'bg-info', tint: '--info' },
+  { key: 'REVIEW', labelKey: 'kanbanPage.columns.review', emptyKey: 'kanbanPage.columns.reviewEmpty', dot: 'bg-primary', tint: '--primary' },
   { key: 'DONE', labelKey: 'kanbanPage.columns.done', emptyKey: 'kanbanPage.columns.doneEmpty', dot: 'bg-success', tint: '--success' },
   { key: 'BLOCKED', labelKey: 'kanbanPage.columns.blocked', emptyKey: 'kanbanPage.columns.blockedEmpty', dot: 'bg-destructive', tint: '--destructive' },
 ];
@@ -70,9 +72,14 @@ function columnWash(token: string): CSSProperties {
 // ── Main kanban ────────────────────────────────────────────────────────────────
 
 const DONE_PAGE_SIZE = 20;
+const SHOW_STEPS_KEY = 'timon.kanban.show-chain-steps';
 
 function storage(): Storage | null {
   try { return machineLocalStorage(); } catch { return null; }
+}
+
+function readShowSteps(store: Storage | null): boolean {
+  return store?.getItem(SHOW_STEPS_KEY) === '1';
 }
 
 export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
@@ -93,18 +100,30 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
   // Series graph popup: the series to lay out, and the task it was opened
   // from (null when opened from the series identifier).
   const [graphView, setGraphView] = useState<{ seriesId: string; focusId: string | null } | null>(null);
-  const dragOver = useRef<TaskStatus | null>(null);
+  /** When true, verification follow-ups stay as their own cards (legacy view). */
+  const [showSteps, setShowSteps] = useState(false);
+  const dragOver = useRef<BoardColumn | null>(null);
   // What plugins add to the board. Empty on an install where the notebook
-  // is off: the Kanban then gets back exactly its four status columns, with
+  // is off: the Kanban then gets back exactly its native status columns, with
   // no gutter or ghost frame.
   const colonnesPlugins = useSlotEntries('kanban.column');
   // mission_id → agent live state ('thinking' | 'needs_action' | ...)
   const [agentStateByMission, setAgentStateByMission] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
-    setFilters(readKanbanFilters(storage()));
+    const store = storage();
+    setFilters(readKanbanFilters(store));
+    setShowSteps(readShowSteps(store));
     setFiltersReady(true);
   }, []);
+
+  function changeShowSteps(next: boolean) {
+    setShowSteps(next);
+    const store = storage();
+    if (!store) return;
+    if (next) store.setItem(SHOW_STEPS_KEY, '1');
+    else store.removeItem(SHOW_STEPS_KEY);
+  }
 
   // The keyword is typed into a draft and committed after a pause: each commit
   // re-queries the DONE window (`done_q`), which a keystroke must not do.
@@ -219,12 +238,20 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
   const now = Date.now();
 
   const filtered = filterBoardTasks(tasks, filters, projectByAgent);
+  // With chain_stage, follow-ups fold into the root unless the person asks
+  // to see every step as its own card. Without the field, nothing folds.
+  const visible = useMemo(() => {
+    if (showSteps) return filtered;
+    const folded = foldedTaskIds(filtered);
+    if (folded.size === 0) return filtered;
+    return filtered.filter((t) => !folded.has(t.id));
+  }, [filtered, showSteps]);
 
-  const byCol = groupByColumn(filtered);
+  const byCol = groupByColumn(visible);
   // Chronological sort by trigger time: scheduled_at ASC (nulls last),
   // then priority DESC, then created_at ASC. The dispatcher remains free to
   // use its own SQL-side order — this is display only.
-  for (const k of Object.keys(byCol) as TaskStatus[]) {
+  for (const k of Object.keys(byCol) as BoardColumn[]) {
     if (k === 'DONE') {
       // DONE: most recent first (updated_at DESC)
       byCol[k].sort((a, b) => b.updated_at - a.updated_at);
@@ -297,12 +324,14 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
 
   function onDragStart(id: string) { setDragId(id); }
   function onDragEnd() { setDragId(null); dragOver.current = null; }
-  function onDragOverCol(status: TaskStatus) { dragOver.current = status; }
+  function onDragOverCol(col: BoardColumn) { dragOver.current = col; }
 
-  async function onDropCol(status: TaskStatus) {
-    if (dragId && status !== 'IN_PROGRESS') {
-      await moveTask(dragId, status);
-    } else if (dragId && status === 'IN_PROGRESS') {
+  async function onDropCol(col: BoardColumn) {
+    // Review is derived from the chain: dropping there does not set a status.
+    // In progress stays dispatcher-owned, as before.
+    if (dragId && (col === 'PENDING' || col === 'DONE' || col === 'BLOCKED')) {
+      await moveTask(dragId, col);
+    } else if (dragId && col === 'IN_PROGRESS') {
       toast(i18n('kanbanPage.inProgressManaged'));
     }
     setDragId(null);
@@ -413,6 +442,15 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
           )}
         </div>
         <div className="ml-auto flex items-center gap-3">
+          <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-foreground/[0.06] px-2.5 text-[12.5px] text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={showSteps}
+              onChange={(e) => changeShowSteps(e.target.checked)}
+              className="size-3.5 accent-primary"
+            />
+            {i18n('kanbanPage.showChainSteps')}
+          </label>
           <Button size="sm" onClick={() => setShowNew(true)} className="h-9 gap-1.5 px-4 text-[13px] font-semibold">
             <Plus className="size-4" aria-hidden />
             {i18n('kanbanPage.newTask')}
@@ -457,7 +495,7 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
               aria-label={label}
               className={cn(
                 'timon-island flex w-[82vw] flex-none flex-col transition-shadow md:w-auto',
-                dragId && col.key !== 'IN_PROGRESS' && 'ring-2 ring-inset ring-primary/40',
+                dragId && col.key !== 'IN_PROGRESS' && col.key !== 'REVIEW' && 'ring-2 ring-inset ring-primary/40',
               )}
               style={columnWash(col.tint)}
               onDragOver={(e) => { e.preventDefault(); onDragOverCol(col.key); }}
@@ -467,7 +505,7 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
                 label={label}
                 count={formatNumber(col.key === 'DONE' ? doneCount : cards.length)}
                 dotClass={col.dot}
-                pulse={col.key === 'IN_PROGRESS' && cards.length > 0}
+                pulse={(col.key === 'IN_PROGRESS' || col.key === 'REVIEW') && cards.length > 0}
               />
               {/* The last card fades out at the column's foot rather than being
                   sliced through its actions, as in the to-do tile; the extra

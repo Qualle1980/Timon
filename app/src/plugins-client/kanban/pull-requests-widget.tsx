@@ -603,6 +603,7 @@ function PullRow({
     pull.author ?? t('pullRequests.deletedAuthor'),
   ];
   if (pull.isDraft) meta.push(t('pullRequests.draft'));
+  const workingTitle = pull.working_item?.title?.trim() || null;
   return (
     // The row opens the window through one real button, its title, whose
     // `::after` covers the whole row: the chip and the buttons beside it are
@@ -621,6 +622,11 @@ function PullRow({
         </button>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
           <span className="truncate tabular-nums">{meta.join(' · ')}</span>
+          {workingTitle && (
+            <span data-pull-working-item="" className="truncate font-medium text-foreground/80">
+              {t('pullRequests.workingItem', { title: workingTitle })}
+            </span>
+          )}
           {chip && (
             <span data-pull-branch={chip} className={cn('inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10.5px] font-medium', BRANCH_CHIP_TONE[chip])}>
               {t(`pullRequests.branch.${chip}`)}

@@ -762,6 +762,10 @@
     "conflict_unresolved": "Des fichiers ne sont pas encore résolus : {detail}",
     "conflict_outside_files": "La résolution change plus que les fichiers en conflit : {detail}",
     "conflict_suggest_unavailable": "Aucun agent ne peut proposer de résolution sans outils ici : {detail}",
-    "conflict_suggest_failed": "La proposition a échoué : {detail}"
+    "conflict_suggest_failed": "La proposition a échoué : {detail}",
+    "plan_item_required": "Aucun worker ne démarre sans un paquet du plan de travail : {detail}",
+    "plan_item_closed_by_daemon": "Seul Timon coche un paquet du plan de travail, une fois son travail revu et intégré : {detail}",
+    "review_outside_chain": "Les revues sont créées par Timon lui-même pendant que le Général intègre : {detail}",
+    "draft_pr_failed": "La pull request brouillon n'a pas pu être ouverte avant le démarrage du worker. Corrigez la forge, puis relancez le paquet."
   }
 }

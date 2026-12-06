@@ -210,6 +210,16 @@ function Detail({ host, item }: { host: TodoFormValue; item: ProjectTodo }): Rea
         </RailGroup>
       )}
 
+      {(item.acceptance?.length ?? 0) > 0 && (
+        <RailGroup label={t('projectTodo.fieldAcceptance')} hint={t('projectTodo.acceptanceHint')}>
+          <ul data-todo-acceptance="" className="flex list-disc flex-col gap-1 pl-4 text-[12.5px]">
+            {item.acceptance!.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </RailGroup>
+      )}
+
       {linked.length > 0 && (
         <RailGroup label={t('projectTodo.fieldLinkedTasks')} hint={t('projectTodo.linkedTasksHint')}>
           <ul className="flex flex-col gap-1.5">

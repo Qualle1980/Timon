@@ -20,6 +20,13 @@ import {
   waitingOnCount,
   type PriorityTone,
 } from '@/lib/kanban-card';
+import {
+  chainSteps,
+  showsIntegrateHint,
+  showsReworkBadge,
+  type ChainStep,
+  type ChainStepState,
+} from '@/lib/kanban-chain-fold';
 import { canMarkMerged } from '@/lib/mark-merged';
 import { effectiveProgress } from '@/lib/project-todo-tags';
 import { hasSeriesGraph } from '@/lib/series-graph';
@@ -32,6 +39,24 @@ import { TaskLinksBadge } from './task-links-badge';
 import { TaskParamsBadge } from './task-params-badge';
 import { TaskRunnerBadge } from './task-runner-badge';
 import type { Task } from './kanban-task';
+
+const STEP_MARK: Record<ChainStepState, string> = {
+  done: '✓',
+  failed: '✗',
+  running: '…',
+  waiting: '–',
+  pending: '–',
+};
+
+function stepLabel(step: ChainStep): string {
+  const kind = i18n(`kanbanPage.chain.step.${step.kind}`);
+  const mark = STEP_MARK[step.state];
+  if (step.kind === 'rework' && step.detail) {
+    const stateKey = step.state === 'waiting' ? 'waitingGeneral' : step.state === 'running' ? 'running' : 'failed';
+    return `${kind} ${step.detail} ${i18n(`kanbanPage.chain.rework.${stateKey}`)} ${mark}`;
+  }
+  return `${kind} ${mark}`;
+}
 
 const PRIORITY_CLASS: Record<PriorityTone, string> = {
   low: 'text-muted-foreground/70',
@@ -138,7 +163,13 @@ export function KanbanTaskCard({
   );
 
   const validation = running && needsAction && !waiting;
-  const context = (waiting || validation || t.interrupted_reason || t.blocked_reason) ? (
+  const steps = chainSteps(t, byId);
+  const reworkBadge = showsReworkBadge(t);
+  const integrateHint = showsIntegrateHint(t);
+  const acceptance = todo?.acceptance?.filter((line) => line.trim().length > 0) ?? [];
+  const prUrl = todo?.landing?.prUrl ?? null;
+  const chainContext = steps.length > 0 || reworkBadge || integrateHint || acceptance.length > 0 || prUrl;
+  const context = (waiting || validation || t.interrupted_reason || t.blocked_reason || chainContext) ? (
     <>
       {waiting && (
         <div
@@ -170,6 +201,43 @@ export function KanbanTaskCard({
       )}
       {t.blocked_reason && (
         <div className="rounded bg-destructive/10 px-2 py-1 text-[11.5px] text-destructive">{daemonMessageText(t.blocked_reason_code, t.blocked_reason)}</div>
+      )}
+      {reworkBadge && (
+        <div data-chain-rework-badge="" className="rounded-md bg-warning/10 px-1.5 py-0.5 text-[11px] font-semibold text-warning">
+          {i18n('kanbanPage.chain.reworkBadge', {
+            round: t.round ?? 1,
+            max: t.max_rounds ?? 2,
+          })}
+        </div>
+      )}
+      {integrateHint && (
+        <div data-chain-integrate-hint="" className="rounded-md bg-info/10 px-1.5 py-0.5 text-[11px] text-info">
+          {i18n('kanbanPage.chain.integrateHint')}
+        </div>
+      )}
+      {steps.length > 0 && (
+        <div data-chain-steps="" className="text-[11px] tabular-nums text-muted-foreground">
+          {steps.map(stepLabel).join(' · ')}
+        </div>
+      )}
+      {acceptance.length > 0 && (
+        <ul data-acceptance-criteria="" className="m-0 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
+          {acceptance.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {prUrl && (
+        <a
+          href={prUrl}
+          target="_blank"
+          rel="noreferrer"
+          data-plan-pr-link=""
+          className="text-[11px] font-medium text-primary hover:underline"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {i18n('kanbanPage.chain.prLink')}
+        </a>
       )}
     </>
   ) : null;

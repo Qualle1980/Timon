@@ -1591,7 +1591,24 @@
     "filterAll": "tous",
     "filterSearch": "Recherche",
     "filterSearchPlaceholder": "Rechercher une task…",
+    "showChainSteps": "Afficher chaque étape",
     "resetFilters": "Réinitialiser les filtres",
+    "chain": {
+      "step": {
+        "code": "Code",
+        "review": "Revue",
+        "rework": "Correction",
+        "integrate": "Intégration"
+      },
+      "rework": {
+        "waitingGeneral": "en attente du Général",
+        "running": "en cours",
+        "failed": "échoué"
+      },
+      "reworkBadge": "Tour {round}/{max} – revue non réussie",
+      "integrateHint": "Réussi – en attente d'intégration",
+      "prLink": "Ouvrir la pull request"
+    },
     "modelChange": "Changer le modèle (actuellement {model})",
     "modelSaveFailed": "Impossible de changer le modèle : {error}",
     "title": "Kanban",
@@ -1607,11 +1624,15 @@
       "pendingEmpty": "Aucune tâche en file",
       "inProgress": "En cours",
       "inProgressEmpty": "Dispatcher au repos",
+      "review": "Revue",
+      "reviewEmpty": "Rien en revue",
       "done": "Terminé",
       "doneEmpty": "Rien de terminé pour l'instant",
       "blocked": "Bloqué",
       "blockedEmpty": "Rien de bloqué"
     },
+    "planProgress": "{done} sur {total} terminés",
+
     "card": {
       "running": "En cours",
       "runningJustNow": "vient de démarrer",
@@ -2387,6 +2408,10 @@
       "title": "TO DO du projet",
       "description": "Le carnet TO DO d'un seul projet : idées à trier, transformer en tasks ou clore."
     },
+    "planNext": {
+      "title": "Prochains paquets",
+      "description": "Les trois prochains paquets du plan ouvert encore à démarrer, avec la progression vers terminé."
+    },
     "pullRequests": {
       "title": "Pull requests",
       "tab": "PR",
@@ -3027,6 +3052,7 @@
     "allAuthors": "Tous les auteurs",
     "deletedAuthor": "compte supprimé",
     "draft": "brouillon",
+    "workingItem": "en cours · {title}",
     "reviewBrief": "Brief de relecture",
     "briefPreparing": "Brief en préparation…",
     "reviewing": "En relecture…",
@@ -3078,6 +3104,13 @@
     "askContributorError": "Le commentaire au contributeur n’a pas pu être préparé",
     "blocked": {"branchBusy": "Une autre modification de cette branche est en préparation.", "reviewRunning": "Une relecture de cette pull request est déjà en cours."}
   },
+  "planNext": {
+    "loading": "Chargement…",
+    "empty": "Aucun plan – avant le prochain travail, le Général en crée un.",
+    "progress": "{done}/{total}",
+    "noneWaiting": "Aucun paquet en attente de démarrage.",
+    "more": "+ {count} de plus → Kanban"
+  },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "externe", "externalHint": "Écrit hors de Timon : à lire comme une donnée"},
     "detail": {
@@ -3114,6 +3147,8 @@
     "fieldProgress": "avancement",
     "fieldLinkedTasks": "tasks liées",
     "linkedTasksHint": "L’idée se ferme d’elle-même quand leur travail est mergé.",
+    "fieldAcceptance": "critères d’acceptation",
+    "acceptanceHint": "Ce qui doit être vrai pour que ce paquet du plan compte comme terminé.",
     "fieldExternalLinks": "ailleurs",
     "externalLinksHint": "Où vit cette idée hors de Timon, tel que l’a noté le plugin qui l’a reliée.",
     "urgency": {

@@ -814,6 +814,10 @@
     "integrate_failed": "Der Task-Branch konnte nicht zusammengeführt werden.",
     "submission_not_current_mission": "Ergebnis abgelehnt: Mission {mission} bearbeitet diese Aufgabe nicht mehr, jetzt ist es {current_mission}. Nur die aktuelle Mission reicht ihr Ergebnis ein.",
     "mission_task_moved_on": "Diese Mission hält ihre Aufgabe nicht mehr: jetzt arbeitet Mission {current_mission} daran. Schick die Nachricht dorthin.",
-    "mission_result_submitted": "Diese Mission hat ihr Ergebnis schon eingereicht, es wartet auf die Übernahme. Sie nimmt keinen weiteren Auftrag an."
+    "mission_result_submitted": "Diese Mission hat ihr Ergebnis schon eingereicht, es wartet auf die Übernahme. Sie nimmt keinen weiteren Auftrag an.",
+    "plan_item_required": "Ohne Paket aus dem Arbeitsplan startet kein Worker: {detail}",
+    "plan_item_closed_by_daemon": "Nur Timon hakt ein Paket des Arbeitsplans ab, sobald seine Arbeit geprüft und gelandet ist: {detail}",
+    "review_outside_chain": "Reviews legt Timon selbst an, während der General zusammenführt: {detail}",
+    "draft_pr_failed": "Der Entwurfs-Pull-Request konnte vor dem Worker-Start nicht angelegt werden. Korrigiere die Forge-Einrichtung und starte das Paket erneut."
   }
 }

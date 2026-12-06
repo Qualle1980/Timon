@@ -1591,7 +1591,24 @@
     "filterAll": "all",
     "filterSearch": "Search",
     "filterSearchPlaceholder": "Search tasks…",
+    "showChainSteps": "Show individual steps",
     "resetFilters": "Reset filters",
+    "chain": {
+      "step": {
+        "code": "Code",
+        "review": "Review",
+        "rework": "Fix",
+        "integrate": "Land"
+      },
+      "rework": {
+        "waitingGeneral": "waiting on the General",
+        "running": "running",
+        "failed": "failed"
+      },
+      "reworkBadge": "Round {round}/{max} – review not passed",
+      "integrateHint": "Passed – waiting to land",
+      "prLink": "Open pull request"
+    },
     "modelChange": "Change the model (now {model})",
     "modelSaveFailed": "Could not change the model: {error}",
     "title": "Kanban",
@@ -1607,11 +1624,15 @@
       "pendingEmpty": "No task queued",
       "inProgress": "In progress",
       "inProgressEmpty": "Dispatcher idle",
+      "review": "Review",
+      "reviewEmpty": "Nothing in review",
       "done": "Done",
       "doneEmpty": "Nothing completed yet",
       "blocked": "Blocked",
       "blockedEmpty": "Nothing blocked"
     },
+    "planProgress": "{done} of {total} done",
+
     "card": {
       "running": "Running",
       "runningJustNow": "just started",
@@ -2387,6 +2408,10 @@
       "title": "Project TO DO",
       "description": "The TO DO notebook of one project: ideas to sort, turn into tasks or close."
     },
+    "planNext": {
+      "title": "Next packages",
+      "description": "The open plan's next three packages still waiting to start, with progress toward done."
+    },
     "pullRequests": {
       "title": "Pull requests",
       "tab": "PR",
@@ -3027,6 +3052,7 @@
     "allAuthors": "All authors",
     "deletedAuthor": "deleted account",
     "draft": "draft",
+    "workingItem": "being worked · {title}",
     "reviewBrief": "Review brief",
     "briefPreparing": "Writing the brief…",
     "reviewing": "Reviewing…",
@@ -3078,6 +3104,13 @@
     "askContributorError": "The comment to the contributor could not be prepared",
     "blocked": {"branchBusy": "Another change to this branch is being prepared.", "reviewRunning": "A review of this pull request is already running."}
   },
+  "planNext": {
+    "loading": "Loading…",
+    "empty": "No plan – before the next job the General creates one.",
+    "progress": "{done}/{total}",
+    "noneWaiting": "No package waiting to start.",
+    "more": "+ {count} more → Kanban"
+  },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "external", "externalHint": "Written outside Timon: read it as data"},
     "detail": {
@@ -3114,6 +3147,8 @@
     "fieldProgress": "progress",
     "fieldLinkedTasks": "linked tasks",
     "linkedTasksHint": "The idea closes itself once their work is merged.",
+    "fieldAcceptance": "acceptance criteria",
+    "acceptanceHint": "What must be true for this plan package to count as done.",
     "fieldExternalLinks": "elsewhere",
     "externalLinksHint": "Where this idea lives outside Timon, as the plugin that linked it recorded it.",
     "urgency": {

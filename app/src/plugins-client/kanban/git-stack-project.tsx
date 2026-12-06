@@ -21,6 +21,7 @@ import { WIDGET_SELECT } from '@/components/widget-toolbar';
 import { useActiveAgents } from '@/lib/active-agents';
 import { useBoardScope } from '@/lib/board-project';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
+import { onPlansChanged } from '@/lib/plans-realtime';
 import { sharedGet } from '@/lib/shared-read';
 import { cn } from '@/lib/utils';
 import { pickWorkProject, workProjectsOf, type WorkProjectHit } from '@/lib/work-projects';
@@ -119,41 +120,50 @@ export function useStackProject(): StackProject {
   // Nothing to pick while the chat (with a project), the board, or "all" decides.
   const decided = !!context || !!board || boardAll;
 
-  useEffect(() => {
+  // Active mission ids: a new worker mission must refresh work projects (B6).
+  const activeKey = useMemo(
+    () => active.map((a) => a.mission_id || a.name).sort().join('|'),
+    [active],
+  );
+
+  const reload = useCallback(async () => {
     if (decided && !needsWork) return;
-    let alive = true;
-    void (async () => {
-      try {
-        if (needsWork) {
-          const [ar, mr, tr] = await Promise.all([
-            sharedGet('/api/ui/agents'),
-            fetch('/api/ui/missions?limit=200', { cache: 'no-store' }),
-            fetch('/api/ui/tasks?status=PENDING', { cache: 'no-store' }),
-          ]);
-          if (!alive) return;
-          if (ar.ok) {
-            const aj = (await ar.json()) as { agents?: { name: string; project?: string | null }[] };
-            setAgentProjects(new Map((aj.agents ?? []).map((a) => [a.name, a.project ?? null])));
-          }
-          if (mr.ok) {
-            const mj = (await mr.json()) as { missions?: MissionRow[] };
-            setMissions(mj.missions ?? []);
-          }
-          if (tr.ok) {
-            const tj = (await tr.json()) as { tasks?: TaskRow[] };
-            setTasks(tj.tasks ?? []);
-          }
-        } else {
-          const r = await sharedGet('/api/ui/projects');
-          const j = (await r.json()) as { projects?: Project[] };
-          if (alive) setProjects(j.projects ?? []);
+    try {
+      if (needsWork) {
+        const [ar, mr, tr] = await Promise.all([
+          sharedGet('/api/ui/agents'),
+          fetch('/api/ui/missions?limit=200', { cache: 'no-store' }),
+          fetch('/api/ui/tasks?status=PENDING', { cache: 'no-store' }),
+        ]);
+        if (ar.ok) {
+          const aj = (await ar.json()) as { agents?: { name: string; project?: string | null }[] };
+          setAgentProjects(new Map((aj.agents ?? []).map((a) => [a.name, a.project ?? null])));
         }
-      } catch {
-        // The picker stays empty: the widget says it waits for a project.
+        if (mr.ok) {
+          const mj = (await mr.json()) as { missions?: MissionRow[] };
+          setMissions(mj.missions ?? []);
+        }
+        if (tr.ok) {
+          const tj = (await tr.json()) as { tasks?: TaskRow[] };
+          setTasks(tj.tasks ?? []);
+        }
+      } else {
+        const r = await sharedGet('/api/ui/projects');
+        const j = (await r.json()) as { projects?: Project[] };
+        setProjects(j.projects ?? []);
       }
-    })();
-    return () => { alive = false; };
+    } catch {
+      // The picker stays empty: the widget says it waits for a project.
+    }
   }, [decided, needsWork]);
+
+  useEffect(() => {
+    void reload();
+    // plans.changed (Uhrwerk) and a new mission both may add a GitHub project
+    // to the stack; without realtime here, listen for the fan-out event.
+    const offPlans = onPlansChanged(() => { void reload(); });
+    return offPlans;
+  }, [reload, activeKey]);
 
   const work = useMemo(() => {
     if (!needsWork || !chat) return [] as WorkProjectHit[];

@@ -1854,7 +1854,24 @@
     "filterAll": "alle",
     "filterSearch": "Suchen",
     "filterSearchPlaceholder": "Aufgaben suchen…",
+    "showChainSteps": "Einzelschritte zeigen",
     "resetFilters": "Filter zurücksetzen",
+    "chain": {
+      "step": {
+        "code": "Code",
+        "review": "Review",
+        "rework": "Korrektur",
+        "integrate": "Übernahme"
+      },
+      "rework": {
+        "waitingGeneral": "wartet auf Anweisung des Generals",
+        "running": "läuft",
+        "failed": "fehlgeschlagen"
+      },
+      "reworkBadge": "Runde {round}/{max} – Review nicht bestanden",
+      "integrateHint": "Bestanden – wartet auf Übernahme",
+      "prLink": "Pull Request öffnen"
+    },
     "modelChange": "Modell ändern (derzeit {model})",
     "modelSaveFailed": "Das Modell konnte nicht geändert werden: {error}",
     "title": "Kanban",
@@ -1870,11 +1887,15 @@
       "pendingEmpty": "Keine Aufgabe eingereiht",
       "inProgress": "In Arbeit",
       "inProgressEmpty": "Dispatcher untätig",
+      "review": "Review",
+      "reviewEmpty": "Nichts im Review",
       "done": "Erledigt",
       "doneEmpty": "Noch nichts abgeschlossen",
       "blocked": "Blockiert",
       "blockedEmpty": "Nichts blockiert"
     },
+    "planProgress": "{done} von {total} erledigt",
+
     "card": {
       "running": "Läuft",
       "runningJustNow": "gerade gestartet",
@@ -2657,6 +2678,10 @@
       "title": "TO DO des Projekts",
       "description": "Das TO-DO-Notizbuch eines Projekts: Ideen zum Sortieren, zum Umwandeln in Aufgaben oder zum Schließen."
     },
+    "planNext": {
+      "title": "Nächste Pakete",
+      "description": "Die nächsten drei Pakete des offenen Plans, die noch starten sollen, mit Fortschritt bis erledigt."
+    },
     "pullRequests": {
       "title": "Pull Requests",
       "tab": "PR",
@@ -3413,6 +3438,7 @@
     "allAuthors": "Alle Autoren",
     "deletedAuthor": "gelöschtes Konto",
     "draft": "Entwurf",
+    "workingItem": "wird bearbeitet · {title}",
     "reviewBrief": "Review-Briefing",
     "briefPreparing": "Briefing wird geschrieben…",
     "reviewing": "Wird geprüft…",
@@ -3467,6 +3493,13 @@
       "reviewRunning": "Ein Review dieses Pull Requests läuft bereits."
     }
   },
+  "planNext": {
+    "loading": "Wird geladen…",
+    "empty": "Kein Plan – vor dem nächsten Auftrag legt der General einen an.",
+    "progress": "{done}/{total}",
+    "noneWaiting": "Kein Paket wartet auf den Start.",
+    "more": "+ {count} weitere → Kanban"
+  },
   "projectTodo": {
     "origin": {
       "issue": "Issue {repo}#{number}",
@@ -3507,6 +3540,8 @@
     "fieldProgress": "Fortschritt",
     "fieldLinkedTasks": "verknüpfte Aufgaben",
     "linkedTasksHint": "Die Idee schließt sich selbst, sobald ihre Arbeit gemergt ist.",
+    "fieldAcceptance": "Abnahmekriterien",
+    "acceptanceHint": "Was wahr sein muss, damit dieses Planpaket als erledigt gilt.",
     "fieldExternalLinks": "anderswo",
     "externalLinksHint": "Wo diese Idee außerhalb von Timon lebt, so wie das verknüpfende Plugin es festgehalten hat.",
     "urgency": {

@@ -121,7 +121,7 @@ test('a card shows its agent, model, idea tags, schedule and dependency counts',
     // Columns: real counts, the DONE one from the server's total.
     const counts = Array.from(document.querySelectorAll('section[aria-label]'))
       .map((s) => [s.getAttribute('aria-label'), s.querySelector('header span:last-child')?.textContent]);
-    assert.deepEqual(counts, [['Pending', '1'], ['In progress', '1'], ['Done', '1'], ['Blocked', '0']]);
+    assert.deepEqual(counts, [['Pending', '1'], ['In progress', '1'], ['Review', '0'], ['Done', '1'], ['Blocked', '0']]);
     assert.match(document.querySelector('section[aria-label="Blocked"]')?.textContent ?? '', /Nothing blocked/);
     // Each status column carries a faint wash of its own colour from the top-left corner.
     const wash = (label: string) => (document.querySelector(`section[aria-label="${label}"]`) as HTMLElement | null)?.style.backgroundImage ?? '';
