@@ -36,7 +36,7 @@ Press ↑ in the message box to bring back the prompts you already sent to this 
 
 On the General page, the chat card shows its agents as one row of avatars, the one you are talking to larger. Click an avatar to switch the chat, or the **+** at the end of the row to add an agent from a searchable list. When your main agent creates a project, the General page's project menu switches to it: at once if the page is open, otherwise the next time you open it; a project another agent creates changes nothing on your screen. On the Agents page, the in-progress task list animates the «thinking» indicator on every mission being worked on.
 
-**Waiting on you** (top left) lists only your own open permission cards and decisions, with the count, and turns orange while something waits. Worker blockers stay under **Blocked** below it: when Waiting on you says nothing is waiting, that count is zero.
+**Waiting on you** (top left) lists only your own open permission cards and decisions, with the count, and turns orange while something waits. Worker blockers stay under **Blocked** below it: when Waiting on you says nothing is waiting, that count is zero. A mission the General stopped is shown as **stopped (by the General)** in the notification centre and on the blocked task — never as killed or crashed.
 
 ## Your conversations and automated missions
 

@@ -43,3 +43,10 @@ test('`stopped` is not described as a kill', () => {
   const label = (en as Dict).kanbanPage as Dict;
   assert.match(String(label.interruptionStopped), /resumable/);
 });
+
+test('`user_stop` is not described as a kill', () => {
+  const label = (en as Dict).kanbanPage as Dict;
+  const text = String(label.interruptionUserStop);
+  assert.ok(!/kill/i.test(text));
+  assert.match(text, /stopped/i);
+});

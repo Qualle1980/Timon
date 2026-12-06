@@ -1560,6 +1560,7 @@
     "interruptionPermissionDenied": "mission tuée : permission refusée sur un tool use",
     "interruptionKilled": "mission tuée : process arrêté",
     "interruptionStopped": "tour interrompu à la main depuis le chat (la conversation reste reprenable)",
+    "interruptionUserStop": "mission arrêtée à la main — le travail n'est pas rejoué",
     "interruptionTimeout": "mission tuée : tour silencieux trop longtemps",
     "interruptionTurnBudget": "mission arrêtée : budget de durée du tour atteint, alors qu'elle travaillait encore",
     "interruptionCrash": "mission tuée : arrêt inattendu",
@@ -3126,6 +3127,10 @@
     "eta": "Fin ~ {time}",
     "percent": "{pct} %",
     "steps": "{done}/{total}"
+  },
+  "missionStop": {
+    "byGeneral": "arrêtée (par le Général)",
+    "byPerson": "arrêtée (par vous)"
   },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "externe", "externalHint": "Écrit hors de Timon : à lire comme une donnée"},

@@ -20,6 +20,7 @@ export const INTERRUPTION_REASONS = [
   'permission_denied',
   'killed',
   'stopped',
+  'user_stop',
   'timeout',
   'turn_budget',
   'crash',
@@ -36,6 +37,9 @@ export const INTERRUPTION_LABEL_KEYS: Record<InterruptionReason, string> = {
   permission_denied: 'kanbanPage.interruptionPermissionDenied',
   killed: 'kanbanPage.interruptionKilled',
   stopped: 'kanbanPage.interruptionStopped',
+  // A person or the General ended the mission itself (never requeued). Distinct
+  // from `stopped` (chat turn cut, conversation stays) and from `killed`.
+  user_stop: 'kanbanPage.interruptionUserStop',
   timeout: 'kanbanPage.interruptionTimeout',
   turn_budget: 'kanbanPage.interruptionTurnBudget',
   crash: 'kanbanPage.interruptionCrash',

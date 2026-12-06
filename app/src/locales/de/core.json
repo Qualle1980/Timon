@@ -1823,6 +1823,7 @@
     "interruptionPermissionDenied": "Mission beendet: Berechtigung für eine Tool-Nutzung verweigert",
     "interruptionKilled": "Mission beendet: Prozess gestoppt",
     "interruptionStopped": "Turn im Chat von Hand gestoppt (die Unterhaltung bleibt fortsetzbar)",
+    "interruptionUserStop": "Mission von Hand gestoppt — die Arbeit wird nicht erneut gestartet",
     "interruptionTimeout": "Mission beendet: Turn zu lange stumm",
     "interruptionTurnBudget": "Mission gestoppt: Turn-Budget erreicht, während sie noch arbeitete",
     "interruptionCrash": "Mission beendet: unerwarteter Stopp",
@@ -3515,6 +3516,10 @@
     "eta": "Ende ~ {time}",
     "percent": "{pct} %",
     "steps": "{done}/{total}"
+  },
+  "missionStop": {
+    "byGeneral": "gestoppt (vom General)",
+    "byPerson": "gestoppt (von dir)"
   },
   "projectTodo": {
     "origin": {

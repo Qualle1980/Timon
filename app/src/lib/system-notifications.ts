@@ -1,6 +1,7 @@
 import { daemonNotificationText } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { settingsPath } from '@/lib/settings-path';
+import { preferStopReason } from '@/lib/stop-reason';
 
 /** Metadata is supplied only for recognized, system-created backend warnings. */
 export type SystemNotificationPresentation = {
@@ -22,7 +23,15 @@ export type PresentableNotification = {
 /** Leave agent, plugin and user-authored text untouched, including Markdown. */
 export function systemNotificationText(n: PresentableNotification): { title: string; body: string | null } {
   const metadata = n.presentation;
-  if (metadata?.kind !== 'backend-binary') return daemonNotificationText(n.message_code, { title: n.title, body: n.body });
+  if (metadata?.kind !== 'backend-binary') {
+    const display = daemonNotificationText(n.message_code, { title: n.title, body: n.body });
+    // The daemon's English body names who stopped the mission; the coded
+    // interruption alone would say only "stopped by hand".
+    if (display.body != null) {
+      return { title: display.title, body: preferStopReason(n.body, display.body) };
+    }
+    return display;
+  }
   const vars = {
     cmd: metadata.cmd,
     backends: metadata.backends.join(', '),

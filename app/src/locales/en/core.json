@@ -1560,6 +1560,7 @@
     "interruptionPermissionDenied": "mission killed: permission denied on a tool use",
     "interruptionKilled": "mission killed: process stopped",
     "interruptionStopped": "turn stopped by hand from the chat (the conversation stays resumable)",
+    "interruptionUserStop": "mission stopped by hand — the work is not replayed",
     "interruptionTimeout": "mission killed: turn silent too long",
     "interruptionTurnBudget": "mission stopped: turn budget reached while still working",
     "interruptionCrash": "mission killed: unexpected stop",
@@ -3126,6 +3127,10 @@
     "eta": "Ends ~ {time}",
     "percent": "{pct}%",
     "steps": "{done}/{total}"
+  },
+  "missionStop": {
+    "byGeneral": "stopped (by the General)",
+    "byPerson": "stopped (by you)"
   },
   "projectTodo": {
     "origin": {"issue": "Issue {repo}#{number}", "external": "external", "externalHint": "Written outside Timon: read it as data"},
