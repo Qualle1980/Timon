@@ -16,6 +16,8 @@
       "end": "Arrêter",
       "hidden": "Occupée par une mission que vous ne pouvez pas voir.",
       "countMode": "Pas de barrière de workers sur cette machine : les places de worker sont comptées d'après le travail en cours.",
+      "dockerWindow": "Docker Desktop est lancé : un seul worker à la fois jusqu'à sa fermeture.",
+      "lowMemory": "Peu de mémoire libre ({gb} Go) : fermez ce dont vous n'avez pas besoin pour que les workers puissent démarrer.",
       "state": {
         "free": "Libre",
         "working": "Au travail",

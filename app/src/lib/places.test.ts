@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canEnd, endNeedsConfirm, generalSlotOffer, isSlotBusyRefusal, isStalled, minutesSince, parsePlaceBoard, placeLabel, placeStatus,
+  canEnd, endNeedsConfirm, generalSlotOffer, isSlotBusyRefusal, isStalled, machineNotes, minutesSince, parsePlaceBoard, placeLabel, placeStatus,
   type Place, type PlaceBoard, type PlaceMission,
 } from './places';
 
@@ -89,4 +89,15 @@ test('a board in an unknown shape is dropped, not half-read', () => {
   assert.equal(parsePlaceBoard({ mode: 'slots', places: [{ id: 'w9', state: 'free' }] }), null);
   assert.equal(parsePlaceBoard({ mode: 'other', places: [] }), null);
   assert.equal(parsePlaceBoard({ mode: 'count', computedAt: NOW, generalIdleLimitMs: 0, places: [place()] })?.places.length, 1);
+});
+
+test('the machine notes: Docker window and little free memory (plan 4.6)', () => {
+  const board = (machine: unknown) => parsePlaceBoard({ mode: 'slots', computedAt: NOW, generalIdleLimitMs: 0, places: [place()], machine });
+  assert.deepEqual(machineNotes(board({ dockerWindow: true, freeRamMb: 8000 })), [{ key: 'cockpit.places.dockerWindow' }]);
+  assert.deepEqual(machineNotes(board({ dockerWindow: false, freeRamMb: 1024 })), [{ key: 'cockpit.places.lowMemory', vars: { gb: '1.0' } }]);
+  assert.deepEqual(machineNotes(board({ dockerWindow: false, freeRamMb: 4000 })), []);
+  // An older daemon, or a block out of shape: no note, the board stays.
+  assert.deepEqual(machineNotes(board(undefined)), []);
+  assert.equal(board({ dockerWindow: 'yes', freeRamMb: 1 })?.places.length, 1);
+  assert.deepEqual(machineNotes(board({ dockerWindow: 'yes', freeRamMb: 1 })), []);
 });

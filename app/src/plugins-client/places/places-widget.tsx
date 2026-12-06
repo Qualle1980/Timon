@@ -10,7 +10,7 @@ import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-contex
 import { t } from '@/lib/i18n';
 import { chatHref } from '@/lib/chat-island-params';
 import {
-  canEnd, endNeedsConfirm, isStalled, minutesSince, placeLabel, placeStatus, type Place, type PlaceState,
+  canEnd, endNeedsConfirm, isStalled, machineNotes, minutesSince, placeLabel, placeStatus, type Place, type PlaceState,
 } from '@/lib/places';
 import { placesNow, refreshPlaces, usePlaces } from '@/lib/places-store';
 import { cn } from '@/lib/utils';
@@ -156,6 +156,11 @@ export function PlacesWidget({ compact = false, handle, className }: WidgetProps
       {board && board.mode === 'count' && (
         <p className="px-1 pt-1 text-[11px] text-muted-foreground">{t('cockpit.places.countMode')}</p>
       )}
+      {machineNotes(board).map((note) => (
+        <p key={note.key} data-places-machine={note.key} className="px-1 pt-1 text-[11.5px] text-warning">
+          {t(note.key, note.vars)}
+        </p>
+      ))}
     </Tile>
   );
 }
