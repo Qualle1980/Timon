@@ -21,6 +21,9 @@
     "cwdWarnMissing": "Enregistré, mais le daemon ne trouve pas ce dossier : {path}",
     "cwdWarnDenied": "Enregistré, mais l'accès à ce dossier est refusé au daemon ({code}) : {path}. Sous macOS, vérifie Réglages Système › Confidentialité et sécurité.",
     "cwdWarnNotDirectory": "Enregistré, mais ce chemin n'est pas un dossier : {path}",
+    "prModeOn": "Mode pull request activé : les tâches de {slug} arrivent par pull request en tant que {account}.",
+    "prModeSignInMissing": "Créé, mais le mode pull request n'est pas activé : connexion GitHub manquante. Lance gh auth login, puis active-le dans les réglages d'intégration du projet.",
+    "prModeNotEnabled": "Créé, mais le mode pull request n'est pas activé : {detail}",
     "deleteConfirm": "Supprimer le projet « {slug} » ?",
     "fateTitle": "{count, plural, one {Que devient l'agent} other {Que deviennent les # agents}} de « {slug} » ?",
     "fate": {

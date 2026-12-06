@@ -103,6 +103,7 @@ export type ProjectEditDialogProps = {
 
 /** What a save answers when the daemon cannot use the cwd it just accepted. */
 type CwdWarning = { field: string; error: 'missing' | 'denied' | 'not-a-directory'; code: string; path: string };
+type IntegrationWarning = { field: 'integration'; code: string; message: string };
 
 export function ProjectEditDialog({ slug: editingSlug, onSaved, onClose }: ProjectEditDialogProps): ReactElement {
   const [project, setProject] = useState<{ slug: string; fields: ProjectEditFields } | null>(null);
@@ -175,9 +176,23 @@ export function ProjectEditDialog({ slug: editingSlug, onSaved, onClose }: Proje
       toast.success(t(isEdit ? 'projectsPage.updated' : 'projectsPage.created', { slug }));
       // A privileged save is accepted even when the daemon cannot use the path:
       // say so now, not when a card later shows an empty signal row.
-      const saved = await r.json().catch(() => ({})) as { warnings?: CwdWarning[] };
+      const saved = await r.json().catch(() => ({})) as {
+        warnings?: Array<CwdWarning | IntegrationWarning>;
+        integration?: { mode?: string; account?: string | null };
+      };
+      // A new project whose repository pushes to GitHub lands through pull
+      // requests from the start: say so, or why it could not.
+      if (!isEdit && saved.integration?.mode === 'pr') {
+        toast.info(t('projectsPage.prModeOn', { slug, account: saved.integration.account ?? '' }));
+      }
       for (const w of saved.warnings ?? []) {
-        if (w.field !== 'cwd') continue;
+        if (w.field === 'integration') {
+          const iw = w as IntegrationWarning;
+          if (iw.code === 'pr_mode_sign_in_missing') toast.warning(t('projectsPage.prModeSignInMissing'));
+          else toast.warning(t('projectsPage.prModeNotEnabled', { detail: iw.message }));
+          continue;
+        }
+        if (w.field !== 'cwd' || !('error' in w)) continue;
         const key = w.error === 'denied' ? 'cwdWarnDenied'
           : w.error === 'not-a-directory' ? 'cwdWarnNotDirectory'
           : 'cwdWarnMissing';
