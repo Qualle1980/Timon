@@ -64,6 +64,7 @@ import { dropHeldResult, landingHolds, landingOf, submitResult } from '../../tas
 import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../general-integrate.js';
 import { requestIntegrateApproval } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
+import { planItemRefusal } from '../../plan-duty.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -969,7 +970,23 @@ export function validateTaskBody(
   // Checked before the task exists: a refused link must not leave a task behind.
   const todo = parseTodoLink(req, body.todo_id);
   if (!todo.ok) return refused(400, { ...todo.body });
+  // The plan duty (phase 3): while the General leads, its worker tasks belong to a plan package.
+  const planRefusal = planItemRefusal({
+    callerAgent: callingMissionAgent(req),
+    type,
+    todoId: todo.value,
+    project: body.project || null,
+    pipeline: body.pipeline,
+  });
+  if (planRefusal) return refused(409, { ...apiError('plan_item_required', planRefusal, { detail: planRefusal }) });
   return { ok: true, value: { planGroup, scheduledAt: sched.value, schedWarning, type, base, todoId: todo.value } };
+}
+
+/** The agent of the mission behind a mission token, null for a person or the operator. */
+function callingMissionAgent(req: express.Request): string | null {
+  const auth = req.auth;
+  if (!isMissionAuth(auth)) return null;
+  return scopedDb(viewerFromRequest(req)).getMission(auth!.missionId!)?.agent_name ?? null;
 }
 
 /**

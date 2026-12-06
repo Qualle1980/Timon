@@ -85,6 +85,7 @@ import { fencedDirective, fencedReviewApplies, fencedReviewDirective, fencedStar
 import { ensureTaskBranch } from './host/windows-bundle.js';
 import { landingHolds } from './task-landings.js';
 import { awaitsGeneral } from './general-integrate.js';
+import { blockWithoutPlanItem, slippedPastPlanDuty } from './plan-duty.js';
 
 /** Max number of Kanban tasks dispatched IN PARALLEL (bound on
  *  countInProgress, dispatched tasks only). Configurable via
@@ -1798,6 +1799,11 @@ async function dispatch(): Promise<void> {
     if (isMirrorTask(task)) continue;
     // The General integrates this one itself (`task_integrate`): no mission is started for it.
     if (awaitsGeneral(task)) continue;
+    // The plan duty (phase 3): a task the General created without a plan package does not start.
+    if (slippedPastPlanDuty(task)) {
+      blockWithoutPlanItem(task);
+      continue;
+    }
     // MERGE LOCK: only one merger at a time per repo. Merges all
     // converge onto the same `main`; two in parallel means two agents
     // stepping on each other while integrating, and one ends up
