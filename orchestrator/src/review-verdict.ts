@@ -219,7 +219,10 @@ export function hasSevereFinding(comment: string | null): boolean {
   const start = (comment ?? '').indexOf('{');
   if (start < 0) return false;
   const text = (comment as string).slice(start);
-  for (const candidate of [text, repairTruncatedJson(text)]) {
+  // The JSON as reviews write it, in a ```json block: what follows its last brace (the closing
+  // fence, a sign-off) made the whole text unreadable, and a high finding passed unseen.
+  const closed = text.slice(0, text.lastIndexOf('}') + 1);
+  for (const candidate of [text, closed, repairTruncatedJson(text)]) {
     if (!candidate) continue;
     try {
       const j = JSON.parse(candidate) as { findings?: unknown };

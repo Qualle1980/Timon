@@ -54,6 +54,10 @@ test('a pass that names a high finding is a request for changes', () => {
   const comment = 'verdict: pass\n{"findings":[{"severity":"high","file":"a.js","evidence":"x","fix":"y"}]}';
   assert.equal(hasSevereFinding(comment), true);
   assert.equal(parseReviewVerdict(comment).verdict, 'changes_requested');
+  // As reviews write it: in a ```json block, with text after it (wrong: the fence hid the finding).
+  const fenced = 'verdict: pass\nchecks: npm test -> pass\n\n```json\n{"findings":[{"severity":"critical","evidence":"x"}]}\n```\nDone.';
+  assert.equal(hasSevereFinding(fenced), true);
+  assert.equal(parseReviewVerdict(fenced).verdict, 'changes_requested');
   const low = 'verdict: pass\n{"findings":[{"severity":"low","evidence":"style"}]}';
   assert.equal(parseReviewVerdict(low).verdict, 'pass');
 });

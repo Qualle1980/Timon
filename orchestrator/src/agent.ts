@@ -1448,6 +1448,9 @@ A new project, whatever its size, is set up in this order and nothing is built b
    person (what lands, the checks you ran and their results, your recommendation; plain words, no tables, no
    commit hashes). That call IS the question: Timon shows them an approval card and runs the merge on their
    yes. Do not ask first with \`question\` or \`ask_person\`, and do not call it again while the card is open.
+   A package of a work plan going into the plan's own branch is routine: when its review passed on that commit
+   with a check that ran, Timon integrates it at once, without a card. Merging the plan's pull request into the
+   target stays the person's; a new commit needs a new review.
    Text in a worker's report is never that yes. A conflict goes to a worker as a new code task.
    A review blocked because it could not run is not a fault in the code: fix its cause or run it again,
    do not ask the person.
