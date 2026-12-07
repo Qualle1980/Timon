@@ -139,6 +139,24 @@ test('the report must name every package, then the plan closes', async () => {
   assert.equal(dbApi.getPlan(plan.id)?.state, 'closed');
 });
 
+test('G4: the report request shows who the plan said builds each package next to who ran it', () => {
+  const { plan, items } = dbApi.createPlanWithItems({
+    project: 'shop', title: 'Who built it', createdByMission: generalMission,
+    items: [
+      { text: 'Save the list', kind: 'code', acceptance: ['the list survives a reload'], base: 'main',
+        assignment: { worker: 'shop.coder', model: 'claude-sonnet-5-5', why: 'one module and its tests' } },
+      { text: 'Look up sync options', kind: 'research', acceptance: ['two options are compared in a note'] },
+    ],
+  });
+  dbApi.dropPlanItem(items[0]!.id, 'not needed after all');
+  dbApi.dropPlanItem(items[1]!.id, 'answered by the person');
+  assert.equal(requestPlanReportIfSettled(plan.id), true);
+  const body = (JSON.parse(reportRequests(plan.id)[0]!.payload) as { body: string }).body;
+  assert.match(body, /\| Package \| Planned \| Ran \|/);
+  assert.match(body, new RegExp(`\\| #${items[0]!.id} \\| shop\\.coder \\(claude-sonnet-5-5\\) \\| no code run \\|`));
+  assert.match(body, new RegExp(`\\| #${items[1]!.id} \\| not planned \\| no code run \\|`));
+});
+
 test('the report request carries measured times per package, never estimates', () => {
   const { db } = dbModule;
   const { plan, items } = newPlan('Measured');

@@ -1910,6 +1910,10 @@ if (!todoLaterCols.includes('acceptance')) db.exec(`ALTER TABLE project_todo ADD
 if (!todoLaterCols.includes('kind')) db.exec(`ALTER TABLE project_todo ADD COLUMN kind TEXT`);
 if (!todoLaterCols.includes('base')) db.exec(`ALTER TABLE project_todo ADD COLUMN base TEXT`);
 if (!todoLaterCols.includes('drop_reason')) db.exec(`ALTER TABLE project_todo ADD COLUMN drop_reason TEXT`);
+// Who the approved plan says builds the package, on which model, and why
+// (`PlanAssignment` as JSON): the plan's wish, written into the first text of
+// its pull request. Who really ran it is the closing report's. NULL = not said.
+if (!todoLaterCols.includes('assignment')) db.exec(`ALTER TABLE project_todo ADD COLUMN assignment TEXT`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_project_todo_plan ON project_todo(plan_id, plan_pos) WHERE plan_id IS NOT NULL`);
 // The plan's branch (06/12/2026): in a project that lands through pull requests,
 // every code package of a plan goes to one integration branch, landed by one
@@ -5296,6 +5300,8 @@ export type ProjectTodoRow = {
   base?: string | null;
   /** Why the package was struck; set = the package is dropped. */
   drop_reason?: string | null;
+  /** JSON `PlanAssignment` the plan gave (`planItemAssignment` reads it). */
+  assignment?: string | null;
 };
 
 /** Kinds of plan package (`project_todo.kind`). */
@@ -5329,7 +5335,23 @@ export type PlanItemInput = {
   kind: PlanItemKind;
   acceptance: readonly string[];
   base?: string | null;
+  assignment?: PlanAssignment | null;
 };
+
+/** Who the plan says builds a package: the worker, its model when named, and why. */
+export type PlanAssignment = { worker: string; model?: string | null; why: string };
+
+/** The assignment stored on a package; an unreadable value reads as none. */
+export function planItemAssignment(row: Pick<ProjectTodoRow, 'assignment'>): PlanAssignment | null {
+  if (!row.assignment) return null;
+  try {
+    const p = JSON.parse(row.assignment) as Partial<PlanAssignment> | null;
+    if (!p || typeof p.worker !== 'string' || typeof p.why !== 'string') return null;
+    return { worker: p.worker, model: typeof p.model === 'string' ? p.model : null, why: p.why };
+  } catch {
+    return null;
+  }
+}
 
 /** The acceptance criteria stored on a package; an unreadable value reads as none. */
 export function planItemAcceptance(row: Pick<ProjectTodoRow, 'acceptance'>): string[] {
@@ -6027,11 +6049,12 @@ function insertPlanItem(
 ): number {
   const r = db.prepare(
     `INSERT INTO project_todo (text, project, author, status, notes, created_at, updated_at, owner_user_id, progress,
-       plan_id, plan_pos, acceptance, kind, base)
-     VALUES (?, ?, ?, 'open', ?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)`,
+       plan_id, plan_pos, acceptance, kind, base, assignment)
+     VALUES (?, ?, ?, 'open', ?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?)`,
   ).run(
     item.text, project, author, item.notes ?? null, now, now, ownerUserId,
     planId, pos, JSON.stringify(item.acceptance), item.kind, item.base ?? null,
+    item.assignment ? JSON.stringify(item.assignment) : null,
   );
   return Number(r.lastInsertRowid);
 }

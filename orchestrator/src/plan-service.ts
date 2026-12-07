@@ -10,7 +10,7 @@
  * dormant P13 General plan system (`general_plans`, `TIMON_GENERAL` off) is a
  * separate thing and stays untouched.
  */
-import { dbApi, planItemAcceptance, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
+import { dbApi, planItemAcceptance, planItemAssignment, type PlanAssignment, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
 import { planItemStage, planSummary, chainStage, type StageContext, type StageResult, type PlanSummary } from './plan-stage.js';
 import { landingHolds, landingOf } from './task-landings.js';
 import { integrationOfTask } from './chain-landing.js';
@@ -18,8 +18,10 @@ import { publishPluginRealtime } from './plugins/realtime.js';
 import { bus, type BusEvent } from './bus.js';
 
 /** What the screen and the General read of one package. */
-export type PlanItemView = Omit<ProjectTodoRow, 'acceptance'> & {
+export type PlanItemView = Omit<ProjectTodoRow, 'acceptance' | 'assignment'> & {
   acceptance: string[];
+  /** Who the plan says builds the package (`planItemAssignment`), null when it does not say. */
+  assignment: PlanAssignment | null;
   stage: StageResult['stage'];
   round: number | null;
   max_rounds: number | null;
@@ -70,6 +72,7 @@ export function planItemView(item: ProjectTodoRow): PlanItemView {
   return {
     ...item,
     acceptance: planItemAcceptance(item),
+    assignment: planItemAssignment(item),
     stage: stage.stage,
     round: stage.round,
     max_rounds: stage.maxRounds,
