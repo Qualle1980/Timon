@@ -14,25 +14,10 @@
  * while a vault is configured: every other worker keeps the General-only rule of the vault routes.
  */
 import { loadConfig } from './agent-config.js';
-import { dbApi, type TaskRow } from './db.js';
+import { dbApi } from './db.js';
+// At the first launch the task is named by the mission's source alone (C16): `mission-task.ts`.
+import { taskOfMission } from './mission-task.js';
 import { configuredVaultRoot } from './vault-root.js';
-
-/**
- * The task a mission works on. The dispatcher links the task only after the first launch
- * (`setMissionLineage` follows `spawnAgent`), so at that launch the task is named by the mission's
- * source alone (C16: the doc missions started without the vault reads). The source is trusted only
- * with the claim the dispatcher still holds on that task: a random id posed by the daemon, which a
- * mission launched by hand with the same `source_meta` does not have.
- */
-function taskOfMission(mission: { task_id: string | null; source_channel: string | null; source_meta: string | null }): TaskRow | null {
-  if (mission.task_id) return dbApi.getTask(mission.task_id) ?? null;
-  if (mission.source_channel !== 'dispatcher' || !mission.source_meta) return null;
-  let meta: { task_id?: unknown; claim?: unknown };
-  try { meta = JSON.parse(mission.source_meta) as typeof meta; } catch { return null; }
-  if (!meta || typeof meta.task_id !== 'string' || typeof meta.claim !== 'string' || !meta.claim) return null;
-  const task = dbApi.getTask(meta.task_id);
-  return task && task.status === 'IN_PROGRESS' && !task.mission_id && task.dispatch_claim === meta.claim ? task : null;
-}
 
 /** Whether `missionId` is the mission of a librarian's `doc` task, with a vault configured. */
 export function isVaultLibrarianMission(missionId: string | null | undefined): boolean {
