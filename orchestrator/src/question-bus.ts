@@ -27,8 +27,9 @@ export type QuestionSnapshot = Readonly<{
   expiresAt: number | null;
 }>;
 
-/** Who closed the card: `user` (account id when known), `plugin` (plugin id), `system`. */
-export type QuestionActor = Readonly<{ kind: 'user' | 'plugin' | 'system' | 'unknown'; id: string | null }>;
+/** Who closed the card: `user` (account id when known), `plugin` (plugin id), `system`, `token` (the
+ *  daemon token: a CLI, a script, never a person's click). */
+export type QuestionActor = Readonly<{ kind: 'user' | 'plugin' | 'system' | 'token' | 'unknown'; id: string | null }>;
 
 export type QuestionBusEvent =
   | Readonly<{ type: 'pending'; question: QuestionSnapshot }>

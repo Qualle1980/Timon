@@ -176,4 +176,32 @@ test.describe('resolving a permission card', { concurrency: false }, () => {
     assert.equal((await resolve(card.id, daemon, { behavior: 'allow' })).status, 200);
     assert.equal((await decision).behavior, 'allow');
   });
+
+  // C7 (live run 06/12/2026): a token's answer that named a screen's origin
+  // was recorded as the person's own click.
+  function resolvedPayload(missionId: string, id: string): { origin?: string; resolved_by?: { kind: string } } | undefined {
+    const row = dbApi.listEvents(missionId)
+      .filter((e) => e.type === 'permission_resolved')
+      .map((e) => JSON.parse(e.payload) as { id: string; origin?: string; resolved_by?: { kind: string } })
+      .find((p) => p.id === id);
+    return row;
+  }
+
+  test("the daemon token's answer is recorded as the token's, whatever origin it names", async () => {
+    const { card, decision } = ask('m-self', { command: 'ls' });
+    assert.equal((await resolve(card.id, daemon, { behavior: 'allow', origin: 'ui_form_submit' })).status, 200);
+    await decision;
+    const payload = resolvedPayload('m-self', card.id);
+    assert.equal(payload?.origin, 'daemon_token');
+    assert.equal(payload?.resolved_by?.kind, 'token');
+  });
+
+  test("the owner's click keeps its screen's origin and is the person's", async () => {
+    const { card, decision } = ask('m-self', { command: 'ls' });
+    assert.equal((await resolve(card.id, ownerBrowser, { behavior: 'allow', origin: 'ui_card_allow' })).status, 200);
+    await decision;
+    const payload = resolvedPayload('m-self', card.id);
+    assert.equal(payload?.origin, 'ui_card_allow');
+    assert.equal(payload?.resolved_by?.kind, 'user');
+  });
 });

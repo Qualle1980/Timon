@@ -101,6 +101,12 @@ test('an answered question of the General is kept even when the operator token r
   rememberGeneralCard(card(GENERAL, 'ask_user', input), 'allow',
     { behavior: 'allow', updatedInput: { ...input, answers: { 'Which port?': { choice: '8080' } } } }, undefined, undefined);
   assert.match(added(before), /kind: decision/);
+  // Since C7 the route names the token as the one who answered: the relayed answer is still kept.
+  const again = notes();
+  const other = { questions: [{ question: 'Which host?', options: [{ label: 'localhost' }] }] };
+  rememberGeneralCard(card(GENERAL, 'ask_user', other), 'allow',
+    { behavior: 'allow', updatedInput: { ...other, answers: { 'Which host?': { choice: 'localhost' } } } }, { kind: 'token', id: null }, undefined);
+  assert.match(added(again), /kind: decision/);
 });
 
 test('the same card is never stored twice', () => {

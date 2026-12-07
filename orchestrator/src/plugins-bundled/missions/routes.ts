@@ -2284,13 +2284,16 @@ export function registerRoutes(
       }
     }
     const answeredBy = viewerFromRequest(req)?.id;
+    // Only a person's answer carries the origin its screen sends. A token's
+    // answer named "ui_form_submit" was recorded as the person's click (C7).
+    const byPerson = personWrote(req, null);
     const resolve = () => resolvePermission(
-      req.params.id, decision, parseDecisionOrigin(body.origin),
-      answeredBy ? { kind: 'user', id: answeredBy } : undefined,
+      req.params.id, decision, byPerson ? parseDecisionOrigin(body.origin) : 'daemon_token',
+      byPerson ? (answeredBy ? { kind: 'user', id: answeredBy } : undefined) : { kind: 'token', id: answeredBy ?? null },
     );
     // A person's own answer: replaying it into an idle mission is their turn
     // (P16a-2, attended). A token's answer is not.
-    const ok = personWrote(req, null)
+    const ok = byPerson
       ? runAttendedByPerson(pending.mission_id, resolve, { userId: answeredBy ?? null })
       : resolve();
     if (!ok) {
