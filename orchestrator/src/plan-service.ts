@@ -16,6 +16,7 @@ import { landingHolds, landingOf } from './task-landings.js';
 import { integrationOfTask } from './chain-landing.js';
 import { publishPluginRealtime } from './plugins/realtime.js';
 import { bus, type BusEvent } from './bus.js';
+import { planDelivery, type DeliveryStep } from './plan-delivery.js';
 
 /** What the screen and the General read of one package. */
 export type PlanItemView = Omit<ProjectTodoRow, 'acceptance' | 'assignment'> & {
@@ -101,12 +102,19 @@ export function planItemOfTask(task: TaskRow): { root: TaskRow; item: ProjectTod
 }
 
 /** The stage of a root task for the board: its package's when it has one, its chain's otherwise. */
-export function rootStage(root: TaskRow, chain: readonly TaskRow[]): { stage: StageResult; plan: { id: string; pos: number } | null } {
+export function rootStage(root: TaskRow, chain: readonly TaskRow[]): {
+  stage: StageResult; plan: { id: string; pos: number } | null; delivery: DeliveryStep[] | null;
+} {
   const item = root.todo_id ? dbApi.getProjectTodo(root.todo_id) : undefined;
   if (item?.plan_id && item.promoted_task_id === root.id) {
-    return { stage: planItemStage(item, root, chain, stageContext), plan: { id: item.plan_id, pos: item.plan_pos ?? 0 } };
+    const planBranch = !!dbApi.getPlan(item.plan_id)?.branch;
+    return {
+      stage: planItemStage(item, root, chain, stageContext),
+      plan: { id: item.plan_id, pos: item.plan_pos ?? 0 },
+      delivery: planDelivery(item, chain, planBranch),
+    };
   }
-  return { stage: chainStage(root, chain, stageContext), plan: null };
+  return { stage: chainStage(root, chain, stageContext), plan: null, delivery: null };
 }
 
 /** `plans.changed` for the plan's owner: the board and the General's widget reload on it. */

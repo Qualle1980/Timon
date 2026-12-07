@@ -1914,6 +1914,10 @@ if (!todoLaterCols.includes('drop_reason')) db.exec(`ALTER TABLE project_todo AD
 // (`PlanAssignment` as JSON): the plan's wish, written into the first text of
 // its pull request. Who really ran it is the closing report's. NULL = not said.
 if (!todoLaterCols.includes('assignment')) db.exec(`ALTER TABLE project_todo ADD COLUMN assignment TEXT`);
+// When the forge first showed the package's merge on the plan's branch, read
+// back after a push (`plan-pr.ts`): the "in the pull request" step of its
+// delivery (`plan-delivery.ts`). NULL = not confirmed yet.
+if (!todoLaterCols.includes('published_at')) db.exec(`ALTER TABLE project_todo ADD COLUMN published_at INTEGER`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_project_todo_plan ON project_todo(plan_id, plan_pos) WHERE plan_id IS NOT NULL`);
 // The plan's branch (06/12/2026): in a project that lands through pull requests,
 // every code package of a plan goes to one integration branch, landed by one
@@ -5302,6 +5306,8 @@ export type ProjectTodoRow = {
   drop_reason?: string | null;
   /** JSON `PlanAssignment` the plan gave (`planItemAssignment` reads it). */
   assignment?: string | null;
+  /** When the forge first showed the package on the plan's branch (see the `published_at` migration). */
+  published_at?: number | null;
 };
 
 /** Kinds of plan package (`project_todo.kind`). */
@@ -10870,6 +10876,10 @@ export const dbApi = {
       .all(planId, ...(owner.sql === '1=1' ? [] : owner.params)) as ProjectTodoRow[];
   },
   /** Strikes a package: it leaves the plan's open work, with its reason. */
+  /** Stamps the package as shown on the forge, once: a later push keeps the first time. */
+  markPlanItemPublished(todoId: number, at: number = Date.now()): boolean {
+    return db.prepare(`UPDATE project_todo SET published_at = ? WHERE id = ? AND published_at IS NULL`).run(at, todoId).changes === 1;
+  },
   dropPlanItem(todoId: number, reason: string): ProjectTodoRow | undefined {
     const now = Date.now();
     db.prepare(

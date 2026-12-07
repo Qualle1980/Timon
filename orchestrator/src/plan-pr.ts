@@ -201,6 +201,7 @@ export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanP
     return { pushed: false, ready: false, detail: `${branch} was sent, but the forge does not show ${short} yet${RETRY_NOTE}` };
   }
   await clearOutboxUpTo(row, head);
+  await stampPublishedPackages(items, row.repo, head);
   if (!allIntegrated(items)) return { pushed: true, ready: false, detail: `${branch} pushed to ${row.pr_url ?? 'its pull request'}` };
   if ('refusal' in setting || !row.pr_number) {
     return { pushed: true, ready: false, detail: `${branch} pushed; the draft stays a draft: ${'refusal' in setting ? setting.refusal : 'no pull request number'}` };
@@ -236,6 +237,21 @@ async function clearOutboxUpTo(row: IntegrationRow, head: string): Promise<void>
   const waiting = dbApi.getIntegrationById(row.id)?.publish_pending_sha;
   if (!waiting) return;
   if (waiting === head || await isAncestor(row.repo, waiting, head)) dbApi.clearIntegrationPublishPending(row.id, waiting);
+}
+
+/**
+ * The packages the forge now shows: each whose General's merge `head` contains
+ * gets its `published_at` (the "in the pull request" step of its delivery).
+ * Only after the forge was read back, so the board never says "in the pull
+ * request" for a push that did not arrive.
+ */
+async function stampPublishedPackages(items: readonly ProjectTodoRow[], repo: string, head: string): Promise<void> {
+  for (const item of items) {
+    if (item.published_at || !item.promoted_task_id) continue;
+    const merged = dbApi.listVerificationChain(item.promoted_task_id)
+      .find((t) => t.type === 'merge' && t.status === 'DONE' && t.merged_commit_sha)?.merged_commit_sha;
+    if (merged && (merged === head || await isAncestor(repo, merged, head))) dbApi.markPlanItemPublished(item.id);
+  }
 }
 
 /**
