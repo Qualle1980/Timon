@@ -58,7 +58,7 @@ import {
   type InterruptionReason,
 } from './interruption.js';
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
-import { LaunchRefusedError } from './launch-boundary.js';
+import { isLaunchWait, LaunchRefusedError } from './launch-boundary.js';
 import { workerPlaces } from './worker-places.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { approvedCommits, branchHeadSha, reviewBinding, reviewSources } from './code-gate.js';
@@ -113,7 +113,7 @@ const spawnWaitLogged = new Set<string>();
 /** A spawn refusal that is a wait (busy Windows slot / commit budget), not a
  *  failure: the task stays PENDING and is tried again on a later tick. */
 export function isSpawnWaitRefusal(err: unknown): boolean {
-  return err instanceof LaunchRefusedError && (err.code === 'slot_busy' || err.code === 'low_commit');
+  return isLaunchWait(err);
 }
 /** Claims whose spawn is running in this process. Any other claim in the
  *  database was left by a daemon that stopped: one daemon per home. */

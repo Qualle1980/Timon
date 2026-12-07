@@ -137,7 +137,7 @@ import {
 import { decideLaunchHere, gateTurn, refuseLaunch } from './launch-gate.js';
 import { AdmissionDeferredError, admissionRefusal, currentAdmission, pendingStartCount, reserveStart, type AdmissionDeps } from './admission.js';
 import { clearLaunchDeferral, recordLaunchDeferral } from './launch-deferrals.js';
-import { LaunchRefusedError, type LaunchDecision, type LaunchRefusal } from './launch-boundary.js';
+import { isLaunchWait, LaunchRefusedError, type LaunchDecision, type LaunchRefusal } from './launch-boundary.js';
 import type { FenceStatus } from './host/fence.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -2599,7 +2599,7 @@ async function spawnAgentNow(
     // Held back at launch (a worker slot taken between the request's check and the launch): the
     // thread says why, instead of a failed mission without a word.
     if (err instanceof LaunchRefusedError) logLaunchRefused(missionId, opts.backendOverride ?? browserCfg.backend ?? null, err);
-    dbApi.finishMission(missionId, 'failed', -1, cause);
+    dbApi.finishMission(missionId, launchFailureStatus(err), -1, cause);
     throw err;
   }
   // Stopped before its process was registered: the row is closed and announced,
@@ -2651,12 +2651,24 @@ export function withoutGeneralModelOverride<T extends { backend_override?: strin
  * relaunch and the steer restart, so none of them reads it as a crash.
  */
 function launchFailureCause(err: unknown): InterruptionReason | null {
+  // A busy worker slot or a full commit budget is a wait, not a crash: the dispatcher
+  // tries the task again on a later tick (G3/C5, live test 2026-12-06).
+  if (isLaunchWait(err)) return 'launch_deferred';
   // Same for a path the fence refuses (`fencePreflight`): the thread's `fence_refused` names it.
   // And for an `env node` CLI with no Node the host vouches for: a replay meets the same machine.
   return err instanceof CwdUnusableError || err instanceof ReviewNotIndependentError || err instanceof BackgroundCallWithdrawnError
     || err instanceof MissionFenceBlockedError || err instanceof NoTrustedNodeError
     ? null
     : 'crash';
+}
+
+/**
+ * Status of a mission whose turn threw before its process ran. A launch held back
+ * for a busy slot or a full commit budget ends `terminated`: nothing failed, and a
+ * `failed` row read as "the reviewer failed" while the task was simply waiting.
+ */
+function launchFailureStatus(err: unknown): 'failed' | 'terminated' {
+  return isLaunchWait(err) ? 'terminated' : 'failed';
 }
 
 /**
@@ -4233,7 +4245,7 @@ async function relaunchWithPermissionMode(
       });
     } catch (err) {
       if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
-      dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
+      dbApi.finishMission(missionId, launchFailureStatus(err), -1, launchFailureCause(err));
       throw err;
     }
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
@@ -4294,7 +4306,7 @@ async function startFreshGeneralSession(live: RunningAgent, handoffPath: string 
       });
     } catch (err) {
       if (stoppedByPerson(missionId)) return 'refused';
-      dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
+      dbApi.finishMission(missionId, launchFailureStatus(err), -1, launchFailureCause(err));
       throw err;
     }
     return 'started';
@@ -4578,7 +4590,7 @@ export async function respawnWithResume(
     // prompt, binary not found…). It's a crash, not a mystery — saying so
     // avoids finishMission's `unknown` net flattening it. A folder that is
     // gone is the exception (`launchFailureCause`).
-    dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
+    dbApi.finishMission(missionId, launchFailureStatus(err), -1, launchFailureCause(err));
     throw err;
   }
   if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
@@ -5880,7 +5892,7 @@ async function restartTurnWith(
       });
     } catch (err) {
       if (stoppedByPerson(missionId)) return { outcome: 'not_running' };
-      dbApi.finishMission(missionId, 'failed', -1, launchFailureCause(err));
+      dbApi.finishMission(missionId, launchFailureStatus(err), -1, launchFailureCause(err));
       throw err;
     }
     if (stoppedByPerson(missionId)) return { outcome: 'not_running' };
