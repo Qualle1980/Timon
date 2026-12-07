@@ -109,9 +109,18 @@ const identities = new Map<string, SlotGitIdentity>();
 
 /** `user.name` and `user.email` as git resolves them in `repo`, as `pr-open.ts` compares them; null when one is missing. */
 export async function projectGitIdentity(repo: string): Promise<SlotGitIdentity | null> {
+  return gitConfigIdentity(['-C', repo, 'config']);
+}
+
+/** `user.name` and `user.email` of the daemon account's own global git configuration; null when one is missing. */
+export async function daemonGitIdentity(): Promise<SlotGitIdentity | null> {
+  return gitConfigIdentity(['config', '--global']);
+}
+
+async function gitConfigIdentity(prefix: readonly string[]): Promise<SlotGitIdentity | null> {
   const read = async (key: string): Promise<string> => {
     try {
-      const r = await getHost().execAsync('git', ['-C', repo, 'config', '--get', key], { timeout: 30_000, windowsHide: true });
+      const r = await getHost().execAsync('git', [...prefix, '--get', key], { timeout: 30_000, windowsHide: true });
       return r.code === 0 ? r.stdout.trim() : '';
     } catch {
       return '';
@@ -120,6 +129,32 @@ export async function projectGitIdentity(repo: string): Promise<SlotGitIdentity 
   const name = await read('user.name');
   const email = await read('user.email');
   return name && email ? { name, email } : null;
+}
+
+/**
+ * The daemon account's global identity, for the launches the project names none for: the
+ * General's own (its slot is no fenced start, so it committed as `timon-wg`, PR #277 on
+ * 07/12/2026), and a later turn of a worker after a daemon restart. The slot hook is synchronous,
+ * so it is read ahead: primed when the dispatcher starts (`primeDaemonGitIdentity`), read again
+ * after every launch for the next one. Never primed (tests, fence off): no git is run for it.
+ */
+let daemonIdentity: SlotGitIdentity | null = null;
+let daemonIdentityPrimed = false;
+let daemonIdentityReading: Promise<void> | null = null;
+
+export function primeDaemonGitIdentity(read: () => Promise<SlotGitIdentity | null> = daemonGitIdentity): Promise<void> {
+  daemonIdentityPrimed = true;
+  daemonIdentityReading ??= read()
+    .then((identity) => { daemonIdentity = identity; })
+    .catch(() => { /* kept as it was: the next launch reads it again */ })
+    .finally(() => { daemonIdentityReading = null; });
+  return daemonIdentityReading;
+}
+
+/** Tests: forget the daemon identity read so far. */
+export function resetDaemonGitIdentityForTest(): void {
+  daemonIdentity = null;
+  daemonIdentityPrimed = false;
 }
 
 async function rememberIdentity(missionId: string, repo: string): Promise<void> {
@@ -206,8 +241,16 @@ const MISSION_UNIT = /-mission-([0-9a-f-]{8})-[0-9a-z]+\.policy$/i;
  * names the clone as working folder for the later launches. Throws (the
  * launch is refused, the slot freed) when the base cannot reach the slot.
  */
-export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string; gitIdentity?: SlotGitIdentity } {
+export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string; gitIdentity?: SlotGitIdentity; fallbackGitIdentity?: SlotGitIdentity } {
   if (!windowsFenceOn()) return {};
+  const told = fencedSlotPlace(launch);
+  const fallback = daemonIdentity;
+  if (daemonIdentityPrimed) void primeDaemonGitIdentity();
+  return !told.gitIdentity && fallback ? { ...told, fallbackGitIdentity: fallback } : told;
+}
+
+/** Where a launch works and, when its project names one, the identity it commits as. */
+function fencedSlotPlace(launch: SlotLaunch): { cwd?: string; gitIdentity?: SlotGitIdentity } {
   const unit = MISSION_UNIT.exec(basename(launch.policyFile));
   if (!unit) return {};
   const prefix = unit[1]!.toLowerCase();

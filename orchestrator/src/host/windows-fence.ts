@@ -597,7 +597,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
   };
 
   /** The slot and request id of each launch the allocator gave a slot, by its request file. */
-  const launches = new Map<string, { slot: WorkerSlotId; requestId: string; run: WinfenceRun; inDir?: string; runtimeId?: string; gitIdentity?: SlotGitIdentity }>();
+  const launches = new Map<string, { slot: WorkerSlotId; requestId: string; run: WinfenceRun; inDir?: string; runtimeId?: string; gitIdentity?: SlotGitIdentity; fallbackGitIdentity?: SlotGitIdentity }>();
 
   // Timon's MCP scripts, where the slots read them and cannot change them (P16d-11).
   const runtime = createSlotRuntime({
@@ -962,6 +962,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       const { manifest, slot } = where;
       let run: WinfenceRun;
       let gitIdentity: SlotGitIdentity | undefined;
+      let fallbackGitIdentity: SlotGitIdentity | undefined;
       try {
         const settings = deps.settings();
         const root = normalizeWinPath(slot.root);
@@ -970,6 +971,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         const told = slotLaunchHook()?.({ policyFile, slot: slot.id, root });
         const cwd = told?.cwd ?? root;
         gitIdentity = told?.gitIdentity;
+        fallbackGitIdentity = told?.fallbackGitIdentity;
         const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, WINDOWS_ACCOUNT_FIXED_ENV);
         const reach = reachOf(manifest, slot);
         const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists, (path) => slotCanRead(path, reach));
@@ -994,7 +996,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         deps.slots?.abandon(slot.id, requestId);
         throw err;
       }
-      launches.set(policyFile, { slot: slot.id, requestId, run, ...(gitIdentity ? { gitIdentity } : {}) });
+      launches.set(policyFile, { slot: slot.id, requestId, run, ...(gitIdentity ? { gitIdentity } : {}), ...(fallbackGitIdentity ? { fallbackGitIdentity } : {}) });
       // `slot` reaches MissionFenceOutcome so the reaper can tell the General's `wg` from a worker slot.
       return { cmd: manifest.launcher.path, args: hullArgs(manifest, slot, ['launch', policyFile]), slot: slot.id };
     },
@@ -1083,6 +1085,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         const plan = prepareSlotLaunch({
           ...binding, args: launch.run.args, scripts: holders.length > 0 || binding.home !== undefined, ...(configDir ? { configDir } : {}),
           ...(launch.gitIdentity ? { gitIdentity: launch.gitIdentity } : {}),
+          ...(launch.fallbackGitIdentity ? { fallbackGitIdentity: launch.fallbackGitIdentity } : {}),
         }, reach, slotFs, warn);
         launch.inDir = plan.inDir;
         // The mission's names win over the daemon's own environment, whatever their case; the fence's own win over both.

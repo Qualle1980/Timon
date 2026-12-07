@@ -440,3 +440,39 @@ test('a worker commits as the project repository identity when the daemon names 
   assert.equal(env['GIT_COMMITTER_NAME'], 'Pat Example');
   assert.equal(env['GIT_COMMITTER_EMAIL'], 'pat@example.invalid');
 });
+
+test('a launch with only the daemon\'s fallback identity names it as its global git configuration, never as GIT_AUTHOR_* (wrong: the General commits as timon-wg, or the daemon\'s identity overrides a repository\'s own)', () => {
+  const fs = machine();
+  const fence = fenceOn(fs);
+  const policyFile = request();
+  setSlotLaunchHook(() => ({ fallbackGitIdentity: { name: 'Dana Daemon', email: 'dana@example.invalid' } }));
+  try {
+    fence.wrap({} as never, 'C:\\Windows\\System32\\cmd.exe', ['/d', '/c', 'whoami'], policyFile);
+  } finally {
+    setSlotLaunchHook(null);
+  }
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {} });
+  const env = sent(policyFile).env;
+  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']) assert.equal(env[name], undefined, name);
+  const file = env['GIT_CONFIG_GLOBAL'] ?? '';
+  assert.ok(key(file).startsWith(key(`${SLOT_ROOT}\\missions\\${MISSION}\\in\\`)), file);
+  const text = fs.text(file);
+  assert.match(text, /\[user\]\n\tname = "Dana Daemon"\n\temail = "dana@example\.invalid"/);
+  assert.ok(text.indexOf('[include]') < text.indexOf('[user]'), 'the slot account\'s own files come first, the fallback identity over them');
+});
+
+test('the project identity wins over the fallback: it is sent as GIT_AUTHOR_*, and no configuration file is written (wrong: the outbox holds a worker PR again)', () => {
+  const fs = machine();
+  const fence = fenceOn(fs);
+  const policyFile = request();
+  setSlotLaunchHook(() => ({ gitIdentity: { name: 'Pat Example', email: 'pat@example.invalid' }, fallbackGitIdentity: { name: 'Dana Daemon', email: 'dana@example.invalid' } }));
+  try {
+    fence.wrap({} as never, 'C:\\Windows\\System32\\cmd.exe', ['/d', '/c', 'whoami'], policyFile);
+  } finally {
+    setSlotLaunchHook(null);
+  }
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {} });
+  const env = sent(policyFile).env;
+  assert.equal(env['GIT_AUTHOR_NAME'], 'Pat Example');
+  assert.equal(env['GIT_CONFIG_GLOBAL'], undefined);
+});
