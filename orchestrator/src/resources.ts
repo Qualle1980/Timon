@@ -966,16 +966,21 @@ export function refuseRaisedModeOutsideWorkerFence(missionId: string): LaunchRef
  * fence that composes the child's own (`HostFence.bind`: the Windows worker
  * slot gets the mission's identity, token and files). Throws
  * `LaunchRefusedError` when the launch cannot run there: nothing was started,
- * the caller releases the launch.
+ * the caller releases the launch. `subject`: what the refusal is recorded for,
+ * the mission by default (a one-shot names its own deferral).
  */
-export function bindFencedLaunch(outcome: MissionFenceOutcome | null, binding: FenceLaunchBinding, fence?: HostFence): void {
+export function bindFencedLaunch(
+  outcome: MissionFenceOutcome | null,
+  binding: FenceLaunchBinding,
+  fence?: HostFence,
+  subject: { kind: DeferralSubject; id: string } = { kind: 'mission', id: binding.missionId },
+): void {
   if (outcome?.state !== 'fenced') return;
   const host = fence ?? currentHost()?.fence;
   if (host?.mechanism !== outcome.mechanism || !host.bind) return;
   try {
     host.bind(outcome.policyFile, binding);
   } catch (err) {
-    const subject = { kind: 'mission' as const, id: binding.missionId };
     if (err instanceof SlotLaunchRefusal) throw refuseSlotLaunch(err, subject);
     throw refuseLaunch({
       ok: false, code: 'fence_wrap_failed',
