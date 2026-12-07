@@ -251,6 +251,29 @@ test('a push git calls a success is not published until the forge shows it', asy
   assert.equal(r.published, false);
   assert.match(r.note ?? '', /does not show/);
   assert.equal(dbApi.getIntegration(f.repo, f.planBranch)?.publish_pending_sha, r.sha);
+  assert.equal(dbApi.getProjectTodo(f.items[0]!.id)?.published_at ?? null, null, 'never "in the pull request" for a push the forge does not show');
+});
+
+test('a package is stamped "in the pull request" only once the forge shows its merge, and only once', async () => {
+  const f = planFixture(2);
+  const c = packageChain(f, 0);
+  const down = await integrateTaskBranch(c.mergeId, deps(() => f.start, { down: true }));
+  assert.ok(down.ok, JSON.stringify(down));
+  assert.equal(dbApi.getProjectTodo(f.items[0]!.id)?.published_at ?? null, null, 'a failed push stamps nothing');
+
+  const { republishPendingPlans } = await import('./plan-publish-outbox.js');
+  await republishPendingPlans(deps(() => f.start));
+  const stamped = dbApi.getProjectTodo(f.items[0]!.id)?.published_at;
+  assert.equal(typeof stamped, 'number', 'the forge shows it: the package is in the pull request');
+  assert.equal(dbApi.getProjectTodo(f.items[1]!.id)?.published_at ?? null, null, 'a package not integrated yet is not stamped');
+
+  // The next package's push keeps the first package's first time.
+  const second = packageChain(f, 1);
+  const head = git(f.repo, 'rev-parse', f.planBranch);
+  const r2 = await integrateTaskBranch(second.mergeId, deps(() => head));
+  assert.ok(r2.ok, JSON.stringify(r2));
+  assert.equal(dbApi.getProjectTodo(f.items[0]!.id)?.published_at, stamped);
+  assert.equal(typeof dbApi.getProjectTodo(f.items[1]!.id)?.published_at, 'number');
 });
 
 test('the outbox drops a commit the branch never got, and one whose pull request is concluded', async () => {

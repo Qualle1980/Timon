@@ -1027,7 +1027,7 @@ export function validateTaskBody(
 function chainStageFields(task: TaskRow, listChain: (rootId: string) => TaskRow[]): Record<string, unknown> {
   if (!CHAIN_ROOT_TYPES.has(task.type) || task.verification_root_id || task.parent_task_id) return {};
   const chain = listChain(task.id);
-  const { stage, plan } = rootStage(task, chain);
+  const { stage, plan, delivery } = rootStage(task, chain);
   const current = chain.filter((c) => c.type === 'code').sort((a, b) => b.iteration - a.iteration || b.created_at - a.created_at)[0] ?? task;
   return {
     chain_stage: stage.stage,
@@ -1035,6 +1035,8 @@ function chainStageFields(task: TaskRow, listChain: (rootId: string) => TaskRow[
     max_rounds: stage.maxRounds,
     plan,
     landing_state: landingStateOf(current.id),
+    // A plan package: delivered, reviewed, in the plan's branch, in its pull request, on the target.
+    ...(delivery ? { delivery } : {}),
   };
 }
 

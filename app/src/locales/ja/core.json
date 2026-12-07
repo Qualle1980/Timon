@@ -1811,6 +1811,16 @@
     "filterSearch": "検索",
     "filterSearchPlaceholder": "タスクを検索…",
     "resetFilters": "フィルターをリセット",
+    "chain": {
+      "delivery": {
+        "title": "デリバリー",
+        "delivered": "納品済み",
+        "reviewed": "レビュー済み",
+        "in_plan_branch": "プランブランチ内",
+        "in_pr": "プルリクエスト内",
+        "on_target": "ターゲット到達"
+      }
+    },
     "modelChange": "モデルを変更 (現在 {model})",
     "modelSaveFailed": "モデルを変更できませんでした: {error}",
     "title": "Kanban",

@@ -1811,6 +1811,16 @@
     "filterSearch": "검색",
     "filterSearchPlaceholder": "작업 검색…",
     "resetFilters": "필터 초기화",
+    "chain": {
+      "delivery": {
+        "title": "전달",
+        "delivered": "전달됨",
+        "reviewed": "검토됨",
+        "in_plan_branch": "계획 브랜치에 있음",
+        "in_pr": "풀 리퀘스트에 있음",
+        "on_target": "대상에 반영됨"
+      }
+    },
     "modelChange": "모델 변경 (현재 {model})",
     "modelSaveFailed": "모델을 변경할 수 없습니다: {error}",
     "title": "Kanban",

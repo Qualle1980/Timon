@@ -1811,6 +1811,16 @@
     "filterSearch": "Cerca",
     "filterSearchPlaceholder": "Cerca attività…",
     "resetFilters": "Azzera i filtri",
+    "chain": {
+      "delivery": {
+        "title": "Consegna",
+        "delivered": "Consegnato",
+        "reviewed": "Revisionato",
+        "in_plan_branch": "Nel branch del piano",
+        "in_pr": "Nella pull request",
+        "on_target": "Sull'obiettivo"
+      }
+    },
     "modelChange": "Cambia il modello (ora {model})",
     "modelSaveFailed": "Impossibile cambiare il modello: {error}",
     "title": "Kanban",

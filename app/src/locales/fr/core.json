@@ -1609,7 +1609,15 @@
       },
       "reworkBadge": "Tour {round}/{max} – revue non réussie",
       "integrateHint": "Réussi – en attente d'intégration",
-      "prLink": "Ouvrir la pull request"
+      "prLink": "Ouvrir la pull request",
+      "delivery": {
+        "title": "Livraison",
+        "delivered": "Livré",
+        "reviewed": "Revu",
+        "in_plan_branch": "Dans la branche du plan",
+        "in_pr": "Dans la pull request",
+        "on_target": "Sur la cible"
+      }
     },
     "modelChange": "Changer le modèle (actuellement {model})",
     "modelSaveFailed": "Impossible de changer le modèle : {error}",

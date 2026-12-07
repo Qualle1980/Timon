@@ -1811,6 +1811,16 @@
     "filterSearch": "Pesquisar",
     "filterSearchPlaceholder": "Pesquisar tarefas…",
     "resetFilters": "Redefinir filtros",
+    "chain": {
+      "delivery": {
+        "title": "Entrega",
+        "delivered": "Entregue",
+        "reviewed": "Revisado",
+        "in_plan_branch": "No branch do plano",
+        "in_pr": "No pull request",
+        "on_target": "No destino"
+      }
+    },
     "modelChange": "Alterar o modelo (agora {model})",
     "modelSaveFailed": "Não foi possível alterar o modelo: {error}",
     "title": "Kanban",

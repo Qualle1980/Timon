@@ -1841,6 +1841,16 @@
     "filterSearch": "搜索",
     "filterSearchPlaceholder": "搜索任务…",
     "resetFilters": "重置筛选条件",
+    "chain": {
+      "delivery": {
+        "title": "交付",
+        "delivered": "已交付",
+        "reviewed": "已审查",
+        "in_plan_branch": "已在计划分支",
+        "in_pr": "已在拉取请求",
+        "on_target": "已达目标"
+      }
+    },
     "modelChange": "更改模型（当前：{model}）",
     "modelSaveFailed": "无法更改模型：{error}",
     "title": "看板",

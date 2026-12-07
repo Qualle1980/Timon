@@ -27,6 +27,11 @@ import {
   type ChainStep,
   type ChainStepState,
 } from '@/lib/kanban-chain-fold';
+import {
+  currentDeliveryStepIndex,
+  deliverySteps,
+  type DeliveryStep,
+} from '@/lib/kanban-delivery';
 import { canMarkMerged } from '@/lib/mark-merged';
 import { effectiveProgress } from '@/lib/project-todo-tags';
 import { hasSeriesGraph } from '@/lib/series-graph';
@@ -56,6 +61,12 @@ function stepLabel(step: ChainStep): string {
     return `${kind} ${step.detail} ${i18n(`kanbanPage.chain.rework.${stateKey}`)} ${mark}`;
   }
   return `${kind} ${mark}`;
+}
+
+function deliveryStepLabel(step: DeliveryStep): string {
+  const label = i18n(`kanbanPage.chain.delivery.${step.step}`);
+  const mark = step.done ? STEP_MARK.done : STEP_MARK.pending;
+  return `${label} ${mark}`;
 }
 
 const PRIORITY_CLASS: Record<PriorityTone, string> = {
@@ -164,11 +175,13 @@ export function KanbanTaskCard({
 
   const validation = running && needsAction && !waiting;
   const steps = chainSteps(t, byId);
+  const delivery = deliverySteps(t);
+  const deliveryCurrent = currentDeliveryStepIndex(t);
   const reworkBadge = showsReworkBadge(t);
   const integrateHint = showsIntegrateHint(t);
   const acceptance = todo?.acceptance?.filter((line) => line.trim().length > 0) ?? [];
   const prUrl = todo?.landing?.prUrl ?? null;
-  const chainContext = steps.length > 0 || reworkBadge || integrateHint || acceptance.length > 0 || prUrl;
+  const chainContext = steps.length > 0 || delivery.length > 0 || reworkBadge || integrateHint || acceptance.length > 0 || prUrl;
   const context = (waiting || validation || t.interrupted_reason || t.blocked_reason || chainContext) ? (
     <>
       {waiting && (
@@ -218,6 +231,31 @@ export function KanbanTaskCard({
       {steps.length > 0 && (
         <div data-chain-steps="" className="text-[11px] tabular-nums text-muted-foreground">
           {steps.map(stepLabel).join(' · ')}
+        </div>
+      )}
+      {delivery.length > 0 && (
+        <div
+          data-delivery-steps=""
+          title={i18n('kanbanPage.chain.delivery.title')}
+          aria-label={i18n('kanbanPage.chain.delivery.title')}
+          className="flex flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground"
+        >
+          {delivery.map((step, i) => {
+            const current = i === deliveryCurrent;
+            const muted = !step.done && !current;
+            return (
+              <span
+                key={step.step}
+                className={cn(
+                  current && 'font-semibold text-foreground',
+                  muted && 'text-muted-foreground/70',
+                  step.done && !current && 'text-muted-foreground',
+                )}
+              >
+                {deliveryStepLabel(step)}
+              </span>
+            );
+          })}
         </div>
       )}
       {acceptance.length > 0 && (
