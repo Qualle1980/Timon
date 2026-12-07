@@ -81,7 +81,7 @@ import {
 } from './backend-fallback.js';
 import { seriesLlmChoice } from './series-service.js';
 import { autoCloseEvidence } from './task-close-evidence.js';
-import { fencedDirective, fencedReviewApplies, fencedReviewDirective, fencedStartApplies, forgetFencedStart, prepareFencedReview, prepareFencedStart, projectBaseOf, windowsFenceOn, type FencedStart } from './fenced-landing.js';
+import { fencedDirective, fencedReviewApplies, fencedReviewDirective, fencedStartApplies, forgetFencedStart, prepareFencedReview, prepareFencedStart, primeDaemonGitIdentity, projectBaseOf, windowsFenceOn, type FencedStart } from './fenced-landing.js';
 import { ensureTaskBranch } from './host/windows-bundle.js';
 import { landingHolds } from './task-landings.js';
 import { awaitsGeneral } from './general-integrate.js';
@@ -3123,6 +3123,8 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
 /** `pass` is a parameter for tests only. */
 export function startDispatcher(intervalMs = DEFAULT_INTERVAL_MS, pass: () => Promise<void> = dispatch): () => void {
   const unwatch = watchMissionComplete();
+  // The daemon account's commit identity, ready before the first fenced launch asks for it (the General's).
+  if (windowsFenceOn()) void primeDaemonGitIdentity();
   // Run once immediately at startup, then on interval — once the providers shipped as plugins are registered: a
   // pass that found `codex` unknown would send its tasks to another backend without a word.
   let stopped = false;

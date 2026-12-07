@@ -458,6 +458,32 @@ function ownerMissionOf(msg: AgentMessageRow, agent: string): string | null {
   return null;
 }
 
+/**
+ * The General's current conversation when `missionId` is an older General
+ * mission of the same General, `missionId` otherwise.
+ *
+ * A General keeps one conversation at a time (`general_instances.conversation_mission_id`,
+ * moved by `linkGeneralMission` on every fresh start). A plan made by an earlier
+ * conversation still names that mission as its creator, so a return of the plan
+ * (a pull request closed, a task done) was routed there: resuming it needs the
+ * General's slot, which the current conversation holds, and the launch was
+ * refused until the message expired (live 2026-12-07, "Pull request closed" lost
+ * after 6 `slot_busy` refusals). The current conversation is the one the person
+ * talks to: it receives the message, or defers it while its turn runs.
+ */
+function currentGeneralConversation(missionId: string): string {
+  const generalId = generalStore.generalOfMission(missionId);
+  if (!generalId) return missionId;
+  const current = generalStore.getInstance(generalId)?.conversationMissionId ?? null;
+  if (!current || current === missionId) return missionId;
+  const from = dbApi.getMission(missionId);
+  const to = dbApi.getMission(current);
+  if (!from || !to || !sameAgent(from.agent_name, to.agent_name) || from.owner_user_id !== to.owner_user_id) {
+    return missionId;
+  }
+  return current;
+}
+
 /** Project (series) this message is returning from, and the mission currently
  *  piloting it if that mission may receive this message (see `pilotServes`).
  *  Null when the message does not come from a task, or from a task outside a
@@ -709,7 +735,8 @@ async function routeToOwnerMissions(
   const unrouted: AgentMessageRow[] = [];
   const byMission = new Map<string, AgentMessageRow[]>();
   for (const msg of messages) {
-    const owner = ownerMissionOf(msg, agent);
+    const found = ownerMissionOf(msg, agent);
+    const owner = found ? currentGeneralConversation(found) : null;
     // A series pilot of ANOTHER agent (see `pilotServes`) runs on its own
     // backend: the recipient's says nothing about whether it can be resumed.
     // Judge that mission itself; when it cannot be resumed, the return falls

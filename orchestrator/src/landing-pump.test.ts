@@ -25,7 +25,8 @@ const { dbApi } = await import('./db.js');
 const { config, setConfig } = await import('./config/load.js');
 const { landingOf, moveLanding, openLanding, submitResult } = await import('./task-landings.js');
 const { pumpLandings, setLandingPumpDepsForTest, RESULT_BUNDLE_MAX_BYTES, RESULT_BUNDLE_REF } = await import('./landing-pump.js');
-const { carriedRefAfterClone, fencedDirective, fencedSlotChoice, fencedSlotLaunch, missionWorkFolder, prepareFencedStart, projectBaseOf, resultBundlePath, winfenceGitDir } = await import('./fenced-landing.js');
+const { carriedRefAfterClone, daemonGitIdentity, fencedDirective, fencedSlotChoice, fencedSlotLaunch, missionWorkFolder, prepareFencedStart, primeDaemonGitIdentity, projectBaseOf, resetDaemonGitIdentityForTest, resultBundlePath, winfenceGitDir } = await import('./fenced-landing.js');
+const { slotGitConfig } = await import('./host/windows-slot-files.js');
 const { importResultBundle } = await import('./host/windows-bundle.js');
 const { WORKTREES_ROOT } = await import('./worktree.js');
 
@@ -336,6 +337,74 @@ test('slot hook: every launch of a mission commits as the project repository ide
   const work = missionWorkFolder(slot, start.missionId);
   assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '1'), slot: 'w2', root: slot }), { cwd: work, gitIdentity: identity });
   assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '2'), slot: 'w2', root: slot }), { cwd: work, gitIdentity: identity }, 'a later turn too');
+});
+
+test('slot hook: a launch the project names no identity for (the General\'s) gets the daemon account\'s global one as fallback (Wrong: the General commits as timon-wg, PR #277 on 07/12/2026)', async () => {
+  const dir = join(ROOT, `hook-${++n}`);
+  const repo = join(dir, 'repo');
+  const slot = join(dir, 'wg');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(slot, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  commit(repo, 'a.txt', 'a\n');
+  git(repo, 'config', 'user.name', 'Pat Example');
+  git(repo, 'config', 'user.email', 'pat@example.invalid');
+  const policyFile = (missionId: string, seq: string) => join(dir, `timon-x-mission-${missionId.slice(0, 8)}-${seq}.policy`);
+  const daemon = { name: 'Dana Daemon', email: 'dana@example.invalid' };
+  // The daemon account's own global file, read by real git (never the real home's).
+  const global = join(dir, 'daemon.gitconfig');
+  writeFileSync(global, `[user]\n\tname = ${daemon.name}\n\temail = ${daemon.email}\n`);
+  process.env.GIT_CONFIG_GLOBAL = global;
+  try {
+    assert.deepEqual(await daemonGitIdentity(), daemon);
+  } finally {
+    process.env.GIT_CONFIG_GLOBAL = EMPTY_GLOBAL;
+  }
+
+  fence(true);
+  const general = randomUUID();
+  try {
+    assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(general, '1'), slot: 'wg', root: slot }), {}, 'not primed: no fallback, no git run');
+    await primeDaemonGitIdentity(async () => daemon);
+    assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(general, '2'), slot: 'wg', root: slot }), { fallbackGitIdentity: daemon });
+    // A worker whose project names an identity keeps it: the fallback is not offered over it.
+    const start = await prepareFencedStart({ id: randomUUID() }, repo, 'main');
+    assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '1'), slot: 'w2', root: join(dir, 'w2') }),
+      { cwd: missionWorkFolder(join(dir, 'w2'), start.missionId), gitIdentity: { name: 'Pat Example', email: 'pat@example.invalid' } });
+  } finally {
+    resetDaemonGitIdentityForTest();
+  }
+});
+
+test('the fallback identity is a global configuration: a repository with an identity of its own keeps it, one without commits as the fallback (Wrong: GIT_AUTHOR_* would put the daemon over every repository)', () => {
+  const dir = join(ROOT, `ident-${++n}`);
+  const home = join(dir, 'home');
+  const own = join(dir, 'own');
+  const bare = join(dir, 'bare');
+  for (const d of [home, own, bare]) mkdirSync(d, { recursive: true });
+  const file = join(dir, 'timon.gitconfig');
+  writeFileSync(file, slotGitConfig({ name: 'Dana "D" Daemon', email: 'dana@example.invalid' })!);
+  // The slot account's own global file, included: kept for what it sets, under the fallback's identity.
+  writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = timon-wg\n[core]\n\tabbrev = 9\n');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: file, HOME: home, USERPROFILE: home };
+  const ident = (cwd: string): string => {
+    const r = spawnSync('git', ['var', 'GIT_AUTHOR_IDENT'], { cwd, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.replace(/ \d+ [+-]\d{4}\s*$/, '');
+  };
+  const run = (cwd: string, ...args: string[]): string => {
+    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  run(bare, 'init', '-q');
+  run(own, 'init', '-q');
+  run(own, 'config', 'user.name', 'Pat Example');
+  run(own, 'config', 'user.email', 'pat@example.invalid');
+  assert.equal(ident(bare), 'Dana "D" Daemon <dana@example.invalid>');
+  assert.equal(ident(own), 'Pat Example <pat@example.invalid>');
+  assert.equal(run(bare, 'config', '--get', 'core.abbrev'), '9', 'the slot account\'s own global settings still apply');
+  assert.equal(slotGitConfig({ name: 'two\nlines', email: 'x@example.invalid' }), null);
 });
 
 test('slot hook: the first launch gets the base bundle and opens the row, later ones start in the clone (Wrong: a mission in a slot without its base, or a landing with no slot)', async () => {

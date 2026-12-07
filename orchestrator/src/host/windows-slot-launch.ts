@@ -26,9 +26,12 @@ export type SlotGitIdentity = { readonly name: string; readonly email: string };
 /**
  * `cwd`: the working folder inside the slot; absent: the slot root.
  * `gitIdentity`: the project repository's own identity, which the outbox
- * checks every commit against (`pr-open.ts`); absent: the slot's own name.
+ * checks every commit against (`pr-open.ts`); it wins over any repository's.
+ * `fallbackGitIdentity`: the daemon account's own, for a launch the project
+ * names none for (the General's); a repository with an identity of its own
+ * keeps it. Neither: the slot's own name.
  */
-export type SlotLaunchHook = (launch: SlotLaunch) => { cwd?: string; gitIdentity?: SlotGitIdentity };
+export type SlotLaunchHook = (launch: SlotLaunch) => { cwd?: string; gitIdentity?: SlotGitIdentity; fallbackGitIdentity?: SlotGitIdentity };
 
 let hook: SlotLaunchHook | null = null;
 

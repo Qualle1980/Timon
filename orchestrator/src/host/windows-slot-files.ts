@@ -229,9 +229,33 @@ export type SlotLaunchInput = {
   readonly scripts?: boolean;
   /** The CLI keeps its configuration in the mission's own folder: `env` names it `dir`. */
   readonly configDir?: { readonly env: string; readonly dir: string };
-  /** The project repository's commit identity; absent: the slot's own name. */
+  /** The project repository's commit identity, over any repository's; absent: the fallback, else the slot's own name. */
   readonly gitIdentity?: { readonly name: string; readonly email: string };
+  /** The daemon account's own identity, under a repository's own (`slotGitConfig`); absent: the slot's own name. */
+  readonly fallbackGitIdentity?: { readonly name: string; readonly email: string };
 };
+
+/**
+ * A global git configuration for a slot launch that names `who` and keeps the slot account's own
+ * global files (included first, so `who` wins over them; the repository's own configuration wins
+ * over both, being local). Null when a value cannot be written as one configuration line.
+ */
+export function slotGitConfig(who: { readonly name: string; readonly email: string }): string | null {
+  const quote = (value: string): string | null =>
+    value === '' || /[\r\n\0]/.test(value) ? null : `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const name = quote(who.name);
+  const email = quote(who.email);
+  if (name === null || email === null) return null;
+  return [
+    '[include]',
+    '\tpath = ~/.gitconfig',
+    '\tpath = ~/.config/git/config',
+    '[user]',
+    `\tname = ${name}`,
+    `\temail = ${email}`,
+    '',
+  ].join('\n');
+}
 
 export type SlotLaunchPlan = {
   readonly args: string[];
@@ -439,12 +463,25 @@ export function prepareSlotLaunch(
   // names one: the outbox lets only commits authored and committed as that identity reach GitHub
   // (`checkIdentity`, plan test run 07/12/2026: a worker commit as `timon-w3` held the PR for good).
   // Otherwise the slot's own name. Provider or mission names of the same name win.
-  const slotGit = `timon-${slot.id}`;
-  const who = input.gitIdentity ?? { name: slotGit, email: `${slotGit}@timon.local` };
-  const gitIdentity = {
-    GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email,
-    GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email,
-  };
+  // The daemon account's identity for a launch the project names none for (the General's,
+  // PR #277 on 07/12/2026 committed as `timon-wg`): as the global configuration of the launch,
+  // never as GIT_AUTHOR_*/GIT_COMMITTER_*, which git puts over every configuration. A repository
+  // with an identity of its own thus keeps it, as the outbox compares (`checkIdentity`).
+  const fallbackConfig = !input.gitIdentity && input.fallbackGitIdentity ? slotGitConfig(input.fallbackGitIdentity) : null;
+  let gitIdentity: Record<string, string>;
+  if (fallbackConfig !== null) {
+    open();
+    const file = copyName('timon.gitconfig');
+    fs.write(file, fallbackConfig);
+    gitIdentity = { GIT_CONFIG_GLOBAL: file };
+  } else {
+    const slotGit = `timon-${slot.id}`;
+    const who = input.gitIdentity ?? { name: slotGit, email: `${slotGit}@timon.local` };
+    gitIdentity = {
+      GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email,
+      GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email,
+    };
+  }
   // The contract's NEVER names (a private HOME's USERPROFILE, APPDATA) are dropped here, never sent.
   const merged = { ...gitIdentity, ...provider, ...mission };
   const { env } = winfenceEnv(merged, { names: Object.keys(merged), prefixes: [] }, {});

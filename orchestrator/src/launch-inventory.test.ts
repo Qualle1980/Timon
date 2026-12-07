@@ -98,7 +98,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/integration-preview.ts': 'S',
   'src/landing-branch-delete.ts': 'S',
   'src/repo-branches.ts': 'S',
-  'src/fenced-landing.ts': 'S', // the daemon's own `git config --get` of the project's commit identity, read-only
+  'src/fenced-landing.ts': 'S', // the daemon's own `git config --get` of the project's and its account's global commit identity, read-only
   'src/routines.ts': 'S', // the backup worker, Timon's own module
   'src/series-integration.ts': 'S',
   'src/worktree-build-cache.ts': 'S',
