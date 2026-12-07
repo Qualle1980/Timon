@@ -673,6 +673,7 @@ for (const platform of ['win32', 'darwin', 'linux']) {
         shellDaemonRuntime: () => ({ execPath: 'node', env: {} }), upgradePackagedService: async () => { calls.push('service'); return { sessionFallback: false }; },
         originOf: () => 'http://127.0.0.1', probeHealth: async () => ({ ok: true }),
         isTimon: () => true, daemonUp: false, tray: {},
+        trayWanted: () => true,
         buildTray: () => { calls.push('tray'); },
         completeApprovedUpdate: async () => { if (pending) calls.push('ready'); context.updateWindow = null; },
         showWindow: () => { calls.push('window'); }, rearmAppIfDown: () => { calls.push('rearm'); }, noteDesktopOpened: () => {}, snapshotFailure: () => null, unshownSnapshotWarning: () => null,
