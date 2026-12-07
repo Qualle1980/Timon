@@ -12,6 +12,9 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 await import('../../../tests/helpers/paid-license.js');
 delete process.env.TIMON_TERMINAL_WEB_ENABLED;
@@ -32,6 +35,13 @@ dbApi.createMission('m-owned', 'timon.coder', 'work', undefined, owner.id);
 dbApi.createMission('m-claude', 'timon.coder', 'work', undefined, owner.id);
 dbApi.createMission('m-codex', 'timon.coder', 'work', undefined, owner.id);
 dbApi.createMission('m-late', 'timon.coder', 'work', undefined, owner.id);
+dbApi.createMission('m-general', 'timon.general', 'work', undefined, owner.id);
+// The General's working folder, whose own settings deny `gh pr merge` (live test 2026-12-06, C14/G2).
+const generalFolder = mkdtempSync(join(tmpdir(), 'timon-propose-deny-'));
+mkdirSync(join(generalFolder, '.claude'));
+writeFileSync(join(generalFolder, '.claude', 'settings.json'), JSON.stringify({
+  permissions: { allow: ['Bash(git status*)'], deny: ['Bash(gh pr merge*)', 'PowerShell(gh pr merge*)'] },
+}));
 dbApi.createMission('m-orphan', 'timon.coder', 'work', undefined, null);
 dbApi.createMission('m-noterm', 'timon.coder', 'work', undefined, noTerminal.id);
 // Two agents with the same name in two projects: only the origin tells them apart (TIM-0072).
@@ -50,7 +60,7 @@ dbApi.createMission(SECRET_ID, 'acme.coder', 'deploy with TOKEN=sk-live-never-sh
 
 const MODELS: Record<string, PermissionModel> = {
   'm-claude': 'mcp-bridge', 'm-codex': 'sandbox', 'm-late': 'mcp-bridge',
-  'm-task-live': 'mcp-bridge', 'm-task-closed': 'protocol',
+  'm-task-live': 'mcp-bridge', 'm-task-closed': 'protocol', 'm-general': 'mcp-bridge',
 };
 let waitMs = 10_000;
 const late: Array<{ missionId: string; text: string }> = [];
@@ -76,6 +86,7 @@ registerProposalRoute(app, {
   waitMs: () => waitMs,
   permissionModel: (id) => MODELS[id] ?? null,
   deliverLate: (missionId, text) => { late.push({ missionId, text }); },
+  workingFolder: (id) => (id === 'm-general' ? generalFolder : null),
 });
 const server = createServer(app);
 server.listen(0, '127.0.0.1');
@@ -85,7 +96,10 @@ await once(server, 'listening');
   await mountOfficialProviders();
 }
 
-test.after(() => { stopResolver(); server.closeAllConnections(); server.close(); });
+test.after(() => {
+  stopResolver(); server.closeAllConnections(); server.close();
+  rmSync(generalFolder, { recursive: true, force: true });
+});
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/terminal/web/proposals`;
 
 type Seen = { missionId: string; type: string; payload: Record<string, unknown> };
@@ -235,6 +249,27 @@ test.describe('command requests', { concurrency: false }, () => {
     const agent = await (await denied.reply).json() as { status: string; message: string };
     assert.equal(agent.status, 'deny');
     assert.match(agent.message, /dismissed/);
+  });
+
+  test('a command its own settings deny offers no allow, and the agent is told why (wrong: an approval it can never carry out)', async () => {
+    const card = await openCard('m-general', 'gh pr merge 12 --squash');
+    assert.deepEqual(seen.at(-1)!.payload.choices, ['paste', 'deny']);
+    // Read before the decision: answering the card dismisses its notification.
+    const note = dbApi.listNotifications({ limit: 200 }).find((n) => n.anchor === card.id);
+    assert.match(note?.body ?? '', /cannot run it: `Bash\(gh pr merge\*\)`/);
+    assert.equal((await decide(card.id, ownerBrowser, { decision: 'allow' })).status, 400, 'allow is not offered');
+    assert.equal((await decide(card.id, ownerBrowser, { decision: 'deny' })).status, 200);
+    const agent = await (await card.reply).json() as { message: string; denied_by?: { rule: string; file: string } };
+    assert.match(agent.message, /^Your settings deny this command \(`Bash\(gh pr merge\*\)`/);
+    assert.deepEqual(agent.denied_by, { rule: 'Bash(gh pr merge*)', file: join('.claude', 'settings.json') });
+
+    // A command the same settings leave alone keeps allow.
+    const free = await openCard('m-general', 'gh pr view 12');
+    assert.deepEqual(seen.at(-1)!.payload.choices, ['allow', 'paste', 'deny']);
+    assert.equal((await decide(free.id, ownerBrowser, { decision: 'deny' })).status, 200);
+    const plain = await (await free.reply).json() as { message: string; denied_by?: unknown };
+    assert.doesNotMatch(plain.message, /settings deny/);
+    assert.equal(plain.denied_by, undefined);
   });
 
   test('no answer in time: the agent is told so, and the late answer goes out as a message', async () => {

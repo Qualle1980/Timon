@@ -12,7 +12,7 @@
 import type { Request, Response, Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { isAutonomousMission, missionPermissionModel } from '../../agent.js';
+import { isAutonomousMission, missionPermissionModel, missionWorkingFolder } from '../../agent.js';
 import type { PermissionModel } from '../../backends/types.js';
 import { dbApi, type MissionRow, type UserRow } from '../../db.js';
 import { auditRequest } from '../../users/audit-actor.js';
@@ -36,6 +36,7 @@ import {
   waitForDecision,
 } from './command-requests.js';
 import { apiError } from '../../api-error.js';
+import { deniedBy, deniedNote, type DenyMatch, readFolderSettings } from './settings-deny.js';
 
 export { isSingleLineCommand, MAX_COMMAND_CHARS, proposalOrigin };
 
@@ -74,6 +75,8 @@ export type ProposalRouteOptions = {
   /** Tests stand in for a live mission's backend, and for the agent a late answer goes to. */
   permissionModel?: (missionId: string) => PermissionModel | null;
   deliverLate?: (missionId: string, text: string) => void;
+  /** The folder the mission's agent runs in, whose settings may deny the command; tests give their own. */
+  workingFolder?: (missionId: string) => string | null;
 };
 
 /** The owner's browser, or an answer already sent. */
@@ -93,7 +96,12 @@ function browserUser(req: Request, res: Response): UserRow | null {
  */
 export type RaisedCommand =
   | { reply: { status: number; body: unknown } }
-  | { id: string; mission: MissionRow; model: PermissionModel | null; choices: ReturnType<typeof commandRequestView>['choices'] };
+  | {
+    id: string; mission: MissionRow; model: PermissionModel | null;
+    choices: ReturnType<typeof commandRequestView>['choices'];
+    /** The agent's own settings deny the command: it was told so, and the card offers no `allow`. */
+    denied: DenyMatch | null;
+  };
 
 /**
  * `POST /api/terminal/web/proposals`, up to the card: checks the request and
@@ -106,6 +114,7 @@ export function raiseCommandRequest(
   audit: (action: string, target: string | null) => void,
   permissionModel: (missionId: string) => PermissionModel | null,
   origin?: RequestOrigin,
+  workingFolder: (missionId: string) => string | null = () => null,
 ): RaisedCommand {
   const parsed = ProposalBody.safeParse(rawBody ?? {});
   if (!parsed.success) {
@@ -121,8 +130,10 @@ export function raiseCommandRequest(
   }
   const id = randomUUID();
   const model = permissionModel(mission.id);
+  // Only the agent's own command: a plugin's is never run by the agent anyway.
+  const denied = origin ? null : deniedBy(parsed.data.command, readFolderSettings(workingFolder(mission.id)));
   const created = createCommandRequest({
-    id, mission, owner, model,
+    id, mission, owner, model, denied,
     command: parsed.data.command,
     note: parsed.data.note ?? null,
     sessionId: parsed.data.session_id?.toLowerCase() ?? null,
@@ -130,12 +141,13 @@ export function raiseCommandRequest(
   });
   // The text itself stays out of the audit trail: it may quote a secret.
   audit('terminal.propose', id);
-  return { id, mission, model, choices: commandRequestView(created).choices };
+  return { id, mission, model, choices: commandRequestView(created).choices, denied };
 }
 
 export function registerProposalRoute(app: Router, opts: ProposalRouteOptions = {}): void {
   const waitMs = opts.waitMs ?? defaultProposalWaitMs;
   const permissionModel = opts.permissionModel ?? missionPermissionModel;
+  const workingFolder = opts.workingFolder ?? missionWorkingFolder;
 
   app.post('/api/terminal/web/proposals', async (req, res) => {
     const auth = req.auth;
@@ -146,13 +158,17 @@ export function registerProposalRoute(app: Router, opts: ProposalRouteOptions = 
       forbidden(req, res, { kind: 'scope', reason: 'only an agent mission can propose a command', hint: 'Run the command yourself; a command request is raised by an agent from its own mission.' });
       return;
     }
-    const raised = raiseCommandRequest(auth.missionId, req.body, (action, target) => auditRequest(req, action, target), permissionModel);
+    const raised = raiseCommandRequest(
+      auth.missionId, req.body, (action, target) => auditRequest(req, action, target), permissionModel, undefined, workingFolder,
+    );
     if ('reply' in raised) { res.status(raised.reply.status).json(raised.reply.body); return; }
-    const { id, mission, model, choices } = raised;
+    const { id, mission, model, choices, denied } = raised;
+    // Said first, whatever the answer: the agent must not try the command itself, nor wait for an `allow`.
+    const withNote = (message: string): string => (denied ? `${deniedNote(denied)} ${message}` : message);
     if (isAutonomousMission(mission)) {
       // Not waited for, not forgotten either: a decision taken while the mission runs reaches it.
       expectLateAnswer(id);
-      res.status(202).json({ id, status: 'pending', choices, message: UNATTENDED_REPLY });
+      res.status(202).json({ id, status: 'pending', choices, message: withNote(UNATTENDED_REPLY), ...(denied ? { denied_by: denied } : {}) });
       return;
     }
     req.setTimeout(0);
@@ -163,10 +179,10 @@ export function registerProposalRoute(app: Router, opts: ProposalRouteOptions = 
     const decided = await waitForDecision(id, waitMs(model), gone.signal);
     if (res.writableEnded || res.destroyed) return;
     if (!decided || decided.status === 'pending') {
-      res.status(202).json({ id, status: 'pending', choices, message: PENDING_REPLY });
+      res.status(202).json({ id, status: 'pending', choices, message: withNote(PENDING_REPLY), ...(denied ? { denied_by: denied } : {}) });
       return;
     }
-    res.json({ id, status: decided.status, choices, message: commandReply(decided.status, decided.command) });
+    res.json({ id, status: decided.status, choices, message: withNote(commandReply(decided.status, decided.command)), ...(denied ? { denied_by: denied } : {}) });
   });
 
   // The caller's requests, for one conversation or the whole account.

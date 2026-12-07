@@ -33,6 +33,7 @@ import { createNotification } from '../../notifications.js';
 import { moduleActive } from '../../kernel/module-state.js';
 import { taskProjectSlug } from '../../task-project.js';
 import { userAllows } from '../../users/permissions.js';
+import type { DenyMatch } from './settings-deny.js';
 import { TERMINAL_PERMISSION, terminalWebEnabled } from './access.js';
 
 export const MAX_COMMAND_CHARS = 2_000;
@@ -218,6 +219,8 @@ export function createCommandRequest(input: {
   model: PermissionModel | null;
   /** Absent: the mission's agent raised it. A plugin's card offers paste and dismiss only. */
   origin?: RequestOrigin;
+  /** A `deny` entry of the agent's own settings that covers the command: `allow` could never be carried out. */
+  denied?: DenyMatch | null;
 }): CommandRequestRow {
   const { mission, owner } = input;
   const origin = proposalOrigin(mission);
@@ -232,8 +235,8 @@ export function createCommandRequest(input: {
     project: origin.project,
     mission_title: origin.missionTitle,
     task_id: origin.taskId,
-    // No agent runs a plugin's command: `allow` has nobody to ask.
-    choices: JSON.stringify(commandChoices(input.origin ? null : input.model)),
+    // No agent runs a plugin's command: `allow` has nobody to ask. Nor one its settings deny.
+    choices: JSON.stringify(commandChoices(input.origin || input.denied ? null : input.model)),
     origin_kind: input.origin ? 'plugin' : 'agent',
     origin_id: input.origin?.id ?? null,
   });
@@ -244,7 +247,8 @@ export function createCommandRequest(input: {
     title: `Command to decide: ${row.agent}`,
     message: daemonMessage('command_to_decide', { agent: row.agent }),
     body: `${row.mission_title}${row.project ? ` (${row.project})` : ''} — \`${shortCommand(row.command)}\``
-      + (row.note ? `. ${row.note}` : ''),
+      + (row.note ? `. ${row.note}` : '')
+      + (input.denied ? `. The agent cannot run it: \`${input.denied.rule}\` in its ${input.denied.file} denies it.` : ''),
     missionId: mission.id,
     taskId: row.task_id,
     // The card's id: the notification is dismissed with it, and deep-links to it.

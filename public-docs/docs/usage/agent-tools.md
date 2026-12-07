@@ -99,7 +99,10 @@ the app. Choose:
 
 - **Allow**: the agent runs it itself. Offered only while the agent can still
   act on your answer, and never on a backend that fixes its permissions when
-  the mission starts (Codex, Grok, Copilot).
+  the mission starts (Codex, Grok, Copilot). Not offered either when the
+  agent's own Claude settings (`.claude/settings.json` or
+  `.claude/settings.local.json` in the folder it works in) deny the command:
+  a deny wins over any approval, so the notification names the rule instead.
 - **Paste into a terminal**: the command is typed, without Enter, in the
   terminal of the mission's project, also from a multichat cell. Read it,
   then press Enter yourself. The agent is told you run it, and gets no output
