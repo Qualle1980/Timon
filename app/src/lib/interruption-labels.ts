@@ -24,6 +24,7 @@ export const INTERRUPTION_REASONS = [
   'timeout',
   'turn_budget',
   'crash',
+  'launch_deferred',
   'unknown',
 ] as const;
 
@@ -43,6 +44,9 @@ export const INTERRUPTION_LABEL_KEYS: Record<InterruptionReason, string> = {
   timeout: 'kanbanPage.interruptionTimeout',
   turn_budget: 'kanbanPage.interruptionTurnBudget',
   crash: 'kanbanPage.interruptionCrash',
+  // The launch was held back for a busy worker slot: a wait the dispatcher retries
+  // on its own, never a crash (G3/C5).
+  launch_deferred: 'kanbanPage.interruptionLaunchDeferred',
   // Explicit, and above all NOT empty: a missing cause reads as a business
   // block set by the agent, which it is not.
   unknown: 'kanbanPage.interruptionUnknown',

@@ -53,6 +53,15 @@ export class LaunchRefusedError extends Error {
   }
 }
 
+/**
+ * A launch refusal that is a wait (a worker slot taken for now, a commit budget
+ * that is full), not a failure: the dispatcher tries the task again on a later
+ * tick, and the mission row it leaves reads `launch_deferred`, never `crash`.
+ */
+export function isLaunchWait(err: unknown): err is LaunchRefusedError {
+  return err instanceof LaunchRefusedError && (err.code === 'slot_busy' || err.code === 'low_commit');
+}
+
 function attendedOf(p: LaunchProvenance): boolean {
   return p.attended === true;
 }

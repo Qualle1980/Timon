@@ -1564,6 +1564,7 @@
     "interruptionTimeout": "mission tuée : tour silencieux trop longtemps",
     "interruptionTurnBudget": "mission arrêtée : budget de durée du tour atteint, alors qu'elle travaillait encore",
     "interruptionCrash": "mission tuée : arrêt inattendu",
+    "interruptionLaunchDeferred": "lancement différé : le poste de travail était occupé, la tâche attend une place libre",
     "interruptionUnknown": "mission tuée : cause indéterminée (aucun signal exploitable)",
     "interruptionDefault": "mission interrompue",
     "runBy": {

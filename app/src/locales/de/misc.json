@@ -310,6 +310,7 @@
       "timeout": "Turn zu lange stumm",
       "turn_budget": "Turn-Budget erreicht",
       "crash": "unerwarteter Stopp",
+      "launch_deferred": "wartet auf freien Worker-Platz",
       "unknown": "unbekannte Ursache"
     },
     "pendingMessages": "{count, plural, one {# Nachricht wartet} other {# Nachrichten warten}} im Posteingang",

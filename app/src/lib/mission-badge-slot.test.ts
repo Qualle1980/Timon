@@ -98,7 +98,7 @@ test('every liveness label and reason has an English and a French string', async
   const shape = (o: unknown): string[] =>
     Object.entries(o as Record<string, unknown>).flatMap(([k, v]) => (typeof v === 'object' && v ? shape(v).map((s) => `${k}.${s}`) : [k]));
   assert.deepEqual(shape(fr).sort(), shape(en).sort());
-  for (const reason of ['rate_limit', 'exhausted', 'backend_unavailable', 'overloaded', 'permission_denied', 'killed', 'stopped', 'timeout', 'crash', 'unknown']) {
+  for (const reason of ['rate_limit', 'exhausted', 'backend_unavailable', 'overloaded', 'permission_denied', 'killed', 'stopped', 'timeout', 'crash', 'launch_deferred', 'unknown']) {
     assert.ok(reason in en.reason, reason);
   }
 });

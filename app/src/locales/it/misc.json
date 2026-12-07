@@ -262,6 +262,7 @@
       "timeout": "turno silenzioso da troppo tempo",
       "turn_budget": "budget del turno raggiunto",
       "crash": "arresto imprevisto",
+      "launch_deferred": "in attesa di uno slot libero",
       "unknown": "causa sconosciuta"
     },
     "pendingMessages": "{count, plural, one {# messaggio} other {# messaggi}} in attesa nella posta in arrivo",

@@ -1781,6 +1781,7 @@
     "interruptionTimeout": "missione interrotta: turno silenzioso troppo a lungo",
     "interruptionTurnBudget": "missione fermata: budget di turni raggiunto mentre lavorava ancora",
     "interruptionCrash": "missione interrotta: arresto imprevisto",
+    "interruptionLaunchDeferred": "avvio rinviato: lo slot di lavoro era occupato, l’attività attende uno slot libero",
     "interruptionUnknown": "missione interrotta: causa indeterminata (nessun segnale utilizzabile)",
     "interruptionDefault": "missione interrotta",
     "runBy": {

@@ -33,6 +33,7 @@ export const INTERRUPTION_REASONS = [
   'timeout',
   'turn_budget',
   'crash',
+  'launch_deferred',
   'unknown',
 ] as const;
 
@@ -91,6 +92,10 @@ const LABELS: Record<InterruptionReason, string> = {
   // a frozen process that never existed (TIM-0094).
   turn_budget: 'turn ran past its duration budget while still active (turn budget reap)',
   crash: 'unexpected stop of the process or of the orchestrator',
+  // Distinct from `crash`: nothing failed. The launch was held back because a
+  // worker slot was taken for now or the commit budget was full; the dispatcher
+  // tries the task again with a new mission (G3/C5, live test 2026-12-06).
+  launch_deferred: 'launch held back: the worker slot was busy or memory was short; the task waits for a free slot',
   unknown:
     'undetermined cause — the process died without closing the task out and its '
     + 'stream yielded no usable signal',

@@ -262,6 +262,7 @@
       "timeout": "beurt te lang stil",
       "turn_budget": "beurtbudget bereikt",
       "crash": "onverwachte stop",
+      "launch_deferred": "wacht op een vrije werkplek",
       "unknown": "onbekende oorzaak"
     },
     "pendingMessages": "{count, plural, one {# bericht wacht} other {# berichten wachten}} in de inbox",

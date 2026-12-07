@@ -1781,6 +1781,7 @@
     "interruptionTimeout": "misión cancelada: turno en silencio demasiado tiempo",
     "interruptionTurnBudget": "misión detenida: presupuesto de turno alcanzado mientras seguía trabajando",
     "interruptionCrash": "misión cancelada: parada inesperada",
+    "interruptionLaunchDeferred": "inicio aplazado: el puesto de trabajo estaba ocupado, la tarea espera un puesto libre",
     "interruptionUnknown": "misión cancelada: causa indeterminada (sin señal utilizable)",
     "interruptionDefault": "misión interrumpida",
     "runBy": {

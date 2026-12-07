@@ -50,3 +50,13 @@ test('`user_stop` is not described as a kill', () => {
   assert.ok(!/kill/i.test(text));
   assert.match(text, /stopped/i);
 });
+
+test('`launch_deferred` reads as a wait for a slot, not as a crash or a failure', () => {
+  // A launch held back for a busy worker slot is retried by the dispatcher on its
+  // own (G3/C5): calling it a crash sent people looking for a reviewer that failed.
+  assert.ok((INTERRUPTION_REASONS as readonly string[]).includes('launch_deferred'));
+  const label = (en as Dict).kanbanPage as Dict;
+  const text = String(label[INTERRUPTION_LABEL_KEYS['launch_deferred' as keyof typeof INTERRUPTION_LABEL_KEYS]?.split('.')[1] ?? '']);
+  assert.match(text, /slot/i);
+  assert.ok(!/kill|crash|fail/i.test(text), text);
+});
