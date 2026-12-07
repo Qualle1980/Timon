@@ -3217,9 +3217,11 @@ async function spawnTurn(args: {
   // would then judge the code on its builder's own vendor. Refused before anything starts.
   // The model is the one the spawn really passes: with none named, `buildSpawn` takes the
   // catalog default of the backend, which may belong to another vendor than its brand.
+  // The task is read with `taskOfMission`: at the first launch the dispatcher has not linked it
+  // yet (`missions.task_id` is empty) and only its claimed source names it.
   {
     const reviewBackend = cfg.backend ?? defaultBackendName();
-    refuseDependentReview(missionId, missionRow?.task_id, reviewBackend, cfg.model ?? catalogBackend(reviewBackend)?.defaultModel ?? null);
+    refuseDependentReview(missionId, missionRow ? taskOfMission(missionRow)?.id : null, reviewBackend, cfg.model ?? catalogBackend(reviewBackend)?.defaultModel ?? null);
   }
   // WORKING DIRECTORY (TIM-0148). Checked before the quota guard and anything
   // else that depends on the backend: a folder that is gone fails every backend

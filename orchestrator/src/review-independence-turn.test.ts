@@ -24,7 +24,7 @@ await stubCliBinaries('claude', 'grok');
 await mountOfficialProviders();
 const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
-const { upsertAgent, respawnWithResume, sendToAgent, killAgent, ReviewNotIndependentError } = await import('./agent.js');
+const { upsertAgent, respawnWithResume, sendToAgent, spawnAgent, killAgent, ReviewNotIndependentError } = await import('./agent.js');
 const { db, dbApi } = await import('./db.js');
 const { lastMissionError, reconcileOrphanedTasks } = await import('./dispatcher.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
@@ -178,4 +178,39 @@ test('a review already DONE keeps its verdict when a later turn of its thread is
   await assert.rejects(sendToAgent(missionId, 'One more thing.'), (err: unknown) => err instanceof ReviewNotIndependentError);
   const task = dbApi.getTask(reviewId)!;
   assert.equal(task.status, 'DONE', 'the closed review is not reopened as BLOCKED');
+});
+
+test('first launch of a review on the builder vendor: refused before any process, though the task is not linked yet', async () => {
+  // The dispatcher links the task to its mission only after `spawnAgent` returns: at the first
+  // launch `missions.task_id` is empty and the task is named by the claimed source alone. A check
+  // keyed on `task_id` let that launch run on the vendor of the code it judges.
+  const agent = 'review-turn-first-launch';
+  reviewer(agent, 'claude-sonnet-4.6');
+  const codeId = randomUUID();
+  dbApi.createTask(codeId, 'code', 'coder', { type: 'code' });
+  dbApi.setTaskVerificationMeta(codeId, 1, codeId);
+  const builder = randomUUID();
+  dbApi.createMission(builder, 'coder', 'write it');
+  db.prepare('UPDATE missions SET task_id = ?, backend_override = ?, model_override = ? WHERE id = ?').run(codeId, 'claude', 'sonnet', builder);
+  const reviewId = randomUUID();
+  dbApi.createTask(reviewId, 'review', agent, { type: 'review', deps: [codeId] });
+  dbApi.setTaskVerificationMeta(reviewId, 1, codeId);
+  const claim = randomUUID();
+  assert.ok(dbApi.claimTaskForSpawn(reviewId, claim));
+  const before = launches;
+
+  await assert.rejects(
+    spawnAgent(agent, 'review it', { channel: 'dispatcher', meta: { task_id: reviewId, claim } }),
+    (err: unknown) => err instanceof ReviewNotIndependentError,
+  );
+  assert.equal(launches, before, 'no process for a first review run on the builder vendor');
+  const mission = db.prepare('SELECT * FROM missions WHERE agent_name = ? ORDER BY started_at DESC LIMIT 1').get(agent) as { id: string; status: string; interrupted_reason: string | null };
+  missions.push(mission.id);
+  assert.equal(mission.status, 'failed', 'no row stays running with no process behind it');
+  assert.notEqual(mission.interrupted_reason, 'crash', 'a refused review is no system death');
+  // The task is still the dispatcher's claim: its catch releases it and blocks it for a person
+  // (`ReviewNotIndependentError`), the one path that neither replays nor counts a crash.
+  const task = dbApi.getTask(reviewId)!;
+  assert.equal(task.status, 'IN_PROGRESS');
+  assert.equal(task.dispatch_claim, claim);
 });
