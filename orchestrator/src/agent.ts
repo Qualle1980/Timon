@@ -4355,6 +4355,22 @@ function clearHandoffTimer(agent: RunningAgent): void {
   }
 }
 
+/**
+ * The folder a mission's agent works in: the one its CLI reported (under the
+ * mission fence, the fence account's folder), else the mission's own, else
+ * the agent's configured one; null when none is known.
+ */
+export function missionWorkingFolder(missionId: string): string | null {
+  const mission = dbApi.getMission(missionId);
+  let configCwd: string | null = null;
+  if (mission) {
+    try { configCwd = loadConfig(mission.agent_name).cwd ?? null; } catch { configCwd = null; }
+  }
+  const folder = [running.get(missionId)?.cliCwd, mission?.cwd_override, configCwd]
+    .find((c): c is string => typeof c === 'string' && c.trim() !== '');
+  return folder ?? null;
+}
+
 /** `<working folder of the mission>/handoff`, null when the mission has no working folder. */
 function handoffDirOf(agent: RunningAgent): string | null {
   let configCwd: string | null = null;
