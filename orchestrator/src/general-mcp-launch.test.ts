@@ -586,3 +586,41 @@ test('the person\'s conversation with the main agent gets profile main, vault_re
     invalidateSettingsCache();
   }
 });
+
+test('C16: the librarian\'s doc task, started by the dispatcher before it links the task, gets profile librarian (wrong: the vault reads are missing, the task closes with no note)', async () => {
+  const { dbApi } = await import('./db.js');
+  upsertAgent({
+    name: 'claude.librarian',
+    system_prompt: 'librarian — does nothing.',
+    config: { backend: 'claude', role: 'librarian', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE' },
+  });
+  const vault = mkdtempSync(join(tmpdir(), 'timon-librarian-launch-vault-'));
+  process.env.TIMON_VAULT_PATH = vault;
+  invalidateSettingsCache();
+  const original = getHost().spawn;
+  try {
+    /** The dispatcher's start: claim, then a mission whose source names the task and the claim. */
+    const start = async (meta: (taskId: string, claim: string) => Record<string, unknown>): Promise<Launch> => {
+      const taskId = randomUUID();
+      dbApi.createTask(taskId, 'doc: something merged', 'claude.librarian', { type: 'doc', description: 'x' });
+      const claim = randomUUID();
+      assert.ok(dbApi.claimTaskForSpawn(taskId, claim));
+      const seen: Launch = { spawned: false, cmd: '', args: [], env: {} };
+      getHost().spawn = ((cmd: string, args: string[]) => { seen.spawned = true; seen.cmd = cmd; seen.args = args; return fakeChild(); }) as typeof original;
+      const missionId = randomUUID();
+      await spawnAgent('claude.librarian', 'document', { channel: 'dispatcher', meta: meta(taskId, claim) }, { missionId });
+      missions.push(missionId);
+      assert.ok(seen.spawned);
+      return seen;
+    };
+    const doc = await start((task_id, claim) => ({ task_id, claim }));
+    assert.equal(claudeServerEnv(doc).timon?.TIMON_MCP_PROFILE, 'librarian', 'wrong variant: the unlinked doc mission starts without vault_map / vault_search');
+    assert.ok((valueOf(doc.args, '--allowedTools') ?? '').split(',').includes('mcp__timon__vault_propose'), 'wrong variant: the proposal waits on a card nobody answers');
+    const forged = await start((task_id) => ({ task_id, claim: randomUUID() }));
+    assert.equal(claudeServerEnv(forged).timon?.TIMON_MCP_PROFILE, undefined, 'wrong variant: a source naming the task without its claim counts');
+  } finally {
+    getHost().spawn = original;
+    delete process.env.TIMON_VAULT_PATH;
+    invalidateSettingsCache();
+  }
+});
