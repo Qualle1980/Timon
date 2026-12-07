@@ -20,7 +20,9 @@ import { db, dbApi } from './db.js';
 import { agentDir } from './paths.js';
 import type { ForgeStateReader, GitTransport, PullRequestStateOutcome } from './host/forge.js';
 import { landIntegration } from './integration-landing.js';
-import { pollOpenIntegrations, type PollerDeps } from './integration-poller.js';
+import {
+  pollOpenIntegrations, requestIntegrationPoll, startIntegrationPoller, type PollerDeps,
+} from './integration-poller.js';
 import { updateProjectIntegration } from './project-integration.js';
 import { notifyIntegrationOutcome } from './wake.js';
 await import('../tests/helpers/claude-provider.js');
@@ -465,4 +467,61 @@ test('a sequential job, no task on its branch yet: the series that cut it names 
   assert.deepEqual(recaps.map((m) => m.to_agent), ['acme.seq-pilot']);
   dbApi.markIntegrationClosed(row.id);
   dbApi.claimIntegrationNotice(row.id, 'closed');
+});
+
+/** Waits until `done` holds, up to `ms`. */
+async function until(done: () => boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  return done();
+}
+
+/** A forge stand-in that counts the questions about one pull request. */
+function countingForge(job: Job): { deps: PollerDeps; asked: () => number } {
+  let asked = 0;
+  const number = dbApi.getIntegrationById(job.id)!.pr_number;
+  const reader: ForgeStateReader = {
+    async pullRequest(_repo, pr) {
+      if (pr === number) asked += 1;
+      return { ok: true, state: 'open', mergeSha: null };
+    },
+  };
+  return { deps: { ...deps, forge: () => reader }, asked: () => asked };
+}
+
+test('an open pull request is asked about at the short pace, not the full pass one', async () => {
+  const job = openJob();
+  const { deps: fast, asked } = countingForge(job);
+  // The full pass is an hour away: only the open pull request pace can ask.
+  const stop = startIntegrationPoller(3_600_000, fast, 150);
+  try {
+    assert.ok(await until(() => asked() >= 2, 8_000), `asked ${asked()} time(s)`);
+  } finally {
+    stop();
+  }
+  // Settled: no pass is left running before the row closes.
+  await new Promise((r) => setTimeout(r, 300));
+  dbApi.markIntegrationClosed(job.id);
+  dbApi.claimIntegrationNotice(job.id, 'closed');
+});
+
+test('a requested look runs at once, then waits for its minute', async () => {
+  const job = openJob();
+  const { deps: fast, asked } = countingForge(job);
+  // Both paces an hour away: only the request can ask.
+  const stop = startIntegrationPoller(3_600_000, fast, 3_600_000);
+  try {
+    requestIntegrationPoll();
+    assert.ok(await until(() => asked() === 1, 8_000), `asked ${asked()} time(s)`);
+    requestIntegrationPoll();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(asked(), 1, 'a second request within the minute waits');
+  } finally {
+    stop();
+  }
+  requestIntegrationPoll();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(asked(), 1, 'a stopped poller hears no request');
+  dbApi.markIntegrationClosed(job.id);
+  dbApi.claimIntegrationNotice(job.id, 'closed');
 });
