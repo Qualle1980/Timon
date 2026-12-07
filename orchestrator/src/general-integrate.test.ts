@@ -392,6 +392,21 @@ test('a package the forge does not show yet is never reported as published (Wron
   assert.doesNotMatch(shown.body, /NOT on the pull request/);
 });
 
+test('MERGE-ANSWER names the person\'s yes in host local time with UTC offset (Wrong: bare UTC clock)', async () => {
+  const { answerMessage } = await import('./general-integrate-approval.js');
+  const { messageDateTime } = await import('./message-dates.js');
+  const at = Date.parse('2026-12-07T16:01:00.000Z');
+  const when = messageDateTime(at);
+  const body = answerMessage(
+    { id: 't-ok', title: 'Package' },
+    { behavior: 'allow', updatedInput: {} },
+    { ok: true, sha: 'abc', base: 'main', branch: 'feat', published: true },
+    at,
+  ).body;
+  assert.ok(body.includes(`allowed it at ${when}`), body);
+  assert.match(when, /UTC[+-]/);
+  assert.doesNotMatch(body, /allowed it at 2026-12-07T16:01/);
+});
 test('route: a body field other than summary is a 400 and nothing moves (Wrong: unchecked input reaches the card)', async () => {
   const c = chain({ onMain: false });
   await withApi(async (base) => {

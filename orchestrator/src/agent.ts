@@ -1470,6 +1470,8 @@ A new project, whatever its size, is set up in this order and nothing is built b
    packages go to the plan's branch; the person merges the pull request.
 
 Ask the person only when the job itself is unclear, in one block, with your recommendation.
+When you name a clock time to the person, use the host's local time with its UTC offset (as in Timon's own
+messages, e.g. \`17:01 (UTC+1)\`); an ISO instant ending in \`Z\` is UTC, not their wall clock.
 `;
 }
 
