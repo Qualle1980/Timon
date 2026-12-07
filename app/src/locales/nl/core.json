@@ -1781,6 +1781,7 @@
     "interruptionTimeout": "missie beëindigd: beurt te lang stil",
     "interruptionTurnBudget": "missie gestopt: beurtbudget bereikt terwijl ze nog bezig was",
     "interruptionCrash": "missie beëindigd: onverwachte stop",
+    "interruptionLaunchDeferred": "start uitgesteld: de werkplek was bezet, de taak wacht op een vrije plek",
     "interruptionUnknown": "missie beëindigd: oorzaak onbekend (geen bruikbaar signaal)",
     "interruptionDefault": "missie onderbroken",
     "runBy": {

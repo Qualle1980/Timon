@@ -1827,6 +1827,7 @@
     "interruptionTimeout": "Mission beendet: Turn zu lange stumm",
     "interruptionTurnBudget": "Mission gestoppt: Turn-Budget erreicht, während sie noch arbeitete",
     "interruptionCrash": "Mission beendet: unerwarteter Stopp",
+    "interruptionLaunchDeferred": "Start zurückgestellt: der Worker-Platz war belegt, die Aufgabe wartet auf einen freien Platz",
     "interruptionUnknown": "Mission beendet: Ursache unbestimmt (kein verwertbares Signal)",
     "interruptionDefault": "Mission unterbrochen",
     "runBy": {

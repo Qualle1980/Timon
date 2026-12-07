@@ -262,6 +262,7 @@
       "timeout": "ターンの無応答が長すぎる",
       "turn_budget": "ターンの予算に到達",
       "crash": "予期しない停止",
+      "launch_deferred": "空きワーカースロット待ち",
       "unknown": "原因不明"
     },
     "pendingMessages": "受信箱で {count} 件のメッセージが待機中",

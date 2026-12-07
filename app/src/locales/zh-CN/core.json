@@ -1811,6 +1811,7 @@
     "interruptionTimeout": "任务会话已终止：当前轮次长时间无响应",
     "interruptionTurnBudget": "任务会话已停止：工作尚未完成，但已达到轮次预算",
     "interruptionCrash": "任务会话已终止：意外停止",
+    "interruptionLaunchDeferred": "启动已推迟：工作槽位被占用，任务正在等待空闲槽位",
     "interruptionUnknown": "任务会话已终止：原因不明（无可用信号）",
     "interruptionDefault": "任务会话已中断",
     "runBy": {

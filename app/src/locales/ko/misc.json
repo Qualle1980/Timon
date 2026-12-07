@@ -262,6 +262,7 @@
       "timeout": "턴이 너무 오래 응답 없음",
       "turn_budget": "턴 예산 도달",
       "crash": "예기치 않은 중지",
+      "launch_deferred": "빈 작업자 슬롯 대기 중",
       "unknown": "원인 불명"
     },
     "pendingMessages": "받은편지함에 메시지 {count}개 대기 중",

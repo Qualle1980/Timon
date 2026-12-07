@@ -1564,6 +1564,7 @@
     "interruptionTimeout": "mission killed: turn silent too long",
     "interruptionTurnBudget": "mission stopped: turn budget reached while still working",
     "interruptionCrash": "mission killed: unexpected stop",
+    "interruptionLaunchDeferred": "launch held back: the worker slot was busy, the task waits for a free slot",
     "interruptionUnknown": "mission killed: undetermined cause (no usable signal)",
     "interruptionDefault": "mission interrupted",
     "runBy": {

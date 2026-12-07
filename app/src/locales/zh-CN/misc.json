@@ -254,6 +254,7 @@
       "timeout": "当前轮次长时间无响应",
       "turn_budget": "已达到本轮预算上限",
       "crash": "意外停止",
+      "launch_deferred": "等待空闲工作槽位",
       "unknown": "原因未知"
     },
     "pendingMessages": "收件箱中有 {count} 条消息待处理",

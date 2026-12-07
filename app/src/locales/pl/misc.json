@@ -262,6 +262,7 @@
       "timeout": "tura zbyt długo milczała",
       "turn_budget": "osiągnięto budżet tur",
       "crash": "nieoczekiwane zatrzymanie",
+      "launch_deferred": "czeka na wolne miejsce robocze",
       "unknown": "nieznana przyczyna"
     },
     "pendingMessages": "Wiadomości czekające w skrzynce: {count}",

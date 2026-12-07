@@ -1781,6 +1781,7 @@
     "interruptionTimeout": "미션 강제 종료: 턴이 너무 오래 응답 없음",
     "interruptionTurnBudget": "미션 중지: 작업 중 턴 예산 도달",
     "interruptionCrash": "미션 강제 종료: 예기치 않은 중지",
+    "interruptionLaunchDeferred": "시작 보류: 작업자 슬롯이 사용 중이어서 작업이 빈 슬롯을 기다립니다",
     "interruptionUnknown": "미션 강제 종료: 원인 불명 (사용할 수 있는 신호 없음)",
     "interruptionDefault": "미션 중단됨",
     "runBy": {

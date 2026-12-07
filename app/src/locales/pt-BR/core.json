@@ -1781,6 +1781,7 @@
     "interruptionTimeout": "missão encerrada: turno em silêncio por tempo demais",
     "interruptionTurnBudget": "missão interrompida: orçamento de turnos atingido enquanto ainda trabalhava",
     "interruptionCrash": "missão encerrada: parada inesperada",
+    "interruptionLaunchDeferred": "início adiado: o slot de trabalho estava ocupado, a tarefa aguarda um slot livre",
     "interruptionUnknown": "missão encerrada: causa indeterminada (nenhum sinal utilizável)",
     "interruptionDefault": "missão interrompida",
     "runBy": {

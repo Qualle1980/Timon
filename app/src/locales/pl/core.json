@@ -1781,6 +1781,7 @@
     "interruptionTimeout": "misja zabita: tura zbyt długo milczała",
     "interruptionTurnBudget": "misja zatrzymana: osiągnięto budżet tur w trakcie pracy",
     "interruptionCrash": "misja zabita: nieoczekiwane zatrzymanie",
+    "interruptionLaunchDeferred": "start odłożony: miejsce robocze było zajęte, zadanie czeka na wolne miejsce",
     "interruptionUnknown": "misja zabita: nieustalona przyczyna (brak użytecznego sygnału)",
     "interruptionDefault": "misja przerwana",
     "runBy": {

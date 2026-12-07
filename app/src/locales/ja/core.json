@@ -1781,6 +1781,7 @@
     "interruptionTimeout": "ミッション強制終了: ターンの無応答が長すぎる",
     "interruptionTurnBudget": "ミッション停止: 作業中にターンの予算に到達",
     "interruptionCrash": "ミッション強制終了: 予期しない停止",
+    "interruptionLaunchDeferred": "起動を保留: ワーカースロットが使用中のため、タスクは空きスロットを待っています",
     "interruptionUnknown": "ミッション強制終了: 原因不明 (有効なシグナルなし)",
     "interruptionDefault": "ミッション中断",
     "runBy": {
