@@ -510,6 +510,9 @@ export const DECISION_ORIGINS = [
   'plugin',
   /** The General that delegated the task answered its worker (`decideAsGeneral`). */
   'general',
+  /** Answered through the daemon token (CLI, a script, an operator's session): no person's
+   *  click, whatever origin the caller sent (C7, live run 06/12/2026). */
+  'daemon_token',
   /** Client that did not pass an origin (older version, direct call). */
   'unknown',
 ] as const;
