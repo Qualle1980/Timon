@@ -1,7 +1,8 @@
 import { composePrompt } from './prompt-presentation.js';
 import { providerSignedOut } from './backends/sign-in-state.js';
 import { taskAttachmentParts, taskAttachmentsWithInherited, type StoredTaskAttachment } from './attachments.js';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join as pathJoin } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   dbApi,
@@ -571,6 +572,28 @@ export function localLandingDirective(task: TaskRow, wt: WorktreeInfo, activeBra
 }
 
 /**
+ * When the repository ships `orchestrator`'s `test:daemon-guards`, workers must
+ * run it before finishing daemon work and before upload: those guards are what
+ * CI runs and a file-scoped `npm test -- src/foo.test.ts` misses.
+ */
+export function daemonGuardsBriefHint(repo: string): string {
+  try {
+    const pkg = JSON.parse(readFileSync(pathJoin(repo, 'orchestrator', 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+    };
+    if (typeof pkg.scripts?.['test:daemon-guards'] !== 'string') return '';
+  } catch {
+    return '';
+  }
+  return (
+    ` When this repository's \`orchestrator\` package defines \`test:daemon-guards\`, also run ` +
+    `\`cd orchestrator && npm run test:daemon-guards\` before you finish a change under \`orchestrator/\` ` +
+    `and before anything is uploaded: those are the global architecture guards CI runs (owned routes, ` +
+    `launch inventory, english-*, …) that a file-scoped test run misses.`
+  );
+}
+
+/**
  * What the agent needs to know about ITS worktree when it starts.
  *
  * Two things it can't guess: that its base was refreshed under its feet
@@ -600,7 +623,8 @@ export function worktreeDirective(
     `\`typecheck\` and \`test\` scripts when it has them (\`npm run typecheck\`, \`npm test\`), ` +
     `because their pre-steps generate files git ignores, which a fresh worktree does not have; ` +
     `otherwise its local tsc (\`npx tsc --noEmit\`). Never use a global TypeScript compiler. ` +
-    `If dependencies are missing, report the missing prerequisite instead of installing them.`,
+    `If dependencies are missing, report the missing prerequisite instead of installing them.` +
+    daemonGuardsBriefHint(wt.sourceRepo),
   ];
   if (task.type === 'review' && judgedCommit) {
     parts.push(

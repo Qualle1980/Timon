@@ -50,9 +50,15 @@ Run the tests through the package script, which caps their memory and duration:
 
 ```bash
 cd orchestrator && npx tsc --noEmit && npm test -- src/the-file.test.ts
+cd orchestrator && npm run test:daemon-guards
 cd app && npm run typecheck && npm test -- src/lib/the-file.test.ts
 node scripts/check-portability.mjs --changed
 ```
+
+`npm run test:daemon-guards` (in `orchestrator/`) runs the global architecture
+guards CI also runs — owned routes, launch inventory, english-*, parity, … —
+which a file-scoped `npm test -- src/foo.test.ts` misses. Run it before you
+upload a daemon change.
 
 Run the whole suite (`npm test` with no file) once before you open the pull
 request. Tests always use a temporary home: never point `TIMON_HOME` at your
