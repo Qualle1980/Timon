@@ -1547,7 +1547,8 @@ function preambleMemory(): string {
 
 Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
 session). To note a pitfall, decision or preference: \`timon memory rule add "<one actionable
-sentence>"\` (or the \`memory_rule_add\` tool). It is a proposal: the rule counts once a person accepts it, so never
+sentence>"\` (or the \`memory_rule_add\` tool). A rule is a lasting instruction, never a dated event: what happened on a
+day is no rule. It is a proposal: the rule counts once a person accepts it, so never
 report it as active. It targets you by default; \`--scope project\` reaches everyone in your project. Wider scopes,
 \`--tier core\` and changing or removing a rule are a person's. Read: \`timon memory rule list\`. **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
 is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that

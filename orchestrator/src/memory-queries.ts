@@ -6,6 +6,7 @@
 import { dbApi, type DbViewer, type MemoryProposalRow, type MemoryRuleChange, type MemoryRuleRow, type MemoryRuleTrust } from './db.js';
 import { emitMemoryRuleEvent, type PluginMemoryActor } from './memory-rule-events.js';
 import { agentsOfProject, deleteMemoryRuleAndFence, reviseMemoryRule } from './memory-session-fence.js';
+import { announceMemoryProposal } from './memory-proposal-notice.js';
 import { listProjects } from './projects.js';
 import { settingNum } from './settings.js';
 import { scopedDb } from './users/scoped-db.js';
@@ -136,5 +137,9 @@ export function addMemoryProposal(input: Parameters<typeof dbApi.insertProposal>
     && p.text === input.text && p.kind === input.kind && p.source === (input.source ?? 'synthesis') && p.scope === (input.scope ?? 'project')
     && p.project === (input.project ?? null) && p.agent === (input.agent ?? null) && p.role === (input.role ?? null)
     && (p.tier ?? 'normal') === (input.tier ?? 'normal') && p.owner_user_id === (input.ownerUserId ?? null));
-  return waiting ?? dbApi.getProposal(dbApi.insertProposal(input))!;
+  if (waiting) return waiting;
+  const proposal = dbApi.getProposal(dbApi.insertProposal(input))!;
+  // A new card only: the one sent again already has its "Need you" card.
+  announceMemoryProposal(proposal);
+  return proposal;
 }

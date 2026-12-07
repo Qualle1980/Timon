@@ -8,7 +8,7 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMemoryRule, MemoryRuleError } from './memory-rule-add.js';
+import { addMemoryRule, datedEventNote, MemoryRuleError } from './memory-rule-add.js';
 import { dbApi } from './db.js';
 
 /** A unique text per test: the test database is shared by the whole file. */
@@ -112,4 +112,20 @@ test('an added rule is immediately visible in the recall of its agent', () => {
 
   // And it stays partitioned to its agent.
   assert.equal(dbApi.searchRules('calendrier', { agent: 'autre.main' }).length, 0);
+});
+
+test('a text that opens on a calendar date is an event note, not a rule (C17)', () => {
+  for (const text of [
+    'Am 02.12.2026 lief der erste Livetest des Generals nach dem Cockpit-Umbau.', // french-ok: the German note of the live test
+    '02.12.2026: first live test of the General.',
+    'On 2026-12-02 the first live test ran.',
+    '2026-12-02 — merged the fence fix.',
+    'On 12/02/2026 the daemon restarted twice.',
+  ]) assert.equal(datedEventNote(text), true, text);
+  for (const text of [
+    'Run the scaffold tests before handing it to a worker.',
+    'Never merge main into a task branch; use base=main.',
+    'Dates in commit messages use the ISO form 2026-12-02.',
+    'Version 1.2.3 of the SDK needs Node 22.',
+  ]) assert.equal(datedEventNote(text), false, text);
 });

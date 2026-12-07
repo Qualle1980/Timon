@@ -352,6 +352,10 @@
       "title": "Une note du vault attend votre validation",
       "body": "{operation, select, create {Nouvelle note} other {Modification de}} {path} : validez-la ou refusez-la."
     },
+    "memory_proposal_pending": {
+      "title": "Une règle de mémoire attend votre validation",
+      "body": "Nouvelle {kind, select, decision {décision} preference {préférence} other {règle piège}} pour {scope, select, agent {l’agent {name}} project {le projet {name}} role {le rôle {name}} other {tout le monde}} : acceptez-la ou refusez-la."
+    },
     "forge_branch_update_pending": {
       "title": "Une mise à jour de branche attend votre accord",
       "body": "Publiez ou abandonnez la mise à jour de la branche de {target} sur GitHub."

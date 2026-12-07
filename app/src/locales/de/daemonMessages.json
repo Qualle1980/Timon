@@ -352,6 +352,10 @@
       "title": "Eine Vault-Notiz wartet auf deine Freigabe",
       "body": "{operation, select, create {Neue Notiz} other {Änderung an}} {path}: freigeben oder ablehnen."
     },
+    "memory_proposal_pending": {
+      "title": "Eine Merkregel wartet auf deine Freigabe",
+      "body": "Neue {kind, select, decision {Entscheidung} preference {Vorliebe} other {Stolperfalle}} für {scope, select, agent {Agent {name}} project {Projekt {name}} role {Rolle {name}} other {alle}}: annehmen oder ablehnen."
+    },
     "forge_branch_update_pending": {
       "title": "Eine Branch-Aktualisierung wartet auf deine Freigabe",
       "body": "Veröffentliche oder verwirf die Aktualisierung des Branches von {target} auf GitHub."

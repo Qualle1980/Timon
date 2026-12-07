@@ -22,6 +22,7 @@ import { getAgentTrashEntry, listAgentTrash } from './agent-trash.js';
 import { validName } from './agent-config.js';
 import { db } from './db.js';
 import { deleteMemoryRule } from './memory-queries.js';
+import { closeSettledMemoryProposalCards } from './memory-proposal-notice.js';
 import { AGENTS_DIR, agentDir } from './paths.js';
 
 export const TRASHED_AGENT_MEMORY_PREFIX = 'trash:';
@@ -33,11 +34,14 @@ const normText = (t: string) => t.trim().replace(/\s+/g, ' ').toLowerCase();
 
 /** Moves the memory keyed by `from` to `to`. Rules: agent scope only, the only one that names an agent. */
 function moveMemory(from: string, to: string): AgentMemoryCounts {
-  return db.transaction(() => ({
+  const moved = db.transaction(() => ({
     rules: db.prepare(`UPDATE memory_rules SET agent = ? WHERE scope = 'agent' AND agent = ?`).run(to, from).changes,
     proposals: db.prepare('UPDATE memory_proposals SET agent = ? WHERE agent = ?').run(to, from).changes,
     learnings: db.prepare('UPDATE learnings SET agent = ? WHERE agent = ?').run(to, from).changes,
   }))();
+  // A parked proposal waits for a restore, not a person: its "Need you" card goes.
+  if (moved.proposals > 0) closeSettledMemoryProposalCards();
+  return moved;
 }
 
 /** Deletes for good what is keyed by `ref`; `actorId` names the agent in the audit and the plugin event. */
@@ -46,9 +50,12 @@ function dropMemory(ref: string, actorId: string): AgentMemoryCounts {
     .map((r) => r.id);
   let rules = 0;
   for (const id of ids) if (deleteMemoryRule(id, { kind: 'agent_deleted', id: actorId })) rules++;
+  const proposals = db.prepare('DELETE FROM memory_proposals WHERE agent = ?').run(ref).changes;
+  // A deleted proposal waits for nobody: its "Need you" card goes.
+  if (proposals > 0) closeSettledMemoryProposalCards();
   return {
     rules,
-    proposals: db.prepare('DELETE FROM memory_proposals WHERE agent = ?').run(ref).changes,
+    proposals,
     learnings: db.prepare('UPDATE learnings SET agent = NULL WHERE agent = ?').run(ref).changes,
   };
 }

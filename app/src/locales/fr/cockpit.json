@@ -74,7 +74,10 @@
       "open": "Ouvrir la conversation sur sa carte",
       "waitingFor": "En attente depuis",
       "unknownTool": "Autorisation",
-      "toolMore": "{tool} et {count, plural, one {# autre carte} other {# autres cartes}}"
+      "toolMore": "{tool} et {count, plural, one {# autre carte} other {# autres cartes}}",
+      "rule": "Règle de mémoire · {audience}",
+      "accept": "Accepter",
+      "refuse": "Refuser"
     },
     "blockers": {
       "title": "Bloquées",

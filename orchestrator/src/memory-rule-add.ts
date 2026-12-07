@@ -45,6 +45,19 @@ export class MemoryRuleError extends Error {
   }
 }
 
+/**
+ * A text that opens on a full calendar date (`02.12.2026`, `2026-12-02`,
+ * `12/02/2026`, optionally after "On"/"Am") tells what happened that day: an
+ * event for the vault or the journal, not a lasting instruction. A proposal of
+ * that kind reached a person as a "decision" in the live test of 06/12/2026
+ * (C17). Only the opening is read, so a rule that merely cites a date stays.
+ */
+const DATED_OPENING = /^\s*(?:(?:on|am)\s+)?(?:\d{1,2}\.\s?\d{1,2}\.\s?\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})(?!\d)/i;
+
+export function datedEventNote(text: string): boolean {
+  return DATED_OPENING.test(text);
+}
+
 /** The writer of an addition, for the lifecycle event. */
 export type AddRuleOptions = {
   /**
