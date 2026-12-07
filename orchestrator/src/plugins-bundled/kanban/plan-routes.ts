@@ -22,7 +22,7 @@ import type { Router } from 'express';
 import { z } from 'zod';
 import { dbApi, PLAN_ITEM_KINDS, type IntegrationRow, type PlanRow, type ProjectTodoRow } from '../../db.js';
 import { forbidden, isMissionAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
-import { scopedDb } from '../../users/scoped-db.js';
+import { scopedDb, type ScopedDb } from '../../users/scoped-db.js';
 import { apiError } from '../../api-error.js';
 import { mainAgentName } from '../../main-agent.js';
 import { isPlausibleGitRef } from '../../task-git.js';
@@ -144,8 +144,8 @@ function refuseClosedPlan(plan: PlanRow, res: express.Response): boolean {
  * its chain can still run: the plan's pull request was closed without a merge
  * (the poller's `markIntegrationClosed`), so the work will never land.
  */
-function closedPlanIntegration(item: ProjectTodoRow): IntegrationRow | undefined {
-  const root = item.promoted_task_id ? dbApi.getTask(item.promoted_task_id) : undefined;
+function closedPlanIntegration(item: ProjectTodoRow, scope: ScopedDb): IntegrationRow | undefined {
+  const root = item.promoted_task_id ? scope.getTask(item.promoted_task_id) : undefined;
   if (!root) return undefined;
   const active = dbApi.listVerificationChain(root.id).concat(root)
     .some((t) => t.status === 'PENDING' || t.status === 'IN_PROGRESS');
@@ -297,7 +297,7 @@ export function registerPlanRoutes(app: Router): void {
       res.status(409).json(apiError('plan_item_closed', `package #${item.id} is closed`, { id: String(item.id) }));
       return;
     }
-    const closedPr = view.stage === 'integrate' ? closedPlanIntegration(item) : undefined;
+    const closedPr = view.stage === 'integrate' ? closedPlanIntegration(item, scopedDb(viewerFromRequest(req))) : undefined;
     if (view.stage !== 'todo' && view.stage !== 'stuck' && !closedPr) {
       res.status(409).json(apiError('plan_item_running', `package #${item.id} is running (${view.stage}): stop its work first`, {
         id: String(item.id), stage: view.stage,
