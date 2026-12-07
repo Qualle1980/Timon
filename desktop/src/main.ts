@@ -86,6 +86,7 @@ import {
 } from './data-restore.js';
 import { quitWhenLastWindowCloses } from './lifecycle.js';
 import { loadTrayIcon, trayIconDirOf } from './tray-icon.js';
+import { trayWanted } from './tray-wanted.js';
 import { reopenHint } from './reopen-hint.js';
 import { startupText } from './startup-text.js';
 import { NativeBrowserEngine } from './native-browser.js';
@@ -1798,7 +1799,10 @@ async function main(): Promise<void> {
   noteDesktopOpened(cfg);
   console.log(`[desktop] health of ${daemonOrigin}: ${describeHealth(health, cfg.home)}`);
 
-  if (!updateWindow) buildTray(cfg, uiUrl);
+  // External watcher owns the tray when TIMON_DESKTOP_TRAY=off: skip ours so
+  // closing the last window quits (tray stays null) while before-quit still
+  // stops an embedded daemon this shell started.
+  if (!updateWindow && trayWanted()) buildTray(cfg, uiUrl);
 
   // Asked only when no daemon answers: an answering one is used whatever the task says.
   const windowsVerdict = winService && !daemonUp && !health.ok && !serviceUnusable ? decideWindows() : null;
@@ -1877,7 +1881,7 @@ async function main(): Promise<void> {
   }
 
   if (updateWindow) throw new Error(updateCopy(uiLocale()).failure);
-  if (!tray && updateApproved && daemonUp) buildTray(cfg, uiUrl);
+  if (!tray && updateApproved && daemonUp && trayWanted()) buildTray(cfg, uiUrl);
 
   if (restoreId && daemonUp) reportRestore(cfg.home, restoreId);
   // Started without a copy: said after each attempt until one is made. A partial copy: said once.
