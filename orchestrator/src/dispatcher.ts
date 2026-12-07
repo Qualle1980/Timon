@@ -1621,9 +1621,17 @@ export function composeTaskPrompt(
    * and then nothing changes.
    */
   knownErrors: string = '',
+  /**
+   * When set (a code/merge worktree base), one authoritative line near the top so a brief that
+   * says "branch from main" cannot override the base Timon already checked out from (H3).
+   */
+  baseBranch: string | null = null,
 ): ReturnType<typeof composePrompt> {
+  const baseLine = baseBranch
+    ? `Base branch (set by Timon, overrides the brief): ${baseBranch}. Your worktree is already on a branch from it.\n\n`
+    : '';
   return composePrompt([
-    { kind: 'instruction', text: `TASK_ID: ${taskId}\n\n` },
+    { kind: 'instruction', text: `TASK_ID: ${taskId}\n\n` + baseLine },
     { kind: 'text', text: brief },
     ...taskAttachmentParts(attachments),
     { kind: 'instruction', text: directives + knownErrors },
@@ -2007,6 +2015,8 @@ async function dispatch(): Promise<void> {
         // Last, after everything the task itself says: the errors recorded before, then the
         // guidance of approved learned skills, as hints. Both are empty when there is nothing.
         knownErrorsDirective(task) + learnedSkillsDirective(task),
+        // Authoritative base for a worktree task: overrides prose in the brief (H3).
+        task.base_branch,
       );
       // The gate was read before the worktree was prepared: a commit that
       // landed on the approved branch meanwhile holds the merge here. The close
