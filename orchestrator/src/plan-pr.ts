@@ -196,6 +196,10 @@ export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanP
   const ready = await marker.markReady(setting.repository, row.pr_number);
   if (!ready.ok) return { pushed: true, ready: false, detail: `${branch} pushed; the draft could not be marked ready: ${ready.reason}` };
   console.log(`[plan-pr] plan ${plan.id}: every package integrated, ${row.pr_url ?? branch} marked ready`);
+  // The person's merge is the next step: the poller looks again within the minute.
+  // Late: the poller's module graph imports this one, and a static import left
+  // `executors` uninitialized for a test that loads the cleanup first.
+  void import('./integration-poller.js').then((m) => m.requestIntegrationPoll()).catch(() => undefined);
   return { pushed: true, ready: true, detail: `every package is integrated: ${row.pr_url ?? branch} is ready for the person's merge` };
 }
 

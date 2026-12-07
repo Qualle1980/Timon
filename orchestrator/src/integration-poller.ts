@@ -41,8 +41,13 @@ import { readProjectIntegration } from './project-integration.js';
 import type { TodoClosure } from './todo-closure.js';
 import { notifyIntegrationOutcome } from './wake.js';
 
-/** Minutes, not seconds: a pull request waits for a person. */
+/** Minutes, not seconds: a pull request waits for a person. The cleanup and
+ *  the contributors' closings keep this pace. */
 export const POLL_INTERVAL_MS = 5 * 60_000;
+/** An open pull request is asked about every minute: a person who merged it
+ *  on the forge should not wait five minutes for the plan to move (livetest
+ *  06/12/2026). One forge question per open pull request and minute at most. */
+export const OPEN_PR_POLL_INTERVAL_MS = 60_000;
 /** The first pass leaves the boot alone. */
 const FIRST_POLL_DELAY_MS = 60_000;
 
@@ -265,29 +270,70 @@ export async function pollOpenIntegrations(deps: PollerDeps = {}): Promise<Map<s
   return results;
 }
 
-/** Arms the poller; returns its stop. One pass at a time, each one followed
- *  by the cleanup of what the jobs concluded so far left behind (off unless
- *  turned on), then by the imported ideas a contributor's merged pull request
- *  closed. */
-export function startIntegrationPoller(intervalMs: number = POLL_INTERVAL_MS, deps: PollerDeps = {}): () => void {
+/** Set while a poller is armed: asks it for a pass on open pull requests soon. */
+let pollSoon: (() => void) | null = null;
+
+/**
+ * An event made a merge likely (the plan's pull request was marked ready):
+ * the armed poller looks at the open pull requests as soon as the minute
+ * since its last look has passed. Nothing happens when no poller is armed.
+ */
+export function requestIntegrationPoll(): void {
+  pollSoon?.();
+}
+
+/**
+ * Arms the poller; returns its stop. One pass at a time. Every `intervalMs`
+ * the full pass: the open pull requests, then the cleanup of what the jobs
+ * concluded so far left behind (off unless turned on), then the imported ideas
+ * a contributor's merged pull request closed. In between, every `openMs`, the
+ * open pull requests alone, and only when one is open.
+ */
+export function startIntegrationPoller(
+  intervalMs: number = POLL_INTERVAL_MS, deps: PollerDeps = {}, openMs: number = OPEN_PR_POLL_INTERVAL_MS,
+): () => void {
+  const fastMs = Math.min(openMs, intervalMs);
   let running = false;
+  let lastFull = 0;
+  let lastPass = 0;
+  let soon: ReturnType<typeof setTimeout> | null = null;
   const pass = (): void => {
     if (running) return;
+    const now = Date.now();
+    // Half a tick of slack: the full pass keeps its pace on a timer that drifts.
+    const full = now - lastFull >= intervalMs - fastMs / 2;
+    if (!full && dbApi.listOpenIntegrations().length === 0) return;
     running = true;
-    pollOpenIntegrations(deps)
-      .catch((err) => console.error(`[landing-poller] pass failed: ${(err as Error).message}`))
-      .then(() => cleanConcludedIntegrations(deps.cleanup ?? (deps.runners ? { proposals: { runners: deps.runners } } : {})))
-      .catch((err) => console.error(`[integration-cleanup] pass failed: ${(err as Error).message}`))
-      .then(() => landContributorClosings(deps.contributors ?? (deps.runners ? { runners: deps.runners } : {})))
-      .catch((err) => console.error(`[landing-poller] contributor closings: ${(err as Error).message}`))
-      .finally(() => { running = false; });
+    lastPass = now;
+    if (full) lastFull = now;
+    let chain: Promise<unknown> = pollOpenIntegrations(deps)
+      .catch((err) => console.error(`[landing-poller] pass failed: ${(err as Error).message}`));
+    if (full) {
+      chain = chain
+        .then(() => cleanConcludedIntegrations(deps.cleanup ?? (deps.runners ? { proposals: { runners: deps.runners } } : {})))
+        .catch((err) => console.error(`[integration-cleanup] pass failed: ${(err as Error).message}`))
+        .then(() => landContributorClosings(deps.contributors ?? (deps.runners ? { runners: deps.runners } : {})))
+        .catch((err) => console.error(`[landing-poller] contributor closings: ${(err as Error).message}`));
+    }
+    void chain.finally(() => { running = false; });
   };
-  const first = setTimeout(pass, Math.min(FIRST_POLL_DELAY_MS, intervalMs));
-  const every = setInterval(pass, intervalMs);
+  const first = setTimeout(pass, Math.min(FIRST_POLL_DELAY_MS, fastMs));
+  const every = setInterval(pass, fastMs);
   first.unref?.();
   every.unref?.();
+  const request = (): void => {
+    if (soon) return;
+    // Never sooner than a minute after the last look: the forge is asked at
+    // most once per open pull request and minute, whatever asks.
+    const wait = Math.max(0, lastPass + fastMs - Date.now());
+    soon = setTimeout(() => { soon = null; pass(); }, wait);
+    soon.unref?.();
+  };
+  pollSoon = request;
   return () => {
     clearTimeout(first);
     clearInterval(every);
+    if (soon) clearTimeout(soon);
+    if (pollSoon === request) pollSoon = null;
   };
 }
