@@ -5,11 +5,11 @@
  * occupancy, the rollout's `token_count` events carry `last_token_usage`
  * for the latest call and `model_context_window`.
  */
-import { closeSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 /** A rollout grows to megabytes; the last events are all we need. */
 const TAIL_BYTES = 512 * 1024;
-function newestRollout(sessionsDir) {
+function newestRollout(sessionsDir, threadId) {
     let best = null;
     let entries;
     try {
@@ -20,6 +20,8 @@ function newestRollout(sessionsDir) {
     }
     for (const rel of entries) {
         if (!/rollout-[^/\\]*\.jsonl$/.test(rel))
+            continue;
+        if (threadId && !rel.includes(threadId))
             continue;
         const path = join(sessionsDir, rel);
         try {
@@ -122,4 +124,57 @@ export function codexContextSnapshotAfter(codexHome, marker) {
     catch {
         return null;
     }
+}
+
+/**
+ * Whether a resumed turn must carry the preamble again (#316).
+ *
+ * Codex compacts a thread in place (`thread/compact/start`, or its own auto-compaction), and the
+ * compacted history keeps only a summary plus a token-bounded pick of user messages: the first
+ * message, which holds Timon's instructions, can be dropped. Read in a codex-cli 0.167 rollout:
+ * a compaction is a top-level `{"type":"compacted","payload":{"replacement_history":[...]}}` line,
+ * and the preamble turn is a top-level `response_item` whose payload is a `role: "user"` message
+ * whose text starts with the `# Instructions` header. The preamble is due when a `compacted`
+ * line follows the last such message, or when none is found. An unreadable rollout answers true
+ * (the safe default: a duplicate preamble costs tokens, a missing one costs the agent its rules).
+ */
+export function codexPreambleNeeded(codexHome, threadId) {
+    try {
+        const path = newestRollout(join(codexHome, 'sessions'), threadId);
+        if (!path)
+            return true;
+        return preambleNeededFromRollout(readFileSync(path, 'utf8'));
+    }
+    catch {
+        return true;
+    }
+}
+/** Parses a whole rollout. Exported for the test. */
+export function preambleNeededFromRollout(text) {
+    let lastPreamble = -1;
+    let lastCompacted = -1;
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i] ?? '';
+        const isCompacted = line.includes('"compacted"');
+        const isPreamble = line.includes('# Instructions');
+        if (!isCompacted && !isPreamble)
+            continue;
+        let row;
+        try {
+            row = JSON.parse(line);
+        }
+        catch {
+            continue;
+        }
+        if (row.type === 'compacted') {
+            lastCompacted = i;
+        }
+        else if (row.type === 'response_item' && row.payload?.type === 'message' && row.payload.role === 'user'
+            && Array.isArray(row.payload.content)
+            && row.payload.content.some((c) => typeof c?.text === 'string' && c.text.startsWith('# Instructions\n'))) {
+            lastPreamble = i;
+        }
+    }
+    return lastPreamble < 0 || lastCompacted > lastPreamble;
 }

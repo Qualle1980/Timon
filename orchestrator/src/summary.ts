@@ -41,11 +41,56 @@ import { findHeldUsageLimit } from './backends/quota-pool.js';
 import { bestRateLimit } from './rate-limit.js';
 import { noteBackendRateLimit } from './backend-fallback.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
-import type { LaunchProvenance } from './launch-boundary.js';
+import { LaunchRefusedError, type LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
 import { bindFencedLaunch, fenceMissionCommand, launchPrecheck, type MissionLaunch } from './resources.js';
 import { confineOneShot, releaseOneShot } from './launch-confine.js';
 import type { BuildSpawnOpts, SpawnResult } from './backends/types.js';
+
+/** How many times a one-shot tries when every worker slot is busy (G / C4). */
+export const ONE_SHOT_SLOT_BUSY_ATTEMPTS = 3;
+/** Wait before the 2nd and 3rd tries (20 s, then 40 s). */
+export const ONE_SHOT_SLOT_BUSY_BACKOFF_MS = Object.freeze([20_000, 40_000]);
+
+export type OneShotSlotBusyWait = {
+  attempts?: number;
+  backoffMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+};
+
+let oneShotSlotBusyWait: OneShotSlotBusyWait = {};
+
+/** Test hook: replace the one-shot's wait when every worker slot is busy. */
+export function setOneShotSlotBusyWaitForTest(wait: OneShotSlotBusyWait): void {
+  oneShotSlotBusyWait = wait;
+}
+
+/**
+ * Runs `fn`; on `LaunchRefusedError` with code `slot_busy` only, waits and
+ * retries a bounded number of times. Never falls back to an unfenced launch.
+ * After the last attempt the refusal is rethrown (today's warn + deferral).
+ */
+export async function withOneShotSlotBusyRetry<T>(
+  fn: () => T | Promise<T>,
+  deps: OneShotSlotBusyWait = {},
+): Promise<T> {
+  const attempts = Math.max(1, deps.attempts ?? ONE_SHOT_SLOT_BUSY_ATTEMPTS);
+  const backoff = deps.backoffMs ?? ONE_SHOT_SLOT_BUSY_BACKOFF_MS;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let last: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      last = err;
+      if (!(err instanceof LaunchRefusedError) || err.code !== 'slot_busy') throw err;
+      if (i >= attempts - 1) throw err;
+      const waitMs = backoff[i] ?? backoff[backoff.length - 1] ?? 0;
+      await sleep(waitMs);
+    }
+  }
+  throw last;
+}
 
 const SUMMARY_SYSTEM_PROMPT = `You compress a conversation transcript so \
 that another assistant can pick it up. Produce a faithful, terse summary \
@@ -636,28 +681,42 @@ async function runOneShot(
   }
   // Unattended: wrapped by the fence (read-only workspace: a summary writes nothing), or refused.
   // Then, like a mission, in a Windows job (P16d-7): unless the worker hull carries one already.
+  // When every worker slot is busy (`slot_busy`, retryable), wait briefly and try again a few
+  // times (G): never an unfenced fallback; after the last attempt the refusal stands (warn + deferral).
   const unit = `timon-oneshot-${missionId.slice(8)}`;
   const launchCwd = spec.cwd ?? minimalCfg.cwd ?? undefined;
   let launch: MissionLaunch;
   try {
-    const fenced: MissionLaunch = provenance.attended
-      ? { cmd: spec.cmd, args: spec.args, fence: null }
-      : fenceMissionCommand(oneShotProgram(spec.cmd), spec.args, unit, {
-        timonHome: TIMON_HOME,
-        cwd: launchCwd,
-        workspace: 'ro',
-        backend: backend.name,
-        agent: agentName,
-        missionId,
-      }, { provenance, deferral });
-    held = fenced;
-    // The Windows worker slot reads neither the Timon home nor the operator's profile: the files
-    // the command names (claude's `--append-system-prompt-file` under `provider-runs\`) are copied
-    // into the slot and the arguments rewritten, as for a mission (`agent.ts`). Unbound, claude
-    // failed on the prompt file with EPERM and no lesson was ever worded (C4, livetest 06.12.2026).
-    bindFencedLaunch(fenced.fence, { missionId, env: oneShotEnv(spec), providerEnv: spec.env ?? {} }, undefined, deferral);
-    launch = confineOneShot(fenced, unit, launchCwd ? { cwd: launchCwd } : undefined);
-    held = launch;
+    launch = await withOneShotSlotBusyRetry(async () => {
+      let attemptHeld: MissionLaunch | null = null;
+      try {
+        const fenced: MissionLaunch = provenance.attended
+          ? { cmd: spec.cmd, args: spec.args, fence: null }
+          : fenceMissionCommand(oneShotProgram(spec.cmd), spec.args, unit, {
+            timonHome: TIMON_HOME,
+            cwd: launchCwd,
+            workspace: 'ro',
+            backend: backend.name,
+            agent: agentName,
+            missionId,
+          }, { provenance, deferral });
+        attemptHeld = fenced;
+        held = fenced;
+        // The Windows worker slot reads neither the Timon home nor the operator's profile: the files
+        // the command names (claude's `--append-system-prompt-file` under `provider-runs\`) are copied
+        // into the slot and the arguments rewritten, as for a mission (`agent.ts`). Unbound, claude
+        // failed on the prompt file with EPERM and no lesson was ever worded (C4, livetest 06.12.2026).
+        bindFencedLaunch(fenced.fence, { missionId, env: oneShotEnv(spec), providerEnv: spec.env ?? {} }, undefined, deferral);
+        const confined = confineOneShot(fenced, unit, launchCwd ? { cwd: launchCwd } : undefined);
+        held = confined;
+        return confined;
+      } catch (err) {
+        // Free only this attempt's fence hold so a slot_busy retry can try again; seal/scratch stay.
+        if (attemptHeld) releaseOneShot(attemptHeld);
+        if (held === attemptHeld) held = null;
+        throw err;
+      }
+    }, oneShotSlotBusyWait);
   } catch (err) {
     release();
     throw err;
