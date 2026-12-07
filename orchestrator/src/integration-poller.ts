@@ -40,6 +40,7 @@ import { proposeResolutionCommentsOf } from './issue-resolution.js';
 import { readProjectIntegration } from './project-integration.js';
 import type { TodoClosure } from './todo-closure.js';
 import { notifyIntegrationOutcome } from './wake.js';
+import type { PlanPublishDeps } from './plan-pr.js';
 
 /** Minutes, not seconds: a pull request waits for a person. The cleanup and
  *  the contributors' closings keep this pace. */
@@ -66,6 +67,8 @@ export type PollerDeps = {
   cleanup?: CleanupDeps;
   /** What reading the issues of imported ideas reaches (`contributor-landing.ts`). */
   contributors?: ContributorLandingDeps;
+  /** What publishing the plans' outbox again reaches (`plan-publish-outbox.ts`). */
+  outbox?: PlanPublishDeps;
 };
 
 /**
@@ -235,6 +238,19 @@ export async function pollOpenIntegrations(deps: PollerDeps = {}): Promise<Map<s
     });
   } catch (err) {
     console.error(`[landing-poller] repairs: ${(err as Error).message}`);
+  }
+
+  // Then what the plans' outbox still holds: a push lost to a failure or a
+  // restart reaches its pull request before the merge is looked for. Late:
+  // `plan-pr.ts` imports this module, a static import back would close a ring.
+  try {
+    const { republishPendingPlans } = await import('./plan-publish-outbox.js');
+    await republishPendingPlans(deps.outbox ?? {
+      ...(deps.runners ? { runners: deps.runners } : {}),
+      ...(deps.transport ? { transport: deps.transport } : {}),
+    });
+  } catch (err) {
+    console.error(`[landing-poller] plan outbox: ${(err as Error).message}`);
   }
 
   const open = dbApi.listOpenIntegrations();

@@ -29,10 +29,10 @@ import { loadConfig } from './agent-config.js';
 import { daemonMessage } from './daemon-message.js';
 import { dbApi, planItemAcceptance, type IntegrationRow, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
 import { integrationBranchName, integrationBranchRefusal } from './git-integration.js';
-import { githubForge, type ForgeReadyMarker } from './host/forge.js';
+import { githubForge, gitTransport, type ForgeReadyMarker } from './host/forge.js';
 import { planItemOfTask, planItemView } from './plan-service.js';
 import {
-  openDraftPullRequest, pullRequestSetting, pushIntegrationUpdate, type DraftPrText, type PrOpenDeps,
+  isAncestor, openDraftPullRequest, pullRequestSetting, pushIntegrationUpdate, type DraftPrText, type PrOpenDeps,
 } from './pr-open.js';
 import { readProjectIntegration } from './project-integration.js';
 
@@ -170,9 +170,11 @@ export type PlanPublishOutcome = { pushed: boolean; ready: boolean; detail: stri
  * After the General integrated a package into the plan's branch: the branch is
  * pushed to the plan's open pull request (never forced, the same checks as the
  * opening), and once every package is integrated or struck, the draft is marked
- * ready. Merging it stays the person's act on the forge. Never throws: the
- * package is integrated locally whatever the forge answers, and the next
- * integration pushes the branch again.
+ * ready. Merging it stays the person's act on the forge. `pushed` only once
+ * the forge shows the branch's head, read back after the push; then the commit
+ * waiting in the outbox (`publish_pending_sha`) is cleared. Never throws: the
+ * package is integrated locally whatever the forge answers, and the outbox
+ * tries again (`plan-publish-outbox.ts`).
  */
 export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanPublishDeps = {}): Promise<PlanPublishOutcome> {
   const branch = plan.branch;
@@ -184,11 +186,19 @@ export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanP
   try {
     pushed = await pushIntegrationUpdate(row, planChainIds(plan, items), deps);
   } catch (err) {
-    return { pushed: false, ready: false, detail: `the push stopped: ${(err as Error).message.slice(0, 200)}` };
+    return { pushed: false, ready: false, detail: `the push stopped: ${(err as Error).message.slice(0, 200)}${RETRY_NOTE}` };
   }
-  if (!pushed.ok) return { pushed: false, ready: false, detail: `${branch} was not pushed to its pull request: ${pushed.reason}` };
-  if (!allIntegrated(items)) return { pushed: true, ready: false, detail: `${branch} pushed to ${row.pr_url ?? 'its pull request'}` };
+  if (!pushed.ok) return { pushed: false, ready: false, detail: `${branch} was not pushed to its pull request: ${pushed.reason}${RETRY_NOTE}` };
   const setting = pullRequestSetting(row, row.project);
+  // Published means the forge shows it: a push git called a success is read back.
+  const head = pushed.head_sha;
+  const shown = 'refusal' in setting || !head ? null : await remoteHeadOf(row, setting.remoteUrl, deps);
+  if (!head || shown !== head) {
+    const short = head ? head.slice(0, 12) : 'its head';
+    return { pushed: false, ready: false, detail: `${branch} was sent, but the forge does not show ${short} yet${RETRY_NOTE}` };
+  }
+  await clearOutboxUpTo(row, head);
+  if (!allIntegrated(items)) return { pushed: true, ready: false, detail: `${branch} pushed to ${row.pr_url ?? 'its pull request'}` };
   if ('refusal' in setting || !row.pr_number) {
     return { pushed: true, ready: false, detail: `${branch} pushed; the draft stays a draft: ${'refusal' in setting ? setting.refusal : 'no pull request number'}` };
   }
@@ -201,6 +211,28 @@ export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanP
   // `executors` uninitialized for a test that loads the cleanup first.
   void import('./integration-poller.js').then((m) => m.requestIntegrationPoll()).catch(() => undefined);
   return { pushed: true, ready: true, detail: `every package is integrated: ${row.pr_url ?? branch} is ready for the person's merge` };
+}
+
+/** Said whenever a publication did not go through: the outbox keeps it. */
+const RETRY_NOTE = '. The package stays integrated; Timon publishes it again every minute and after a restart';
+
+/** The head of the plan's branch on the forge, or null when it cannot be read. */
+async function remoteHeadOf(row: IntegrationRow, remoteUrl: string, deps: PlanPublishDeps): Promise<string | null> {
+  const transport = (deps.transport ?? ((r) => gitTransport(r, deps.runners)))(row.repo);
+  const read = await transport.remoteBranchSha(remoteUrl, row.branch);
+  return read.ok ? read.sha : null;
+}
+
+/**
+ * Empties the outbox of the plan's branch once the forge shows `head`: the
+ * commit waiting there is published when `head` contains it. A newer commit
+ * integrated meanwhile stays waiting (`clearIntegrationPublishPending` only
+ * clears the commit it was given).
+ */
+async function clearOutboxUpTo(row: IntegrationRow, head: string): Promise<void> {
+  const waiting = dbApi.getIntegrationById(row.id)?.publish_pending_sha;
+  if (!waiting) return;
+  if (waiting === head || await isAncestor(row.repo, waiting, head)) dbApi.clearIntegrationPublishPending(row.id, waiting);
 }
 
 /**

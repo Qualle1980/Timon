@@ -379,6 +379,19 @@ test('a card with no reviewed commit to name: the yes merges nothing (Wrong: a y
   assert.equal(calls, 0, 'integrate is never called');
 });
 
+test('a package the forge does not show yet is never reported as published (Wrong: live test 2026-12-06, an empty pull request)', async () => {
+  const { answerMessage } = await import('./general-integrate-approval.js');
+  const task = { id: 't-1', title: 'Package 1' };
+  const allow = { behavior: 'allow' as const, updatedInput: {} };
+  const waiting = answerMessage(task, allow, {
+    ok: true, sha: 'abc', base: 'timon/plan', branch: 'timon/task/1', published: false, note: 'the push failed',
+  });
+  assert.match(waiting.body, /NOT on the pull request yet/);
+  assert.match(waiting.body, /do not push the plan's branch yourself/);
+  const shown = answerMessage(task, allow, { ok: true, sha: 'abc', base: 'timon/plan', branch: 'timon/task/1', published: true, note: 'pushed' });
+  assert.doesNotMatch(shown.body, /NOT on the pull request/);
+});
+
 test('route: a body field other than summary is a 400 and nothing moves (Wrong: unchecked input reaches the card)', async () => {
   const c = chain({ onMain: false });
   await withApi(async (base) => {

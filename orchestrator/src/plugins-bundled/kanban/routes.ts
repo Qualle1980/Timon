@@ -1840,7 +1840,9 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       const result = await integrateTaskBranch(visible.id);
       if (!result.ok) { res.status(result.status).json(result.body); return; }
       auditRequest(req, 'task.integrate', `${visible.id} ${result.sha}`);
-      res.json({ task: scopedDb(viewerFromRequest(req)).getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch });
+      // A plan's package: whether its pull request shows it yet, and why not (the General reads this).
+      const publication = result.published === undefined ? {} : { published: result.published, note: result.note ?? null };
+      res.json({ task: scopedDb(viewerFromRequest(req)).getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch, ...publication });
     } catch (err) {
       // Not echoed: an unexpected failure may quote a path of this machine.
       console.error(`[kanban] integrating ${visible.id} failed: ${(err as Error).message}`);

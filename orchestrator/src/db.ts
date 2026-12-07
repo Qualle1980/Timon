@@ -2376,6 +2376,12 @@ if (!integrationCols.includes('cleaned_at')) db.exec(`ALTER TABLE integrations A
 // over.
 if (!integrationCols.includes('cleanup_started_at')) db.exec(`ALTER TABLE integrations ADD COLUMN cleanup_started_at INTEGER`);
 if (!integrationCols.includes('cleanup_token')) db.exec(`ALTER TABLE integrations ADD COLUMN cleanup_token TEXT`);
+// The outbox of a plan's branch (`plan-publish-outbox.ts`): the commit the
+// General integrated locally that the forge has not confirmed yet. Written
+// before the local branch moves, cleared only once the remote shows a head that
+// contains it, so a publication lost to a failure or a restart is tried again.
+// NULL = nothing waits to be published.
+if (!integrationCols.includes('publish_pending_sha')) db.exec(`ALTER TABLE integrations ADD COLUMN publish_pending_sha TEXT`);
 // The relecture of a contributor's pull request (`external-pr-review.ts`): one
 // row per pull request, the latest one. 'draft' holds the brief the person
 // reads before sending it; 'running' names the reviewer's mission; 'done' or
@@ -2975,6 +2981,8 @@ export type IntegrationRow = {
   /** The cleanup's reservation (see the `cleanup_started_at` migration). */
   cleanup_started_at?: number | null;
   cleanup_token?: string | null;
+  /** A commit integrated locally the forge has not confirmed yet (see the `publish_pending_sha` migration). */
+  publish_pending_sha?: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -7094,6 +7102,19 @@ export const dbApi = {
     const opened = markIntegrationReopenedStmt.run(pr.number, pr.url, pr.headSha, Date.now(), id).changes > 0;
     if (opened) publishIntegrationChange(id, ['state', 'pull_request']);
     return opened;
+  },
+  /** Puts `sha` in the outbox of the integration: it waits to be published. */
+  setIntegrationPublishPending(id: string, sha: string): void {
+    db.prepare(`UPDATE integrations SET publish_pending_sha = ?, updated_at = ? WHERE id = ?`).run(sha, Date.now(), id);
+  },
+  /** Takes `sha` out of the outbox, only while it is still the one waiting: a newer one stays. */
+  clearIntegrationPublishPending(id: string, sha: string): boolean {
+    return db.prepare(`UPDATE integrations SET publish_pending_sha = NULL, updated_at = ? WHERE id = ? AND publish_pending_sha = ?`)
+      .run(Date.now(), id, sha).changes === 1;
+  },
+  /** The integrations with a commit waiting to be published. */
+  listIntegrationsWithPendingPublish(): IntegrationRow[] {
+    return db.prepare(`SELECT * FROM integrations WHERE publish_pending_sha IS NOT NULL ORDER BY updated_at ASC`).all() as IntegrationRow[];
   },
   /** Records the head a repair pushed to the open pull request, and forgets
    *  the checks read before it; false unless the pull request is open. */
