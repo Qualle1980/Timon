@@ -156,6 +156,24 @@ test('a package is merged into the plan\'s branch, never into main, and pushed t
   assert.match(r.ok ? r.note ?? '' : '', /pushed/);
 });
 
+test('a package whose code task still has its linked worktree is pushed to the plan\'s pull request (C8)', async () => {
+  // Live 06/12: the code task's checkout is a linked worktree of the project
+  // until the collector disposes it; the integration row sits under the
+  // project's folder, and was not found from the worktree's path.
+  const f = planFixture(2);
+  const c = packageChain(f, 0);
+  const wt = join(ROOT, `wt-${n}`);
+  git(f.repo, 'worktree', 'add', '-q', '--detach', wt, `timon/task/${c.codeId}`);
+  dbApi.setTaskWorktree(c.codeId, wt, `timon/task/${c.codeId}`, f.planBranch);
+  const r = await integrateTaskBranch(c.mergeId, deps(() => f.start));
+  assert.ok(r.ok, JSON.stringify(r));
+  const tip = git(f.repo, 'rev-parse', f.planBranch);
+  assert.equal(tip, r.sha);
+  assert.deepEqual(calls.push, [`${REMOTE_URL} ${f.planBranch}`]);
+  assert.equal(dbApi.getIntegration(f.repo, f.planBranch)?.head_sha, tip);
+  assert.match(r.ok ? r.note ?? '' : '', /pushed/);
+});
+
 test('the last package integrated turns the draft ready; merging stays the person\'s', async () => {
   const f = planFixture(2);
   const first = packageChain(f, 0);

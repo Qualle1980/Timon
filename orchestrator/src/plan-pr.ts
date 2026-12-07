@@ -27,7 +27,7 @@
  */
 import { loadConfig } from './agent-config.js';
 import { daemonMessage } from './daemon-message.js';
-import { dbApi, planItemAcceptance, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
+import { dbApi, planItemAcceptance, type IntegrationRow, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
 import { integrationBranchName, integrationBranchRefusal } from './git-integration.js';
 import { githubForge, type ForgeReadyMarker } from './host/forge.js';
 import { planItemOfTask, planItemView } from './plan-service.js';
@@ -176,7 +176,7 @@ export type PlanPublishOutcome = { pushed: boolean; ready: boolean; detail: stri
  */
 export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanPublishDeps = {}): Promise<PlanPublishOutcome> {
   const branch = plan.branch;
-  const row = branch ? dbApi.getIntegration(repo, branch) : undefined;
+  const row = branch ? planIntegration(plan, branch, repo) : undefined;
   if (!branch || !row) return { pushed: false, ready: false, detail: 'the plan\'s branch has no integration record' };
   if (row.state !== 'open') return { pushed: false, ready: false, detail: `the plan's pull request is ${row.state === 'branch' ? 'not open yet' : row.state}` };
   const items = dbApi.listPlanItems(plan.id);
@@ -197,6 +197,20 @@ export async function publishPlanBranch(plan: PlanRow, repo: string, deps: PlanP
   if (!ready.ok) return { pushed: true, ready: false, detail: `${branch} pushed; the draft could not be marked ready: ${ready.reason}` };
   console.log(`[plan-pr] plan ${plan.id}: every package integrated, ${row.pr_url ?? branch} marked ready`);
   return { pushed: true, ready: true, detail: `every package is integrated: ${row.pr_url ?? branch} is ready for the person's merge` };
+}
+
+/**
+ * The integration row of the plan's branch. It is recorded under the project's
+ * checkout, while the General may integrate from a linked worktree of it (the
+ * code task's checkout, live until the worktree collector disposes it): the
+ * plan's branch name is unique among integrations (`freeName`), so the row of
+ * the same project with that branch is the plan's whatever folder asks.
+ */
+export function planIntegration(plan: PlanRow, branch: string, repo: string): IntegrationRow | undefined {
+  const exact = dbApi.getIntegration(repo, branch);
+  if (exact) return exact;
+  const same = dbApi.listIntegrationsByBranch(branch).filter((r) => r.project === plan.project);
+  return same.length === 1 ? same[0] : undefined;
 }
 
 /** Every package is integrated into the plan's branch (or landed) or struck, and one at least was built. */
