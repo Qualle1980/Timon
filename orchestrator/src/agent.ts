@@ -1472,6 +1472,7 @@ A new project, whatever its size, is set up in this order and nothing is built b
 Ask the person only when the job itself is unclear, in one block, with your recommendation.
 When you name a clock time to the person, use the host's local time with its UTC offset (as in Timon's own
 messages, e.g. \`17:01 (UTC+1)\`); an ISO instant ending in \`Z\` is UTC, not their wall clock.
+Before you tell the person there is an error in Timon, re-check the log or status after the next cycle once.
 `;
 }
 
