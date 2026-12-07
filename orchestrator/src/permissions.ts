@@ -1947,12 +1947,22 @@ export function buildContinuation(p: Omit<Pending, 'resolve'>, final: Permission
 }
 
 /**
- * Whether a late Allow is replayed into the mission. `deploy_rebuild` is the
- * daemon's own question after the merge finished (P24.3): no agent waits on
- * it, and replaying would reopen the finished merge mission.
+ * Cards whose Allow the daemon carries out itself, so no late replay goes to
+ * the mission:
+ * - `deploy_rebuild` is the daemon's own question after the merge finished
+ *   (P24.3): no agent waits on it, and replaying would reopen the finished
+ *   merge mission.
+ * - `mcp__timon__task_integrate` (`INTEGRATE_TOOL`, kept literal here: that
+ *   module imports this one) returned `waiting_for_person` at once; on a yes
+ *   the daemon integrates and wakes the General with its MERGE-ANSWER. A
+ *   replay told the General "resume it now" for a call already carried out,
+ *   an invitation to a second card (C10, live run 06/12/2026).
  */
+const DAEMON_RUN_CARDS = new Set(['deploy_rebuild', 'mcp__timon__task_integrate']);
+
+/** Whether a late Allow is replayed into the mission. */
 export function replaysLateAnswer(toolName: string): boolean {
-  return toolName !== 'deploy_rebuild';
+  return !DAEMON_RUN_CARDS.has(toolName);
 }
 
 async function nudgeIfOrphaned(

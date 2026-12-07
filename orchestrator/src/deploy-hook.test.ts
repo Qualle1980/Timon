@@ -432,6 +432,11 @@ test('allowing deploy_rebuild replays no late answer into the finished merge mis
   assert.equal(replaysLateAnswer('browser_start'), true, 'the agent asked and waits for its browser');
 });
 
+test('allowing the General\'s merge card replays no late answer: the daemon integrates and sends MERGE-ANSWER', async () => {
+  const { INTEGRATE_TOOL } = await import('./general-integrate-approval.js');
+  assert.equal(replaysLateAnswer(INTEGRATE_TOOL), false);
+});
+
 test('real path: timeout / deny on deploy_rebuild starts no build', async () => {
   const repo = join(TIMON_HOME, 'repos', `to-${randomUUID().slice(0, 8)}`);
   const { missionId } = freshMerge(repo);
