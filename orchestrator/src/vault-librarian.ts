@@ -15,14 +15,16 @@
  */
 import { loadConfig } from './agent-config.js';
 import { dbApi } from './db.js';
+// At the first launch the task is named by the mission's source alone (C16): `mission-task.ts`.
+import { taskOfMission } from './mission-task.js';
 import { configuredVaultRoot } from './vault-root.js';
 
 /** Whether `missionId` is the mission of a librarian's `doc` task, with a vault configured. */
 export function isVaultLibrarianMission(missionId: string | null | undefined): boolean {
   if (!missionId || !configuredVaultRoot()) return false;
   const mission = dbApi.getMission(missionId);
-  if (!mission?.task_id) return false;
-  const task = dbApi.getTask(mission.task_id);
+  if (!mission) return false;
+  const task = taskOfMission(mission);
   // The task's own agent: a mission of another agent attached to the task does not qualify.
   if (!task || task.type !== 'doc' || task.agent_name !== mission.agent_name) return false;
   try {

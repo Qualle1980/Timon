@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
+import { taskOfMission } from './mission-task.js';
 import { join, sep } from 'node:path';
 import { loadavg, cpus, freemem, homedir } from 'node:os';
 import { dockerWindowActive } from './docker-window.js';
@@ -3228,9 +3229,11 @@ async function spawnTurn(args: {
   // would then judge the code on its builder's own vendor. Refused before anything starts.
   // The model is the one the spawn really passes: with none named, `buildSpawn` takes the
   // catalog default of the backend, which may belong to another vendor than its brand.
+  // The task is read with `taskOfMission`: at the first launch the dispatcher has not linked it
+  // yet (`missions.task_id` is empty) and only its claimed source names it.
   {
     const reviewBackend = cfg.backend ?? defaultBackendName();
-    refuseDependentReview(missionId, missionRow?.task_id, reviewBackend, cfg.model ?? catalogBackend(reviewBackend)?.defaultModel ?? null);
+    refuseDependentReview(missionId, missionRow ? taskOfMission(missionRow)?.id : null, reviewBackend, cfg.model ?? catalogBackend(reviewBackend)?.defaultModel ?? null);
   }
   // WORKING DIRECTORY (TIM-0148). Checked before the quota guard and anything
   // else that depends on the backend: a folder that is gone fails every backend
@@ -3310,7 +3313,10 @@ async function spawnTurn(args: {
   // notes connector too) or the project's browser would be a write path outside the daemon's
   // closed list. Timon's own servers only.
   const generalOnlyTimon = generalStore.isGeneralMission(missionId);
-  const mcpConfinement = missionMcpConfinement({ task: !!missionRow?.task_id, conversion: readOnlyTools, general: generalOnlyTimon });
+  // The task this mission works on, at its first launch too: the dispatcher links it only after
+  // `spawnAgent` returns, so the row's task_id alone would leave the first run unconfined.
+  const confinedTask = missionRow ? taskOfMission(missionRow) : null;
+  const mcpConfinement = missionMcpConfinement({ task: !!confinedTask, conversion: readOnlyTools, general: generalOnlyTimon });
   if (!mcpConfinement.agentServers) cfg.mcp_servers = [];
   // Least-privilege for EXTERNAL claude.ai connectors (Gmail, Drive, a
   // notes connector…) on TASK missions. These connectors are enabled-by-default on
@@ -3322,7 +3328,7 @@ async function spawnTurn(args: {
   // cfg.mcp_servers, fed by roles.json (the role's mcp_servers) or
   // task.extra_mcp_servers, plus the one server named by
   // TIMON_VAULT_MCP_SERVER. Opt-in per role: to give another connector to
-  // the librarian/researcher, add its id to that role's mcp_servers. Gated on task_id: only task workers are restricted; the
+  // the librarian/researcher, add its id to that role's mcp_servers. Gated on the task (`taskOfMission`): only task workers are restricted; the
   // orchestrator (wake/chat) keeps its config intact.
   if (mcpConfinement.cutConnectors) {
     const wanted = new Set(cfg.mcp_servers ?? []);
@@ -3333,7 +3339,7 @@ async function spawnTurn(args: {
     });
     if (externalsToExclude.length) {
       cfg.excluded_mcp_servers = [...new Set([...(cfg.excluded_mcp_servers ?? []), ...externalsToExclude])];
-      console.log(`[spawn] ${missionRow?.task_id ? `task ${missionRow.task_id.slice(0, 8)}` : `${generalOnlyTimon ? 'general' : 'conversion'} ${missionId.slice(0, 8)}`} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
+      console.log(`[spawn] ${confinedTask ? `task ${confinedTask.id.slice(0, 8)}` : `${generalOnlyTimon ? 'general' : 'conversion'} ${missionId.slice(0, 8)}`} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
     }
   }
   // allowed_tools: agent config + each active skill's frontmatter +
