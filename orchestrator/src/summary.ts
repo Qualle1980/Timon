@@ -43,7 +43,7 @@ import { noteBackendRateLimit } from './backend-fallback.js';
 import { recordOneShotProcess } from './mission-fence-state.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { insidePersonRequest } from './mission-autonomy.js';
-import { fenceMissionCommand, launchPrecheck, type MissionLaunch } from './resources.js';
+import { bindFencedLaunch, fenceMissionCommand, launchPrecheck, type MissionLaunch } from './resources.js';
 import { confineOneShot, releaseOneShot } from './launch-confine.js';
 import type { BuildSpawnOpts, SpawnResult } from './backends/types.js';
 
@@ -545,6 +545,11 @@ function oneShotProgram(cmd: string): string {
   }
 }
 
+/** The environment a one-shot's CLI starts with: the system's, and what its provider set (never the daemon's secrets). */
+function oneShotEnv(spec: SpawnResult): Record<string, string | undefined> {
+  return { ...systemEnv(), ...(spec.env ?? {}) };
+}
+
 async function runOneShot(
   agentName: string,
   agentCfg: AgentConfig,
@@ -646,6 +651,11 @@ async function runOneShot(
         missionId,
       }, { provenance, deferral });
     held = fenced;
+    // The Windows worker slot reads neither the Timon home nor the operator's profile: the files
+    // the command names (claude's `--append-system-prompt-file` under `provider-runs\`) are copied
+    // into the slot and the arguments rewritten, as for a mission (`agent.ts`). Unbound, claude
+    // failed on the prompt file with EPERM and no lesson was ever worded (C4, livetest 06.12.2026).
+    bindFencedLaunch(fenced.fence, { missionId, env: oneShotEnv(spec), providerEnv: spec.env ?? {} }, undefined, deferral);
     launch = confineOneShot(fenced, unit, launchCwd ? { cwd: launchCwd } : undefined);
     held = launch;
   } catch (err) {
@@ -662,7 +672,7 @@ async function runOneShot(
       // The normalized result of a refused prompt (429/402) records the hold
       // exactly as the line-based path below does (PR A round 5).
       onEvent: (ev) => noteOneShotLimit(backend.name, ev),
-      env: { ...systemEnv(), ...(spec.env ?? {}) },
+      env: oneShotEnv(spec),
       openTimeoutMs: settingNum('TIMON_SESSION_ONE_SHOT_OPEN_MS'),
     });
   }
@@ -682,7 +692,7 @@ async function runOneShot(
         // secret loaded at boot. No vault injection here — this launch
         // is not a registered mission. Only what the official provider
         // received from `ctx.provider.env` (the agent's share of the vault) arrives through `spec.env`.
-        env: { ...systemEnv(), ...(spec.env ?? {}) },
+        env: oneShotEnv(spec),
         stdio: ['pipe', 'pipe', 'pipe'],
       }) as ChildProcessWithoutNullStreams;
     } catch (err) {

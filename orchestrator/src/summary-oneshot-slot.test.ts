@@ -24,6 +24,7 @@ await mountOfficialProviders();
 const { getHost } = await import('./host/index.js');
 const { oneShotPrompt } = await import('./summary.js');
 const { LaunchRefusedError } = await import('./launch-boundary.js');
+const { SlotLaunchRefusal } = await import('./host/windows-slot-files.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 type AgentConfig = import('./agent.js').AgentConfig;
 invalidateSettingsCache();
@@ -53,7 +54,10 @@ function fakeChild(): FakeChild {
   return child;
 }
 
-type Run = { spawned: string[]; released: string[]; confined: number; wrapped: string[] };
+type Run = {
+  spawned: string[]; released: string[]; confined: number; wrapped: string[];
+  policies: string[]; bound: Array<{ policyFile: string; missionId: string }>;
+};
 
 /**
  * Runs `fn` with the host's fence, spawn and confine replaced: the fence is a
@@ -61,21 +65,26 @@ type Run = { spawned: string[]; released: string[]; confined: number; wrapped: s
  * unless `hang`, and `spawnFails` throws at the start.
  */
 async function withHost(
-  opts: { ready: boolean; lines?: string[]; hang?: boolean; spawnFails?: boolean; bin?: (name: string) => string },
+  opts: { ready: boolean; lines?: string[]; hang?: boolean; spawnFails?: boolean; bin?: (name: string) => string; bindFails?: Error },
   fn: (run: Run) => Promise<void>,
 ): Promise<void> {
   const host = getHost();
   const saved = { fence: host.fence, spawn: host.spawn, confine: host.confine, bin: host.bin };
-  const run: Run = { spawned: [], released: [], confined: 0, wrapped: [] };
+  const run: Run = { spawned: [], released: [], confined: 0, wrapped: [], policies: [], bound: [] };
   const fence: HostFence = {
     mechanism: 'windows-account',
     probe: () => (opts.ready ? { available: true, abi: 0 } : { available: false, reason: 'no worker slot provisioned (test)', abi: 0 }),
     wrap: (_policy, cmd, args, policyFile) => {
       run.wrapped.push(cmd);
+      run.policies.push(policyFile);
       return { cmd: HULL, args: ['run', '--request', policyFile, '--', cmd, ...args] };
     },
     witness: async () => ({ ran: true, status: 0, stderr: '' }),
     release: (policyFile) => { run.released.push(policyFile); },
+    bind: (policyFile, binding) => {
+      if (opts.bindFails) throw opts.bindFails;
+      run.bound.push({ policyFile, missionId: binding.missionId });
+    },
   };
   host.fence = fence;
   if (opts.bin) host.bin = opts.bin;
@@ -141,6 +150,30 @@ test('a fenced one-shot whose CLI does not resolve hands the fence its name unch
     assert.equal(await oneShotPrompt('acme.summarizer', claudeCfg, 'Summarize this.', 'Be brief.'), 'The summary.');
     await settle();
     assert.deepEqual(run.wrapped, ['claude']);
+  });
+});
+
+test('a fenced one-shot is bound to its worker slot, so the files it names are copied where the slot reads them', async () => {
+  // Wrong (C4, livetest 06.12.2026): the one-shot went through `wrap` only. Its
+  // `--append-system-prompt-file` kept naming `provider-runs\…\summary-…\system-prompt.md` under the
+  // Timon home, which the slot account cannot open: claude failed with EPERM and no lesson was written.
+  await withHost({ ready: true, lines: ANSWER }, async (run) => {
+    assert.equal(await oneShotPrompt('acme.summarizer', claudeCfg, 'Summarize this.', 'Be brief.'), 'The summary.');
+    await settle();
+    assert.equal(run.bound.length, 1, 'bound once');
+    assert.equal(run.bound[0]!.policyFile, run.policies[0]);
+    assert.match(run.bound[0]!.missionId, /^summary-[0-9a-f]{8}$/);
+  });
+});
+
+test('a fenced one-shot its slot refuses to bind starts nothing and gives its slot back once', async () => {
+  // Wrong: the CLI starts anyway on paths the slot cannot read, or the slot stays taken.
+  const refusal = new SlotLaunchRefusal('this launch names a file the worker slot w1 cannot read', 'run it outside the worker fence');
+  await withHost({ ready: true, lines: ANSWER, bindFails: refusal }, async (run) => {
+    await assert.rejects(oneShotPrompt('acme.summarizer', claudeCfg, 'Summarize this.', 'Be brief.'), LaunchRefusedError);
+    await settle();
+    assert.deepEqual(run.spawned, []);
+    assert.equal(run.released.length, 1);
   });
 });
 
