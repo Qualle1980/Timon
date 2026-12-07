@@ -20,7 +20,7 @@
 import type express from 'express';
 import type { Router } from 'express';
 import { z } from 'zod';
-import { dbApi, PLAN_ITEM_KINDS, type PlanRow, type ProjectTodoRow } from '../../db.js';
+import { dbApi, PLAN_ITEM_KINDS, type IntegrationRow, type PlanRow, type ProjectTodoRow } from '../../db.js';
 import { forbidden, isMissionAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { apiError } from '../../api-error.js';
@@ -31,6 +31,7 @@ import { promoteTodoItem } from './todo-promote.js';
 import { planItemView, planView, publishPlanChanged } from '../../plan-service.js';
 import { requestPlanReportIfSettled } from '../../plan-report.js';
 import { planBranchFor } from '../../plan-pr.js';
+import { integrationOfTask } from '../../chain-landing.js';
 
 /** Packages in one plan, criteria in one package: small on purpose ("1 worker + 1 review"). */
 export const PLAN_MAX_ITEMS = 12;
@@ -136,6 +137,21 @@ function refuseClosedPlan(plan: PlanRow, res: express.Response): boolean {
   if (plan.state === 'open') return false;
   res.status(409).json(apiError('plan_closed', 'The plan is closed: start a new plan for more work.'));
   return true;
+}
+
+/**
+ * The closed integration of a package waiting in `integrate`, when nothing of
+ * its chain can still run: the plan's pull request was closed without a merge
+ * (the poller's `markIntegrationClosed`), so the work will never land.
+ */
+function closedPlanIntegration(item: ProjectTodoRow): IntegrationRow | undefined {
+  const root = item.promoted_task_id ? dbApi.getTask(item.promoted_task_id) : undefined;
+  if (!root) return undefined;
+  const active = dbApi.listVerificationChain(root.id).concat(root)
+    .some((t) => t.status === 'PENDING' || t.status === 'IN_PROGRESS');
+  if (active) return undefined;
+  const integration = integrationOfTask(root);
+  return integration?.state === 'closed' ? integration : undefined;
 }
 
 /** The author of a package: the calling agent, else the person (`user`), as the notebook signs it. */
@@ -281,13 +297,16 @@ export function registerPlanRoutes(app: Router): void {
       res.status(409).json(apiError('plan_item_closed', `package #${item.id} is closed`, { id: String(item.id) }));
       return;
     }
-    if (view.stage !== 'todo' && view.stage !== 'stuck') {
+    const closedPr = view.stage === 'integrate' ? closedPlanIntegration(item) : undefined;
+    if (view.stage !== 'todo' && view.stage !== 'stuck' && !closedPr) {
       res.status(409).json(apiError('plan_item_running', `package #${item.id} is running (${view.stage}): stop its work first`, {
         id: String(item.id), stage: view.stage,
       }));
       return;
     }
     const dropped = dbApi.dropPlanItem(item.id, parsed.data.reason) ?? item;
+    // A commit still waiting for the closed pull request has nowhere to go.
+    if (closedPr?.publish_pending_sha) dbApi.clearIntegrationPublishPending(closedPr.id, closedPr.publish_pending_sha);
     publishPlanChanged(plan);
     // The last open package struck: the plan has settled, the General reports.
     requestPlanReportIfSettled(plan.id);

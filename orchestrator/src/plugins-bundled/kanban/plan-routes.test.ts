@@ -167,6 +167,54 @@ test('starting a package creates its task once; a started package cannot be stru
   assert.equal(drop.status, 409);
 });
 
+/** A started code package whose chain ran to a merge, landing through a plan pull request. */
+async function integratePackage(mergeStatus: 'DONE' | 'PENDING', prState: 'open' | 'closed') {
+  const plan = await submit();
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const root = (started.json.task as { id: string }).id;
+  const branch = `plan/drop-${randomUUID().slice(0, 8)}`;
+  const row = dbApi.recordIntegration({ repo: `C:/repo-${randomUUID()}`, branch, remote: 'origin', target: 'main', mode: 'pr', project: 'shop' });
+  dbApi.setTaskIntegration(root, 'pr', branch);
+  dbApi.setTaskBaseBranch(root, branch);
+  dbApi.updateTaskStatus(root, 'DONE', { doneComment: 'done' });
+  const review = randomUUID();
+  dbApi.createTask(review, 'review', 'shop.reviewer', { type: 'review', deps: [root], parentTaskId: root });
+  dbApi.setTaskVerificationMeta(review, 1, root);
+  dbApi.updateTaskStatus(review, 'DONE', { doneComment: 'verdict: pass\nchecks: npm test -> pass' });
+  const merge = randomUUID();
+  dbApi.createTask(merge, 'merge', 'Jarvis', { type: 'merge', deps: [review], parentTaskId: review, baseBranch: branch });
+  dbApi.setTaskVerificationMeta(merge, 1, root);
+  if (mergeStatus === 'DONE') {
+    dbApi.setTaskMergedSha(merge, 'b'.repeat(40));
+    dbApi.updateTaskStatus(merge, 'DONE', { doneComment: 'merged' });
+  }
+  dbApi.markIntegrationOpen(row.id, { number: 7, url: 'https://github.com/acme/shop/pull/7', headSha: 'c'.repeat(40) });
+  if (prState === 'closed') dbApi.markIntegrationClosed(row.id);
+  return { plan, item, row };
+}
+
+test('a package waiting in integrate is struck once its plan pull request is closed', async () => {
+  const { plan, item, row } = await integratePackage('DONE', 'closed');
+  dbApi.setIntegrationPublishPending(row.id, 'd'.repeat(40));
+  const r = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'its pull request was closed' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal((r.json.item as ItemView).stage, 'dropped');
+  assert.equal(dbApi.getIntegrationById(row.id)?.publish_pending_sha ?? null, null);
+});
+
+test('a package in integrate stays unstrikable while its pull request is open or its chain still runs', async () => {
+  const open = await integratePackage('DONE', 'open');
+  const refusedOpen = await call('POST', `/api/plans/${open.plan.id}/items/${open.item.id}/drop`, 'writer', { reason: 'not needed any more' });
+  assert.equal(refusedOpen.status, 409);
+  assert.equal(refusedOpen.json.code, 'plan_item_running');
+  const running = await integratePackage('PENDING', 'closed');
+  const refusedRunning = await call('POST', `/api/plans/${running.plan.id}/items/${running.item.id}/drop`, 'writer', { reason: 'not needed any more' });
+  assert.equal(refusedRunning.status, 409);
+  assert.equal(refusedRunning.json.code, 'plan_item_running');
+});
+
 test('in a project that lands through pull requests, every code package goes to the plan\'s one branch', async () => {
   dbApi.upsertProject('shop-pr', { cwd: process.cwd() });
   updateProjectIntegration('shop-pr', { mode: 'pr', account: 'ai-bot', remote_url: 'git@github.com:acme/shop.git' });
