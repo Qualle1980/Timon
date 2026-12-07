@@ -1609,7 +1609,15 @@
       },
       "reworkBadge": "Round {round}/{max} – review not passed",
       "integrateHint": "Passed – waiting to land",
-      "prLink": "Open pull request"
+      "prLink": "Open pull request",
+      "delivery": {
+        "title": "Delivery",
+        "delivered": "Delivered",
+        "reviewed": "Reviewed",
+        "in_plan_branch": "In plan branch",
+        "in_pr": "In pull request",
+        "on_target": "On target"
+      }
     },
     "modelChange": "Change the model (now {model})",
     "modelSaveFailed": "Could not change the model: {error}",

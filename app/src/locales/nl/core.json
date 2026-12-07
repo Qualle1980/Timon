@@ -1811,6 +1811,16 @@
     "filterSearch": "Zoeken",
     "filterSearchPlaceholder": "Taken zoeken…",
     "resetFilters": "Filters herstellen",
+    "chain": {
+      "delivery": {
+        "title": "Levering",
+        "delivered": "Geleverd",
+        "reviewed": "Beoordeeld",
+        "in_plan_branch": "In planbranch",
+        "in_pr": "In pull request",
+        "on_target": "Op doel"
+      }
+    },
     "modelChange": "Model wijzigen (nu {model})",
     "modelSaveFailed": "Kan het model niet wijzigen: {error}",
     "title": "Kanban",

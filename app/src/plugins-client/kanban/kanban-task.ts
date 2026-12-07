@@ -89,6 +89,15 @@ export type Task = {
   /** Plan this root belongs to; absent when the task is outside a plan. */
   plan?: { id: string; pos: number } | null;
   /**
+   * How far a plan-package root got on its way to the target (ordered,
+   * cumulative). Absent when the task is not a package or the daemon is older;
+   * empty when the package was dropped.
+   */
+  delivery?: Array<{
+    step: 'delivered' | 'reviewed' | 'in_plan_branch' | 'in_pr' | 'on_target';
+    done: boolean;
+  }>;
+  /**
    * Landing of the chain (submitted / failed / …), from `task-landings`.
    * Absent from an older daemon.
    */

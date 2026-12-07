@@ -1872,7 +1872,15 @@
       },
       "reworkBadge": "Runde {round}/{max} – Review nicht bestanden",
       "integrateHint": "Bestanden – wartet auf Übernahme",
-      "prLink": "Pull Request öffnen"
+      "prLink": "Pull Request öffnen",
+      "delivery": {
+        "title": "Lieferung",
+        "delivered": "Geliefert",
+        "reviewed": "Geprüft",
+        "in_plan_branch": "Im Plan-Branch",
+        "in_pr": "Im Pull-Request",
+        "on_target": "Im Ziel"
+      }
     },
     "modelChange": "Modell ändern (derzeit {model})",
     "modelSaveFailed": "Das Modell konnte nicht geändert werden: {error}",
