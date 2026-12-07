@@ -31,7 +31,7 @@ import { mainAgentName } from './main-agent.js';
 import { WORK_CHANNELS as SHARED_WORK_CHANNELS } from './general-permission-ceiling.js';
 import { getHost } from './host/index.js';
 import { createBaseBundle, type BundleHead } from './host/windows-bundle.js';
-import { setGeneralMissionHook, setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotLaunch } from './host/windows-slot-launch.js';
+import { setGeneralMissionHook, setSlotChoiceHook, setSlotLaunchHook, type SlotChoice, type SlotGitIdentity, type SlotLaunch } from './host/windows-slot-launch.js';
 import { requiresClone } from './host/windows-slots.js';
 import { TIMON_HOME } from './paths.js';
 import { boundSlotsOfLiveMissions, landingsOfMissionPrefix, openLanding } from './task-landings.js';
@@ -99,6 +99,34 @@ export function resultBundlePath(slotRoot: string, missionId: string): string {
 /** Starts the dispatcher prepared, by mission id, until their launch takes a slot. */
 const pending = new Map<string, PendingStart>();
 
+/**
+ * The project repository's commit identity, by mission id, for every launch of the mission. The
+ * outbox lets only commits authored and committed as that identity reach GitHub (`checkIdentity`
+ * in `pr-open.ts`); a worker that committed as its slot (`timon-w3`) held the PR for good (plan
+ * test run 07/12/2026). Lost with the daemon: a later turn then commits as the slot again.
+ */
+const identities = new Map<string, SlotGitIdentity>();
+
+/** `user.name` and `user.email` as git resolves them in `repo`, as `pr-open.ts` compares them; null when one is missing. */
+export async function projectGitIdentity(repo: string): Promise<SlotGitIdentity | null> {
+  const read = async (key: string): Promise<string> => {
+    try {
+      const r = await getHost().execAsync('git', ['-C', repo, 'config', '--get', key], { timeout: 30_000, windowsHide: true });
+      return r.code === 0 ? r.stdout.trim() : '';
+    } catch {
+      return '';
+    }
+  };
+  const name = await read('user.name');
+  const email = await read('user.email');
+  return name && email ? { name, email } : null;
+}
+
+async function rememberIdentity(missionId: string, repo: string): Promise<void> {
+  const identity = await projectGitIdentity(repo);
+  if (identity) identities.set(missionId, identity);
+}
+
 /** `carried`: the project's base riding along in the bundle, read-only (`createBaseBundle`). */
 export type FencedStart = { missionId: string; baseSha: string; worktree: WorktreeInfo; carried: BundleHead | null };
 
@@ -117,6 +145,7 @@ export async function prepareFencedStart(task: Pick<TaskRow, 'id'>, repo: string
   });
   const stage = join(WORKTREES_ROOT, `winfence-${task.id}`);
   mkdirSync(stage, { recursive: true });
+  await rememberIdentity(missionId, repo);
   pending.set(missionId, { taskId: task.id, baseBranch: base, baseSha, bundle, kind: 'work' });
   return { missionId, baseSha, carried, worktree: { taskId: task.id, path: stage, branch: base, base, sourceRepo: repo } };
 }
@@ -132,6 +161,7 @@ export async function prepareFencedReview(task: Pick<TaskRow, 'id'>, repo: strin
   });
   const stage = join(WORKTREES_ROOT, `winfence-${task.id}`);
   mkdirSync(stage, { recursive: true });
+  await rememberIdentity(missionId, repo);
   pending.set(missionId, { taskId: task.id, baseBranch: branch, baseSha, bundle, kind: 'review' });
   return { missionId, baseSha, carried, worktree: { taskId: task.id, path: stage, branch, base, sourceRepo: repo } };
 }
@@ -159,6 +189,13 @@ export function projectBaseOf(base: string): string {
 /** A spawn that failed before its launch: its pending start goes. */
 export function forgetFencedStart(missionId: string): void {
   pending.delete(missionId);
+  identities.delete(missionId);
+}
+
+/** The identity a launch of `missionId` commits as, when its project repository names one. */
+function withIdentity(missionId: string, told: { cwd?: string }): { cwd?: string; gitIdentity?: SlotGitIdentity } {
+  const gitIdentity = identities.get(missionId);
+  return gitIdentity ? { ...told, gitIdentity } : told;
 }
 
 /** `<instance>-mission-<8 chars of the id>-<seq>.policy` (`missionScopeUnit`). */
@@ -169,7 +206,7 @@ const MISSION_UNIT = /-mission-([0-9a-f-]{8})-[0-9a-z]+\.policy$/i;
  * names the clone as working folder for the later launches. Throws (the
  * launch is refused, the slot freed) when the base cannot reach the slot.
  */
-export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
+export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string; gitIdentity?: SlotGitIdentity } {
   if (!windowsFenceOn()) return {};
   const unit = MISSION_UNIT.exec(basename(launch.policyFile));
   if (!unit) return {};
@@ -183,7 +220,7 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
       mkdirSync(dir, { recursive: true });
       copyFileSync(start.bundle, join(dir, 'base.bundle'));
       pending.delete(missionId);
-      return { cwd: dir };
+      return withIdentity(missionId, { cwd: dir });
     }
     const work = missionWorkFolder(launch.root, missionId);
     const inDir = join(work, 'in');
@@ -196,18 +233,19 @@ export function fencedSlotLaunch(launch: SlotLaunch): { cwd?: string } {
     }
     pending.delete(missionId);
     // First launch: the mission's own folder, where it clones `repo`.
-    return { cwd: work };
+    return withIdentity(missionId, { cwd: work });
   }
   const rows = landingsOfMissionPrefix(prefix);
   if (rows.length !== 1) return laterReviewLaunch(launch.root, prefix);
   if (rows[0]!.slot !== launch.slot) {
     console.warn(`[fenced-landing] mission ${rows[0]!.mission_id.slice(0, 8)} cloned in ${rows[0]!.slot} but this launch got ${launch.slot}: it starts in the slot root`);
-    return {};
+    return withIdentity(rows[0]!.mission_id, {});
   }
-  const work = missionWorkFolder(launch.root, rows[0]!.mission_id);
+  const own = rows[0]!.mission_id;
+  const work = missionWorkFolder(launch.root, own);
   const clone = join(work, 'repo');
-  if (existsSync(clone)) return { cwd: clone };
-  return existsSync(work) ? { cwd: work } : {};
+  if (existsSync(clone)) return withIdentity(own, { cwd: clone });
+  return withIdentity(own, existsSync(work) ? { cwd: work } : {});
 }
 
 /**

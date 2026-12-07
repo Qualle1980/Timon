@@ -318,6 +318,26 @@ test('fence off: the pump reads nothing and lands nothing (Wrong: the switch doe
   fence(true);
 });
 
+test('slot hook: every launch of a mission commits as the project repository identity (Wrong: the worker commits as timon-w2 and the outbox holds the PR for good, plan test run 07/12/2026)', async () => {
+  const dir = join(ROOT, `hook-${++n}`);
+  const repo = join(dir, 'repo');
+  const slot = join(dir, 'w2');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(slot, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  commit(repo, 'a.txt', 'a\n');
+  git(repo, 'config', 'user.name', 'Pat Example');
+  git(repo, 'config', 'user.email', 'pat@example.invalid');
+  const policyFile = (missionId: string, seq: string) => join(dir, `timon-x-mission-${missionId.slice(0, 8)}-${seq}.policy`);
+  const identity = { name: 'Pat Example', email: 'pat@example.invalid' };
+
+  fence(true);
+  const start = await prepareFencedStart({ id: randomUUID() }, repo, 'main');
+  const work = missionWorkFolder(slot, start.missionId);
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '1'), slot: 'w2', root: slot }), { cwd: work, gitIdentity: identity });
+  assert.deepEqual(fencedSlotLaunch({ policyFile: policyFile(start.missionId, '2'), slot: 'w2', root: slot }), { cwd: work, gitIdentity: identity }, 'a later turn too');
+});
+
 test('slot hook: the first launch gets the base bundle and opens the row, later ones start in the clone (Wrong: a mission in a slot without its base, or a landing with no slot)', async () => {
   const dir = join(ROOT, `hook-${++n}`);
   const repo = join(dir, 'repo');

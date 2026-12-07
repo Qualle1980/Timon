@@ -21,6 +21,7 @@ import { createWindowsAccountFence, type HullRun, type WindowsAccountSettings } 
 import { clearSlotMirrors, slotCanRead, SlotLaunchRefusal, type SlotFs, type SlotReach } from './windows-slot-files.js';
 import { runtimeScripts } from './windows-slot-runtime.js';
 import { createWindowsSlots } from './windows-slots.js';
+import { setSlotLaunchHook } from './windows-slot-launch.js';
 
 /** Where the daemon writes its request files: a real folder of this machine. */
 const RUN_HOME = join(realpathSync.native(mkdtempSync(join(tmpdir(), 'winfence-slot-files-'))), '.timon');
@@ -421,4 +422,21 @@ test('P16d-11: a launch that names none of Timon\'s scripts needs no runtime fol
   fence.wrap({} as never, 'C:\\Windows\\System32\\cmd.exe', ['/d', '/c', 'whoami'], policyFile);
   fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {} });
   assert.deepEqual(sent(policyFile).args, ['/d', '/c', 'whoami']);
+});
+
+test('a worker commits as the project repository identity when the daemon names it (wrong: it commits as timon-w1 and the outbox holds the PR for good, plan test run 07/12/2026)', () => {
+  const fence = fenceOn(machine());
+  const policyFile = request();
+  setSlotLaunchHook(() => ({ gitIdentity: { name: 'Pat Example', email: 'pat@example.invalid' } }));
+  try {
+    fence.wrap({} as never, 'C:\\Windows\\System32\\cmd.exe', ['/d', '/c', 'whoami'], policyFile);
+  } finally {
+    setSlotLaunchHook(null);
+  }
+  fence.bind(policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: {} });
+  const env = sent(policyFile).env;
+  assert.equal(env['GIT_AUTHOR_NAME'], 'Pat Example');
+  assert.equal(env['GIT_AUTHOR_EMAIL'], 'pat@example.invalid');
+  assert.equal(env['GIT_COMMITTER_NAME'], 'Pat Example');
+  assert.equal(env['GIT_COMMITTER_EMAIL'], 'pat@example.invalid');
 });

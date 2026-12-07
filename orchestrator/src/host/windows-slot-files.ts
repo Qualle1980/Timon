@@ -229,6 +229,8 @@ export type SlotLaunchInput = {
   readonly scripts?: boolean;
   /** The CLI keeps its configuration in the mission's own folder: `env` names it `dir`. */
   readonly configDir?: { readonly env: string; readonly dir: string };
+  /** The project repository's commit identity; absent: the slot's own name. */
+  readonly gitIdentity?: { readonly name: string; readonly email: string };
 };
 
 export type SlotLaunchPlan = {
@@ -432,13 +434,16 @@ export function prepareSlotLaunch(
     const value = input.env[name];
     return value === undefined || value === '' ? [] : [[name, value] as const];
   }));
-  // A commit identity of the slot's own (B6, app test 05/12/2026): without one every worker commit
-  // failed with "Author identity unknown" and the worker asked for `git -c user.*` instead. No
-  // personal data: the slot's name. Provider or mission names of the same name win.
+  // A commit identity for the slot (B6, app test 05/12/2026): without one every worker commit
+  // failed with "Author identity unknown". The project repository's own identity when the daemon
+  // names one: the outbox lets only commits authored and committed as that identity reach GitHub
+  // (`checkIdentity`, plan test run 07/12/2026: a worker commit as `timon-w3` held the PR for good).
+  // Otherwise the slot's own name. Provider or mission names of the same name win.
   const slotGit = `timon-${slot.id}`;
+  const who = input.gitIdentity ?? { name: slotGit, email: `${slotGit}@timon.local` };
   const gitIdentity = {
-    GIT_AUTHOR_NAME: slotGit, GIT_AUTHOR_EMAIL: `${slotGit}@timon.local`,
-    GIT_COMMITTER_NAME: slotGit, GIT_COMMITTER_EMAIL: `${slotGit}@timon.local`,
+    GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email,
+    GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email,
   };
   // The contract's NEVER names (a private HOME's USERPROFILE, APPDATA) are dropped here, never sent.
   const merged = { ...gitIdentity, ...provider, ...mission };

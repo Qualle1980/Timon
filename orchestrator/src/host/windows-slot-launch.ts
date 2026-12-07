@@ -20,8 +20,15 @@ export type SlotLaunch = {
   readonly root: string;
 };
 
-/** `cwd`: the working folder inside the slot; absent: the slot root. */
-export type SlotLaunchHook = (launch: SlotLaunch) => { cwd?: string };
+/** A commit identity: who the commits of a launch are authored and committed as. */
+export type SlotGitIdentity = { readonly name: string; readonly email: string };
+
+/**
+ * `cwd`: the working folder inside the slot; absent: the slot root.
+ * `gitIdentity`: the project repository's own identity, which the outbox
+ * checks every commit against (`pr-open.ts`); absent: the slot's own name.
+ */
+export type SlotLaunchHook = (launch: SlotLaunch) => { cwd?: string; gitIdentity?: SlotGitIdentity };
 
 let hook: SlotLaunchHook | null = null;
 
