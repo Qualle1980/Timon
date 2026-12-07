@@ -16,6 +16,7 @@ import { startMemoryCapture } from '../../memory-capture.js';
 import { startMemorySynthesizer } from '../../memory-synthesize.js';
 import { watchDocMissionWrites } from '../../vault-agent-writes.js';
 import { closeVaultSearch, warmVaultSearch } from '../../vault.js';
+import { warmVaultGraph } from '../../vault-graph.js';
 import { runVaultDupeWeek } from '../../vault-dupe-week.js';
 
 declare module '@deepseek-ai/cordis' {
@@ -60,7 +61,11 @@ export function apply(ctx: Context): void {
   // (seconds for a large vault on a USB disk) and must not hold up the app while it opens.
   ctx.effect(() => {
     const timer = setTimeout(() => {
-      void warmVaultSearch().catch((err: unknown) => console.warn('[vault] search warm-up failed:', (err as Error).message));
+      void warmVaultSearch()
+        .catch((err: unknown) => console.warn('[vault] search warm-up failed:', (err as Error).message))
+        // The Brain view's graph too, after the index: one walk at a time, before anyone opens it.
+        .then(() => { warmVaultGraph(); })
+        .catch((err: unknown) => console.warn('[vault] graph warm-up failed:', (err as Error).message));
     }, VAULT_WARM_DELAY_MS);
     timer.unref();
     return () => { clearTimeout(timer); closeVaultSearch(); };
