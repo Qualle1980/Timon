@@ -12,6 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { dbApi, type TaskRow } from './db.js';
 import { listPending, requestPermission, type PermissionDecision } from './permissions.js';
 import { integrateTaskBranch, type IntegrateResult } from './general-integrate.js';
+import { planOfPlanBranch } from './plan-pr.js';
+import { hasSevereFinding, reviewRanChecks } from './review-verdict.js';
 import { WAKE_SENDER } from './user-origin.js';
 
 /** The tool name the card carries: person-only whatever its input (`PERSON_ONLY_TOOLS`). */
@@ -96,6 +98,31 @@ export function approvedSha(task: Pick<TaskRow, 'deps'>): string | null {
 export function staleApproval(approved: string | null, now: string | null): string | null {
   if (approved === null) return 'no reviewed commit could be named when the person was asked, so their yes covers no commit. Ask again with task_integrate once the reviews have closed.';
   if (now !== approved) return `the reviewed commit changed after the person was asked (they approved ${approved.slice(0, 12)}, the reviews now stand for ${now ? now.slice(0, 12) : 'no single commit'}): what they approved is no longer what would be merged. Ask again with task_integrate.`;
+  return null;
+}
+
+/**
+ * Why integrating this merge task needs the person's card, or null when it is routine
+ * (Ahmad, 07/12/2026: routine approvals yes, safety limits no). Routine is a package of a
+ * work plan going into the plan's own branch, never the target: its review passed on the
+ * one commit that would be merged, named a check that ran and none that failed, and found
+ * nothing critical or high. Merging the plan's pull request into the target stays the
+ * person's on the forge. A new commit voids the review (`approvalRefusal`, held again in
+ * `integrateTaskBranch`), and a conflict still blocks the task with its files.
+ */
+export function routineRefusal(task: TaskRow): string | null {
+  const plan = task.integration_mode === 'pr' && task.landing !== 'pr' && task.base_branch
+    ? planOfPlanBranch(task, task.base_branch) : null;
+  if (!plan) return 'it is not a package of a work plan going into the plan\'s branch';
+  if (approvedSha(task) === null) return 'its reviews do not stand for one commit';
+  let deps: string[] = [];
+  try { deps = JSON.parse(task.deps) as string[]; } catch { /* none */ }
+  const reviews = deps.map((id) => dbApi.getTask(id)).filter((t): t is TaskRow => t?.type === 'review');
+  for (const review of reviews) {
+    if (review.status !== 'DONE') return `review ${review.id.slice(0, 8)} is ${review.status}`;
+    if (!reviewRanChecks(review.done_comment)) return `review ${review.id.slice(0, 8)} names no check that passed, or one that failed`;
+    if (hasSevereFinding(review.done_comment)) return `review ${review.id.slice(0, 8)} found something critical or high`;
+  }
   return null;
 }
 

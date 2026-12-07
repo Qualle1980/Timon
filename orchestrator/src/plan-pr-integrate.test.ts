@@ -276,6 +276,26 @@ test('the outbox drops a commit the branch never got, and one whose pull request
   assert.equal(dbApi.getIntegration(g.repo, g.planBranch)?.publish_pending_sha ?? null, null);
 });
 
+test('routine (C6/C12): a plan package with a passed, checked review needs no card; anything less keeps it', async () => {
+  const { routineRefusal } = await import('./general-integrate-approval.js');
+  const f = planFixture(1);
+  const c = packageChain(f, 0);
+  assert.equal(routineRefusal(dbApi.getTask(c.mergeId)!), null, 'into the plan\'s branch, review passed with a check');
+
+  const reviewId = (JSON.parse(dbApi.getTask(c.mergeId)!.deps) as string[])[0]!;
+  const failed = 'verdict: pass\nchecks: npm test -> fail\n\n```json\n{"findings": []}\n```';
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: failed });
+  assert.match(routineRefusal(dbApi.getTask(c.mergeId)!) ?? '', /no check that passed, or one that failed/);
+  const severe = 'verdict: pass\nchecks: npm test -> pass\n\n```json\n{"findings": [{"severity": "high", "title": "x"}]}\n```';
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: severe });
+  assert.match(routineRefusal(dbApi.getTask(c.mergeId)!) ?? '', /critical or high/);
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: PASS_COMMENT });
+
+  // Outside a plan the merge goes towards the target: the person's card, always.
+  dbApi.setTaskTodoId(c.codeId, null);
+  assert.match(routineRefusal(dbApi.getTask(c.mergeId)!) ?? '', /not a package of a work plan/);
+});
+
 test('a job on a pull request branch outside a plan is still refused', async () => {
   const f = planFixture(1);
   const c = packageChain(f, 0);

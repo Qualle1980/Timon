@@ -63,7 +63,7 @@ import { pumpLandings } from '../../landing-pump.js';
 import { dropHeldResult, landingHolds, landingOf, submitResult } from '../../task-landings.js';
 import { GENERAL_LANDING, generalIntegrates, integrateTaskBranch } from '../../general-integrate.js';
 import { isGeneralConversation } from '../../general-conversation.js';
-import { requestIntegrateApproval } from '../../general-integrate-approval.js';
+import { requestIntegrateApproval, routineRefusal } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
 import { planItemRefusal } from '../../plan-duty.js';
 import { planItemOfTask, rootStage } from '../../plan-service.js';
@@ -1795,6 +1795,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
    * token (CLI). Any other mission is refused: a worker never moves the base.
    * The General's call does not merge: it opens a card only the person answers
    * (`general-integrate-approval.ts`); the person's own call is the yes itself.
+   * Routine is the exception (`routineRefusal`): a plan's package into the
+   * plan's own branch, its review passed with checks, integrates at once.
    */
   app.post('/api/tasks/:id/integrate', async (req, res) => {
     const auth = requireAuth(req, res);
@@ -1826,7 +1828,9 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     }
     const visible = scopedDb(viewerFromRequest(req)).getTask(params.data.id);
     if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
-    if (generalMission) {
+    // A package of a plan into the plan's branch, its review passed with checks: routine, no card.
+    const routine = generalMission ? routineRefusal(visible) === null : false;
+    if (generalMission && !routine) {
       const approval = requestIntegrateApproval(generalMission, visible, undefined, body.data.summary ?? '');
       auditRequest(req, 'task.integrate.requested', `${visible.id} ${approval.request_id}`);
       res.status(202).json({
@@ -1839,10 +1843,18 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     try {
       const result = await integrateTaskBranch(visible.id);
       if (!result.ok) { res.status(result.status).json(result.body); return; }
-      auditRequest(req, 'task.integrate', `${visible.id} ${result.sha}`);
+      auditRequest(req, routine ? 'task.integrate.routine' : 'task.integrate', `${visible.id} ${result.sha}`);
       // A plan's package: whether its pull request shows it yet, and why not (the General reads this).
       const publication = result.published === undefined ? {} : { published: result.published, note: result.note ?? null };
-      res.json({ task: scopedDb(viewerFromRequest(req)).getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch, ...publication });
+      res.json({
+        task: scopedDb(viewerFromRequest(req)).getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch, ...publication,
+        ...(routine ? {
+          routine: true,
+          message: 'Integrated into the plan\'s branch without a card: its review passed with checks on this commit. '
+            + 'Merging the plan\'s pull request stays the person\'s.'
+            + (result.published === false ? ' It is NOT on the pull request yet; Timon publishes it again on its own.' : ''),
+        } : {}),
+      });
     } catch (err) {
       // Not echoed: an unexpected failure may quote a path of this machine.
       console.error(`[kanban] integrating ${visible.id} failed: ${(err as Error).message}`);
