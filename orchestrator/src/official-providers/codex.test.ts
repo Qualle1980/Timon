@@ -44,6 +44,47 @@ const opts = (over: Partial<BuildSpawnOpts> = {}): BuildSpawnOpts => ({
   cfg: { cwd: REPO, model: 'gpt-5.5', permission_mode: 'auto' }, missionId: `mission-${Math.random().toString(36).slice(2, 10)}`, ...over,
 });
 
+const THREAD = '019fc6ca-1a40-7dc3-86c1-c279fdd1b9ab';
+const row = (type: string, payload: unknown): string => JSON.stringify({ type, payload });
+const userMessage = (text: string): string => row('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+const COMPACTED = row('compacted', { message: '', replacement_history: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'summary' }] }] });
+
+/** Launches once to create the mission's CODEX_HOME, writes `rollout` there, then resumes the thread. */
+async function resumeWith(rollout: string[] | null): Promise<string | null> {
+  const base = opts({ resumeSession: THREAD });
+  const home = (await provider.launch({ ...base, resumeSession: null }, PROFILE)).env!.CODEX_HOME!;
+  if (rollout) {
+    const dir = join(home, 'sessions', '2026', '12', '05');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `rollout-2026-12-05T10-00-00-${THREAD}.jsonl`), `${rollout.join('\n')}\n`);
+  }
+  return (await provider.launch(base, PROFILE)).initialStdin;
+}
+const PREAMBLE = '# Instructions\nsp\n\n# Task\nm';
+
+test('a fresh turn sends the preamble; a resumed one with an intact thread sends only the message (#316)', async () => {
+  const fresh = await provider.launch(opts(), PROFILE);
+  assert.equal(fresh.initialStdin, PREAMBLE);
+  const intact = [row('session_meta', {}), userMessage(PREAMBLE), userMessage('follow-up')];
+  assert.equal(await resumeWith(intact), 'm');
+  // Thread lost: the orchestrator relaunches with resumeSession null and must get the preamble back.
+  const replayed = await provider.launch(opts({ resumeSession: null }), PROFILE);
+  assert.match(replayed.initialStdin ?? '', /^# Instructions\nsp/);
+});
+
+test('a compaction after the preamble turn brings the preamble back on the resumed turn (#316)', async () => {
+  assert.equal(await resumeWith([userMessage(PREAMBLE), userMessage('later'), COMPACTED]), PREAMBLE);
+});
+
+test('once the preamble was re-sent after a compaction, the next resumed turn sends the message alone (#316)', async () => {
+  assert.equal(await resumeWith([userMessage(PREAMBLE), COMPACTED, userMessage(PREAMBLE)]), 'm');
+});
+
+test('an unreadable or missing rollout falls back to the preamble (#316)', async () => {
+  assert.equal(await resumeWith(null), PREAMBLE);
+  assert.equal(await resumeWith(['not json', '{"type":"response_item"']), PREAMBLE);
+});
+
 test('the definition is coherent, and says what the core reads about it', () => {
   assert.deepEqual(ctx.provider.runtime.check.definitionProblems(provider), []);
   assert.deepEqual(declarationProblems(provider.declares, 'codex'), []);
