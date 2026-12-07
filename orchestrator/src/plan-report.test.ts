@@ -23,7 +23,8 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { getHost } = await import('./host/index.js');
 await import('../tests/helpers/claude-provider.js');
 
-const { dbApi } = await import('./db.js');
+const dbModule = await import('./db.js');
+const { dbApi } = dbModule;
 const { upsertAgent } = await import('./agent.js');
 const { setMainAgentName } = await import('./main-agent.js');
 const { requestPlanReportIfSettled, watchPlanSettling } = await import('./plan-report.js');
@@ -136,4 +137,43 @@ test('the report must name every package, then the plan closes', async () => {
   const full = await post(`#${items[0]!.id} struck, not needed. #${items[1]!.id} struck, answered by the person.`);
   assert.equal(full.status, 200, await full.text());
   assert.equal(dbApi.getPlan(plan.id)?.state, 'closed');
+});
+
+test('the report request carries measured times per package, never estimates', () => {
+  const { db } = dbModule;
+  const { plan, items } = newPlan('Measured');
+  const t0 = 1_800_000_000_000;
+  const sec = 1000;
+  // One chain: code (73 s), review (61 s), rework code (61 s), review (40 s), merge.
+  const chain: { id: string; type: 'code' | 'review' | 'merge'; iteration: number; run?: [number, number]; updated: number }[] = [
+    { id: randomUUID(), type: 'code', iteration: 1, run: [0, 73], updated: 74 },
+    { id: randomUUID(), type: 'review', iteration: 1, run: [100, 161], updated: 162 },
+    { id: randomUUID(), type: 'code', iteration: 2, run: [200, 261], updated: 262 },
+    { id: randomUUID(), type: 'review', iteration: 2, run: [300, 340], updated: 341 },
+    { id: randomUUID(), type: 'merge', iteration: 1, updated: 464 },
+  ];
+  const root = chain[0]!.id;
+  for (const [i, t] of chain.entries()) {
+    dbApi.createTask(t.id, `step ${i}`, GENERAL, { type: t.type });
+    db.prepare(`UPDATE tasks SET status = 'DONE', iteration = ?, verification_root_id = ?, created_at = ?, updated_at = ?,
+                started_at = ?, todo_id = ? WHERE id = ?`)
+      .run(t.iteration, i === 0 ? null : root, t0 + i, t0 + t.updated * sec, t.run ? t0 + t.run[0] * sec : null,
+        i === 0 ? items[0]!.id : null, t.id);
+    if (t.run) {
+      const m = randomUUID();
+      dbApi.createMission(m, GENERAL, `run ${i}`);
+      db.prepare(`UPDATE missions SET task_id = ?, status = 'completed', started_at = ?, ended_at = ? WHERE id = ?`)
+        .run(t.id, t0 + t.run[0] * sec, t0 + t.run[1] * sec, m);
+    }
+  }
+  db.prepare(`UPDATE project_todo SET promoted_task_id = ? WHERE id = ?`).run(root, items[0]!.id);
+  dbApi.updateProjectTodo(items[0]!.id, { status: 'done', progress: 'done' });
+  dbApi.dropPlanItem(items[1]!.id, 'answered by the person');
+  assert.equal(requestPlanReportIfSettled(plan.id), true);
+  const body = (JSON.parse(reportRequests(plan.id)[0]!.payload) as { body: string }).body;
+  // Build 73 + 61 s, review 61 + 40 s, two rounds, first run to merge 464 s.
+  assert.match(body, new RegExp(`\| #${items[0]!.id} \| 2:14 \| 1:41 \| 2 \| 7:44 to merge \|`));
+  // A package that never ran has no times: it says so instead of guessing.
+  assert.match(body, new RegExp(`\| #${items[1]!.id} \| not measured \| not measured \| not measured \| not measured \|`));
+  assert.match(body, /use these measured times/i);
 });
