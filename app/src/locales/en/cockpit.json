@@ -74,7 +74,10 @@
       "open": "Open the conversation at its card",
       "waitingFor": "Waiting for",
       "unknownTool": "Permission",
-      "toolMore": "{tool} and {count, plural, one {# more card} other {# more cards}}"
+      "toolMore": "{tool} and {count, plural, one {# more card} other {# more cards}}",
+      "rule": "Memory rule · {audience}",
+      "accept": "Accept",
+      "refuse": "Refuse"
     },
     "blockers": {
       "title": "Blocked",

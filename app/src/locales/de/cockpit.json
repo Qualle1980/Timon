@@ -79,7 +79,10 @@
       "open": "Gespräch bei der Karte öffnen",
       "waitingFor": "Wartet seit",
       "unknownTool": "Freigabe",
-      "toolMore": "{tool} und {count, plural, one {# weitere Karte} other {# weitere Karten}}"
+      "toolMore": "{tool} und {count, plural, one {# weitere Karte} other {# weitere Karten}}",
+      "rule": "Merkregel · {audience}",
+      "accept": "Annehmen",
+      "refuse": "Ablehnen"
     },
     "blockers": {
       "title": "Blocker",
