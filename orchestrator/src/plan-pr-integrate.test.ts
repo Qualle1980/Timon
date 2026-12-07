@@ -120,16 +120,26 @@ type Calls = { push: string[]; ready: Array<{ repo: string; number: number }> };
 let calls: Calls;
 beforeEach(() => { calls = { push: [], ready: [] }; });
 
-function deps(remoteHead: () => string | null): PlanPublishDeps {
+/**
+ * A forge whose branch starts at `remoteHead()` and then shows what a push sent.
+ * `down`: every push fails (network); `lost`: git reports a push the forge never shows.
+ */
+function deps(remoteHead: () => string | null, forge: { down?: boolean; lost?: boolean } = {}): PlanPublishDeps {
+  let shown: string | null | undefined;
   return {
     forge: () => ({
       async login() { return { ok: true, login: 'ai-bot' }; },
       async createPullRequest() { throw new Error('no pull request is opened here'); },
     }),
-    transport: () => ({
-      async remoteBranchSha() { return { ok: true, sha: remoteHead() }; },
+    transport: (repo) => ({
+      async remoteBranchSha() { return { ok: true, sha: shown === undefined ? remoteHead() : shown }; },
       async fetchBranch() { return { ok: true }; },
-      async pushBranch(url, branch) { calls.push.push(`${url} ${branch}`); return { ok: true }; },
+      async pushBranch(url, branch) {
+        calls.push.push(`${url} ${branch}`);
+        if (forge.down) return { ok: false, code: 'failed', reason: 'Could not resolve host: github.com' };
+        if (!forge.lost) shown = git(repo, 'rev-parse', branch);
+        return { ok: true };
+      },
     }),
     publicTree: async () => ({ ran: false }),
     readyMarker: () => ({ async markReady(repo, number) { calls.ready.push({ repo, number }); return { ok: true }; } }),
@@ -196,6 +206,74 @@ test('a draft that is not open yet: the package is integrated locally, nothing i
   assert.deepEqual(calls.push, []);
   assert.deepEqual(calls.ready, []);
   assert.match(r.ok ? r.note ?? '' : '', /not open yet/);
+});
+
+test('acceptance: the last push fails, Timon restarts, the same commit reaches the pull request; no second integration, no merge', async () => {
+  // Live test 2026-12-06: the package was integrated, the push failed, and the
+  // pull request stayed empty while the General was told nothing went wrong.
+  const f = planFixture(2);
+  const c = packageChain(f, 0);
+  const r = await integrateTaskBranch(c.mergeId, deps(() => f.start, { down: true }));
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.published, false, 'never "published" on a failed push');
+  assert.match(r.note ?? '', /publishes it again/);
+  const integrated = r.sha;
+  assert.equal(dbApi.getTask(c.mergeId)?.status, 'DONE', 'the package is integrated locally');
+  const row = dbApi.getIntegration(f.repo, f.planBranch)!;
+  assert.equal(row.publish_pending_sha, integrated, 'the outbox keeps the commit');
+  assert.equal(row.head_sha, f.start, 'the pull request does not have it');
+
+  // A restart: nothing but the database and the repository survive.
+  const { republishPendingPlans } = await import('./plan-publish-outbox.js');
+  const mine = (outcomes: Awaited<ReturnType<typeof republishPendingPlans>>): string[] =>
+    outcomes.filter((o) => o.integrationId === row.id).map((o) => o.result);
+  assert.deepEqual(mine(await republishPendingPlans(deps(() => f.start))), ['published']);
+  const after = dbApi.getIntegration(f.repo, f.planBranch)!;
+  assert.equal(after.head_sha, integrated, 'the same commit is on the pull request');
+  assert.equal(after.publish_pending_sha ?? null, null, 'the outbox is empty once the forge shows it');
+  assert.equal(git(f.repo, 'rev-parse', f.planBranch), integrated, 'nothing was integrated again');
+  assert.equal(dbApi.getTask(c.mergeId)?.merged_commit_sha, integrated);
+  assert.equal(after.state, 'open', 'nothing merges the pull request');
+  assert.deepEqual(calls.ready, [], 'one package of two: the draft stays a draft');
+
+  // A second pass has nothing left; integrating the package again is refused.
+  assert.deepEqual(mine(await republishPendingPlans(deps(() => integrated))), []);
+  const again = await integrateTaskBranch(c.mergeId, deps(() => integrated));
+  assert.equal(again.ok, false);
+  assert.match(again.ok ? '' : JSON.stringify(again.body), /task_already_merged/);
+});
+
+test('a push git calls a success is not published until the forge shows it', async () => {
+  const f = planFixture(2);
+  const c = packageChain(f, 0);
+  const r = await integrateTaskBranch(c.mergeId, deps(() => f.start, { lost: true }));
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.published, false);
+  assert.match(r.note ?? '', /does not show/);
+  assert.equal(dbApi.getIntegration(f.repo, f.planBranch)?.publish_pending_sha, r.sha);
+});
+
+test('the outbox drops a commit the branch never got, and one whose pull request is concluded', async () => {
+  const { republishPendingPlans } = await import('./plan-publish-outbox.js');
+  const f = planFixture(1);
+  const row = dbApi.getIntegration(f.repo, f.planBranch)!;
+  // Recorded, then the daemon stopped before the branch moved.
+  const stray = commit(f.repo, 'stray.txt', 'never integrated\n');
+  git(f.repo, 'checkout', '-q', '--detach');
+  dbApi.setIntegrationPublishPending(row.id, stray);
+  const of = (id: string, outcomes: Awaited<ReturnType<typeof republishPendingPlans>>): string[] =>
+    outcomes.filter((o) => o.integrationId === id).map((o) => o.result);
+  assert.deepEqual(of(row.id, await republishPendingPlans(deps(() => f.start))), ['dropped']);
+  assert.equal(dbApi.getIntegration(f.repo, f.planBranch)?.publish_pending_sha ?? null, null);
+
+  const g = planFixture(1);
+  const c = packageChain(g, 0);
+  const r = await integrateTaskBranch(c.mergeId, deps(() => g.start, { down: true }));
+  assert.ok(r.ok && r.published === false);
+  const open = dbApi.getIntegration(g.repo, g.planBranch)!;
+  dbApi.markIntegrationClosed(open.id);
+  assert.deepEqual(of(open.id, await republishPendingPlans(deps(() => g.start))), ['dropped']);
+  assert.equal(dbApi.getIntegration(g.repo, g.planBranch)?.publish_pending_sha ?? null, null);
 });
 
 test('a job on a pull request branch outside a plan is still refused', async () => {

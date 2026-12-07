@@ -34,7 +34,7 @@ import { mergeBranchInTemp, moveBranchCas } from './host/windows-landing.js';
 import { integrateMergeMessage, WORKTREES_ROOT } from './worktree.js';
 import { usesIntegrationBranch } from './git-integration.js';
 import { apiError } from './api-error.js';
-import { planOfPlanBranch, publishPlanBranch, type PlanPublishDeps } from './plan-pr.js';
+import { planIntegration, planOfPlanBranch, publishPlanBranch, type PlanPublishDeps } from './plan-pr.js';
 
 /** `tasks.landing` of a merge task that waits for the General. */
 export const GENERAL_LANDING = 'general';
@@ -50,8 +50,12 @@ export function awaitsGeneral(task: Pick<TaskRow, 'type' | 'landing'>): boolean 
 }
 
 export type IntegrateResult =
-  /** `note`: what reaching the plan's pull request gave, for a package of a work plan. */
-  | { ok: true; sha: string; base: string; branch: string; note?: string }
+  /**
+   * For a package of a work plan: `published`, whether the forge shows the
+   * plan's branch with it (false: it waits in the outbox, tried again), and
+   * `note`, what reaching the plan's pull request gave.
+   */
+  | { ok: true; sha: string; base: string; branch: string; published?: boolean; note?: string }
   | { ok: false; status: 404 | 409; body: ReturnType<typeof apiError>; reason: string };
 
 /** Each caller builds its body with a literal code: the app's catalogue of codes reads them (`api-error-codes.test.ts`). */
@@ -135,7 +139,13 @@ async function integrate(stale: TaskRow, repo: string, publish: PlanPublishDeps)
     return refuse(409, apiError('integrate_git_failed', merged.reason, { reason: merged.reason }));
   }
 
+  // The outbox first (transactional outbox): the commit to publish is recorded
+  // before the plan's branch moves, so a daemon stopped between the move and
+  // the push still knows what the pull request lacks (`plan-publish-outbox.ts`).
+  const outbox = plan?.branch ? planIntegration(plan, plan.branch, repo) : undefined;
+  if (outbox) dbApi.setIntegrationPublishPending(outbox.id, merged.mergeSha);
   const moved = await moveBranchCas({ repo, branch: base, oldSha: merged.baseSha, newSha: merged.mergeSha });
+  if (!moved.ok && outbox) dbApi.clearIntegrationPublishPending(outbox.id, merged.mergeSha);
   if (!moved.ok) {
     if (moved.code === 'base_moved') return refuse(409, apiError('integrate_base_moved', `${base} moved during the integration: integrate again`, { base }));
     if (moved.code === 'checkout_dirty') return refuse(409, apiError('integrate_checkout_dirty', moved.reason, { reason: moved.reason }));
@@ -146,6 +156,8 @@ async function integrate(stale: TaskRow, repo: string, publish: PlanPublishDeps)
   // repository: the General's own folder is no checkout of the project.
   const guard = mergeCloseRefusal({ ...task, worktree_path: repo }, merged.mergeSha);
   if (guard) {
+    // A merge the guard did not prove is no package to publish on its own.
+    if (outbox) dbApi.clearIntegrationPublishPending(outbox.id, merged.mergeSha);
     const reason = `${base} now holds ${merged.mergeSha}, but the merge guard refuses to close: ${guard}`;
     dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: reason });
     console.error(`[general-integrate] merge ${task.id}: ${reason}`);
@@ -163,7 +175,7 @@ async function integrate(stale: TaskRow, repo: string, publish: PlanPublishDeps)
   // person's merge there.
   const published = await publishPlanBranch(dbApi.getPlan(plan.id) ?? plan, repo, publish);
   if (!published.pushed) console.warn(`[general-integrate] merge ${task.id}: ${published.detail}`);
-  return { ok: true, sha: merged.mergeSha, base, branch, note: published.detail };
+  return { ok: true, sha: merged.mergeSha, base, branch, published: published.pushed, note: published.detail };
 }
 
 /**
