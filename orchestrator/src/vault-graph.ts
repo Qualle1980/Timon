@@ -275,6 +275,19 @@ export function getVaultNote(id: string): VaultNote | null {
   };
 }
 
+/**
+ * Builds and caches the graph in the background after the daemon starts. The walk is synchronous
+ * (every note is read): done on the Brain view's first open it held the daemon for up to ten
+ * seconds, and requests in flight from the app server broke with ECONNRESET (07/12/2026).
+ * Returns the number of notes; 0 without a vault.
+ */
+export function warmVaultGraph(): number {
+  const started = Date.now();
+  const graph = getVaultGraph();
+  if (graph.stats.noteCount > 0) console.log(`[vault] graph ready: notes=${graph.stats.noteCount} ms=${Date.now() - started}`);
+  return graph.stats.noteCount;
+}
+
 export function getVaultGraph(): VaultGraph {
   refreshRoot();
   if (!VAULT_ROOT) return { nodes: [], links: [], stats: { noteCount: 0, linkCount: 0, generatedAt: Date.now() } };
