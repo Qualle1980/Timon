@@ -28,7 +28,7 @@ import { recordWriteOrigin } from '../../write-origin.js';
 import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { runBackfill } from '../../memory-backfill.js';
-import { MemoryRuleError, addMemoryRule, RULE_KINDS, RULE_SCOPES } from '../../memory-rule-add.js';
+import { MemoryRuleError, addMemoryRule, datedEventNote, RULE_KINDS, RULE_SCOPES } from '../../memory-rule-add.js';
 import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, ruleReadableBy, searchMemoryHits, type MemoryReader } from '../../memory-queries.js';
 import { acceptMemoryProposal } from '../../memory-session-fence.js';
 import { closeMemoryProposalCard } from '../../memory-proposal-notice.js';
@@ -409,6 +409,12 @@ export function registerRoutes(app: Router): void {
         }
         if (!(RULE_KINDS as readonly string[]).includes(kind)) {
           res.status(400).json(apiError('memory_rule_refused', `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}`, { detail: `invalid kind '${kind}' — expected: ${RULE_KINDS.join('|')}` }));
+          return;
+        }
+        // A dated event is no rule: it would only wait on a person to be refused.
+        if (datedEventNote(text)) {
+          const why = 'a rule is a lasting instruction; this text reports what happened on a date. Note the event in the vault, or state the rule without the date';
+          res.status(400).json(apiError('memory_rule_refused', why, { detail: why }));
           return;
         }
         if (body.scope !== undefined && body.scope !== '' && !(RULE_SCOPES as readonly unknown[]).includes(body.scope)) {

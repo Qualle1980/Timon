@@ -131,3 +131,14 @@ test('a refused proposal raises no card', async () => {
   assert.equal(r.status, 400);
   assert.equal(dbApi.listActiveNotifications('action_required').length, before);
 });
+
+test('a dated event note is refused as a rule proposal and raises no card', async () => {
+  const before = dbApi.listActiveNotifications('action_required').length;
+  const r = await call('POST', '/api/memory/rules', asMission, {
+    text: 'Am 02.12.2026 lief der erste Livetest des Generals nach dem Cockpit-Umbau.', // french-ok: the German note of the live test
+    kind: 'decision',
+  });
+  assert.equal(r.status, 400);
+  assert.equal(dbApi.listActiveNotifications('action_required').length, before);
+  assert.equal(dbApi.listPendingProposals().some((p) => p.text.startsWith('Am 02.12.2026')), false);
+});
