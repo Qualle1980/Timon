@@ -31,6 +31,7 @@ import { runBackfill } from '../../memory-backfill.js';
 import { MemoryRuleError, addMemoryRule, RULE_KINDS, RULE_SCOPES } from '../../memory-rule-add.js';
 import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, ruleReadableBy, searchMemoryHits, type MemoryReader } from '../../memory-queries.js';
 import { acceptMemoryProposal } from '../../memory-session-fence.js';
+import { closeMemoryProposalCard } from '../../memory-proposal-notice.js';
 import { runSynthesisNow } from '../../memory-synthesize.js';
 import { deleteProjectMemory, listProjectMemory, readProjectMemory, writeProjectMemory } from '../../projects.js';
 import { apiError } from '../../api-error.js';
@@ -363,6 +364,9 @@ export function registerRoutes(app: Router): void {
       if (changed) {
         const actor = requestActor(req);
         rule = acceptMemoryProposal(p, status, actor.id);
+      } else {
+        // Decided elsewhere before this click: a card still open for it is stale.
+        closeMemoryProposalCard(p.id);
       }
       res.json({ ok: true, changed, status: changed ? status : p.status, ...(rule ? { rule } : {}) });
     } catch (err) {

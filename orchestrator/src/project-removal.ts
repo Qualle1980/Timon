@@ -12,6 +12,7 @@ import { deleteAgent, killRunningForAgent, listAgents, loadConfig, patchAgentCon
 import { canonicalAgentName } from './agent-config.js';
 import { dbApi } from './db.js';
 import { mainAgentName } from './main-agent.js';
+import { closeSettledMemoryProposalCards } from './memory-proposal-notice.js';
 import { deleteProject, readMeta } from './projects.js';
 import { projectFromCwd } from './task-project.js';
 
@@ -77,5 +78,7 @@ export function removeProject(slug: string, fate?: AgentsFate): { agents: Remove
     }
   }
   deleteProject(slug);
+  // The project's waiting proposals were rejected with it, in SQL: their cards go too.
+  closeSettledMemoryProposalCards();
   return { agents };
 }

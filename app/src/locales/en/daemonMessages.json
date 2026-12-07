@@ -354,6 +354,10 @@
       "title": "A vault note waits for your approval",
       "body": "{operation, select, create {New note} other {Change to}} {path}: approve or refuse it."
     },
+    "memory_proposal_pending": {
+      "title": "A memory rule waits for your approval",
+      "body": "New {kind, select, decision {decision} preference {preference} other {pitfall}} for {scope, select, agent {agent {name}} project {project {name}} role {role {name}} other {everyone}}: accept or refuse it."
+    },
     "forge_branch_update_pending": {
       "title": "A branch update waits for your approval",
       "body": "Publish or discard the update of the branch of {target} on GitHub."

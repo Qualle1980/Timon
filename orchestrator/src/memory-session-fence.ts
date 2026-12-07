@@ -25,6 +25,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig } from './agent-config.js';
 import { dbApi, type MemoryProposalRow, type MemoryRuleRow } from './db.js';
+import { closeMemoryProposalCard } from './memory-proposal-notice.js';
 import { AGENTS_DIR } from './paths.js';
 import { projectFromCwd } from './task-project.js';
 
@@ -158,5 +159,7 @@ export function acceptMemoryProposal(
     if (before.text !== after.text) dbApi.redactMemoryAuditText(before.id, before.text);
     fenceSessionsForRule(before, at);
   }
+  // Decided here, so its "Need you" card is done too (a refused accept leaves it waiting).
+  if (dbApi.getProposal(p.id)?.status !== 'pending') closeMemoryProposalCard(p.id);
   return rule;
 }
