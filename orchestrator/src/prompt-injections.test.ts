@@ -277,13 +277,15 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   assert.ok(steps[0] < boss.indexOf('1. First size the job'), 'the project order comes before sizing');
   // App test 7: a two-part app was built alone. The sizing is said first, small is one part and at most
-  // three steps, separable parts go to workers, and a GitHub project shows milestones and pull requests.
+  // three steps, separable parts go to workers, and a GitHub project shows its pull requests.
   assert.match(boss, /tell the person your sizing in one line/);
   assert.match(boss, /Small: ONE part and at most three build steps/);
   assert.match(boss, /two or more parts that can be built separately/);
   assert.match(boss, /Do not build those parts yourself, even when you could/);
-  assert.match(boss, /create a milestone/);
-  assert.match(boss, /open a pull request for it with that milestone/);
+  // Ahmad, 07/12/2026 (live test H7): the plan's pull request is the round; a milestone only doubled it.
+  assert.match(boss, /create no milestone/);
+  assert.doesNotMatch(boss, /--milestone/);
+  assert.match(boss, /open a pull request for it \(`gh pr create/);
   // App test 8: rule 8 told the General to open a pull request per part while rule 10 says Timon opens the
   // plan's draft; in a project that lands through pull requests the General opens none of its own.
   assert.match(boss, /already has its pull request: the plan's draft that Timon opens/);
