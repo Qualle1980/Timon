@@ -112,6 +112,26 @@ function timesRow(item: PlanItemView): string {
   return `| #${item.id} | ${clock(times.build)} | ${clock(times.review)} | ${times.rounds ?? 'not measured'} | ${total} |`;
 }
 
+/**
+ * Who the plan said builds the package, and who its code runs really were
+ * (G4, Ahmad 07/12/2026: the wish goes into the pull request, what ran into the
+ * report). A run's model is only known when it was set for that mission; else
+ * it ran on its agent's own setting, and the row says so rather than guessing.
+ */
+function whoRow(item: PlanItemView): string {
+  const planned = item.assignment
+    ? `${item.assignment.worker}${item.assignment.model ? ` (${item.assignment.model})` : ''}`
+    : 'not planned';
+  const chain = item.task_id ? dbApi.listVerificationChain(item.task_id) : [];
+  const ran = new Set<string>();
+  for (const task of chain.filter((t) => t.type === 'code')) {
+    for (const m of dbApi.listMissionsByTask(task.id)) {
+      ran.add(`${m.agent_name} (${m.model_override ?? 'agent\'s default model'})`);
+    }
+  }
+  return `| #${item.id} | ${planned} | ${ran.size > 0 ? [...ran].join(', ') : 'no code run'} |`;
+}
+
 /** The request the General reads: what to write, and the table to start from. */
 export function planReportRequest(plan: PlanRow, items: readonly PlanItemView[]): string {
   return [
@@ -133,6 +153,12 @@ export function planReportRequest(plan: PlanRow, items: readonly PlanItemView[])
     `| Package | Build (code runs) | Review (review runs) | Rounds | Total (first run to merge or last run) |`,
     `|---|---|---|---|---|`,
     ...items.map(timesRow),
+    ``,
+    `Who built each package: what the plan said, and the code runs on record. Name a difference and why it happened.`,
+    ``,
+    `| Package | Planned | Ran |`,
+    `|---|---|---|`,
+    ...items.map(whoRow),
   ].join('\n');
 }
 

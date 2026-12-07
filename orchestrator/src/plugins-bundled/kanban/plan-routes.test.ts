@@ -96,6 +96,22 @@ test('a plan is written with its packages, criteria and stages', async () => {
   assert.ok((list.json.plans as PlanJson[]).some((p) => p.id === plan.id));
 });
 
+test('G4: a package keeps who the plan says builds it, and the pull request text names them', async () => {
+  const p = goodPlan();
+  (p.items[0] as Record<string, unknown>).assignment = { worker: 'shop.coder', model: 'claude-sonnet-5-5', why: 'a small change to one module with its tests' };
+  const r = await call('POST', '/api/plans', 'writer', p);
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const items = (r.json.plan as { items: Array<{ assignment: unknown }> }).items;
+  assert.deepEqual(items[0]!.assignment, { worker: 'shop.coder', model: 'claude-sonnet-5-5', why: 'a small change to one module with its tests' });
+  assert.equal(items[1]!.assignment, null, 'not said, not guessed');
+
+  const { planPullRequestText } = await import('../../plan-pr.js');
+  const planId = (r.json.plan as { id: string }).id;
+  const text = planPullRequestText(dbApi.getPlan(planId)!, dbApi.listPlanItems(planId)).body;
+  assert.match(text, /Planned builder: shop\.coder \(claude-sonnet-5-5\)\. Why: a small change to one module with its tests/);
+  assert.equal(text.match(/Planned builder/g)?.length, 1);
+});
+
 test('a plan breaking the rules is refused', async () => {
   const cases: Array<[string, (p: ReturnType<typeof goodPlan>) => unknown]> = [
     ['no criterion', (p) => { p.items[0]!.acceptance = []; return p; }],
@@ -105,6 +121,11 @@ test('a plan breaking the rules is refused', async () => {
     ['no package', (p) => ({ ...p, items: [] })],
     ['thirteen packages', (p) => ({ ...p, items: Array.from({ length: 13 }, () => p.items[1]) })],
     ['unknown field', (p) => ({ ...p, approve: true })],
+    ['assignment without why', (p) => { (p.items[0] as Record<string, unknown>).assignment = { worker: 'shop.coder' }; return p; }],
+    ['assignment naming a local path', (p) => {
+      (p.items[0] as Record<string, unknown>).assignment = { worker: 'shop.coder', why: 'its checkout at D:\\Projects\\shop is warm' };
+      return p;
+    }],
   ];
   for (const [name, mutate] of cases) {
     const r = await call('POST', '/api/plans', 'writer', mutate(goodPlan()));

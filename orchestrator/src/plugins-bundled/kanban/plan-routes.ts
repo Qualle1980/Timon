@@ -39,12 +39,21 @@ export const PLAN_MAX_CRITERIA = 3;
 export const PLAN_CRITERION_MIN = 10;
 
 const Criterion = z.string().trim().min(PLAN_CRITERION_MIN).max(500);
+/** A local path in a text the pull request will show publicly. */
+const LOCAL_PATH = /(?:^|[\s(`'"])(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?:home|Users|mnt|tmp)\/)/;
+/** Who the plan says builds the package: it goes into the pull request's first text, in public. */
+const Assignment = z.object({
+  worker: z.string().trim().min(1).max(200),
+  model: z.string().trim().min(1).max(100).optional(),
+  why: z.string().trim().min(5).max(500).refine((t) => !LOCAL_PATH.test(t), 'no local path: the pull request is public'),
+}).strict();
 const ItemSchema = z.object({
   text: z.string().trim().min(1).max(300),
   notes: z.string().max(8000).optional(),
   kind: z.enum(PLAN_ITEM_KINDS),
   acceptance: z.array(Criterion).min(1).max(PLAN_MAX_CRITERIA),
   base: z.string().trim().min(1).max(200).refine(isPlausibleGitRef, 'not a plausible git ref').optional(),
+  assignment: Assignment.optional(),
 }).strict().refine((item) => item.kind !== 'code' || !!item.base, { message: 'a code package needs its base', path: ['base'] });
 
 const SubmitSchema = z.object({

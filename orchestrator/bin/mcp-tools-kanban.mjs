@@ -104,6 +104,16 @@ export const tools = [
               kind: { type: 'string', enum: ['code', 'research', 'doc', 'chore'] },
               acceptance: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string', minLength: 10 } },
               base: { type: 'string', description: 'Git base branch; required for `code`.' },
+              assignment: {
+                type: 'object',
+                description: 'Who you plan to build it: worker, model, and why. Written into the plan\'s pull request (public: no local paths).',
+                properties: {
+                  worker: { type: 'string', description: 'The agent you will start it with (plan_item_start agent_name).' },
+                  model: { type: 'string', description: 'Its model, when you chose one.' },
+                  why: { type: 'string', minLength: 5, description: 'Why this worker and model fit the package.' },
+                },
+                required: ['worker', 'why'],
+              },
             },
             required: ['text', 'kind', 'acceptance'],
           },

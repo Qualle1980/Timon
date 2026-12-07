@@ -27,7 +27,7 @@
  */
 import { loadConfig } from './agent-config.js';
 import { daemonMessage } from './daemon-message.js';
-import { dbApi, planItemAcceptance, type IntegrationRow, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
+import { dbApi, planItemAcceptance, planItemAssignment, type IntegrationRow, type PlanRow, type ProjectTodoRow, type TaskRow } from './db.js';
 import { integrationBranchName, integrationBranchRefusal } from './git-integration.js';
 import { githubForge, gitTransport, type ForgeReadyMarker } from './host/forge.js';
 import { planItemOfTask, planItemView } from './plan-service.js';
@@ -70,7 +70,7 @@ export function planBranchFor(plan: PlanRow): PlanBranch {
   return claimed ? { kind: 'pr', branch: claimed } : { kind: 'refused', reason: 'the plan is gone' };
 }
 
-/** What the draft pull request of a plan says: its goal and its packages with their criteria. */
+/** What the draft pull request of a plan says: its goal, its packages with their criteria and planned builder. */
 export function planPullRequestText(plan: PlanRow, items: readonly ProjectTodoRow[]): DraftPrText {
   const lines: string[] = [];
   if (plan.goal?.trim()) lines.push(plan.goal.trim(), '');
@@ -79,6 +79,9 @@ export function planPullRequestText(plan: PlanRow, items: readonly ProjectTodoRo
     const struck = item.drop_reason ? ' (struck)' : '';
     lines.push(`${i + 1}. ${item.text.trim()}${struck}`);
     for (const criterion of planItemAcceptance(item)) lines.push(`   - ${criterion}`);
+    // The plan's wish, as approved; who really ran it is the closing report's. Never guessed when not said.
+    const who = planItemAssignment(item);
+    if (who) lines.push(`   Planned builder: ${who.worker}${who.model ? ` (${who.model})` : ''}. Why: ${who.why}`);
   });
   lines.push('', 'Opened as a draft when the first package started. It is marked ready once every package '
     + 'has passed its review and been integrated here; merging it stays a person\'s decision.');

@@ -1455,7 +1455,9 @@ A new project, whatever its size, is set up in this order and nothing is built b
    A review blocked because it could not run is not a fault in the code: fix its cause or run it again,
    do not ask the person.
 10. Work through a plan: before the first worker task, write it with \`plan_submit\` (1 to 12 packages, each
-   with 1 to 3 checkable acceptance criteria) and start each package with \`plan_item_start\`; while you
+   with 1 to 3 checkable acceptance criteria, and an \`assignment\`: the worker, its model and why, as your
+   estimate line chose them; Timon writes it into the plan's pull request) and start each package with
+   \`plan_item_start\`; while you
    integrate, Timon refuses a worker task that carries no package. Never tick a package done yourself:
    Timon closes it once a review passed its commit and the merge landed. A failed review returns the package
    to work (round 2 of 2); a second failure leaves it stuck for your analysis. Strike a package only with
