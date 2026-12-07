@@ -87,6 +87,16 @@ test('a plan package\'s root card says review, then rework 2/2, and names its pl
   assert.equal(todo.items[0]!.stage, 'rework');
 });
 
+test('a fenced task that runs says running, not result_submitted, until it hands its result in (C5)', async () => {
+  const { openLanding, submitResult } = await import('../../task-landings.js');
+  const root = randomUUID();
+  dbApi.createTask(root, 'fenced work', 'shop.coder', { type: 'code' });
+  openLanding({ task_id: root, mission_id: 'm-run', slot: 'w1', base_branch: 'main', base_sha: 'a'.repeat(40) });
+  assert.equal((await listed(root))?.landing_state, 'running');
+  submitResult(root, 'b'.repeat(40), 'm-run');
+  assert.equal((await listed(root))?.landing_state, 'result_submitted');
+});
+
 test('a chain outside any plan gets its stage from its tasks', async () => {
   const root = randomUUID();
   dbApi.createTask(root, 'loose work', 'shop.coder', { type: 'code' });

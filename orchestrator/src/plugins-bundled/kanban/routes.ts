@@ -1034,8 +1034,20 @@ function chainStageFields(task: TaskRow, listChain: (rootId: string) => TaskRow[
     round: stage.round,
     max_rounds: stage.maxRounds,
     plan,
-    landing_state: landingOf(current.id)?.state ?? null,
+    landing_state: landingStateOf(current.id),
   };
+}
+
+/**
+ * The fenced landing as the General reads it. A row opens at the mission's
+ * start in `result_submitted` with no result yet (the table has no running
+ * state), which read as "handed in" from the first minute of the run (C5,
+ * live run 06/12/2026): with no result it is `running`.
+ */
+function landingStateOf(taskId: string): string | null {
+  const row = landingOf(taskId);
+  if (!row) return null;
+  return row.state === 'result_submitted' && !row.result_sha ? 'running' : row.state;
 }
 
 const CHAIN_ROOT_TYPES = new Set<string>(['code', 'research', 'doc', 'chore']);
