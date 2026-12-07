@@ -11,7 +11,7 @@
  * This is the clockwork's own plan (table `plans`). The dormant P13 General
  * plan system (`general_plans`, `TIMON_GENERAL` off) is a separate thing.
  */
-import { dbApi, type PlanRow, type TaskRow } from './db.js';
+import { dbApi, type MissionRow, type PlanRow, type TaskRow } from './db.js';
 import { planView, planItemOfTask, type PlanItemView } from './plan-service.js';
 import { mainAgentName } from './main-agent.js';
 import { sendDaemonRecap } from './wake.js';
@@ -32,6 +32,86 @@ function packageRow(item: PlanItemView): string {
   return `| #${item.id} | ${cell(item.text)} | ${item.stage} | ${reviewCell} | ${mergeCell} | ${cell(open)} |`;
 }
 
+/** What the stamps say a package took, in milliseconds; null = not measured. */
+export interface PackageTimes {
+  /** Sum of the code runs of every round. */
+  build: number | null;
+  /** Sum of the review runs. */
+  review: number | null;
+  /** Code rounds the chain went through. */
+  rounds: number | null;
+  /** First run of the chain to its merge, or to its last run without a merge. */
+  total: number | null;
+  totalUntil: 'merge' | 'last run' | null;
+}
+
+/**
+ * The measured times of one package, from its chain and the missions that ran
+ * it. Livetest 06/12/2026: asked for the duration of each part, the General
+ * estimated them although the stamps were there. A value the stamps cannot
+ * prove (a run still going, a task that started without a recorded mission)
+ * stays null instead of being extrapolated.
+ */
+export function packageTimes(chain: readonly TaskRow[], missionsOf: (taskId: string) => readonly MissionRow[]): PackageTimes {
+  const runs = new Map(chain.map((t) => [t.id, missionsOf(t.id)]));
+  const sumRuns = (type: string): number | null => {
+    const tasks = chain.filter((t) => t.type === type);
+    let total = 0;
+    let measured = false;
+    for (const task of tasks) {
+      const missions = runs.get(task.id) ?? [];
+      // Started but no run on record: part of the time is missing.
+      if (missions.length === 0) {
+        if (task.started_at != null) return null;
+        continue;
+      }
+      for (const m of missions) {
+        if (m.ended_at == null) return null;
+        total += Math.max(0, m.ended_at - m.started_at);
+        measured = true;
+      }
+    }
+    return measured ? total : null;
+  };
+  const code = chain.filter((t) => t.type === 'code');
+  const rounds = code.length > 0 ? Math.max(...code.map((t) => t.iteration)) : null;
+  const all = [...runs.values()].flat();
+  const start = all.length > 0 ? Math.min(...all.map((m) => m.started_at)) : null;
+  const merge = chain
+    .filter((t) => t.type === 'merge' && t.status === 'DONE')
+    .sort((a, b) => b.updated_at - a.updated_at)[0];
+  let end: number | null = null;
+  let totalUntil: PackageTimes['totalUntil'] = null;
+  if (merge) {
+    end = merge.updated_at;
+    totalUntil = 'merge';
+  } else if (all.length > 0 && all.every((m) => m.ended_at != null)
+    && chain.every((t) => t.status !== 'PENDING' && t.status !== 'IN_PROGRESS')) {
+    end = Math.max(...all.map((m) => m.ended_at as number));
+    totalUntil = 'last run';
+  }
+  const total = start != null && end != null && end >= start ? end - start : null;
+  return { build: sumRuns('code'), review: sumRuns('review'), rounds, total, totalUntil: total == null ? null : totalUntil };
+}
+
+/** 73 000 ms -> `1:13`, an hour and more -> `1:02:05`. */
+function clock(ms: number | null): string {
+  if (ms == null) return 'not measured';
+  const s = Math.round(ms / 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
+/** The measured-times row of one package. */
+function timesRow(item: PlanItemView): string {
+  const chain = item.task_id ? dbApi.listVerificationChain(item.task_id) : [];
+  const times = packageTimes(chain, (id) => dbApi.listMissionsByTask(id));
+  const total = times.total == null ? 'not measured' : `${clock(times.total)} to ${times.totalUntil}`;
+  return `| #${item.id} | ${clock(times.build)} | ${clock(times.review)} | ${times.rounds ?? 'not measured'} | ${total} |`;
+}
+
 /** The request the General reads: what to write, and the table to start from. */
 export function planReportRequest(plan: PlanRow, items: readonly PlanItemView[]): string {
   return [
@@ -46,6 +126,13 @@ export function planReportRequest(plan: PlanRow, items: readonly PlanItemView[])
     `| Package | Title | Stage | Review @ commit | Merge commit | Why open |`,
     `|---|---|---|---|---|---|`,
     ...items.map(packageRow),
+    ``,
+    `Measured times, read from TIMON's own task and run stamps (minutes:seconds). Use these measured times`,
+    `for every duration in the report, never an estimate; where a cell says "not measured", say so and do not extrapolate.`,
+    ``,
+    `| Package | Build (code runs) | Review (review runs) | Rounds | Total (first run to merge or last run) |`,
+    `|---|---|---|---|---|`,
+    ...items.map(timesRow),
   ].join('\n');
 }
 
