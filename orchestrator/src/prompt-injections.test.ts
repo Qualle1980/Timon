@@ -266,6 +266,8 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-boss'), /research prior art on\s+GitHub and in developer forums such as Reddit/);
   assert.match(of('inj-boss'), /A worker knows only its brief/);
   assert.match(of('inj-boss'), /A report is a claim/);
+  // Live 07/12/2026: "error in Timon" before the outbox had stopped — re-check once first.
+  assert.match(of('inj-boss'), /Before you tell the person there is an error in Timon, re-check/);
   // Ahmad, 05/12/2026 (app test 5): a simple build is the General's own, and a new project is set up first.
   assert.match(of('inj-boss'), /do it yourself, never through a worker/);
   // App test 6: the app was built before project_create; the order is now numbered, project first.

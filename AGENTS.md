@@ -50,7 +50,9 @@ precedence over this file.
    real one under the test runner.
 3. **Run tests through the package script**, `npm test -- <file>`, never
    `node --test` or `tsx` by hand: the script caps memory and duration. A test
-   killed by a limit is a bug to fix, not a command to retry.
+   killed by a limit is a bug to fix, not a command to retry. Before uploading
+   a daemon change, also run `cd orchestrator && npm run test:daemon-guards`
+   (global architecture guards CI runs; a file-scoped test run misses them).
 4. **Three systems.** `node:path` for every path, no Unix command outside
    `orchestrator/src/host/`, no assumption about the supervisor.
    `node scripts/check-portability.mjs --changed` must stay clean; a deliberate

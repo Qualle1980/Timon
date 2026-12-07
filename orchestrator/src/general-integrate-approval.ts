@@ -14,6 +14,7 @@ import { listPending, requestPermission, type PermissionDecision } from './permi
 import { integrateTaskBranch, type IntegrateResult } from './general-integrate.js';
 import { planOfPlanBranch } from './plan-pr.js';
 import { hasSevereFinding, reviewRanChecks } from './review-verdict.js';
+import { messageDateTime } from './message-dates.js';
 import { WAKE_SENDER } from './user-origin.js';
 
 /** The tool name the card carries: person-only whatever its input (`PERSON_ONLY_TOOLS`). */
@@ -49,19 +50,26 @@ function tellGeneral(general: { agent: string; missionId: string }, task: TaskRo
 type Outcome = { ok: true; sha: string; base: string; branch: string; published?: boolean; note?: string } | { ok: false; reason: string };
 
 /** What the General reads once the person answered. */
-export function answerMessage(task: Pick<TaskRow, 'id' | 'title'>, decision: PermissionDecision, result: Outcome | null): { title: string; body: string } {
+export function answerMessage(
+  task: Pick<TaskRow, 'id' | 'title'>,
+  decision: PermissionDecision,
+  result: Outcome | null,
+  /** When the person answered; host local time with UTC offset in the body. */
+  answeredAt: number = Date.now(),
+): { title: string; body: string } {
   const name = `"${task.title}" (${task.id})`;
+  const when = messageDateTime(answeredAt);
   if (decision.behavior === 'deny') {
     return {
       title: `the person declined the merge of ${task.title}`,
-      body: `${INTEGRATE_WAKE_WORD} The person declined integrating ${name}. Do not integrate it. `
+      body: `${INTEGRATE_WAKE_WORD} The person declined integrating ${name} at ${when}. Do not integrate it. `
         + `Their reason: ${decision.message || 'none given'}. Ask them what should change if it is unclear.`,
     };
   }
   if (result?.ok) {
     return {
       title: `${task.title} is integrated`,
-      body: `${INTEGRATE_WAKE_WORD} The person allowed it and Timon integrated ${name}: ${result.branch} is in ${result.base} at ${result.sha}. `
+      body: `${INTEGRATE_WAKE_WORD} The person allowed it at ${when} and Timon integrated ${name}: ${result.branch} is in ${result.base} at ${result.sha}. `
         // A package of a work plan: what its pull request now shows.
         + (result.note ? `Plan pull request: ${result.note}. ` : '')
         // Never "published" on a push the forge did not confirm (live test 2026-12-06: an empty pull request).
@@ -74,7 +82,7 @@ export function answerMessage(task: Pick<TaskRow, 'id' | 'title'>, decision: Per
   }
   return {
     title: `the merge of ${task.title} failed`,
-    body: `${INTEGRATE_WAKE_WORD} The person allowed it, but integrating ${name} failed: ${result?.reason ?? 'unknown reason'}. `
+    body: `${INTEGRATE_WAKE_WORD} The person allowed it at ${when}, but integrating ${name} failed: ${result?.reason ?? 'unknown reason'}. `
       + 'Fix the cause (a conflict goes to a worker as a new code task), then call task_integrate again.',
   };
 }

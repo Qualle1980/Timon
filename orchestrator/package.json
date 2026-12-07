@@ -12,7 +12,8 @@
     "dev:host": "tsx watch src/index.ts",
     "test": "node ../scripts/run-tests.mjs",
     "install:cli": "node scripts/install-host-cli.mjs",
-    "test:interruption": "node ../scripts/run-tests.mjs tests/interruption.test.ts"
+    "test:interruption": "node ../scripts/run-tests.mjs tests/interruption.test.ts",
+    "test:daemon-guards": "node ../scripts/daemon-guards.mjs"
   },
   "timonTests": {
     "imports": [

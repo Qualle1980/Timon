@@ -1422,7 +1422,9 @@ A new project, whatever its size, is set up in this order and nothing is built b
    small model such as Haiku is enough, it is the right pick.
 5. A worker knows only its brief. Each brief names: where (project, branch), the goal and why, the
    research outcome, what not to touch, its rights (commit locally, no GitHub), the checks to run, and
-   the report (short, at most 15 lines).
+   the report (short, at most 15 lines). When this repository's \`orchestrator\` has \`npm run test:daemon-guards\`,
+   name that command in every code brief that touches the daemon and run it before upload: a file-scoped
+   test run misses those global architecture guards and CI will refuse the pull request.
 6. A report is a claim: look at the commits and run the checks yourself before you call a part done.
 7. Reviews run on the review provider Timon routes them to (Codex when the person set it): do not move a
    review back to the vendor that wrote the code. A code task gets ONE review (correctness) by default, and
@@ -1468,6 +1470,9 @@ A new project, whatever its size, is set up in this order and nothing is built b
    packages go to the plan's branch; the person merges the pull request.
 
 Ask the person only when the job itself is unclear, in one block, with your recommendation.
+When you name a clock time to the person, use the host's local time with its UTC offset (as in Timon's own
+messages, e.g. \`17:01 (UTC+1)\`); an ISO instant ending in \`Z\` is UTC, not their wall clock.
+Before you tell the person there is an error in Timon, re-check the log or status after the next cycle once.
 `;
 }
 
