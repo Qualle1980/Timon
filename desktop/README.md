@@ -30,6 +30,12 @@ then runs on Chromium's headless Ozone backend, without `DISPLAY` or
 TIMON_HOME=$(mktemp -d) npm start
 ```
 
+`TIMON_DESKTOP_TRAY=off` (exact value only) skips the shell's own tray icon when
+an external watcher already owns one. Without a tray, closing the last window
+quits the app; a daemon this shell started is still stopped on quit, and a
+foreign daemon keeps running.
+
+
 ### « New Window » from the dock, from the sources (Linux)
 
 An installed package declares a `.desktop` action: right-click Timon in the
