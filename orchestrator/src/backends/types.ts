@@ -129,6 +129,10 @@ export type BuildSpawnOpts = {
    * the General's memory tools. Decided by the launcher, which already read the mission row.
    */
   mainConversation?: boolean;
+  /** The General's own conversation on a dialect that can narrow its CLI's built-in tools: only
+   *  these are offered (claude: `--tools`), and every MCP tool waits behind the CLI's tool search.
+   *  Absent = the CLI's whole built-in set. */
+  generalTools?: readonly string[];
   /** Resolved memory directory to inject via --add-dir, or undefined if
    *  memory_scope is NONE or not set. */
   memoryDir?: string;

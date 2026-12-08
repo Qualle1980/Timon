@@ -46,6 +46,13 @@ export const LEAN_DENIED_READS = Object.freeze([
  ...CREDENTIAL_FILE_NAMES.map((name) => `Read(**/${name})`),
  ...CREDENTIAL_DIR_NAMES.map((dir) => `Read(**/${dir}/**)`),
 ]);
+/**
+ * `BuildSpawnOpts.generalTools` (the person's conversation with the General): what forces the CLI's
+ * tool search for every MCP tool. A settings source of its own, because `--settings` wins over the
+ * project settings of the General's folder, which a launch variable does not (measured on Claude Code
+ * 2.1.339: `ENABLE_TOOL_SEARCH=true` in the environment read `auto:5` from `.claude/settings.json`).
+ */
+export const GENERAL_TOOL_SEARCH_SETTINGS = Object.freeze({ env: Object.freeze({ ENABLE_TOOL_SEARCH: 'true' }) });
 export const LEAN_ENV = Object.freeze({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
 
 /**
@@ -155,6 +162,13 @@ async function buildArgs(opts, thinkingArgs) {
  // of a mission: Timon gives it its own instructions, tools and permission cards. A lean launch drops
  // every source instead.
  if (!opts.leanLaunch) args.push('--setting-sources=project,local');
+ // The General's own conversation: a fixed set of built-in tools (Claude Code's whole set and its
+ // skills listing cost about 27k tokens on every request) and tool search for every MCP tool.
+ if (opts.generalTools?.length && !opts.readOnlyTools && !opts.leanLaunch) {
+   args.push(`--tools=${opts.generalTools.join(',')}`);
+   scratch.writeFile('general-settings.json', JSON.stringify(GENERAL_TOOL_SEARCH_SETTINGS));
+   args.push('--settings', scratch.resolve('general-settings.json'));
+ }
  if (opts.leanLaunch) args.push(...LEAN_ARGS.filter((arg) => !(opts.readOnlyTools && (arg === LEAN_TOOLS_ARG || NO_TOOLS_ARGS.includes(arg)))));
  if (opts.leanLaunch && !opts.readOnlyTools) for (const rule of LEAN_DENIED_READS) disallowed.add(rule);
  args.push('--disallowedTools', [...disallowed].join(','));

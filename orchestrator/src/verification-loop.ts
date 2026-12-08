@@ -260,7 +260,7 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
 }
 
 /** The plan package `task` (or the root of its chain) belongs to, when that package was struck; null otherwise. */
-function struckPackageOf(task: TaskRow): number | null {
+export function struckPackageOf(task: TaskRow): number | null {
   const root = task.verification_root_id ? dbApi.getTask(task.verification_root_id) : undefined;
   const todoId = task.todo_id ?? root?.todo_id ?? null;
   if (todoId === null) return null;

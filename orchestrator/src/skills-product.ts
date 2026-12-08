@@ -1,3 +1,5 @@
+import { GENERAL_DETAILS_SKILL_ID, generalDetailsSkill } from './preamble-details.js';
+
 /**
  * The three skills the product itself names: the dispatcher injects
  * `timon-task` into every Kanban task and `timon-worktree` into every task that
@@ -13,6 +15,9 @@
  * reach the installs that already seeded them. Raise it with every change to
  * their text. A copy edited at the current version is kept; an older one is
  * replaced (`seedBundledSkills`).
+ *
+ * `timon-general-details` holds what the General's preamble only names: the browser, media,
+ * interface cards, commands it cannot run and vault notes, read with `skill_get` when needed.
  */
 export const PRODUCT_SKILLS: ReadonlyArray<{ id: string; content: string; version?: number }> = [
   {
@@ -797,5 +802,12 @@ or attaches one, whatever its account holds; the user adds it in the app.
 - Before an \`rm\`, check that no agent still uses the skill or the server
   (read \`timon list\`, filter \`skills\` / \`mcp_servers\`).
 `,
+  },
+  {
+    // The detail the General's preamble only points at (live test 7: its prompt was 50k characters).
+    // Versioned: a change to the preamble's bullets reaches the installs that seeded an older copy.
+    id: GENERAL_DETAILS_SKILL_ID,
+    version: 1,
+    content: generalDetailsSkill(),
   },
 ];

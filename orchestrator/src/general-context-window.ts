@@ -1,22 +1,20 @@
 /**
- * The General's context limit on the Claude CLI, and the fresh session that follows a compaction.
+ * The General's context limit on the Claude CLI, and the compaction that keeps it small.
  *
  * The CLI compacts its own context once it reaches the auto-compact window. Left to its default,
  * that is the whole model window (up to 1M tokens on Opus): the General then works on a summary of a
- * summary, and an instruction read early is gone. Two parts fix that, as the maintainers' own
- * sessions run:
- *   - the window is Timon's setting, handed to the CLI as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (the
- *     documented override that wins over every settings file);
- *   - after an automatic compaction the General writes its handoff (its own SessionStart hook asks
- *     for it), and once that turn is over Timon starts its next turn on a fresh session whose first
- *     message asks it to read that handoff. The CLI offers no `/clear` in stream-json mode, and no
- *     hook can trigger one: a launch without `--resume` is the documented fresh session.
+ * summary, and an instruction read early is gone. The window is Timon's setting, handed to the CLI
+ * as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (the documented override that wins over every settings file).
  *
- * The compaction is only the safety net. Before it, at the handoff threshold (a share of the limit),
- * Timon asks the General at the end of a turn to write its handoff, checks the file
- * (`general-handoff.ts`) and starts the fresh session itself: the General writes its handoff with
- * its whole context still in view, not after the CLI summarised it. For that, the window handed to
- * the CLI is the emergency window above the limit, not the limit itself.
+ * That compaction is only the safety net. Before it, at the handoff threshold (a share of the
+ * limit), Timon asks the General at the end of a turn to write its handoff, checks the file
+ * (`general-handoff.ts`) and then compacts the General's context IN PLACE (owner decision
+ * 2026-12-08): same conversation, same session, a summary that only points at the handoff file,
+ * and a first turn that reads it. The General writes its handoff with its whole context still in
+ * view, not after the CLI summarised it. For that, the window handed to the CLI is the emergency
+ * window above the limit, not the limit itself. Either compaction is recorded in the thread as
+ * `context_compacted`. A P13 General mission, launched without slash commands, starts a fresh
+ * session instead (`freshSessionKickoff`).
  *
  * Only the General's conversation: a worker's context ends with its mission anyway.
  */
@@ -136,15 +134,6 @@ export function handoffDue(input: {
   return true;
 }
 
-/** The `system` event the Claude CLI emits once it compacted on its own (not a person's `/compact`). */
-export function isAutoCompactBoundary(type: string, payload: unknown): boolean {
-  if (type !== 'system' || !payload || typeof payload !== 'object') return false;
-  const p = payload as { subtype?: unknown; compact_metadata?: unknown };
-  if (p.subtype !== 'compact_boundary') return false;
-  const meta = p.compact_metadata;
-  return !!meta && typeof meta === 'object' && (meta as { trigger?: unknown }).trigger === 'auto';
-}
-
 /**
  * The handoff the General names in its answer, as its instructions ask: a line `HANDOFF: <path>`,
  * a fixed keyword whatever language the General answers in. The last one wins; null when the answer
@@ -192,5 +181,65 @@ export function freshSessionKickoff(handoffPath: string | null, opts: {
     handedOff
       ? 'Then re-check the state it describes (Git branch and status, mission_list) and carry on with step 1 of its next steps. Do not start a worker for anything that already runs above or that the handoff says not to repeat. Do not report to the person unless they are needed.'
       : 'Then re-check the state it describes (Git branch and status, running workers, open plans) and carry on with the next open step. Do not repeat work the handoff marks as done.',
+  ].join('\n');
+}
+
+/** Why the General's context was compacted in its own conversation (`context_compacted`). */
+export type ContextCompactedReason = 'handoff_threshold' | 'auto_compact' | 'person';
+
+/** The `context_compacted` thread event: the app shows it as one line (keep the names). */
+export type ContextCompactedPayload = {
+  readonly reason: ContextCompactedReason;
+  readonly before_tokens: number;
+  readonly after_tokens: number | null;
+  readonly handoff: string | null;
+};
+
+/** What a `compact_boundary` of the Claude CLI says: who compacted, and the context before and after. */
+export type CompactBoundary = {
+  readonly trigger: 'auto' | 'manual' | null;
+  readonly preTokens: number | null;
+  readonly postTokens: number | null;
+};
+
+/** The compaction boundary of a `system` event, null for any other event. */
+export function compactBoundaryOf(type: string, payload: unknown): CompactBoundary | null {
+  if (type !== 'system' || !payload || typeof payload !== 'object') return null;
+  const p = payload as { subtype?: unknown; compact_metadata?: unknown };
+  if (p.subtype !== 'compact_boundary') return null;
+  const meta = (p.compact_metadata && typeof p.compact_metadata === 'object' ? p.compact_metadata : {}) as Record<string, unknown>;
+  const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+  const trigger = meta.trigger === 'auto' || meta.trigger === 'manual' ? meta.trigger : null;
+  return { trigger, preTokens: count(meta.pre_tokens), postTokens: count(meta.post_tokens) };
+}
+
+/**
+ * What the General's `/compact` keeps (owner decision 2026-12-08): the durable state lives in the
+ * handoff file, so the summary is a pointer to it and nothing else. One line: the CLI reads a slash
+ * command's arguments up to the end of the line.
+ */
+export function generalCompactInstruction(handoffPath: string): string {
+  const path = handoffPath.replace(/[\r\n]+/g, ' ').trim();
+  return `Summarize ONLY: the path of the handoff file ${path}, the current job in one sentence, the very next step. No tool output, no finished items, no history.`;
+}
+
+/**
+ * First message after Timon compacted the General's context in place: the same conversation and
+ * session go on, and the handoff file holds what the summary left out. Like the fresh session's
+ * kickoff, it carries Timon's own facts and what the person wrote after the handoff.
+ */
+export function compactedKickoff(handoffPath: string, opts: {
+  readonly facts?: string | null;
+  readonly lateMessages?: readonly string[];
+} = {}): string {
+  const facts = opts.facts?.trim();
+  const late = (opts.lateMessages ?? []).map((m) => m.trim()).filter(Boolean).join('\n---\n');
+  const lateShown = late.length > LATE_MESSAGES_MAX_CHARS ? `${late.slice(0, LATE_MESSAGES_MAX_CHARS)} [...]` : late;
+  return [
+    'Your context neared its limit, you wrote your handoff, and Timon compacted your context in place: same conversation, only a short summary is left.',
+    `Read your handoff first: ${handoffPath}`,
+    ...(facts ? ['', 'Facts from Timon, read from its own records (where your handoff says otherwise, these are right):', facts] : []),
+    ...(lateShown ? ['', 'After your handoff, the person or a worker still wrote (already answered, possibly missing from the summary):', lateShown] : []),
+    'Then re-check the state it describes (Git branch and status, mission_list) and carry on with step 1 of its next steps. Do not start a worker for anything that already runs or that the handoff says not to repeat. Do not report to the person unless they are needed.',
   ].join('\n');
 }

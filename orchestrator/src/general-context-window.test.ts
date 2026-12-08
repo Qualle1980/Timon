@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {
   GENERAL_CONTEXT_WINDOW_SETTING, GENERAL_HANDOFF_THRESHOLD_SETTING, contextTokensOfAssistant, freshSessionKickoff,
   generalContextWindowEnv, generalContextWindowTokens, generalEmergencyWindowTokens, generalHandoffThresholdPct,
-  generalHandoffThresholdTokens, handoffDue, handoffPathOf, isAutoCompactBoundary, isClaudeBackend,
+  generalHandoffThresholdTokens, handoffDue, handoffPathOf, isClaudeBackend,
+  compactBoundaryOf, compactedKickoff, generalCompactInstruction,
 } from './general-context-window.js';
 import { resolve } from './settings.js';
 
@@ -33,16 +34,6 @@ test('only a General turn on the Claude CLI gets the auto-compact window', () =>
   assert.deepEqual(generalContextWindowEnv({ backend: 'codex', general: true, window: 400_000 }), {});
   assert.equal(isClaudeBackend('claude'), true);
   assert.equal(isClaudeBackend('grok'), false);
-});
-
-test('only an automatic compaction asks for a fresh session, not a person\'s /compact', () => {
-  const boundary = (trigger: string) => ({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger, pre_tokens: 367_065 } });
-  assert.equal(isAutoCompactBoundary('system', boundary('auto')), true);
-  assert.equal(isAutoCompactBoundary('system', boundary('manual')), false);
-  assert.equal(isAutoCompactBoundary('assistant', boundary('auto')), false);
-  assert.equal(isAutoCompactBoundary('system', { subtype: 'init' }), false);
-  assert.equal(isAutoCompactBoundary('system', { subtype: 'compact_boundary' }), false);
-  assert.equal(isAutoCompactBoundary('system', null), false);
 });
 
 test('the handoff named in the answer is found, whatever the language around it, the last one winning', () => {
@@ -140,4 +131,35 @@ test('handoffDue: a fresh session that starts above the threshold is not asked u
   assert.equal(handoffDue({ tokens: 320_000, limit: 400_000, thresholdPct: 80, state: null, sessionStartTokens: 55_000 }), true);
   // Unknown start: no growth check.
   assert.equal(handoffDue({ tokens: 56_000, limit: 100_000, thresholdPct: 50, state: null, sessionStartTokens: null }), true);
+});
+
+test('a compaction boundary reads its trigger and both token figures, null where the CLI names none', () => {
+  const boundary = (meta: unknown) => ({ type: 'system', subtype: 'compact_boundary', compact_metadata: meta });
+  assert.deepEqual(compactBoundaryOf('system', boundary({ trigger: 'auto', pre_tokens: 167_923, post_tokens: 8_158 })), { trigger: 'auto', preTokens: 167_923, postTokens: 8_158 });
+  assert.deepEqual(compactBoundaryOf('system', boundary({ trigger: 'manual', pre_tokens: 70_113 })), { trigger: 'manual', preTokens: 70_113, postTokens: null });
+  assert.deepEqual(compactBoundaryOf('system', boundary(undefined)), { trigger: null, preTokens: null, postTokens: null });
+  assert.equal(compactBoundaryOf('system', { subtype: 'init' }), null);
+  assert.equal(compactBoundaryOf('assistant', boundary({ trigger: 'auto' })), null);
+});
+
+test('the in-place compaction keeps only the handoff path, the job and the next step, on one line', () => {
+  const path = 'W:/wg/handoff/2026-12-08-1700.md';
+  const text = generalCompactInstruction(path);
+  assert.ok(!text.includes('\n'), 'one line: a slash command ends at the line break');
+  assert.match(text, /^Summarize ONLY: /);
+  assert.ok(text.includes(path));
+  assert.match(text, /current job in one sentence/);
+  assert.match(text, /very next step/);
+  assert.match(text, /No tool output, no finished items, no history/);
+});
+
+test('the turn after an in-place compaction reads the handoff first, in the same conversation', () => {
+  const kickoff = compactedKickoff('/wg/handoff/a.md', { facts: '- Mission: m-1', lateMessages: ['[agent w] report'] });
+  const lines = kickoff.split('\n');
+  assert.match(lines[0]!, /compacted your context in place/);
+  assert.doesNotMatch(kickoff, /fresh session|new conversation/);
+  assert.equal(lines[1], 'Read your handoff first: /wg/handoff/a.md');
+  assert.ok(kickoff.includes('- Mission: m-1'));
+  assert.match(kickoff, /\[agent w\] report/);
+  assert.ok(compactedKickoff('/h.md', { lateMessages: ['x'.repeat(5_000)] }).length < 3_000);
 });
