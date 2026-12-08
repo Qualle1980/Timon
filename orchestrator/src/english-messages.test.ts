@@ -81,7 +81,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     why: 'highlight markers of the mission search snippets, a contract with the app',
   },
   {
-    file: 'agent.ts',
+    file: 'preamble-details.ts',
     fragment: 'Symptom, Ursache, Lösung, Geprüft durch',
     why: 'the German headings every Fehler/ note of the user\'s vault already uses; a proposed note keeps them',
   },
@@ -113,7 +113,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
  * `english-comments.test.ts`.
  */
 const FRENCH_ON_PURPOSE: Readonly<Record<string, string>> = {
-  'agent.ts': 'names the German headings of the vault\'s Fehler/ notes (see LITERAL_EXCEPTIONS)',
+  'preamble-details.ts': 'names the German headings of the vault\'s Fehler/ notes (see LITERAL_EXCEPTIONS)',
   'mission-forecast.ts': "matches the General's German estimate line label (see LITERAL_EXCEPTIONS)",
   'mission-titles.ts': 'strips the French quotes a model wraps a title in',
   'general-handoff.ts': "the German headings of the General's handoff and the request it is given (see LITERAL_EXCEPTIONS)",
