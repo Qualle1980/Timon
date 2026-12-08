@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentConversationHref, followConversationMove, movedTarget, openCurrentConversation } from './conversation-moved';
+import {
+  currentConversationHref,
+  followConversationMove,
+  liveConversationMoveFollow,
+  movedTarget,
+  openCurrentConversation,
+} from './conversation-moved';
 
 test('the old chat reads where its conversation moved', () => {
   assert.equal(movedTarget({ to: 'new-id', reason: 'handoff_threshold' }), 'new-id');
@@ -15,6 +21,26 @@ test('the window showing the conversation that moved follows it; any other stays
   assert.equal(followConversationMove(move, 'http://localhost/chat?agent=jarvis&mission=other-id'), null);
   assert.equal(followConversationMove(move, 'http://localhost/general'), null);
   assert.equal(followConversationMove({ from: 'old-id' }, 'http://localhost/chat?mission=old-id'), null);
+});
+
+test('a live move navigates on /chat, binds in place on /general, and ignores another mission (L7-2)', () => {
+  const move = { agent: 'jarvis', from: 'old-id', to: 'new-id' };
+  assert.deepEqual(
+    liveConversationMoveFollow(move, 'http://localhost/chat?agent=jarvis&mission=old-id', 'old-id'),
+    { action: 'navigate', href: '/chat?agent=jarvis&mission=new-id' },
+  );
+  assert.deepEqual(
+    liveConversationMoveFollow(move, 'http://localhost/general', 'old-id'),
+    { action: 'bind', missionId: 'new-id' },
+  );
+  assert.equal(
+    liveConversationMoveFollow(move, 'http://localhost/chat?agent=jarvis&mission=other-id', 'other-id'),
+    null,
+  );
+  assert.equal(
+    liveConversationMoveFollow(move, 'http://localhost/bots', 'other-id'),
+    null,
+  );
 });
 
 test('the current-chat button opens the conversation the daemon names now, not merely the next one', () => {

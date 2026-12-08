@@ -325,7 +325,7 @@ import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/li
 import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
 import { ConversationMovedBar } from '@/components/chat/conversation-moved';
-import { CONVERSATION_MOVED_EVENT, movedTarget } from '@/lib/conversation-moved';
+import { CONVERSATION_MOVED_EVENT, liveConversationMoveFollow, movedTarget } from '@/lib/conversation-moved';
 import {
   CONTEXT_COMPACTED_EVENT,
   compactedContextTokens,
@@ -3967,8 +3967,9 @@ export function ChatClient({
       return;
     }
     // The General handed its context on and Timon moved it to a new conversation (owner decision
-    // 2026-12-08): this one is closed for good. Read live, the window follows at once; read from
-    // the history, the chat stays where it is, read-only, with its way to the current one.
+    // 2026-12-08): this one is closed for good. Read live, the window follows at once on /chat;
+    // an embedded host (e.g. /general) binds the successor in place (L7-2). Read from history,
+    // the chat stays where it is, read-only, with its way to the current one.
     if (meta.type === CONVERSATION_MOVED_EVENT) {
       const to = movedTarget(payload);
       setLiveStats((s) => (s.generalHandoff === undefined ? s : { ...s, generalHandoff: undefined }));
@@ -3978,7 +3979,18 @@ export function ChatClient({
       ]);
       if (to) {
         setMovedTo(to);
-        if (!replaying.current && ingestTarget.current === null) openChat(chatHref(agentId, to), router);
+        if (!replaying.current && ingestTarget.current === null) {
+          const from = activeMissionId.current ?? currentMissionId;
+          const follow = from
+            ? liveConversationMoveFollow(
+              { agent: agentId, from, to },
+              typeof window !== 'undefined' ? window.location.href : `http://local/chat?mission=${from}`,
+              from,
+            )
+            : null;
+          if (follow?.action === 'navigate') openChat(follow.href, router);
+          else if (follow?.action === 'bind') void bindMission(follow.missionId);
+        }
       }
       return;
     }
