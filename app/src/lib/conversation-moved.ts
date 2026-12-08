@@ -40,3 +40,27 @@ export function followConversationMove(payload: unknown, current: string): strin
 export function currentConversationHref(agent: string, current: { id: string } | null | undefined, successor: string): string {
   return chatHref(agent, current?.id ?? successor);
 }
+
+/** What the "current chat" button needs: the daemon's answer, and the two ways to show a chat. */
+export interface CurrentConversationOpener {
+  /** The owner's current conversation (`fetchLatestMission`). */
+  latest(agent: string): Promise<{ id: string } | null | undefined>;
+  /** Binds a conversation in the chat that shows the old one, as a pick in its rail does. */
+  bind?(missionId: string): void;
+  /** Opens a chat address (`openChat`). */
+  navigate(href: string): void;
+}
+
+/**
+ * The "current chat" button. A chat that can bind another conversation itself does so: a pick in
+ * its rail binds in place and pins the address bar without telling the router, so the router may
+ * still hold the very address the button asks for, and a history push to it changed nothing on
+ * screen (live test 6, L6-3: the button did nothing, twice). Only a chat that cannot bind
+ * navigates.
+ */
+export async function openCurrentConversation(agent: string, successor: string, opener: CurrentConversationOpener): Promise<void> {
+  const current = await opener.latest(agent);
+  const target = current?.id ?? successor;
+  if (opener.bind) opener.bind(target);
+  else opener.navigate(currentConversationHref(agent, current, successor));
+}

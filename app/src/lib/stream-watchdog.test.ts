@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { STREAM_QUIET_MS, streamIsClosed, watchdogAction } from './stream-watchdog';
+import { STREAM_QUIET_MS, startedTurnOpensStream, streamIsClosed, watchdogAction } from './stream-watchdog';
 
 test('nothing to watch outside a turn', () => {
   assert.equal(watchdogAction({ thinking: false, quietMs: STREAM_QUIET_MS * 10, streamClosed: true }), 'idle');
@@ -50,4 +50,15 @@ test('only an absent or CLOSED stream counts as closed', () => {
   assert.equal(streamIsClosed({ readyState: 2 }), true);
   assert.equal(streamIsClosed({ readyState: 0 }), false);
   assert.equal(streamIsClosed({ readyState: 1 }), false);
+});
+
+test('a turn that starts on the bound mission opens its stream when none is open (live test 6, L6-2)', () => {
+  const frame = JSON.stringify({ kind: 'turn_started', missionId: 'new-id', at: 1 });
+  // Bound while the General's new conversation still waited for its slot: no stream yet.
+  assert.equal(startedTurnOpensStream(frame, 'new-id', true), true);
+  // A stream already open delivers the turn itself; another mission's turn is not this chat's.
+  assert.equal(startedTurnOpensStream(frame, 'new-id', false), false);
+  assert.equal(startedTurnOpensStream(frame, 'other-id', true), false);
+  assert.equal(startedTurnOpensStream(frame, null, true), false);
+  assert.equal(startedTurnOpensStream('not json', 'new-id', true), false);
 });

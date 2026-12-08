@@ -4478,6 +4478,7 @@
   "compact": {
     "conversationMoved": "Le Général a transmis son contexte et continue dans un nouveau chat.",
     "conversationContinued": "Nouveau chat : le Général continue ici à partir de sa passation.",
+    "conversationWaiting": "En attente de la place du Général : le nouveau chat démarre tout seul dans un instant.",
     "conversationFailed": "Le nouveau chat n'a pas pu démarrer : {error}",
     "freshSessionCompacted": "Limite de contexte atteinte : le Général a écrit sa passation et continue avec un contexte neuf.",
     "freshSession": "Passation vérifiée : le Général continue avec un contexte neuf.",

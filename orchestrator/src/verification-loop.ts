@@ -259,6 +259,14 @@ async function handleCodeDone(task: TaskRow): Promise<void> {
   });
 }
 
+/** The plan package `task` (or the root of its chain) belongs to, when that package was struck; null otherwise. */
+function struckPackageOf(task: TaskRow): number | null {
+  const root = task.verification_root_id ? dbApi.getTask(task.verification_root_id) : undefined;
+  const todoId = task.todo_id ?? root?.todo_id ?? null;
+  if (todoId === null) return null;
+  return dbApi.getProjectTodo(todoId)?.drop_reason ? todoId : null;
+}
+
 async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
   // "Code only" pipelines (daytime mode): The user explicitly asked for neither a
   // review nor a verification loop. This is the ONLY automatic path to BLOCKED
@@ -272,6 +280,14 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
   // would only start a chain nobody needs.
   if (task.merged_commit_sha) {
     console.log(`[verification] code ${task.id} marked merged (${task.merged_commit_sha}) — skip review`);
+    return;
+  }
+  // Closed because its plan package was struck (`closeStruckPackageChain`): there is no work to
+  // review. The review catch-up took it for finished work and blocked it, with an alert, on a card
+  // the person had just struck (live test 6, L6-1).
+  const struck = struckPackageOf(task);
+  if (struck !== null) {
+    console.log(`[verification] code ${task.id} belongs to struck package #${struck} — skip review`);
     return;
   }
   // A project outside git keeps its board: there is no branch to review (`task-git.ts`).

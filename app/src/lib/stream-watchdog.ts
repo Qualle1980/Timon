@@ -55,3 +55,21 @@ export function watchdogAction(input: WatchdogInput): WatchdogAction {
 export function streamIsClosed(stream: { readyState: number } | null): boolean {
   return !stream || stream.readyState === 2;
 }
+
+/**
+ * A chat bound to a mission that had no turn running nor on its way opened no
+ * stream, and nothing reopened it when the mission started later: the General's
+ * new conversation, opened while it still waited for its slot, stayed empty
+ * until another chat was clicked (live test 6, L6-2). A `turn_started` frame of
+ * the global stream for that mission (`data`, its JSON) opens it: the daemon
+ * replays the mission on connection, so nothing logged before is missed.
+ */
+export function startedTurnOpensStream(data: string, boundMission: string | null, streamClosed: boolean): boolean {
+  if (!boundMission || !streamClosed) return false;
+  try {
+    const frame = JSON.parse(data) as { missionId?: unknown } | null;
+    return !!frame && frame.missionId === boundMission;
+  } catch {
+    return false;
+  }
+}

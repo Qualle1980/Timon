@@ -69,7 +69,7 @@ import { accentVars } from '@/lib/accent-color';
 import { useWidgetHost } from '@/components/widget-host/widget-host';
 import { BROWSER_ANNOTATIONS_POSTED, BROWSER_PANEL_CONTEXT, BROWSER_PANEL_CONTEXT_QUERY, useBrowserPanelOpen, type BrowserAnnotationsPosted } from '@/lib/browser-panel-bus';
 import { resultErrorText, isRateLimitMessage } from '@/lib/result-error';
-import { streamIsClosed, watchdogAction } from '@/lib/stream-watchdog';
+import { startedTurnOpensStream, streamIsClosed, watchdogAction } from '@/lib/stream-watchdog';
 import { SEND_RETRY_DELAY_MS, missionGone } from '@/lib/mission-gone';
 import { agentRoleKey, resolveRole } from '@/lib/roles';
 import {
@@ -3360,6 +3360,14 @@ export function ChatClient({
   // The latest `openStream`: the callback below lives across renders.
   const openStreamLatest = useRef(openStream);
   openStreamLatest.current = openStream;
+  // A mission bound with no turn running nor on its way opened no stream: its first turn, when it
+  // comes, opens it (live test 6, L6-2: the General's new chat stayed empty once it ran).
+  useEffect(() => sseOn('turn_started', (ev) => {
+    const mid = activeMissionId.current;
+    if (!mid || !startedTurnOpensStream(String(ev.data), mid, streamIsClosed(activeStream.current))) return;
+    setThinking(true);
+    openStreamLatest.current(mid);
+  }), []);
   const sendAsOwner = useCallback(async (missionId: string, text: string): Promise<'sent' | 'queued' | 'failed'> => {
     const mid = activeMissionId.current;
     if (!mid || mid !== missionId) return 'failed';
@@ -3950,6 +3958,15 @@ export function ChatClient({
         setMovedTo(to);
         if (!replaying.current && ingestTarget.current === null) openChat(chatHref(agentId, to), router);
       }
+      return;
+    }
+    // The new conversation waits for the General's slot to come free: said, so the chat does not
+    // look as if nothing happens (live test 6, L6-4). It starts on its own.
+    if (meta.type === 'context_conversation_waiting') {
+      setMessages((m) => [
+        ...m,
+        { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice: i18n('compact.conversationWaiting') },
+      ]);
       return;
     }
     // The first line of the new conversation: where it comes from.
@@ -6563,7 +6580,7 @@ export function ChatClient({
           {/* The composer is the occupant of the `chat.composer` slot: the
               page mounts the slot, not the input. */}
           {movedTo ? (
-            <ConversationMovedBar agent={agentId} successor={movedTo} />
+            <ConversationMovedBar agent={agentId} successor={movedTo} bind={pickMission} />
           ) : (
           <ChatComposerSlot
             variant={setup ? 'setup' : undefined}
