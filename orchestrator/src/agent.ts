@@ -29,6 +29,7 @@ import { db, dbApi, generalStore, type MissionRow, type RenamedAgentTrigger, typ
 import { GeneralNoDirectWorkError } from './general/store.js';
 import { GENERAL_MODE_CEILING, WORK_CHANNELS, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
+import { generalKeepsBackend } from './general-fallback.js';
 import { workerPlaces } from './worker-places.js';
 import { GENERAL_REMEMBER_BLOCK } from './general/remember.js';
 import { coreCardBlock } from './core-card.js';
@@ -8988,6 +8989,8 @@ function fallbackRejectedChat(agent: RunningAgent): void {
   // Task and workflow runners own their retries and terminal transitions.
   if (!mission || mission.status !== 'running' || mission.task_id || mission.workflow_run_id
       || dbApi.getTaskByMission(agent.missionId)) return;
+  // The General never changes provider on its own: the person is told instead.
+  if (generalKeepsBackend(agent.agentName, agent.backend.name)) return;
   const target = fallbackFor(agent.backend.name, {
     seriesId: dbApi.seriesIdForMission(agent.missionId) ?? agent.missionId,
     scope: 'orchestrator',

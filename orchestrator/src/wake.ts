@@ -112,7 +112,7 @@ import {
 } from './agent.js';
 import { GENERAL_PERMISSION_WAKE_WORD } from './permissions.js';
 import { enqueueMissionReturn } from './mission-return.js';
-import { cooldownReason, redirectIfStillDry } from './backend-fallback.js';
+import { cooldownReason, isBackendCoolingDown, redirectIfStillDry } from './backend-fallback.js';
 import { agentDir } from './paths.js';
 import { canonicalAgentName } from './agent-config.js';
 import { BackendAccountError } from './backends/account-launch.js';
@@ -121,6 +121,7 @@ import { notifyUser } from './notify.js';
 import { createNotification } from './notifications.js';
 import { sandboxCascadeNotice } from './sandbox-cascade.js';
 import { mainAgentName, mainAgentNameOrSeed } from './main-agent.js';
+import { generalKeepsBackend } from './general-fallback.js';
 import { settingNum } from './settings.js';
 import { STALL_NOTICE_DEFAULT_MS, stallNoticeMs, stalledSince } from './mission-stall.js';
 import { missionStepProgress, progressLine } from './mission-progress.js';
@@ -1001,6 +1002,8 @@ async function deliverViaFallbackIfExhausted(
   if (!m) return false;
   const current = m.backend_override ?? loadConfig(m.agent_name).backend ?? null;
   const currentModel = m.model_override ?? loadConfig(m.agent_name).model ?? null;
+  // The General never changes provider on its own; it waits, the person is told.
+  if (current && isBackendCoolingDown(current) && generalKeepsBackend(m.agent_name, current)) return false;
   // `orchestrator` scope: THIS mission is the one that receives alerts for
   // the whole project; its fallback is chosen independently of the tasks'.
   const target = await redirectIfStillDry(current, {
@@ -1274,7 +1277,10 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     // The series these returns come from may carry an orchestrator-specific
     // fallback plan; failing that we fall back to the global setting.
     const wakeSeries = deliverable.map((m) => seriesPilotOf(m, agent)?.seriesId).find(Boolean) ?? null;
-    const redirect = await redirectIfStillDry(loadConfig(agent).backend ?? null, {
+    // The General is never redirected to another provider on its own.
+    const generalStays = isBackendCoolingDown(loadConfig(agent).backend ?? null)
+      && generalKeepsBackend(agent, loadConfig(agent).backend ?? null);
+    const redirect = generalStays ? null : await redirectIfStillDry(loadConfig(agent).backend ?? null, {
       seriesId: wakeSeries,
       scope: 'orchestrator',
       fromModel: loadConfig(agent).model ?? null,

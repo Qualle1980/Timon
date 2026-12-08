@@ -159,6 +159,34 @@ test('a dry target is refused by the route without changing mission, session, fr
   } finally { server.close(); dbApi.clearBackendCooldown('codex'); }
 });
 
+test('the General on a dry provider still switches by hand through the route (no automatic fallback, LT8)', async () => {
+  const { id, name } = fixture();
+  const { setMainAgentName } = await import('./main-agent.js');
+  setMainAgentName(name);
+  dbApi.setBackendCooldown(accountBackend, Date.now() + 3600_000, 'five_hour', true, 'rate_limit');
+  const app = express();
+  app.use(createDaemonAuthMiddleware({ token: 'test-token', required: true }));
+  app.use(express.json());
+  registerRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/missions/${id}/backend`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer test-token' },
+      body: JSON.stringify({ backend: 'claude', model: 'sonnet', context_mode: 'transcript' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(dbApi.getMission(id)!.backend_override, 'claude');
+    assert.equal(dbApi.listEvents(id).filter((e) => e.type === 'backend_switch').length, 1);
+  } finally {
+    server.close();
+    dbApi.clearBackendCooldown(accountBackend);
+    children.at(-1)?.kill();
+  }
+});
+
 test('a failed launch restores the original state and permits another switch', async () => {
   const { id } = fixture();
   dbApi.finishMission(id, 'failed', 1, 'rate_limit');

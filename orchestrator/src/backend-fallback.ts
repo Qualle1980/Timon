@@ -945,6 +945,8 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
   const { switchMissionBackend, loadConfig, logBackendSwitch } = await import('./agent.js');
   // Lazy for the same reason: the dispatcher imports this module.
   const { resolveTaskLlm } = await import('./dispatcher.js');
+  // Lazy for the same reason: it reads the General's seat through `main-agent.ts`.
+  const { generalKeepsBackend } = await import('./general-fallback.js');
 
   /** The backend this agent actually uses today — the row's override if there
    *  is one, otherwise its config. Without this we would "switch over" an actor
@@ -973,7 +975,11 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
     pilot ? isBackendCoolingDown(effective(pilot.backend_override, pilot.agent_name)) : false,
   );
 
-  const pilotTarget = pilot && pilotGoverned
+  // The General never changes provider on its own: only a rule a person set
+  // (`ruleScope`) moves it; the automatic pass tells the person instead.
+  const generalStays = !!pilot && pilotGoverned && !opts.ruleScope
+    && generalKeepsBackend(pilot.agent_name, effective(pilot.backend_override, pilot.agent_name));
+  const pilotTarget = pilot && pilotGoverned && !generalStays
     ? fallbackFor(effective(pilot.backend_override, pilot.agent_name), {
         seriesId,
         scope: 'orchestrator',
@@ -985,7 +991,7 @@ async function switchSeriesNow(seriesId: string, opts: SeriesSwitchOptions): Pro
   // "pilot unchanged" with no cause cost a night of investigation on
   // 2026-08-22: reading the log, there was no way to tell whether the fallback
   // was refused, missing, or dry itself. We say which of the three it is.
-  if (pilot && pilotGoverned && !pilotTarget) {
+  if (pilot && pilotGoverned && !pilotTarget && !generalStays) {
     const from = effective(pilot.backend_override, pilot.agent_name) ?? 'default';
     console.warn(
       `[fallback] series ${seriesId.slice(0, 8)}: pilot ${pilot.id.slice(0, 8)} not swapped — ` +
