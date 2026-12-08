@@ -155,8 +155,8 @@ export const tools = [
   {
     name: 'plan_item_drop',
     title: 'Strike a plan package',
-    description: 'Strikes a package that is not running (to do, or stuck), with the reason you will name in the closing report. '
-      + 'A running package is stopped first; a done one never changes. Nobody ticks a package done: the daemon does, once its work landed.',
+    description: 'Strikes a package no worker is running on (to do, stuck, or started with only waiting cards), with the reason you will name in the closing report. '
+      + 'Stop a package first only when a card is in progress; a done one never changes. Nobody ticks a package done: the daemon does, once its work landed.',
     inputSchema: {
       type: 'object',
       properties: { plan_id: id('Plan'), item_id: { type: 'integer' }, reason: { type: 'string', minLength: 5 } },

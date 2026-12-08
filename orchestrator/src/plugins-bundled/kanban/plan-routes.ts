@@ -299,10 +299,24 @@ export function registerPlanRoutes(app: Router): void {
     }
     const closedPr = view.stage === 'integrate' ? closedPlanIntegration(item, scopedDb(viewerFromRequest(req))) : undefined;
     if (view.stage !== 'todo' && view.stage !== 'stuck' && !closedPr) {
-      res.status(409).json(apiError('plan_item_running', `package #${item.id} is running (${view.stage}): stop its work first`, {
-        id: String(item.id), stage: view.stage,
-      }));
-      return;
+      // in_progress / review / rework: strike when no worker runs (every card
+      // PENDING, BLOCKED or DONE). Same chain as closeStruckPackageChain.
+      const startedWaiting = view.stage === 'in_progress' || view.stage === 'review' || view.stage === 'rework';
+      const roots = new Set<string>(dbApi.listTasksByTodo(item.id).map((t) => t.id));
+      if (item.promoted_task_id) roots.add(item.promoted_task_id);
+      let workerRunning = false;
+      for (const rootId of roots) {
+        if (dbApi.listVerificationChain(rootId).some((t) => t.status === 'IN_PROGRESS')) {
+          workerRunning = true;
+          break;
+        }
+      }
+      if (!startedWaiting || workerRunning) {
+        res.status(409).json(apiError('plan_item_running', `package #${item.id} is running (${view.stage}): stop its work first`, {
+          id: String(item.id), stage: view.stage,
+        }));
+        return;
+      }
     }
     const dropped = dbApi.dropPlanItem(item.id, parsed.data.reason) ?? item;
     // Its chain goes with it: a blocked review or a waiting card stayed on the board.

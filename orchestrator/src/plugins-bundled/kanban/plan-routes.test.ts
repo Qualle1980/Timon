@@ -149,7 +149,7 @@ test('another account sees nothing of the plan', async () => {
   assert.equal((await call('POST', `/api/plans/${plan.id}/items/${plan.items[0]!.id}/start`, 'stranger', { agent_name: 'shop.coder' })).status, 404);
 });
 
-test('starting a package creates its task once; a started package cannot be struck', async () => {
+test('starting a package creates its task once; a second start is refused', async () => {
   const plan = await submit();
   const item = plan.items[0]!;
   const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
@@ -163,8 +163,35 @@ test('starting a package creates its task once; a started package cannot be stru
   assert.equal((started.json.item as ItemView).stage, 'in_progress');
   const again = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
   assert.equal(again.status, 409);
-  const drop = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'not needed any more' });
-  assert.equal(drop.status, 409);
+});
+
+test('a started package whose code card is still PENDING is struck and the card closes', async () => {
+  const plan = await submit();
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const root = (started.json.task as { id: string }).id;
+  assert.equal(dbApi.getTask(root)!.status, 'PENDING');
+  const r = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'the person changed the goal' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal((r.json.item as ItemView).stage, 'dropped');
+  const closed = dbApi.getTask(root)!;
+  assert.equal(closed.status, 'DONE');
+  assert.equal(closed.done_comment, `package #${item.id} was struck: the person changed the goal`);
+  assert.equal(dbApi.listTasksByTodo(item.id).filter((t) => t.status !== 'DONE').length, 0);
+});
+
+test('a started package whose code card is IN_PROGRESS stays unstrikable', async () => {
+  const plan = await submit();
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const root = (started.json.task as { id: string }).id;
+  dbApi.updateTaskStatus(root, 'IN_PROGRESS');
+  const r = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'the person changed the goal' });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.code, 'plan_item_running');
+  assert.equal(dbApi.getTask(root)!.status, 'IN_PROGRESS');
 });
 
 /** A started code package whose chain ran to a merge, landing through a plan pull request. */
