@@ -40,7 +40,8 @@ test('quota text returned as an ordinary answer is not success', () => {
   assert.equal(turnResultOutcome({ type: 'result', is_error: false, result: quota, usage: free }), 'failed');
   assert.equal(rateLimitFromEvent('result', { is_error: false, result: quota, usage: free })?.kind, 'rate_limit', 'same family as a structured 429');
   assert.equal(rateLimitFromEvent('result', { is_error: false, result: quota, usage: { input_tokens: 9, output_tokens: 4 } }), null);
-  assert.equal(isQuotaAnswer({ result: `${quota} ${'x'.repeat(400)}`, usage: free }), true, 'no model wrote it, however long');
+  // A long text without consumption is a local command's report (`/context`), not a provider notice.
+  assert.equal(isQuotaAnswer({ result: `${quota} ${'x'.repeat(400)}`, usage: free }), false, 'a long report is not a notice');
   assert.equal(isQuotaAnswer({ result: quota, usage: { output_tokens: 0 } }), true, 'the input may be left out');
   assert.equal(rateLimitFromEvent('result', { is_error: false, errors: [quota], usage: free })?.kind, 'rate_limit');
   assert.equal(isQuotaAnswer({ result: quota, usage: { input_tokens: 5, output_tokens: 0 } }), false);
