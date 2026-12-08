@@ -4480,6 +4480,9 @@
     "conversationContinued": "New chat: the General continues here from its handoff.",
     "conversationWaiting": "Waiting for the General's place to come free: the new chat starts on its own in a moment.",
     "conversationFailed": "The new chat could not start: {error}",
+    "compactedNotice": "Context compacted: {before} → {after}",
+    "compactedNoticeBefore": "Context compacted: {before}",
+
     "freshSessionCompacted": "Context limit reached: the General wrote its handoff and continues on a fresh context.",
     "freshSession": "Handoff checked: the General continues on a fresh context.",
     "handoffComing": "Handoff coming",

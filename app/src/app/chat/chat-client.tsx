@@ -326,6 +326,11 @@ import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
 import { ConversationMovedBar } from '@/components/chat/conversation-moved';
 import { CONVERSATION_MOVED_EVENT, movedTarget } from '@/lib/conversation-moved';
+import {
+  CONTEXT_COMPACTED_EVENT,
+  compactedContextTokens,
+  formatCompactedNotice,
+} from '@/lib/context-compacted';
 
 // Cards a few messages only carry, and the model dialog: fetched when one is
 // drawn, not with every chat (docs/BUNDLE-SIZE.md).
@@ -3942,6 +3947,23 @@ export function ChatClient({
           handover: { kind: 'recovery', from: side, to: side, context },
         },
       ]);
+      return;
+    }
+    // In-place compaction of this same conversation (daemon `context_compacted`): a notice line
+    // and a fresher ring size. Never navigates, never sets `movedTo`.
+    if (meta.type === CONTEXT_COMPACTED_EVENT) {
+      const noticeParts = formatCompactedNotice(payload);
+      if (noticeParts) {
+        const notice = noticeParts.after === null
+          ? i18n('compact.compactedNoticeBefore', { before: noticeParts.before })
+          : i18n('compact.compactedNotice', { before: noticeParts.before, after: noticeParts.after });
+        setMessages((m) => [
+          ...m,
+          { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice },
+        ]);
+      }
+      const after = compactedContextTokens(payload);
+      if (after !== null) setLiveStats((s) => ({ ...s, lastContextTokens: after }));
       return;
     }
     // The General handed its context on and Timon moved it to a new conversation (owner decision
