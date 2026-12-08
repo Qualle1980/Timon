@@ -2321,6 +2321,20 @@ export type SpawnOptions = {
    * generated one at the end of its first turn.
    */
   title?: string | null;
+  /**
+   * How long a launch refused as a wait (`isLaunchWait`: the slot still drains) is tried again
+   * before the mission fails; absent, the first refusal fails it. Only a person's stop ends the
+   * wait early. Used where a General conversation follows another one in the same slot.
+   */
+  launchWaitMs?: number;
+  /** Called once the mission row exists, before its first launch (the General's rollover). */
+  onCreated?: (missionId: string) => void;
+  /**
+   * A person opens a new conversation with the main agent: when it is a General conversation,
+   * the General conversations of that owner still running are closed first and moved to it
+   * (`supersedeGeneralConversations`), so the new one gets the General's slot.
+   */
+  supersedeGeneral?: boolean;
 };
 
 /** Effective backend of a mission: its override, otherwise the agent's config. */
@@ -2582,16 +2596,38 @@ async function spawnAgentNow(
     dbApi.setMissionMcpOverride(missionId, opts.mcpServersOverride);
   }
   const resumeSession = resolveSpawnResume(agentName, missionId, opts.explicitResume, opts.backendOverride, ownerUserId);
+  opts.onCreated?.(missionId);
   bus.publish({ kind: 'mission_started', missionId, agent: agentName, channel: source?.channel ?? null, ownerUserId, at: Date.now() });
+  // A person's new conversation with the General: the one it replaces gives up the slot first.
+  const succession = opts.supersedeGeneral && isGeneralConversation(missionId) && !generalStore.isGeneralMission(missionId)
+    ? await supersedeGeneralConversations(missionId)
+    : null;
+  const launchWaitMs = opts.launchWaitMs ?? (succession ? freshSessionSlotWaitMs : 0);
+  const waitUntil = Date.now() + launchWaitMs;
   try {
-    await spawnTurn({
-      missionId, agentName, message: mission,
-      images: opts.images, resumeSession, logUser: true, logMessage: opts.logMessage,
-      origin: opts.origin ?? originFromSpawnSource(source),
-      presentation: opts.presentation,
-      beforeLaunch: opts.beforeLaunch,
-      general: opts.general,
-    });
+    for (;;) {
+      try {
+        await spawnTurn({
+          missionId, agentName, message: mission,
+          images: opts.images, resumeSession, logUser: true, logMessage: opts.logMessage,
+          origin: opts.origin ?? originFromSpawnSource(source),
+          presentation: opts.presentation,
+          beforeLaunch: opts.beforeLaunch,
+          general: opts.general,
+        });
+        break;
+      } catch (err) {
+        // The slot of the conversation this one follows can still be draining (live test 5,
+        // 2026-12-08): a wait, not a failed start. Only a person's stop ends it early.
+        if (launchWaitMs > 0 && isLaunchWait(err) && !stoppedByPerson(missionId) && Date.now() < waitUntil) {
+          await new Promise((r) => setTimeout(r, freshSessionSlotRetryMs));
+          if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
+          if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
+          continue;
+        }
+        throw err;
+      }
+    }
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // Without this rollback the mission row stays status='running' forever
@@ -2613,6 +2649,8 @@ async function spawnAgentNow(
     if (err instanceof LaunchRefusedError) logLaunchRefused(missionId, opts.backendOverride ?? browserCfg.backend ?? null, err);
     dbApi.finishMission(missionId, launchFailureStatus(err), -1, cause);
     throw err;
+  } finally {
+    succession?.release();
   }
   // Stopped before its process was registered: the row is closed and announced,
   // and nobody can link it to its work any more.
@@ -4357,6 +4395,211 @@ export function setFreshSessionSlotWaitForTest(opts: { waitMs?: number | null; r
   if (opts.retryMs !== undefined) freshSessionSlotRetryMs = opts.retryMs ?? FRESH_SESSION_SLOT_RETRY_MS;
 }
 
+/* ── The General's conversation moves to a new one ─────────────────────────── */
+
+/**
+ * One move of an owner's General conversation at a time (owner decision 2026-12-08, live test 5):
+ * a second handoff or compaction while one runs is `busy`, a person's new chat waits for it.
+ * In memory on purpose: a daemon restart ends the move along with its processes.
+ */
+type GeneralSuccession = { readonly agentName: string; readonly missions: Set<string>; readonly done: Promise<void> };
+const generalSuccessions = new Map<string, GeneralSuccession>();
+
+function successionKey(ownerUserId: string | null | undefined): string {
+  return ownerUserId ?? '';
+}
+
+/** Takes the owner's lock; null when a move already holds it. */
+function takeSuccession(ownerUserId: string | null | undefined, agentName: string, missions: readonly string[]): { release: () => void; succession: GeneralSuccession } | null {
+  const key = successionKey(ownerUserId);
+  if (generalSuccessions.has(key)) return null;
+  let release!: () => void;
+  const done = new Promise<void>((r) => { release = r; });
+  const succession: GeneralSuccession = { agentName, missions: new Set(missions), done };
+  generalSuccessions.set(key, succession);
+  return {
+    succession,
+    release: () => {
+      if (generalSuccessions.get(key) === succession) generalSuccessions.delete(key);
+      release();
+    },
+  };
+}
+
+/** Whether a move of a General conversation of `agentName` is under way: its returns wait for the new one. */
+export function generalRolloverActive(agentName: string): boolean {
+  const name = agentName.toLowerCase();
+  for (const s of generalSuccessions.values()) if (s.agentName.toLowerCase() === name) return true;
+  return false;
+}
+
+/** Whether `missionId` is the old or the new conversation of a move under way: no sweep closes it meanwhile. */
+export function underGeneralRollover(missionId: string): boolean {
+  for (const s of generalSuccessions.values()) if (s.missions.has(missionId)) return true;
+  return false;
+}
+
+/** Ends the process of the conversation being replaced, without finishing it (`switching`). */
+async function stopForSuccession(missionId: string): Promise<void> {
+  const live = running.get(missionId);
+  if (!live) return;
+  clearHandoffTimer(live);
+  live.switching = true;
+  live.terminationIntent = 'stopped';
+  await stopProcessAndWait(live);
+}
+
+/**
+ * Closes `from` for good and points its thread at `to`: `terminated`, the event its window reads
+ * (`context_conversation_moved`) and its `mission_complete`. A person's stop that came first wins.
+ */
+function closeMovedConversation(from: string, to: string, payload: Record<string, unknown>): void {
+  const row = dbApi.insertEvent(from, 'context_conversation_moved', { to, ...payload });
+  bus.publish({ kind: 'event', missionId: from, type: 'context_conversation_moved', timestamp: row.timestamp, payload: { to, ...payload } });
+  if (dbApi.getMission(from)?.status !== 'running') return;
+  const reason = dbApi.finishMission(from, 'terminated', 0, 'killed');
+  publishMissionComplete({ kind: 'mission_complete', missionId: from, status: 'terminated', exitCode: 0, reason });
+}
+
+/** The owner's screen follows the move: the window of the old conversation opens the new one. */
+function announceConversationMove(ownerUserId: string | null, agent: string, from: string, to: string): void {
+  bus.publish({ kind: 'general_conversation_moved', ownerUserId, agent, from, to });
+}
+
+/**
+ * A person opened a new conversation with the main agent (`newId`, its row just written): the
+ * owner's other General conversations still running give up the General's slot and are closed,
+ * moved to it. Waits for a move under way first. The returned lock is released by the caller once
+ * the new conversation launched (or failed to).
+ */
+async function supersedeGeneralConversations(newId: string): Promise<{ release: () => void }> {
+  const mission = dbApi.getMission(newId);
+  const owner = mission?.owner_user_id ?? null;
+  const agentName = mission?.agent_name ?? '';
+  let taken = takeSuccession(owner, agentName, [newId]);
+  while (!taken) {
+    await generalSuccessions.get(successionKey(owner))?.done;
+    taken = takeSuccession(owner, agentName, [newId]);
+  }
+  try {
+    dbApi.setCurrentMainConversation(owner, newId);
+    const previous = dbApi.listRunningMissions().filter((m) => m.id !== newId
+      && (m.owner_user_id ?? null) === owner
+      && m.agent_name.toLowerCase() === agentName.toLowerCase()
+      && isGeneralConversation(m.id) && !generalStore.isGeneralMission(m.id));
+    for (const old of previous) {
+      taken.succession.missions.add(old.id);
+      backendSwitches.add(old.id);
+      try {
+        await stopForSuccession(old.id);
+        closeMovedConversation(old.id, newId, { reason: 'person_new_chat' });
+        announceConversationMove(owner, agentName, old.id, newId);
+      } finally {
+        backendSwitches.delete(old.id);
+      }
+    }
+  } catch (err) {
+    taken.release();
+    throw err;
+  }
+  return { release: taken.release };
+}
+
+/**
+ * The General hands its context on (its handoff before the limit, or the CLI's own compaction):
+ * Timon opens a NEW conversation for it, with the handoff kickoff as its first message, and closes
+ * the old one (owner decision 2026-12-08). In order: the old process ends; the new mission is
+ * written, the owner's current conversation points at it at once, the old one is closed with
+ * `context_conversation_moved` and the screen is told (`general_conversation_moved`); then the new
+ * one launches, waiting for the General's slot to drain. Never two General processes: the old one
+ * is gone before the new one starts. A P13 General mission keeps its fresh session in place
+ * (`startFreshGeneralSession`): its instance links to the mission id.
+ */
+async function rolloverGeneralConversation(live: RunningAgent, handoffPath: string | null, opts: {
+  readonly reason?: FreshSessionReason;
+  readonly requestId?: string;
+  readonly bytes?: number;
+  readonly facts?: string | null;
+  readonly lateMessages?: readonly string[];
+} = {}): Promise<'started' | 'busy' | 'refused'> {
+  const from = live.missionId;
+  if (generalStore.isGeneralMission(from)) return startFreshGeneralSession(live, handoffPath, opts);
+  if (opts.requestId !== undefined && freshSessionRequests.has(opts.requestId)) return 'refused';
+  if (running.get(from) !== live || live.turnActive || backendSwitches.has(from)) return 'busy';
+  const old = dbApi.getMission(from);
+  if (!old || old.status !== 'running') return 'refused';
+  const owner = old.owner_user_id ?? null;
+  const to = randomUUID();
+  const taken = takeSuccession(owner, old.agent_name, [from, to]);
+  if (!taken) return 'busy';
+  if (opts.requestId !== undefined) freshSessionRequests.add(opts.requestId);
+  backendSwitches.add(from);
+  const reason: FreshSessionReason = opts.reason ?? 'auto_compact';
+  const payload = {
+    reason,
+    handoff: handoffPath,
+    ...(opts.requestId !== undefined ? { request_id: opts.requestId } : {}),
+    ...(old.session_id ? { previous_session: old.session_id } : {}),
+    ...(opts.bytes !== undefined ? { bytes: opts.bytes } : {}),
+  };
+  try {
+    await stopForSuccession(from);
+    if (stoppedByPerson(from)) return 'refused';
+    const message = freshSessionKickoff(handoffPath, { reason, facts: opts.facts, lateMessages: opts.lateMessages });
+    await spawnAgent(old.agent_name, message, old.source_channel ? { channel: old.source_channel } : undefined, {
+      missionId: to,
+      ownerUserId: owner,
+      explicitResume: null,
+      origin: { kind: 'system', from: 'orchestrator' },
+      backendOverride: old.backend_override ? asBackendName(old.backend_override) : null,
+      modelOverride: old.model_override ?? null,
+      ...(old.cwd_override ? { cwdOverride: old.cwd_override } : {}),
+      ...(old.permission_mode_override ? { permissionModeOverride: old.permission_mode_override } : {}),
+      ...(old.reasoning_effort ? { reasoningEffort: old.reasoning_effort } : {}),
+      launchWaitMs: freshSessionSlotWaitMs,
+      onCreated: (id) => {
+        dbApi.setForkedFrom(id, from);
+        const row = dbApi.insertEvent(id, 'context_conversation_continued', { from, ...payload });
+        bus.publish({ kind: 'event', missionId: id, type: 'context_conversation_continued', timestamp: row.timestamp, payload: { from, ...payload } });
+        dbApi.setCurrentMainConversation(owner, id);
+        closeMovedConversation(from, id, payload);
+        announceConversationMove(owner, old.agent_name, from, id);
+      },
+    });
+    return 'started';
+  } catch (err) {
+    if (err instanceof MissionStoppedError || stoppedByPerson(to)) return 'refused';
+    // The new conversation could not start: its thread says so, never a silent end.
+    if (dbApi.getMission(to)) {
+      const detail = err instanceof Error ? err.message : String(err);
+      const row = dbApi.insertEvent(to, 'context_conversation_failed', { from, reason, error: detail.slice(0, 500) });
+      bus.publish({ kind: 'event', missionId: to, type: 'context_conversation_failed', timestamp: row.timestamp, payload: { from, reason, error: detail.slice(0, 500) } });
+    } else if (dbApi.getMission(from)?.status === 'running') {
+      // Nothing new was written: the old conversation is closed rather than left without a process.
+      const ended = dbApi.finishMission(from, 'terminated', 0, 'killed');
+      publishMissionComplete({ kind: 'mission_complete', missionId: from, status: 'terminated', exitCode: 0, reason: ended });
+    }
+    throw err;
+  } finally {
+    backendSwitches.delete(from);
+    taken.release();
+  }
+}
+
+/** Tests: moves the live General conversation `missionId` to a new one, as a verified handoff does. */
+export function rolloverGeneralConversationForTest(missionId: string, handoffPath: string | null = null): Promise<'started' | 'busy' | 'refused'> {
+  const live = running.get(missionId);
+  if (!live) return Promise.resolve('refused');
+  return rolloverGeneralConversation(live, handoffPath, { reason: 'handoff_threshold' });
+}
+
+/** Tests: holds the owner's move lock as a move under way does; the returned function releases it. */
+export function holdGeneralRolloverForTest(ownerUserId: string | null, agentName: string, missions: readonly string[]): () => void {
+  const taken = takeSuccession(ownerUserId, agentName, missions);
+  if (!taken) throw new Error('a move of this owner\'s General conversation is already under way');
+  return taken.release;
+}
+
 /** Handoff requests that already started their fresh session: the same request never starts two. */
 const freshSessionRequests = new Set<string>();
 /** How long the General has for its handoff; past it, the next moment it rests decides. */
@@ -4499,7 +4742,7 @@ function stepGeneralHandoff(
     try { facts = handoffFactsFor(agent.missionId, { workdir: join(h.dir, '..') }); } catch (err) {
       console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: handoff facts not read: ${err instanceof Error ? err.message : String(err)}`);
     }
-    void startFreshGeneralSession(agent, check.path, {
+    void rolloverGeneralConversation(agent, check.path, {
       reason: 'handoff_threshold', requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
     }).then((outcome) => {
       // A turn began in between (a message queued at that very moment): the request stays open and
@@ -6792,6 +7035,9 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
   for (const m of dbApi.listRunningMissions()) {
     // Waiting out the backoff of a replay (TODO #459): idle on purpose.
     if (turnRetryPending(m.id)) continue;
+    // Its process is being replaced on purpose (a backend switch, the General's conversation moving
+    // to a new one): absent for a moment, never an orphan (live test 5, 2026-12-08).
+    if (backendSwitches.has(m.id) || underGeneralRollover(m.id)) continue;
     let live = running.get(m.id);
     // Registry entry that outlived its process (the exit handler did not
     // run). Without this check, the reaper believes the mission is alive:
@@ -9344,7 +9590,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     }
     if (agent.freshSessionDue && cleanIdleEnd) {
       agent.freshSessionDue = false;
-      void startFreshGeneralSession(agent, handoffPathOf(typeof answer === 'string' ? answer : null)).catch((err: unknown) => {
+      void rolloverGeneralConversation(agent, handoffPathOf(typeof answer === 'string' ? answer : null)).catch((err: unknown) => {
         console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: fresh session after compaction failed: ${err instanceof Error ? err.message : String(err)}`);
       });
     } else if (!agent.freshSessionDue && cleanIdleEnd && handoffApplies(agent)) {

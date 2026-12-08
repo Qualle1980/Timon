@@ -100,6 +100,13 @@ type SpawnBody = {
   title?: string | null;
 };
 
+/** The spawn names a parent, a task or a routine: work handed on, never a person's conversation. */
+function carriesLineage(meta: unknown): boolean {
+  if (!meta || typeof meta !== 'object') return false;
+  const m = meta as Record<string, unknown>;
+  return ['parent_mission_id', 'parent_agent', 'task_id', 'routine_id'].some((k) => typeof m[k] === 'string' && m[k] !== '');
+}
+
 const SPAWN_CONTENT_REQUIRED = 'agent (or agent_name) and mission (or input) required';
 
 /** Does the first turn carry anything to say? A paste the composer pulled out
@@ -323,6 +330,9 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
         ownerUserId,
         traceId: body.trace_id ?? null,
         title: body.title ?? null,
+        // A person's new conversation with the General takes over from the one still running
+        // instead of failing on its busy slot (live test 5, L5-2). Work it hands on is no chat.
+        supersedeGeneral: person && !carriesLineage(body.source_meta),
       });
       // The launch of the mission this request creates is the person's (`launchProvenance`).
       await (askedBy.attended

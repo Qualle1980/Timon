@@ -104,6 +104,9 @@ import {
   isStopping,
   switchMissionBackend,
   loadConfig,
+  generalRolloverActive,
+  underGeneralRollover,
+  turnPreparing,
 } from './agent.js';
 import { enqueueMissionReturn } from './mission-return.js';
 import { cooldownReason, redirectIfStillDry } from './backend-fallback.js';
@@ -838,6 +841,9 @@ async function routeToOwnerMissions(
       expireForClosedTask(agent, missionId, closed, msgs);
       continue;
     }
+    // A General conversation whose process is being replaced (backend switch, fresh start, move
+    // to a new conversation): the messages wait for the replacement, never for a wake mission.
+    if (isGeneralConversation(missionId) && (underGeneralRollover(missionId) || turnPreparing(missionId))) continue;
     // The fence refused this mission's launch a moment ago: its pause first.
     const refused = launchRefusals.get(missionId);
     if (refused && refused.notBefore > Date.now()) continue;
@@ -1064,6 +1070,13 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     return;
   }
   if (Date.now() < st.retryAfter) return; // backing off after a failed spawn
+  // The General's conversation is moving to a new one: what comes back waits, pending, and goes to
+  // the new conversation once it runs (its first turn's end wakes this agent again). Never a wake
+  // mission meanwhile: it would take over the General's session (live test 5, 2026-12-08).
+  if (generalRolloverActive(agent)) {
+    console.log(`[wake] ${agent}: its General conversation is moving to a new one — ${queued.length} msg(s) wait for it`);
+    return;
+  }
 
   // Wait until this batch's follow-up chains have been EVALUATED before
   // judging their urgency. Without this rendezvous, `hasFollowUpTask`

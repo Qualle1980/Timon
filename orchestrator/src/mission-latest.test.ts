@@ -104,3 +104,15 @@ test('a running mission wins over a more recent idle one', () => {
   assert.equal(pickLatestMission(rows, () => false)?.id, 'idle-recent');
   assert.equal(pickLatestMission([], () => true), undefined);
 });
+
+test("the General's current conversation wins over activity: it moved on a handoff before its first event", async () => {
+  const moved = mission('eta.main', 'user-a', 10_000, null);
+  dbApi.setCurrentMainConversation('user-a', moved);
+  const a = await call('/api/missions/latest?agent=eta.main', asUser('user-a'));
+  assert.equal(a.body.mission?.id, moved, 'the pointer, not the busiest conversation');
+  // Another account's pointer never leaks, and another agent's name keeps the activity pick.
+  const b = await call('/api/missions/latest?agent=eta.main', asUser('user-b'));
+  assert.equal(b.body.mission?.id, silent);
+  const other = await call('/api/missions/latest?agent=theta.main', asUser('user-a'));
+  assert.notEqual(other.body.mission?.id, moved);
+});

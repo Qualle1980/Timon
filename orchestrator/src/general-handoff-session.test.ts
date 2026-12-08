@@ -1,6 +1,6 @@
 /**
  * The General's handoff before its context limit (`general-handoff.ts`): at the threshold, once a turn
- * ended cleanly, Timon asks the General for its handoff, checks the file and starts a fresh session
+ * ended cleanly, Timon asks the General for its handoff, checks the file and moves it to a new conversation
  * that reads it. A worker's conversation is never asked, and an automatic compaction keeps taking
  * the existing path (`general-fresh-session.test.ts`).
  */
@@ -118,6 +118,8 @@ setMainAgentName(GENERAL);
 const missions: string[] = [];
 after(() => {
   for (const id of missions) killAgent(id, { source: 'test' });
+  // A conversation a move opened and a failed assertion never named: no process outlives the file.
+  for (const m of dbApi.listRunningMissions()) killAgent(m.id, { source: 'test' });
   setHandoffForTest({ backends: [], deadlineMs: null });
   removeProfile();
   removeDialect();
@@ -183,14 +185,14 @@ test('at 80 % the General is asked for its handoff only after its turn ended', a
   killAgent(missionId, { source: 'test' });
 });
 
-test('a verified handoff ends in a fresh session that is given its path, with no --resume', async () => {
+test('a verified handoff moves the General to a new conversation that is given its path, with no --resume', async () => {
   mode('write');
   const missionId = await general();
   const before = launches.length;
   const firstSession = dbApi.getMission(missionId)?.session_id;
   assert.equal(await sendToAgent(missionId, 'big'), 'delivered');
   await until(() => launches.length === before + 1, 'the fresh launch');
-  await until(() => events(missionId, 'context_fresh_session').length === 1, 'the fresh session is recorded');
+  await until(() => events(missionId, 'context_conversation_moved').length === 1, 'the move to a new conversation is recorded');
   const verified = events(missionId, 'context_handoff_verified');
   assert.equal(verified.length, 1);
   const handoff = String(payloadOf(verified[0]!).handoff);
@@ -200,21 +202,32 @@ test('a verified handoff ends in a fresh session that is given its path, with no
   assert.equal(fresh.message.split('\n')[1], `Read your handoff first: ${handoff}`);
   assert.match(fresh.message, /fresh session after your handoff/);
   assert.match(fresh.message, new RegExp(`- Mission: ${missionId}`), 'the facts come from Timon');
-  const marker = payloadOf(events(missionId, 'context_fresh_session')[0]!);
+  const marker = payloadOf(events(missionId, 'context_conversation_moved')[0]!);
   assert.equal(marker.reason, 'handoff_threshold');
   assert.equal(marker.handoff, handoff);
   assert.equal(marker.request_id, payloadOf(events(missionId, 'context_handoff_requested')[0]!).request_id);
   assert.equal(marker.previous_session, firstSession);
   assert.ok(Number(marker.bytes) >= 800);
-  await until(() => resultCount(missionId) >= 4, 'the fresh session answers');
-  assert.ok(isRunning(missionId), 'the fresh CLI owns the conversation');
-  assert.equal(dbApi.getMission(missionId)?.status, 'running');
-  // The fresh session measures from nothing: a small turn asks for nothing.
-  assert.equal(await sendToAgent(missionId, 'small'), 'delivered');
+  // A new conversation (owner decision 2026-12-08): the old one is closed and points at it.
+  const next = String(marker.to);
+  missions.push(next);
+  assert.notEqual(next, missionId);
+  assert.equal(dbApi.getMission(next)?.forked_from, missionId);
+  const continued = payloadOf(events(next, 'context_conversation_continued')[0]!);
+  assert.equal(continued.from, missionId);
+  assert.equal(continued.request_id, marker.request_id);
+  await until(() => resultCount(next) >= 1, 'the new conversation answers');
+  assert.ok(isRunning(next), 'the new CLI owns the General');
+  assert.equal(dbApi.getMission(next)?.status, 'running');
+  assert.equal(dbApi.getMission(missionId)?.status, 'terminated', 'the old conversation is closed');
+  assert.ok(!isRunning(missionId));
+  assert.equal(dbApi.currentMainConversation(null), next, 'the current conversation moved');
+  // The new conversation measures from nothing: a small turn asks for nothing.
+  assert.equal(await sendToAgent(next, 'small'), 'delivered');
   await settle();
-  assert.equal(events(missionId, 'context_handoff_requested').length, 1);
+  assert.equal(events(next, 'context_handoff_requested').length, 0);
   assert.equal(launches.length, before + 1);
-  killAgent(missionId, { source: 'test' });
+  killAgent(next, { source: 'test' });
 });
 
 test('below the threshold nothing is asked', async () => {
@@ -271,8 +284,8 @@ test('an automatic compaction during a pending handoff takes the existing path',
   const before = launches.length;
   assert.equal(await sendToAgent(missionId, 'big'), 'delivered');
   await until(() => launches.length === before + 1, 'the fresh launch');
-  await until(() => events(missionId, 'context_fresh_session').length === 1, 'the fresh session is recorded');
-  const marker = payloadOf(events(missionId, 'context_fresh_session')[0]!);
+  await until(() => events(missionId, 'context_conversation_moved').length === 1, 'the move to a new conversation is recorded');
+  const marker = payloadOf(events(missionId, 'context_conversation_moved')[0]!);
   assert.equal(marker.reason, 'auto_compact');
   assert.equal(marker.request_id, undefined);
   assert.match(launches[before]!.message, /Read your handoff first: \/handoffs\/compacted\.md/);
@@ -280,10 +293,10 @@ test('an automatic compaction during a pending handoff takes the existing path',
   assert.equal(events(missionId, 'context_handoff_verified').length, 0, 'the request was dropped');
   assert.equal(events(missionId, 'context_handoff_reminder').length, 0);
   assert.equal(launches.length, before + 1, 'one fresh session only');
-  killAgent(missionId, { source: 'test' });
+  missions.push(String(marker.to));
 });
 
-test('a worker report queued during the handoff is delivered to the fresh session', async () => {
+test('a worker report queued during the handoff is delivered to the new conversation', async () => {
   mode('slow-write');
   const missionId = await general();
   const before = launches.length;
@@ -295,11 +308,11 @@ test('a worker report queued during the handoff is delivered to the fresh sessio
   const fresh = launches[before]!;
   assert.equal(fresh.resume, null);
   assert.match(fresh.message, /\[agent handoffworker\] worker report: tests green/, 'the report reaches the fresh session');
-  assert.equal(events(missionId, 'context_fresh_session').length, 1);
-  killAgent(missionId, { source: 'test' });
+  assert.equal(events(missionId, 'context_conversation_moved').length, 1);
+  missions.push(String(payloadOf(events(missionId, 'context_conversation_moved')[0]!).to));
 });
 
-test('the same handoff request never starts two fresh sessions', async () => {
+test('the same handoff request never starts two new conversations', async () => {
   // The deadline passes while the handoff turn still runs: the turn's end and the late deadline
   // both reach the same request, and only one fresh session may come of it.
   setHandoffForTest({ deadlineMs: 200 });
@@ -310,8 +323,8 @@ test('the same handoff request never starts two fresh sessions', async () => {
   await until(() => launches.length === before + 1, 'the fresh launch');
   await settle(600);
   assert.equal(launches.length, before + 1, 'one fresh launch');
-  assert.equal(events(missionId, 'context_fresh_session').length, 1);
+  assert.equal(events(missionId, 'context_conversation_moved').length, 1);
   assert.equal(events(missionId, 'context_handoff_verified').length, 1);
   assert.equal(events(missionId, 'context_handoff_reminder').length, 0, 'the late deadline did not count as a miss');
-  killAgent(missionId, { source: 'test' });
+  missions.push(String(payloadOf(events(missionId, 'context_conversation_moved')[0]!).to));
 });

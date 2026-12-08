@@ -29,7 +29,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
-import { dbApi } from './db.js';
+import { dbApi, generalStore } from './db.js';
 import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission, runsInWorkerSlot, workerSlotOf } from './agent.js';
 import { insidePersonRequest, runAttendedByPerson } from './mission-autonomy.js';
 import { notifyUser } from './notify.js';
@@ -1058,7 +1058,7 @@ export function noticeToGeneral(
 export type GeneralDecision = { ok: true } | {
   ok: false;
   status: number;
-  code: 'general_only' | 'general_self_approval' | 'permission_not_delegated' | 'permission_person_only'
+  code: 'general_only' | 'general_self_approval' | 'general_superseded' | 'permission_not_delegated' | 'permission_person_only'
     | 'permission_request_gone' | 'permission_decision_invalid';
   message: string;
 };
@@ -1083,6 +1083,14 @@ export function decideAsGeneral(
   const worker = dbApi.getMission(p.mission_id);
   if (!caller || !general || caller.agent_name.toLowerCase() !== general.toLowerCase()) {
     return { ok: false, status: 403, code: 'general_only', message: 'only the General decides a worker\'s permission request' };
+  }
+  // Only the owner's current General conversation decides: never one it replaced, nor a wake
+  // mission of the main agent standing in for it (live test 5, 2026-12-08). Nothing noted yet
+  // (a fresh install): no conversation is known to be replaced. A P13 General mission is no
+  // conversation the pointer replaces: its instance answers for it.
+  const current = dbApi.currentMainConversation(caller.owner_user_id ?? null);
+  if (current && current !== callerMissionId && !generalStore.isGeneralMission(callerMissionId)) {
+    return { ok: false, status: 403, code: 'general_superseded', message: 'only the current General conversation decides a worker\'s permission request' };
   }
   if (callerMissionId === p.mission_id) {
     return { ok: false, status: 403, code: 'general_self_approval', message: 'the General cannot answer its own request' };
