@@ -165,7 +165,7 @@ import { SLOT_DRAIN_LIMIT_MS, SLOT_SETTLE_INTERVAL_MS, type SlotPhase } from './
 import type { WindowsAccountFence } from './host/windows-fence.js';
 import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
-import { isGeneralConversation } from './general-conversation.js';
+import { isGeneralConversation, isMainConversationOnly } from './general-conversation.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
 import {
@@ -3060,6 +3060,8 @@ async function spawnMissionProcess(
   // Remote Desktop Commander among them) would reach past the fence and fill the context: a mission
   // gets only the MCP servers Timon passes it.
   if (baseBackendId(backend.name) === 'claude') procEnv.ENABLE_CLAUDEAI_MCP_SERVERS = 'false';
+  // The General's own conversation defers every MCP tool behind tool search (`generalTools`).
+  if (baseBackendId(backend.name) === 'claude' && isMainConversationOnly(missionId)) procEnv.ENABLE_TOOL_SEARCH = 'true';
   if (launch.fence?.state === 'fenced') {
     // A `mktemp` lands in the mission's own folder, not in a /tmp every other
     // mission shares. And a CLI that updates itself writes where the fence
@@ -3517,6 +3519,7 @@ async function spawnTurn(args: {
     cfg,
     missionId,
     ...(keepsMemory && !generalOnlyTimon ? { mainConversation: true } : {}),
+    ...(keepsMemory && !generalOnlyTimon && !readOnlyTools ? { generalTools: GENERAL_BUILTIN_TOOLS } : {}),
     memoryDir,
     // A mission that reads no file is handed no folder either.
     ...(readOnlyTools ? {} : extraDirsOpt(agentName, cfg.project ?? projectFromCwd(cfg.cwd) ?? null, missionId)),
@@ -4592,6 +4595,16 @@ async function supersedeGeneralConversations(newId: string): Promise<{ release: 
   }
   return { release: taken.release };
 }
+
+/**
+ * The built-in tools of the person's conversation with the General on the Claude CLI (live test 7,
+ * 2026-12-08): the ones its missions used that day, `TaskStop` included (it stopped a command that
+ * had gone to the background). Skills and the todo list stay out: it used neither, and both are
+ * prompt weight on every request. Timon's own tools come through MCP, behind tool search.
+ */
+export const GENERAL_BUILTIN_TOOLS: readonly string[] = Object.freeze([
+  'Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'ToolSearch', 'TaskStop',
+]);
 
 /** How long Timon waits for the General's in-place compaction turn before it gives up on it. */
 const IN_PLACE_COMPACT_TIMEOUT_MS = 5 * 60_000;

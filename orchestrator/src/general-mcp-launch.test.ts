@@ -624,3 +624,36 @@ test('C16: the librarian\'s doc task, started by the dispatcher before it links 
     invalidateSettingsCache();
   }
 });
+
+test("the person's conversation with the main agent on claude offers a fixed set of built-in tools and defers every MCP tool", async () => {
+  const { mainAgentName, setMainAgentName } = await import('./main-agent.js');
+  upsertAgent({
+    name: 'claude.main',
+    system_prompt: 'main — does nothing.',
+    config: { backend: 'claude', cwd: PROJECT, skills: [], mcp_servers: [], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+  let previous: string | null = null;
+  try { previous = mainAgentName() ?? null; } catch { previous = null; }
+  setMainAgentName('claude.main');
+  try {
+    const run = await launch('claude.main', false);
+    assert.equal(run.error, undefined);
+    // Live test 7: Claude Code's whole built-in set (27k tokens) and its skills listing went out
+    // with every request of the General; only the tools it used that day are offered.
+    const tools = run.args.filter((arg) => arg.startsWith('--tools'));
+    assert.deepEqual(tools, ['--tools=Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,ToolSearch,TaskStop']);
+    // Tool search for every MCP tool, through a settings source that wins over the General's own
+    // project settings (W:\wg\.claude\settings.json says auto:5; a launch variable loses to it).
+    const settings = valueOf(run.args, '--settings');
+    assert.ok(settings, 'a --settings file');
+    assert.deepEqual(JSON.parse(readFileSync(settings!, 'utf8')), { env: { ENABLE_TOOL_SEARCH: 'true' } });
+    assert.equal(run.env.ENABLE_TOOL_SEARCH, 'true');
+    // A worker of a claude agent keeps the CLI's whole set.
+    const worker = await launch('claude.general', false);
+    assert.equal(worker.args.some((arg) => arg.startsWith('--tools')), false);
+    assert.equal(worker.args.includes('--settings'), false);
+    assert.equal(worker.env.ENABLE_TOOL_SEARCH, undefined);
+  } finally {
+    setMainAgentName(previous ?? '');
+  }
+});
