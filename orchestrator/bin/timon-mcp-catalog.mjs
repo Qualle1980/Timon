@@ -68,6 +68,23 @@ class TextResult {
   constructor(text) { this.text = text; }
 }
 
+/**
+ * One line per agent (LT8 L8-6): the full roster with looks and pictures was 4.5k characters in
+ * the General's context for a name lookup. `verbose: true` keeps the whole answer.
+ */
+function compactAgentList(agents) {
+  const lines = agents.map((a) => {
+    const parts = [a.name];
+    if (a.role) parts.push(a.role);
+    const llm = [a.backend, a.model].filter(Boolean).join(' ');
+    if (llm) parts.push(llm);
+    if (a.reports_to) parts.push(`reports to ${a.reports_to}`);
+    if (a.main === true) parts.push('main');
+    return `- ${parts.join(' | ')}`;
+  });
+  return [`${agents.length} agent(s): name | role | backend model | reporting line. verbose: true for every field.`, ...lines].join('\n');
+}
+
 let docsPromise = null;
 async function docsPages() {
   docsPromise ??= loadDocs();
@@ -128,8 +145,14 @@ const TOOLS = [
   {
     name: 'agent_list',
     title: 'List agents',
-    description: 'Lists agents in this Timon instance with their exact names, reporting lines, profile picture (`icon_url`, null when none) and mascot look (`look`, null when none). Call before contacting an agent; use the returned name verbatim, never guess a short name or prefix.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Lists agents in this Timon instance, one short line each: exact name, role, backend and model, reporting line. '
+      + 'Call before contacting an agent; use the returned name verbatim, never guess a short name or prefix. '
+      + 'With `verbose: true`: every field as JSON, profile picture (`icon_url`, null when none) and mascot look (`look`, null when none) included.',
+    inputSchema: {
+      type: 'object',
+      properties: { verbose: { type: 'boolean', description: 'Every field as JSON instead of one line per agent.' } },
+      additionalProperties: false,
+    },
   },
   {
     name: 'kanban_add',
@@ -1715,7 +1738,10 @@ async function runTool(rawName, args, ctx) {
     }
     case 'agent_list': {
       const r = await call('GET', '/api/agents');
-      return { agents: r.agents.map(({ name, role, reports_to, orchestrator, icon_url, look }) => ({ name, role, reports_to, orchestrator, icon_url: icon_url ?? null, look: look ?? null })) };
+      if (args.verbose === true) {
+        return { agents: r.agents.map(({ name, role, reports_to, orchestrator, icon_url, look }) => ({ name, role, reports_to, orchestrator, icon_url: icon_url ?? null, look: look ?? null })) };
+      }
+      return new TextResult(compactAgentList(r.agents ?? []));
     }
     case 'agent_set_avatar': {
       const given = [args.file, args.data_url, args.clear === true ? true : undefined].filter((v) => v !== undefined);
