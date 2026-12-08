@@ -1993,6 +1993,10 @@
     "mainSeatSet": "{name} als Haupt-Orchestrator festlegen"
   },
   "chatPage": {
+    "conversationMoved": {
+      "notice": "Diese Unterhaltung ist geschlossen: Der General macht in einem neuen Chat weiter.",
+      "openCurrent": "Zum aktuellen Chat"
+    },
     "allowSession": "Für diese Sitzung erlauben",
     "allowAlways": "Immer erlauben",
     "allowCovers": "Deckt {motif} ab",
@@ -4879,6 +4883,9 @@
     "new": "Neu"
   },
   "compact": {
+    "conversationMoved": "Der General hat seinen Kontext übergeben und macht in einem neuen Chat weiter.",
+    "conversationContinued": "Neuer Chat: Der General macht hier mit seiner Übergabe weiter.",
+    "conversationFailed": "Der neue Chat konnte nicht starten: {error}",
     "freshSessionCompacted": "Kontextgrenze erreicht: Der General hat seine Übergabe geschrieben und macht mit frischem Kontext weiter.",
     "freshSession": "Übergabe geprüft: Der General macht mit frischem Kontext weiter.",
     "handoffComing": "Übergabe kommt",
