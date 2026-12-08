@@ -154,6 +154,8 @@ test('the in-place compaction keeps only the handoff path, the job and the next 
   assert.match(text, /current job in one sentence/);
   assert.match(text, /very next step/);
   assert.match(text, /No tool output, no finished items, no history/);
+  // LT8 L8-9: the HANDOFF line was a one-off, not a rule for every later answer.
+  assert.match(text, /The handoff is done\. Do not write a HANDOFF line again unless Timon asks for a new handoff\.$/);
 });
 
 test('the turn after an in-place compaction reads the handoff first, in the same conversation', () => {

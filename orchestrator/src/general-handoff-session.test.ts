@@ -209,6 +209,8 @@ test('a verified handoff compacts the General in place: same mission, same sessi
   const compactCommand = userTexts(missionId).find((t) => t.startsWith('/compact '));
   assert.ok(compactCommand, 'the compaction command reached the same CLI');
   assert.ok(compactCommand.includes(`Summarize ONLY: the path of the handoff file ${handoff}`));
+  // LT8 L8-9: the summary must not carry the HANDOFF line on as a standing rule.
+  assert.ok(compactCommand.includes('Do not write a HANDOFF line again unless Timon asks for a new handoff.'));
   // Then the kickoff, in the same conversation.
   await until(() => userTexts(missionId).some((t) => t.includes(`Read your handoff first: ${handoff}`)), 'the kickoff after the compaction');
   const kickoff = userTexts(missionId).find((t) => t.includes('Read your handoff first'))!;

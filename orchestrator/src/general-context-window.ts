@@ -233,7 +233,11 @@ export function compactBoundaryOf(type: string, payload: unknown): CompactBounda
  */
 export function generalCompactInstruction(handoffPath: string): string {
   const path = handoffPath.replace(/[\r\n]+/g, ' ').trim();
-  return `Summarize ONLY: the path of the handoff file ${path}, the current job in one sentence, the very next step. No tool output, no finished items, no history.`;
+  // The handoff request asked for a closing `HANDOFF: <path>` line; kept in the summary, it read
+  // as a standing rule and the General wrote it under every later answer (LT8 L8-9). Claude Code's
+  // `/compact [instructions]` takes these as focus instructions for the summary.
+  return `Summarize ONLY: the path of the handoff file ${path}, the current job in one sentence, the very next step. No tool output, no finished items, no history. `
+    + 'The handoff is done. Do not write a HANDOFF line again unless Timon asks for a new handoff.';
 }
 
 /**
