@@ -330,6 +330,7 @@ import {
   CONTEXT_COMPACTED_EVENT,
   compactedContextTokens,
   formatCompactedNotice,
+  liveStatsAfterContextCompacted,
 } from '@/lib/context-compacted';
 import {
   absorbOptimisticUserMessage,
@@ -3964,7 +3965,8 @@ export function ChatClient({
       return;
     }
     // In-place compaction of this same conversation (daemon `context_compacted`): a notice line
-    // and a fresher ring size. Never navigates, never sets `movedTo`.
+    // and a fresher ring size. Never navigates, never sets `movedTo`. Also clears
+    // generalHandoff so the ring stops spinning after context_handoff_verified.
     if (meta.type === CONTEXT_COMPACTED_EVENT) {
       const noticeParts = formatCompactedNotice(payload);
       if (noticeParts) {
@@ -3977,7 +3979,7 @@ export function ChatClient({
         ]);
       }
       const after = compactedContextTokens(payload);
-      if (after !== null) setLiveStats((s) => ({ ...s, lastContextTokens: after }));
+      setLiveStats((s) => liveStatsAfterContextCompacted(s, after));
       return;
     }
     // The General handed its context on and Timon moved it to a new conversation (owner decision

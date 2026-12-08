@@ -54,3 +54,21 @@ export function compactedContextTokens(payload: unknown): number | null {
   if (!parsed || parsed.after_tokens === null) return null;
   return Math.floor(parsed.after_tokens);
 }
+
+export type GeneralHandoffLive = 'coming' | 'running' | 'failed';
+
+/**
+ * After in-place compaction the handoff is done: clear any reported status so
+ * the context ring stops spinning (`handoffStatus === 'running'`).
+ * Same rule as `CONVERSATION_MOVED` / `context_fresh_session`.
+ */
+export function liveStatsAfterContextCompacted<S extends {
+  generalHandoff?: GeneralHandoffLive;
+  lastContextTokens?: number;
+}>(stats: S, afterTokens: number | null): S {
+  const cleared = stats.generalHandoff === undefined
+    ? stats
+    : { ...stats, generalHandoff: undefined };
+  if (afterTokens === null) return cleared;
+  return { ...cleared, lastContextTokens: afterTokens };
+}
