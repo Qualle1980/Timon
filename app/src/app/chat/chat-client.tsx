@@ -81,7 +81,13 @@ import {
   isSessionResumable,
   backendLabel,
 } from '@/lib/backends';
-import { interpretUsageResponse, usageShouldKeepPolling } from '@/lib/account-usage';
+import {
+  interpretUsageResponse,
+  isTransientUsageFailure,
+  USAGE_RETRY_DELAY_MS,
+  usageFailureAction,
+  usageShouldKeepPolling,
+} from '@/lib/account-usage';
 import { useProjectMeta } from '@/hooks/use-project-meta';
 import { copyButtonHtml, currentHighlighterVersion, highlightCode } from '@/lib/markdown';
 import { agentTextHtml, createObjectHtmlCache, useAgentTextHtml, useHighlighterVersion } from '@/components/chat/bubble-html';
@@ -2066,8 +2072,26 @@ export function ChatClient({
     if (!usageSupported || !afterConversation) return;
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let poll = true;
-    async function refresh() {
+    /** True after at least one successful ok payload for this backend. */
+    let hadGoodValue = false;
+
+    const applyError = (view: { kind: 'error'; message: string }, attempt: number, status: number | null) => {
+      const action = usageFailureAction({
+        transient: isTransientUsageFailure(status),
+        attempt,
+        hadGoodValue,
+      });
+      if (action === 'retry') {
+        retryTimer = setTimeout(() => { void refresh(1); }, USAGE_RETRY_DELAY_MS);
+        return;
+      }
+      if (action === 'keep') return;
+      setLiveStats((s) => ({ ...s, accountUsage: view }));
+    };
+
+    async function refresh(attempt = 0) {
       try {
         const r = await fetch(
           `/api/ui/usage?backend=${encodeURIComponent(usageBackend)}`,
@@ -2083,7 +2107,7 @@ export function ChatClient({
           return;
         }
         if (view.kind === 'error') {
-          setLiveStats((s) => ({ ...s, accountUsage: view }));
+          applyError(view, attempt, r.status);
           return;
         }
         if (view.kind !== 'ok') return;
@@ -2103,6 +2127,7 @@ export function ChatClient({
           monthly: rec.windows?.monthly ?? null,
           extra_usage: rec.extra ?? null,
         };
+        hadGoodValue = true;
         setLiveStats((s) => {
           const merge = (
             cur: RateLimitInfo | undefined,
@@ -2145,10 +2170,11 @@ export function ChatClient({
         });
       } catch {
         if (!cancelled) {
-          setLiveStats((s) => ({
-            ...s,
-            accountUsage: { kind: 'error', message: i18n('cockpit.accountUsage.error') },
-          }));
+          applyError(
+            { kind: 'error', message: i18n('cockpit.accountUsage.error') },
+            attempt,
+            null,
+          );
         }
       }
     }
@@ -2156,7 +2182,11 @@ export function ChatClient({
       if (cancelled || !poll) return;
       timer = setInterval(() => { void refresh(); }, 30_000);
     });
-    return () => { cancelled = true; if (timer) clearInterval(timer); };
+    return () => {
+      cancelled = true;
+      if (timer) clearInterval(timer);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [usageBackend, usageSupported, afterConversation]);
 
   // Available skills + MCP servers for the side-panel pickers.

@@ -45,3 +45,28 @@ export function interpretUsageResponse(status: number, body: unknown): AccountUs
 export function usageShouldKeepPolling(view: AccountUsageView): boolean {
   return view.kind !== 'disconnected';
 }
+
+/** Network failure (`null` status) or HTTP 5xx — worth one short retry. */
+export function isTransientUsageFailure(status: number | null): boolean {
+  return status === null || (status >= 500 && status <= 599);
+}
+
+export type UsageFailureAction = 'retry' | 'keep' | 'show-error';
+
+/**
+ * After a transient usage probe failure: retry once; if it still fails, keep
+ * the last good gauges when we have them, and show the error only when we never
+ * had a value (avoids "Nutzung nicht verfügbar (500)" flashing over real %).
+ */
+export function usageFailureAction(input: {
+  transient: boolean;
+  /** Attempts already made for this failure (0 = first failure). */
+  attempt: number;
+  hadGoodValue: boolean;
+}): UsageFailureAction {
+  if (input.transient && input.attempt < 1) return 'retry';
+  return input.hadGoodValue ? 'keep' : 'show-error';
+}
+
+/** Delay before the single retry of a transient usage failure (ms). */
+export const USAGE_RETRY_DELAY_MS = 800;
