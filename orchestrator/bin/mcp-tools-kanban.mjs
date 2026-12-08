@@ -380,6 +380,7 @@ export const tools = [
 /** Stages a plan package can stand at (`planItemView.stage`); used for compact counts. */
 const PLAN_ITEM_STAGES = ['todo', 'in_progress', 'review', 'rework', 'integrate', 'done', 'stuck', 'dropped'];
 const PLAN_TITLE_MAX = 80;
+const PLAN_REASON_MAX = 160;
 
 /** Counts of packages per `stage` from a plan view's items. */
 function stageCounts(items) {
@@ -394,7 +395,8 @@ function stageCounts(items) {
 
 /**
  * One package line for the General: id, short title, stage as `state`, task/worker
- * when set, drop_reason when struck. Source fields are `planItemView` (`text`, `stage`, …).
+ * when set, drop_reason when struck, review round, what it waits on and why, its pull
+ * request number. Source fields are `planItemView` (`text`, `stage`, …).
  */
 function compactPlanItem(item) {
   if (!item || typeof item !== 'object') return item;
@@ -404,6 +406,11 @@ function compactPlanItem(item) {
   const worker = item.worker ?? (item.assignment && typeof item.assignment === 'object' ? item.assignment.worker : null);
   if (worker) out.worker = worker;
   if (item.drop_reason) out.drop_reason = item.drop_reason;
+  // Why a package waits and where it stands stay in: the General acts on them.
+  if (item.round != null) out.round = item.round;
+  if (item.waiting_on) out.waiting_on = item.waiting_on;
+  if (item.reason) out.reason = String(item.reason).slice(0, PLAN_REASON_MAX);
+  if (item.pr_number != null) out.pr_number = item.pr_number;
   return out;
 }
 
