@@ -19,8 +19,9 @@ const WITNESS_CLI = witnessCli(tmpdir());
 
 const {
   spawnAgent, upsertAgent, killAgent, isRunning, setFreshSessionSlotWaitForTest, rolloverGeneralConversationForTest,
-  reapStaleMissions, underGeneralRollover,
+  reapStaleMissions, underGeneralRollover, turnPreparing, setGeneralSlotPhaseForTest, FRESH_SESSION_SLOT_WAIT_MS,
 } = await import('./agent.js');
+const { SLOT_DRAIN_LIMIT_MS, SLOT_SETTLE_INTERVAL_MS } = await import('./host/windows-slots.js');
 const { LaunchRefusedError } = await import('./launch-boundary.js');
 const { db, dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
@@ -70,12 +71,16 @@ upsertAgent({
 });
 setMainAgentName(GENERAL);
 
-type Moved = { from: string; to: string; ownerUserId: string | null; pointerThen: string | null };
+type Moved = { from: string; to: string; ownerUserId: string | null; pointerThen: string | null; preparingThen: boolean };
 const moves: Moved[] = [];
 const onEvent = (ev: { kind: string; from?: string; to?: string; ownerUserId?: string | null }): void => {
   if (ev.kind === 'general_conversation_moved' && ev.from && ev.to) {
     // The pointer as the screen hears of the move: it must already name the new conversation.
-    moves.push({ from: ev.from, to: ev.to, ownerUserId: ev.ownerUserId ?? null, pointerThen: dbApi.currentMainConversation(ev.ownerUserId ?? null) });
+    moves.push({
+      from: ev.from, to: ev.to, ownerUserId: ev.ownerUserId ?? null, pointerThen: dbApi.currentMainConversation(ev.ownerUserId ?? null),
+      // What a chat that opens the new conversation now reads (`turn_preparing` of its detail).
+      preparingThen: turnPreparing(ev.to),
+    });
   }
 };
 bus.on('event', onEvent);
@@ -84,6 +89,7 @@ after(() => {
   bus.off('event', onEvent);
   busyLaunches = 0;
   setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
+  setGeneralSlotPhaseForTest(null);
   for (const m of dbApi.listRunningMissions()) killAgent(m.id, { source: 'test' });
   removeProfile();
   removeDialect();
@@ -239,6 +245,71 @@ test('(8) a person\'s new chat while the General runs takes over from it instead
     await until(() => resultCount(next) === 1, 'the new chat answers');
   } finally {
     busyLaunches = 0;
+    setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
+  }
+});
+
+test('(9) the new conversation reads as a turn on its way from the move until it runs (live test 6, L6-2)', async () => {
+  setFreshSessionSlotWaitForTest({ waitMs: 60_000, retryMs: 20 });
+  try {
+    // The handoff path: announced before the slot drained.
+    const old = await general();
+    busyLaunches = 5;
+    assert.equal(await rolloverGeneralConversationForTest(old), 'started');
+    const next = movedTo(old)!;
+    const move = moves.find((m) => m.from === old)!;
+    assert.equal(move.preparingThen, true, 'a chat bound at the move opens its stream');
+    assert.ok(dbApi.listEvents(next).some((e) => e.type === 'context_conversation_waiting'), 'the wait is said in the thread');
+    assert.equal(dbApi.listEvents(next).filter((e) => e.type === 'context_conversation_waiting').length, 1, 'said once');
+    assert.equal(turnPreparing(next), false, 'running now: the preparation is over');
+    assert.ok(isRunning(next));
+    // The person's own new chat.
+    busyLaunches = 3;
+    const chat = await spawnAgent(GENERAL, 'a new chat', { channel: 'web' }, { supersedeGeneral: true });
+    const personMove = moves.find((m) => m.from === next)!;
+    assert.equal(personMove.to, chat);
+    assert.equal(personMove.preparingThen, true);
+    assert.equal(turnPreparing(chat), false);
+    await until(() => resultCount(chat) === 1, 'the new chat answers');
+  } finally {
+    busyLaunches = 0;
+    setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
+  }
+});
+
+test('(10) the slot wait outlasts a stop, a full drain and a settle round with room to spare (live test 6, L6-4)', () => {
+  // Live test 6 measured 53 and 59 s against the former 60 s bound.
+  assert.ok(FRESH_SESSION_SLOT_WAIT_MS >= 150_000, `${FRESH_SESSION_SLOT_WAIT_MS} ms`);
+  assert.ok(FRESH_SESSION_SLOT_WAIT_MS >= 2 * (10_000 + SLOT_DRAIN_LIMIT_MS + SLOT_SETTLE_INTERVAL_MS) + 60_000);
+});
+
+test('(11) a failed General slot ends the wait at once, with the reason in the thread', async () => {
+  setFreshSessionSlotWaitForTest({ waitMs: 60_000, retryMs: 20 });
+  try {
+    const old = await general();
+    busyLaunches = 1_000_000;
+    setGeneralSlotPhaseForTest(() => 'failed');
+    const started = Date.now();
+    await assert.rejects(rolloverGeneralConversationForTest(old), /slot wg failed/);
+    assert.ok(Date.now() - started < 5_000, 'not waited out');
+    const next = movedTo(old)!;
+    assert.equal(dbApi.getMission(next)?.status, 'failed');
+    assert.equal(turnPreparing(next), false);
+    const failed = dbApi.listEvents(next).find((e) => e.type === 'context_conversation_failed');
+    assert.ok(failed, 'the new chat says why');
+    assert.match(String(payloadOf(failed).error), /failed/);
+    assert.ok(dbApi.listEvents(next).some((e) => e.type === 'spawn_failed'));
+    // A person's new chat meets the same end.
+    busyLaunches = 0;
+    setGeneralSlotPhaseForTest(null);
+    const first = await general();
+    busyLaunches = 1_000_000;
+    setGeneralSlotPhaseForTest(() => 'failed');
+    await assert.rejects(spawnAgent(GENERAL, 'a new chat', { channel: 'web' }, { supersedeGeneral: true }), /slot wg failed/);
+    assert.notEqual(dbApi.getMission(first)?.status, 'running');
+  } finally {
+    busyLaunches = 0;
+    setGeneralSlotPhaseForTest(null);
     setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
   }
 });

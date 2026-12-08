@@ -161,6 +161,7 @@ import { checkDaemonNode, chooseLaunchNode, launchInterpreter, NoTrustedNodeErro
 import { withNpmNativeEnv } from './host/binary-path.js';
 import { missionProcessDir, trackMissionProcess } from './host/mission-processes.js';
 import { GENERAL_SLOT_ID } from './host/windows-fence-manifest.js';
+import { SLOT_DRAIN_LIMIT_MS, SLOT_SETTLE_INTERVAL_MS, type SlotPhase } from './host/windows-slots.js';
 import type { WindowsAccountFence } from './host/windows-fence.js';
 import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
@@ -652,14 +653,25 @@ const turnPreparations = new Map<string, number>();
 
 /** Counts `work` as preparing a turn: nothing of it shows in `turn_active` yet. */
 export async function whileTurnPrepares<T>(missionId: string, work: () => Promise<T>): Promise<T> {
-  turnPreparations.set(missionId, (turnPreparations.get(missionId) ?? 0) + 1);
+  const end = holdTurnPreparation(missionId);
   try {
     return await work();
   } finally {
+    end();
+  }
+}
+
+/** `whileTurnPrepares` for work that is not one awaited call; the returned function ends it, once. */
+function holdTurnPreparation(missionId: string): () => void {
+  turnPreparations.set(missionId, (turnPreparations.get(missionId) ?? 0) + 1);
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
     const left = (turnPreparations.get(missionId) ?? 1) - 1;
     if (left > 0) turnPreparations.set(missionId, left);
     else turnPreparations.delete(missionId);
-  }
+  };
 }
 
 /** A turn is on its way with none open yet: a launch, or a summary that can take
@@ -2596,14 +2608,25 @@ async function spawnAgentNow(
     dbApi.setMissionMcpOverride(missionId, opts.mcpServersOverride);
   }
   const resumeSession = resolveSpawnResume(agentName, missionId, opts.explicitResume, opts.backendOverride, ownerUserId);
-  opts.onCreated?.(missionId);
-  bus.publish({ kind: 'mission_started', missionId, agent: agentName, channel: source?.channel ?? null, ownerUserId, at: Date.now() });
-  // A person's new conversation with the General: the one it replaces gives up the slot first.
-  const succession = opts.supersedeGeneral && isGeneralConversation(missionId) && !generalStore.isGeneralMission(missionId)
-    ? await supersedeGeneralConversations(missionId)
-    : null;
+  const supersedes = !!opts.supersedeGeneral && isGeneralConversation(missionId) && !generalStore.isGeneralMission(missionId);
+  // A General conversation that follows another one is announced (the window opens it) before
+  // its process can start: the old one stops and the slot drains first. Counted as a turn on its
+  // way meanwhile (`turn_preparing`), or a chat bound in that wait reads a mission with no
+  // process and no turn, opens no stream and stays empty once it runs (live test 6, L6-2).
+  const endPreparation = supersedes || (opts.launchWaitMs ?? 0) > 0 ? holdTurnPreparation(missionId) : () => {};
+  let succession: { release: () => void } | null = null;
+  try {
+    opts.onCreated?.(missionId);
+    bus.publish({ kind: 'mission_started', missionId, agent: agentName, channel: source?.channel ?? null, ownerUserId, at: Date.now() });
+    // A person's new conversation with the General: the one it replaces gives up the slot first.
+    succession = supersedes ? await supersedeGeneralConversations(missionId) : null;
+  } catch (err) {
+    endPreparation();
+    throw err;
+  }
   const launchWaitMs = opts.launchWaitMs ?? (succession ? freshSessionSlotWaitMs : 0);
   const waitUntil = Date.now() + launchWaitMs;
+  let waitNoted = false;
   try {
     for (;;) {
       try {
@@ -2620,6 +2643,13 @@ async function spawnAgentNow(
         // The slot of the conversation this one follows can still be draining (live test 5,
         // 2026-12-08): a wait, not a failed start. Only a person's stop ends it early.
         if (launchWaitMs > 0 && isLaunchWait(err) && !stoppedByPerson(missionId) && Date.now() < waitUntil) {
+          // A failed slot is handed to nobody until it is reset: waiting it out helps no one.
+          if (generalSlotFailed()) throw generalSlotFailedError();
+          // Said once in the thread, so the new chat does not look as if nothing happens.
+          if (!waitNoted) {
+            waitNoted = true;
+            noteGeneralSlotWait(missionId, launchWaitMs);
+          }
           await new Promise((r) => setTimeout(r, freshSessionSlotRetryMs));
           if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
           if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
@@ -2629,6 +2659,8 @@ async function spawnAgentNow(
       }
     }
   } catch (err) {
+    // Nothing is on its way any more: a reader of the row it ends must not see a turn coming.
+    endPreparation();
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // Without this rollback the mission row stays status='running' forever
     // (e.g. missing system-prompt.md) — dispatcher then re-spawns the same
@@ -2651,6 +2683,7 @@ async function spawnAgentNow(
     throw err;
   } finally {
     succession?.release();
+    endPreparation();
   }
   // Stopped before its process was registered: the row is closed and announced,
   // and nobody can link it to its work any more.
@@ -4367,7 +4400,7 @@ async function startFreshGeneralSession(live: RunningAgent, handoffPath: string 
         return 'started';
       } catch (err) {
         if (stoppedByPerson(missionId)) return 'refused';
-        if (isLaunchWait(err) && Date.now() < waitUntil && dbApi.getMission(missionId)?.status === 'running') {
+        if (isLaunchWait(err) && Date.now() < waitUntil && dbApi.getMission(missionId)?.status === 'running' && !generalSlotFailed()) {
           await new Promise((r) => setTimeout(r, freshSessionSlotRetryMs));
           if (stoppedByPerson(missionId)) return 'refused';
           if (dbApi.getMission(missionId)?.status === 'running') continue;
@@ -4384,8 +4417,22 @@ async function startFreshGeneralSession(live: RunningAgent, handoffPath: string 
 
 /* ── The General's handoff before its context limit ──────────────────────── */
 
-/** How long a fresh General session waits for its slot to come free, and how often it tries. */
-const FRESH_SESSION_SLOT_WAIT_MS = 60_000;
+/** How long `stopProcessAndWait` lets a process end softly; it gives up after twice that. */
+const STOP_GRACE_MS = 5_000;
+
+/**
+ * How long a General conversation that follows another one waits for the General's slot, and how
+ * often it tries. The slot comes free once the old process has stopped (`stopProcessAndWait` gives
+ * up after twice its grace), its broker confirmed the job empty (at most `SLOT_DRAIN_LIMIT_MS`
+ * after the mission ended, else the slot fails) and the admission asked again (every
+ * `SLOT_SETTLE_INTERVAL_MS`): 45 s in theory, while live test 6 measured 53 and 59 s against the
+ * former 60 s bound. Three times that sum, never under 150 s; a slot that fails ends the wait at
+ * once (`generalSlotFailed`), so the margin only costs time when the slot does come free.
+ */
+export const FRESH_SESSION_SLOT_WAIT_MS = Math.max(
+  150_000,
+  3 * (2 * STOP_GRACE_MS + SLOT_DRAIN_LIMIT_MS + SLOT_SETTLE_INTERVAL_MS),
+);
 const FRESH_SESSION_SLOT_RETRY_MS = 2_000;
 let freshSessionSlotWaitMs = FRESH_SESSION_SLOT_WAIT_MS;
 let freshSessionSlotRetryMs = FRESH_SESSION_SLOT_RETRY_MS;
@@ -4393,6 +4440,45 @@ let freshSessionSlotRetryMs = FRESH_SESSION_SLOT_RETRY_MS;
 export function setFreshSessionSlotWaitForTest(opts: { waitMs?: number | null; retryMs?: number | null }): void {
   if (opts.waitMs !== undefined) freshSessionSlotWaitMs = opts.waitMs ?? FRESH_SESSION_SLOT_WAIT_MS;
   if (opts.retryMs !== undefined) freshSessionSlotRetryMs = opts.retryMs ?? FRESH_SESSION_SLOT_RETRY_MS;
+}
+
+/** The phase of the General's own slot (`host.isolation.windows.generalSlot`), null without one. */
+function generalSlotPhaseFromFence(): SlotPhase | null {
+  const fence = getHost().fence;
+  const winfence = fence?.mechanism === 'windows-account' && typeof (fence as WindowsAccountFence).slotOverview === 'function'
+    ? fence as WindowsAccountFence : null;
+  const overview = winfence?.slotOverview() ?? null;
+  if (!overview?.generalSlot) return null;
+  return overview.slots.find((s) => s.id === overview.generalSlot)?.phase ?? null;
+}
+let generalSlotPhase: () => SlotPhase | null = generalSlotPhaseFromFence;
+
+export function setGeneralSlotPhaseForTest(read: (() => SlotPhase | null) | null): void {
+  generalSlotPhase = read ?? generalSlotPhaseFromFence;
+}
+
+/** The General's slot is `failed`: handed to nobody until it is checked and reset (`windows-slots.ts`). */
+function generalSlotFailed(): boolean {
+  return generalSlotPhase() === 'failed';
+}
+
+function generalSlotFailedError(): LaunchRefusedError {
+  return new LaunchRefusedError(
+    'broker_failed',
+    `The General's slot ${GENERAL_SLOT_ID} failed: its last job was not confirmed empty, so the new conversation cannot start there.`,
+    'A failed slot stays out of use until its broker is checked and the slot is reset; then send the message again.',
+  );
+}
+
+/** The thread of a General conversation waiting for the General's slot says so, once. */
+function noteGeneralSlotWait(missionId: string, waitMs: number): void {
+  const payload = { slot: GENERAL_SLOT_ID, wait_ms: waitMs };
+  try {
+    const row = dbApi.insertEvent(missionId, 'context_conversation_waiting', payload);
+    bus.publish({ kind: 'event', missionId, type: 'context_conversation_waiting', timestamp: row.timestamp, payload });
+  } catch (err) {
+    console.warn(`[agent] could not record the slot wait of ${missionId.slice(0, 8)}: ${(err as Error).message}`);
+  }
 }
 
 /* ── The General's conversation moves to a new one ─────────────────────────── */
@@ -5555,7 +5641,7 @@ const interruptedRecoveries = new Set<string>();
 /** Stops a process tree and waits for its exit. Soft tree stop, then forced
  *  end after the grace period, then we hand back control regardless: an HTTP
  *  request must never hang on a CLI that refuses to die. */
-function stopProcessAndWait(agent: RunningAgent, graceMs = 5_000): Promise<void> {
+function stopProcessAndWait(agent: RunningAgent, graceMs = STOP_GRACE_MS): Promise<void> {
   return new Promise((resolve) => {
     const handle = agent.handle;
     if (handle.ended()) { resolve(); return; }
