@@ -107,7 +107,10 @@ import {
   generalRolloverActive,
   underGeneralRollover,
   turnPreparing,
+  readsInputMidTurn,
+  steerMission,
 } from './agent.js';
+import { GENERAL_PERMISSION_WAKE_WORD } from './permissions.js';
 import { enqueueMissionReturn } from './mission-return.js';
 import { cooldownReason, redirectIfStillDry } from './backend-fallback.js';
 import { agentDir } from './paths.js';
@@ -830,7 +833,7 @@ async function routeToOwnerMissions(
   }
 
   for (const [missionId, batch] of byMission) {
-    const msgs = requestDeliveryBatch(batch);
+    let msgs = requestDeliveryBatch(batch);
     const exactReply = msgs.some(isPinnedExchange);
     // A mission a person stopped is not woken by what comes back to it, nor is
     // its work handed to a new wake mission: the messages stay pending until
@@ -851,6 +854,14 @@ async function routeToOwnerMissions(
     // (turnActive/turnSince), the very one the hung and turn budget reaps read. We
     // defer — unless it lasts too long, in which case we fall back to spawn.
     if (getTurnState(missionId)?.turnActive) {
+      // L7-4: a worker waits on a permission request (live test 7: up to 7 min). It goes INTO the
+      // General's running turn, as a person's steer does; the rest still waits for the turn's end.
+      const urgent = isGeneralConversation(missionId) && readsInputMidTurn(missionId)
+        ? msgs.filter(isPermissionRequestMessage) : [];
+      if (urgent.length > 0 && await deliverIntoRunningTurn(agent, missionId, urgent)) {
+        msgs = msgs.filter((m) => !urgent.includes(m));
+        if (msgs.length === 0) continue;
+      }
       const tries = (routeDeferrals.get(missionId) ?? 0) + 1;
       routeDeferrals.set(missionId, tries);
       if (exactReply || tries <= MAX_ROUTE_DEFERRALS) {
@@ -939,6 +950,39 @@ async function routeToOwnerMissions(
     }
   }
   return unrouted;
+}
+
+/** A worker's permission request routed to its General (`permissions.ts` `askGeneral`). */
+function isPermissionRequestMessage(msg: AgentMessageRow): boolean {
+  if (msg.from_agent !== WAKE_SENDER) return false;
+  try {
+    const payload = JSON.parse(msg.payload) as { kind?: unknown; title?: unknown };
+    return payload.kind === 'wake_recap' && typeof payload.title === 'string' && payload.title.startsWith(GENERAL_PERMISSION_WAKE_WORD);
+  } catch {
+    return false;
+  }
+}
+
+/** Writes the permission requests into the General's running turn; false when it would not take them. */
+async function deliverIntoRunningTurn(agent: string, missionId: string, msgs: AgentMessageRow[]): Promise<boolean> {
+  const instruction = [
+    'Permission request of a worker — delivered INTO your running turn because the worker waits on it.',
+    'Decide it now with permission_decide, then go on with what you were doing.',
+    '',
+  ].join('\n') + '\n';
+  const digest = presentInboxDigest(msgs, { displayName: digestDisplayName });
+  const composed = composePrompt([{ kind: 'instruction', text: instruction }, ...digest.presentation.parts], digest.presentation.segments);
+  try {
+    const steered = await steerMission(missionId, composed.text, { ...originOfDigest(msgs), presentation: composed.presentation }, undefined, composed.presentation);
+    if (steered.outcome !== 'steered') return false;
+  } catch (err) {
+    console.warn(`[wake] ${agent}: permission request into the running turn of ${missionId.slice(0, 8)} failed: ${(err as Error).message}`);
+    return false;
+  }
+  for (const m of msgs) dbApi.pickMessage(m.id);
+  recordWakeEvidence(agent, msgs, 'delivered', `midturn:${missionId}:${msgs.map((m) => m.id).join(',')}`);
+  console.log(`[wake] ${agent}: ${msgs.length} permission request(s) delivered into the running turn of mission ${missionId.slice(0, 8)}`);
+  return true;
 }
 
 /**

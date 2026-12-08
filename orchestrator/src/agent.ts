@@ -6087,6 +6087,17 @@ export type InterruptOutcome = {
  * `reopenMission`.
  */
 /**
+ * Whether the running turn of `missionId` reads a message written now (L7-4): a persistent CLI that
+ * takes its stdin between two steps, as a person's steer does, and no process change or compaction
+ * under way. A protocol session or a one-process-per-turn backend would have to stop the turn.
+ */
+export function readsInputMidTurn(missionId: string): boolean {
+  const live = running.get(missionId);
+  return !!live && live.turnActive && live.backend.persistentProcess && !live.session?.speaksProtocol
+    && !live.switching && !live.terminationIntent && !live.compacting && !backendSwitches.has(missionId);
+}
+
+/**
  * What `steerMission` did.
  *   - `steered`     : the agent took the instruction into its running turn;
  *   - `no_turn`     : the mission is between turns (a normal message does the job);
