@@ -27,8 +27,9 @@ test('the window is clamped to what the CLI accepts, whatever env or config wrot
 });
 
 test('only a General turn on the Claude CLI gets the auto-compact window', () => {
-  assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: true, window: 400_000 }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' });
-  assert.deepEqual(generalContextWindowEnv({ backend: 'claude@work', general: true, window: 200_000 }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' });
+  const ceilings = { BASH_MAX_OUTPUT_LENGTH: '12000', MAX_MCP_OUTPUT_TOKENS: '6000' };
+  assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: true, window: 400_000 }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000', ...ceilings });
+  assert.deepEqual(generalContextWindowEnv({ backend: 'claude@work', general: true, window: 200_000 }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000', ...ceilings });
   // A worker's context ends with its mission; another CLI does not read the variable.
   assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: false, window: 400_000 }), {});
   assert.deepEqual(generalContextWindowEnv({ backend: 'codex', general: true, window: 400_000 }), {});
@@ -82,7 +83,9 @@ test('the emergency window is the limit plus 10 %, and never closer than 80k abo
 
 test("the General's launch gets the emergency window, not the limit", () => {
   // Defaults: limit 400k, threshold 80 % = 320k, emergency window 440k.
-  assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: true }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '440000' });
+  assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: true }), {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '440000', BASH_MAX_OUTPUT_LENGTH: '12000', MAX_MCP_OUTPUT_TOKENS: '6000',
+  });
   assert.deepEqual(generalContextWindowEnv({ backend: 'claude', general: false }), {});
 });
 

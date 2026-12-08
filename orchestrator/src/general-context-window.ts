@@ -69,6 +69,15 @@ export function isClaudeBackend(backend: string): boolean {
   return baseBackendId(backend) === 'claude';
 }
 
+/**
+ * Output ceilings of the General's tools (LT8 L8-6): one shell command or MCP answer once filled
+ * the context with 10k characters nobody read. Claude Code's own defaults are 30000 characters
+ * (`BASH_MAX_OUTPUT_LENGTH`) and 25000 tokens (`MAX_MCP_OUTPUT_TOKENS`); the General works through
+ * short answers and asks again when it needs more.
+ */
+export const GENERAL_BASH_MAX_OUTPUT_LENGTH = 12_000;
+export const GENERAL_MAX_MCP_OUTPUT_TOKENS = 6_000;
+
 /** What the launch of a General turn on the Claude CLI adds to its environment; nothing otherwise. */
 export function generalContextWindowEnv(input: {
   readonly backend: string;
@@ -80,7 +89,11 @@ export function generalContextWindowEnv(input: {
     const limit = generalContextWindowTokens();
     return generalEmergencyWindowTokens(limit, generalHandoffThresholdTokens(limit));
   })();
-  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) };
+  return {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window),
+    BASH_MAX_OUTPUT_LENGTH: String(GENERAL_BASH_MAX_OUTPUT_LENGTH),
+    MAX_MCP_OUTPUT_TOKENS: String(GENERAL_MAX_MCP_OUTPUT_TOKENS),
+  };
 }
 
 /**
