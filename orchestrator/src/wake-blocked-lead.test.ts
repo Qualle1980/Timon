@@ -34,7 +34,9 @@ function task(opts: { creator?: string | null; parent?: string; type?: 'code' | 
 
 test('a task created by a fresh mission of the main agent is led by that mission, in any case of its name (wrong: a recap to nobody)', () => {
   const fresh = randomUUID();
-  dbApi.createMission(fresh, 'LeadMain', 'wake mission');
+  // A real wake mission (channel `wake`): a person's conversation that is not their current one
+  // leads nothing any more (way B, `wake-current-general.test.ts`).
+  dbApi.createMission(fresh, 'LeadMain', 'wake mission', { channel: 'wake' });
   const code = task({ creator: fresh });
   assert.equal(leadingMainMission(dbApi.getTask(code)!)?.id, fresh);
   const merge = task({ type: 'merge', parent: task({ type: 'review', parent: code }) });

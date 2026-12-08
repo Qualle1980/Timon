@@ -127,6 +127,7 @@ import { integrationOfTask } from './chain-landing.js';
 import { awaitsGeneral } from './general-integrate.js';
 import { LaunchRefusedError } from './launch-boundary.js';
 import { integrationTargetLabel, usesIntegrationBranch } from './git-integration.js';
+import { isGeneralConversation } from './general-conversation.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
  *  Short (1 s) to keep the SLA "every inbox processed within a minute" while
@@ -484,6 +485,50 @@ function currentGeneralConversation(missionId: string): string {
   return current;
 }
 
+/** Where a message for a conversation goes; null: nowhere, take the wake-mission path. */
+type ConversationRoute = { readonly missionId: string; readonly redirected: boolean } | null;
+
+/**
+ * The conversation that receives what is addressed to `missionId` (owner decision
+ * 2026-12-08, "way B"). A General conversation is superseded as soon as the person
+ * writes into or starts another one (`current_main_conversation`, set by
+ * `notePersonTurn`): a return for work it started goes to the current one, the
+ * window the person has open. Live test 4 (2026-12-07): a return resumed the
+ * superseded 9e71dfb8 on its old session, it held the General's slot and every new
+ * message of the person failed with `slot_busy`.
+ *
+ * A superseded conversation is never resumed. When no current one may take its
+ * place (none noted yet, deleted, another agent or owner, stopped by the person),
+ * the answer is null and the message takes the new-wake-mission path. A P13 General
+ * mission linked to an instance keeps the instance's answer then
+ * (`currentGeneralConversation`), which a fresh start moves. Any other mission
+ * (a worker, a wake mission, an ordinary orchestrator) is answered as it is.
+ */
+function currentConversationRoute(missionId: string): ConversationRoute {
+  const linked = currentGeneralConversation(missionId);
+  const route = { missionId: linked, redirected: linked !== missionId };
+  if (!isGeneralConversation(linked)) return route;
+  const mission = dbApi.getMission(linked);
+  if (!mission) return route;
+  const current = dbApi.currentMainConversation(mission.owner_user_id);
+  if (current === linked) return route;
+  if (current && mayTakeOver(mission, current)) return { missionId: current, redirected: true };
+  if (generalStore.generalOfMission(linked)) return route;
+  return null;
+}
+
+/** May the noted current conversation `id` receive what was meant for `from`? */
+function mayTakeOver(from: MissionRow, id: string): boolean {
+  const to = dbApi.getMission(id);
+  return !!to && sameAgent(from.agent_name, to.agent_name) && from.owner_user_id === to.owner_user_id &&
+    isGeneralConversation(id) && !stoppedByPerson(id);
+}
+
+/** A General conversation that is not the current one: no wake path resumes it. */
+function supersededConversation(missionId: string): boolean {
+  return isGeneralConversation(missionId) && currentConversationRoute(missionId)?.missionId !== missionId;
+}
+
 /** Project (series) this message is returning from, and the mission currently
  *  piloting it if that mission may receive this message (see `pilotServes`).
  *  Null when the message does not come from a task, or from a task outside a
@@ -572,6 +617,17 @@ function adoptSeries(messages: AgentMessageRow[], agent: string, newMissionId: s
     const s = seriesPilotOf(msg, agent);
     if (!s || seen.has(s.seriesId) || s.pilotMissionId === newMissionId) continue;
     seen.add(s.seriesId);
+    // A superseded General conversation stays the series' record of who started
+    // it, and routing sends each return to the person's current conversation
+    // (`currentConversationRoute`). Handing the helm to this wake mission would
+    // keep later returns away from the window the person has open.
+    if (s.pilotMissionId && supersededConversation(s.pilotMissionId)) {
+      console.log(
+        `[wake] series ${s.seriesId.slice(0, 8)} : pilot ${s.pilotMissionId.slice(0, 8)} is a superseded ` +
+        `General conversation — mission ${newMissionId.slice(0, 8)} only handles this batch`,
+      );
+      continue;
+    }
     // The outgoing pilot keeps the helm if it can still be resumed in place:
     // it is the one that has the project's plan in its head. Without this refusal, a single
     // mis-routed message was enough to transfer an entire series to a wake
@@ -598,7 +654,7 @@ function adoptSeries(messages: AgentMessageRow[], agent: string, newMissionId: s
  *  otherwise. A missing session or a one-shot backend make resume
  *  impossible: then handing over the helm is the only way out. */
 function resumablePilot(pilotMissionId: string | null): string | null {
-  if (!pilotMissionId) return null;
+  if (!pilotMissionId || supersededConversation(pilotMissionId)) return null;
   const m = dbApi.getMission(pilotMissionId);
   if (!m?.session_id) return null;
   try {
@@ -734,9 +790,18 @@ async function routeToOwnerMissions(
 
   const unrouted: AgentMessageRow[] = [];
   const byMission = new Map<string, AgentMessageRow[]>();
+  // Messages that reach another conversation than the one that started the work.
+  const redirected = new Set<string>();
   for (const msg of messages) {
     const found = ownerMissionOf(msg, agent);
-    const owner = found ? currentGeneralConversation(found) : null;
+    const route = found ? currentConversationRoute(found) : null;
+    if (found && !route) {
+      // A superseded General conversation with no current one to take its place.
+      unrouted.push(msg);
+      continue;
+    }
+    const owner = route?.missionId ?? null;
+    if (route?.redirected) redirected.add(msg.id);
     // A series pilot of ANOTHER agent (see `pilotServes`) runs on its own
     // backend: the recipient's says nothing about whether it can be resumed.
     // Judge that mission itself; when it cannot be resumed, the return falls
@@ -794,12 +859,17 @@ async function routeToOwnerMissions(
       continue;
     }
 
-    const instruction = [
+    const instruction = (msgs.some((m) => redirected.has(m.id)) ? [
+      `Mission return — delivered INTO THIS conversation because it is the one the`,
+      `person has open now; an earlier conversation started the work. Process each`,
+      `return, then continue the plan or close the project.`,
+      ``,
+    ] : [
       `Mission return — delivered INTO THIS mission because it is the one that`,
       `started the work. Process each return, then continue the rest of your plan`,
       `or close the project.`,
       ``,
-    ].join('\n') + '\n';
+    ]).join('\n') + '\n';
     const digest = presentInboxDigest(msgs, { displayName: digestDisplayName });
     const composed = composePrompt([
       { kind: 'instruction', text: instruction },
@@ -1128,10 +1198,14 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     // nothing and the turn is lost (codex crashes in ~200 ms "no rollout
     // found" — that is what prevented ANY wake of TIMON.main). With the content
     // injected into the prompt, a fresh session loses nothing essential.
-    const session =
+    const latest =
       !deliverable.some((m) => m.kind === 'request') && !isAgentLive(agent) && canResumeForeignSession(agent)
         ? dbApi.getLatestSessionForAgent(agent, ownerUserId)
         : null;
+    // Never the session of a superseded General conversation: resuming it in a
+    // wake mission is resuming that conversation all the same.
+    const latestMission = latest ? dbApi.getMissionBySessionId(latest) : null;
+    const session = latestMission && supersededConversation(latestMission.id) ? null : latest;
     // Agent backend exhausted: the wake would be born dead. Spawn it on the
     // fallback — this is exactly the case that produced the cascade of dead
     // missions on 2026-08-20 (each return woke a `.main` with no quota).
@@ -1440,7 +1514,7 @@ export function handleTaskBlocked(taskId: string, reason: string | null, opts: {
 
   // Into the conversation that leads the job (live test F5, 04/12/2026): without a
   // target the recap woke a fresh mission that knew nothing of the assignment.
-  const lead = leadingMainMission(task);
+  const { lead, knowsJob } = leadOf(task);
   const body = [
     `Task BLOCKED: \`${task.id}\` (type \`${task.type}\`, agent \`${task.agent_name}\`)`,
     `Title: ${task.title}`,
@@ -1454,7 +1528,7 @@ export function handleTaskBlocked(taskId: string, reason: string | null, opts: {
     ``,
     `Decide what comes next: fix/re-queue, reassign, spawn a diagnostic coder,`,
     `abandon, or escalate through notifyUser.`,
-    ...(lead ? [] : takeOverContext(task)),
+    ...(knowsJob ? [] : takeOverContext(task)),
   ].filter(Boolean).join('\n');
 
   enqueueRecap(lead?.agent_name ?? agent, task.mission_id, `Task blocked: ${task.title}`, body, taskId, task.owner_user_id, {
@@ -1474,15 +1548,28 @@ export function handleTaskBlocked(taskId: string, reason: string | null, opts: {
  * recap must then carry the job itself (`takeOverContext`).
  */
 export function leadingMainMission(task: TaskRow): MissionRow | null {
+  return leadOf(task).lead;
+}
+
+/**
+ * `leadingMainMission`, and whether that conversation saw the job. A creator
+ * that is a superseded General conversation hands over to the person's current
+ * one (`currentConversationRoute`), which never saw the assignment; with none
+ * to take its place there is no lead and the recap takes the wake-mission path.
+ */
+function leadOf(task: TaskRow): { lead: MissionRow | null; knowsJob: boolean } {
   const main = mainAgentName();
   for (const t of dbApi.listTaskAncestors(task.id)) {
     if (!t.creator_mission_id) continue;
     const mission = dbApi.getMission(t.creator_mission_id);
     if (!mission) continue;
     const ofMain = generalStore.isGeneralMission(mission.id) || (main !== null && sameAgent(mission.agent_name, main));
-    return ofMain ? mission : null;
+    if (!ofMain) return { lead: null, knowsJob: false };
+    const route = currentConversationRoute(mission.id);
+    const lead = route ? dbApi.getMission(route.missionId) ?? null : null;
+    return { lead, knowsJob: lead?.id === mission.id };
   }
-  return null;
+  return { lead: null, knowsJob: false };
 }
 
 /** Longest assignment text a recap repeats: the brief, not a document. */
@@ -2188,8 +2275,8 @@ export function evaluateGroupCompleteForTask(taskId: string): void {
   );
 
   // Into the conversation that leads the job, like a blocked task's recap (live test F5).
-  const lead = leadingMainMission(task);
-  if (!lead && blocked.length) {
+  const { lead, knowsJob } = leadOf(task);
+  if (!knowsJob && blocked.length) {
     for (const t of blocked) lines.push('', `For \`${t.id}\`:`, ...takeOverContext(t));
   }
   const recipient = lead?.agent_name ?? agent;
