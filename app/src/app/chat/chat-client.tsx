@@ -331,6 +331,12 @@ import {
   compactedContextTokens,
   formatCompactedNotice,
 } from '@/lib/context-compacted';
+import {
+  absorbOptimisticUserMessage,
+  dropOptimisticUserMessage,
+  optimisticUserMatches,
+  type OptimisticUserPending,
+} from '@/lib/optimistic-user-message';
 
 // Cards a few messages only carry, and the model dialog: fetched when one is
 // drawn, not with every chat (docs/BUNDLE-SIZE.md).
@@ -1417,6 +1423,8 @@ export function ChatClient({
   /** The last text the human typed, and the one Retry asks `send` to replay. */
   const lastHumanText = useRef<string | null>(null);
   const replayTurnText = useRef<string | null>(null);
+  /** Own message painted before the mission's user event (L7-6); cleared on absorb or drop. */
+  const optimisticUser = useRef<OptimisticUserPending | null>(null);
   // A message to the General refused because its own slot is held by another conversation:
   // what the bar above the composer offers, and the words to send again (`GeneralSlotOfferBar`).
   const [slotOffer, setSlotOffer] = useState<{ offer: GeneralSlotOffer; text: string } | null>(null);
@@ -2972,6 +2980,7 @@ export function ChatClient({
         setCurrentMissionId(missionId);
         // Whether this conversation moved on is read again from its own thread.
         setMovedTo(null);
+        optimisticUser.current = null;
       };
       clearView();
       const timer = startChatBind(missionId);
@@ -3117,6 +3126,7 @@ export function ChatClient({
     activeStream.current = null;
     activeMissionId.current = null;
     setMovedTo(null);
+    optimisticUser.current = null;
     // Pending turns belonged to the conversation we're leaving: keeping
     // them would send them into the next mission, out of their context.
     queuedTurns.current = [];
@@ -4464,22 +4474,28 @@ export function ChatClient({
       if (!html && !annotations) return;
       // A human (or a peer agent) speaking opens a new turn: whatever the
       // agent says next must not land in the bubble it wrote before.
-      turnSeq.current += 1;
-      setMessages((m) => [
-        ...m,
-        {
-          id: crypto.randomUUID(),
-          role: 'user',
-          t: fmtTimeAt(meta.timestamp),
-          tag: meta.tag,
-          origin: readOrigin(payload.origin),
-          content: html,
-          ...(annotations ? { annotations } : {}),
-          ...(reply ? { reply } : {}),
-          ...(meta.id !== undefined ? { eventId: meta.id } : {}),
-          ...(typed ? { typed } : {}),
-        },
-      ]);
+      // Own turn already painted at send (L7-6) already bumped turnSeq: do not bump again.
+      const matchText = typed || typedText;
+      const absorbing = !payload.origin && optimisticUserMatches(optimisticUser.current, matchText);
+      if (!absorbing) turnSeq.current += 1;
+      const userMsg: Msg = {
+        id: crypto.randomUUID(),
+        role: 'user',
+        t: fmtTimeAt(meta.timestamp),
+        tag: meta.tag,
+        origin: readOrigin(payload.origin),
+        content: html,
+        ...(annotations ? { annotations } : {}),
+        ...(reply ? { reply } : {}),
+        ...(meta.id !== undefined ? { eventId: meta.id } : {}),
+        ...(typed ? { typed } : {}),
+      };
+      setMessages((m) => {
+        if (payload.origin) return [...m, userMsg];
+        const result = absorbOptimisticUserMessage(m, optimisticUser.current, matchText, userMsg);
+        if (result.absorbed) optimisticUser.current = null;
+        return result.messages;
+      });
       // The user just spoke: claude is about to think. Show the indicator
       // unless we already have an assistant reply queued (rare for replay).
       setThinking(true);
@@ -5160,9 +5176,32 @@ export function ChatClient({
     }
     setThinking(true);
     setThinkingHint(null);
-    // No optimistic append: the orchestrator logs each user input as a `user`
-    // event on the bus, and the SSE delivers it back to us → ingest() renders
-    // the bubble. That keeps reload-from-history and live in lockstep.
+    // Show the person's message at once (L7-6): a new mission can take seconds
+    // before its own user event arrives. ingest() replaces this bubble via
+    // absorbOptimisticUserMessage so the thread never shows the turn twice.
+    if (replay === null && spoken === null && (txt || imgs.length > 0)) {
+      let html = txt ? renderPromptText(txt) : '';
+      for (const im of imgs) {
+        const mt = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml)$/.test(im.mediaType) ? im.mediaType : 'image/png';
+        const src = `data:${mt};base64,${im.base64}`;
+        html += `<a href="${src}" target="_blank" rel="noopener noreferrer">`
+          + `<img src="${src}" alt="user image" style="max-width:280px;max-height:280px;border-radius:8px;border:1px solid hsl(var(--border));margin:.2em 0;display:inline-block;" />`
+          + `</a>`;
+      }
+      const optimisticId = crypto.randomUUID();
+      optimisticUser.current = { id: optimisticId, text: txt };
+      turnSeq.current += 1;
+      setMessages((m) => [
+        ...m,
+        {
+          id: optimisticId,
+          role: 'user',
+          t: nowTime(),
+          content: html,
+          ...(txt ? { typed: txt } : {}),
+        },
+      ]);
+    }
 
     // The host's context, once per thread: repeating it on every turn would
     // re-read the same block into the window at each message.
@@ -5392,8 +5431,10 @@ export function ChatClient({
       turnSeq.current += 1;
       setThinking(false);
       setThinkingHint(null);
+      const failedOptimistic = optimisticUser.current;
+      optimisticUser.current = null;
       setMessages((m) => [
-        ...m,
+        ...dropOptimisticUserMessage(m, failedOptimistic),
         {
           id: crypto.randomUUID(),
           role: 'agent',
