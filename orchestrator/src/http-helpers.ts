@@ -36,6 +36,7 @@ import type { LaunchProvenance } from './launch-boundary.js';
 import { runAttendedByPerson } from './mission-autonomy.js';
 import { isPrivilegedCaller, overrideAuthority, rejectOverride, type SpawnOverrides, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
+import { notePersonTurn } from './general-conversation.js';
 import {
   IdempotencyReservationLostError,
   completeIdempotent,
@@ -346,6 +347,15 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
           } catch (lineageErr) {
             console.error(`[spawn] lineage after complete failed for ${missionId}:`, (lineageErr as Error).message);
           }
+        }
+      }
+      // A person who starts a conversation with the General now looks at it: the
+      // General's returns go there from now on. After the lineage: a child is no General.
+      if (person) {
+        try {
+          notePersonTurn(missionId);
+        } catch (noteErr) {
+          console.error(`[spawn] current General conversation not noted for ${missionId}:`, (noteErr as Error).message);
         }
       }
       res.status(201).json({ mission_id: missionId, ...skippedAttachmentsField(skipped) });
