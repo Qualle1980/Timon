@@ -2272,15 +2272,16 @@
         "cfg": "ProviderAgentConfig",
         "missionId": "string",
         "mainConversation?": "boolean | undefined",
+        "generalTools?": "readonly string[] | undefined",
         "memoryDir?": "string | undefined",
+        "extraDirs?": "readonly { path: string; mode: \"read\" | \"write\"; }[] | undefined",
         "timonMcp?": "boolean | undefined",
         "readOnlyTools?": "boolean | undefined",
         "onlyMissionMcp?": "boolean | undefined",
+        "leanLaunch?": "boolean | undefined",
         "noBrowser?": "boolean | undefined",
         "agentCommand?": "boolean | undefined",
-        "oneShot?": "boolean | undefined",
-        "leanLaunch?": "boolean | undefined",
-        "extraDirs?": "readonly { path: string; mode: \"read\" | \"write\"; }[] | undefined"
+        "oneShot?": "boolean | undefined"
       }
     },
     "SpawnResult": {
@@ -2512,8 +2513,8 @@
         "cancel": "() => Promise<void>",
         "steer?": "((text: string) => Promise<boolean>) | undefined",
         "setModel?": "((model: string) => Promise<boolean>) | undefined",
-        "close": "() => void",
-        "rebase?": "((seed: SessionSeed) => Promise<boolean>) | undefined"
+        "rebase?": "((seed: SessionSeed) => Promise<boolean>) | undefined",
+        "close": "() => void"
       }
     },
     "SessionHost": {
