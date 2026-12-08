@@ -125,11 +125,15 @@ export const tools = [
   {
     name: 'plan_get',
     title: 'Read a work plan',
-    description: 'Reads a plan with every package: stage (todo, in_progress, review, rework, integrate, done, stuck, dropped), '
-      + 'review round n/2, why it waits, its pull request and who works on it. Without `id`: the open plans of `project`.',
+    description: 'Reads a plan as a short summary (id, title, project, state, stage counts, one line per package). '
+      + 'Pass `full: true` for the complete plan body with briefs and acceptance. Without `id`: the open plans of `project` as the same short list.',
     inputSchema: {
       type: 'object',
-      properties: { id: id('Plan'), project: { type: 'string', description: 'Project slug, to list its open plans.' } },
+      properties: {
+        id: id('Plan'),
+        project: { type: 'string', description: 'Project slug, to list its open plans.' },
+        full: { type: 'boolean', description: 'When true with `id`, return the complete plan body instead of the short summary.' },
+      },
     },
   },
   {
@@ -373,6 +377,81 @@ export const tools = [
   },
 ];
 
+/** Stages a plan package can stand at (`planItemView.stage`); used for compact counts. */
+const PLAN_ITEM_STAGES = ['todo', 'in_progress', 'review', 'rework', 'integrate', 'done', 'stuck', 'dropped'];
+const PLAN_TITLE_MAX = 80;
+const PLAN_REASON_MAX = 160;
+
+/** Counts of packages per `stage` from a plan view's items. */
+function stageCounts(items) {
+  const counts = Object.fromEntries(PLAN_ITEM_STAGES.map((s) => [s, 0]));
+  for (const it of items ?? []) {
+    const s = it?.stage;
+    if (typeof s === 'string' && Object.prototype.hasOwnProperty.call(counts, s)) counts[s] += 1;
+    else if (typeof s === 'string') counts[s] = (counts[s] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * One package line for the General: id, short title, stage as `state`, task/worker
+ * when set, drop_reason when struck, review round, what it waits on and why, its pull
+ * request number. Source fields are `planItemView` (`text`, `stage`, …).
+ */
+function compactPlanItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  const title = String(item.text ?? '').slice(0, PLAN_TITLE_MAX);
+  const out = { id: item.id, title, state: item.stage };
+  if (item.task_id) out.task_id = item.task_id;
+  const worker = item.worker ?? (item.assignment && typeof item.assignment === 'object' ? item.assignment.worker : null);
+  if (worker) out.worker = worker;
+  if (item.drop_reason) out.drop_reason = item.drop_reason;
+  // Why a package waits and where it stands stay in: the General acts on them.
+  if (item.round != null) out.round = item.round;
+  if (item.waiting_on) out.waiting_on = item.waiting_on;
+  if (item.reason) out.reason = String(item.reason).slice(0, PLAN_REASON_MAX);
+  if (item.pr_number != null) out.pr_number = item.pr_number;
+  return out;
+}
+
+/** Compact plan for plan_submit / plan_get: meta, stage counts, one line per package. */
+function compactPlan(plan) {
+  if (!plan || typeof plan !== 'object') return plan;
+  const items = Array.isArray(plan.items) ? plan.items : [];
+  return {
+    id: plan.id,
+    title: plan.title,
+    project: plan.project,
+    state: plan.state,
+    counts: stageCounts(items),
+    items: items.map(compactPlanItem),
+  };
+}
+
+/** Compact list entry (no package lines) for plan_get without id. */
+function compactPlanListEntry(plan) {
+  if (!plan || typeof plan !== 'object') return plan;
+  const items = Array.isArray(plan.items) ? plan.items : [];
+  return {
+    id: plan.id,
+    title: plan.title,
+    project: plan.project,
+    state: plan.state,
+    counts: stageCounts(items),
+  };
+}
+
+/** plan_item_start / plan_item_drop: changed item plus plan id/state and counts. */
+function compactPlanChange(plan, item) {
+  const items = Array.isArray(plan?.items) ? plan.items : [];
+  return {
+    plan_id: plan?.id,
+    state: plan?.state,
+    counts: stageCounts(items),
+    item: compactPlanItem(item),
+  };
+}
+
 export const handlers = {
   async kanban_get(args, { call }) {
     return (await call('GET', `/api/tasks/${enc(args.id)}`)).task;
@@ -384,25 +463,37 @@ export const handlers = {
     return await call('POST', `/api/tasks/${enc(args.id)}/integrate`, { summary: String(args.summary ?? '').slice(0, 1200) });
   },
   async plan_submit(args, { call }) {
+    let raw;
     if (args.plan_id) {
-      return await call('POST', `/api/plans/${enc(args.plan_id)}/items`, { items: args.items, reason: args.reason });
+      raw = await call('POST', `/api/plans/${enc(args.plan_id)}/items`, { items: args.items, reason: args.reason });
+    } else {
+      const body = { title: args.title, project: args.project, items: args.items };
+      if (args.goal !== undefined) body.goal = args.goal;
+      raw = await call('POST', '/api/plans', body);
     }
-    const body = { title: args.title, project: args.project, items: args.items };
-    if (args.goal !== undefined) body.goal = args.goal;
-    return await call('POST', '/api/plans', body);
+    return { plan: compactPlan(raw.plan) };
   },
   async plan_get(args, { call }) {
-    if (args.id) return await call('GET', `/api/plans/${enc(args.id)}`);
+    if (args.id) {
+      const raw = await call('GET', `/api/plans/${enc(args.id)}`);
+      if (args.full === true) return raw;
+      return { plan: compactPlan(raw.plan) };
+    }
     const query = args.project ? `?state=open&project=${enc(args.project)}` : '?state=open';
-    return await call('GET', `/api/plans${query}`);
+    const raw = await call('GET', `/api/plans${query}`);
+    return { plans: (raw.plans ?? []).map(compactPlanListEntry) };
   },
   async plan_item_start(args, { call }) {
     const body = { agent_name: args.agent_name };
     if (args.priority !== undefined) body.priority = args.priority;
-    return await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/start`, body);
+    const started = await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/start`, body);
+    const got = await call('GET', `/api/plans/${enc(args.plan_id)}`);
+    return compactPlanChange(got.plan, started.item);
   },
   async plan_item_drop(args, { call }) {
-    return await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/drop`, { reason: args.reason });
+    const dropped = await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/drop`, { reason: args.reason });
+    const got = await call('GET', `/api/plans/${enc(args.plan_id)}`);
+    return compactPlanChange(got.plan, dropped.item);
   },
   async plan_report(args, { call }) {
     return await call('POST', `/api/plans/${enc(args.plan_id)}/report`, { report: args.report });
