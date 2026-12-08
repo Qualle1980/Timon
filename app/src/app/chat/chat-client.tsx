@@ -133,7 +133,7 @@ import { annotationCardView, applyAnnotationStatus, readAnnotationStatus, userEv
 import { AnnotationCard } from '@/components/chat/annotation-card';
 import { compressForChat } from '@/lib/chat-image';
 import { MAX_IMAGE_UPLOAD_BYTES } from '@/lib/image-upload';
-import { applySlash, slashSpanAt } from '@/lib/slash-caret';
+import { applySlash, CLI_BUILTIN_SLASH_COMMANDS, slashSpanAt } from '@/lib/slash-caret';
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_TURN_BYTES,
@@ -2211,7 +2211,7 @@ export function ChatClient({
   const slashHere = useMemo(() => slashSpanAt(input, caret), [input, caret]);
   const slashQuery = slashHere?.query ?? null;
   const slashKnownIds = useMemo(
-    () => allSkills.filter((s) => !s.shadowed).map((s) => s.id),
+    () => [...CLI_BUILTIN_SLASH_COMMANDS, ...allSkills.filter((s) => !s.shadowed).map((s) => s.id)],
     [allSkills],
   );
   const slashSuggestions = useMemo(() => {

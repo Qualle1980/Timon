@@ -41,6 +41,14 @@ export function applySlash(
   };
 }
 
+/**
+ * Commands the provider CLI answers itself (not skills, so not in the skill list). Typed
+ * exactly, Enter sends them as typed (LT8 L8-4: `/context` became `/ahmad-context`).
+ */
+export const CLI_BUILTIN_SLASH_COMMANDS: readonly string[] = Object.freeze([
+  'clear', 'compact', 'context', 'cost', 'help', 'memory', 'model', 'status', 'usage',
+]);
+
 export type SlashEnterDecision =
   | { kind: 'send-as-typed' }
   | { kind: 'accept'; id: string };

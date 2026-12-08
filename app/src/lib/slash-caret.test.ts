@@ -1,7 +1,7 @@
 // french-ok-file: a French message typed around a slash command
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySlash, slashEnterDecision, slashSpanAt } from './slash-caret';
+import { applySlash, CLI_BUILTIN_SLASH_COMMANDS, slashEnterDecision, slashSpanAt } from './slash-caret';
 
 test('the menu opens on a slash that starts a word, wherever the caret is', () => {
   assert.deepEqual(slashSpanAt('/ge', 3), { query: 'ge', start: 0 });
@@ -77,5 +77,18 @@ test('Enter on an exact command sends it; partial and arrow-picked take a sugges
       selectionMoved: true,
     }),
     { kind: 'accept', id: 'context' },
+  );
+});
+
+test('Enter on /context sends the CLI command even when only /ahmad-context is a skill (LT8 L8-4)', () => {
+  assert.deepEqual(
+    slashEnterDecision({
+      query: 'context',
+      knownIds: [...CLI_BUILTIN_SLASH_COMMANDS, 'ahmad-context'],
+      suggestionIds: ['ahmad-context'],
+      selectedIndex: 0,
+      selectionMoved: false,
+    }),
+    { kind: 'send-as-typed' },
   );
 });
