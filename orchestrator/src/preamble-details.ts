@@ -54,3 +54,40 @@ export function commandsBullet(): string {
 
 /** The headings every `Fehler/` note of the user's vault already uses. */
 export const VAULT_NOTE_SECTIONS = 'Symptom, Ursache, Lösung, Geprüft durch'; // french-ok: the vault's own German note headings
+
+/** The skill that holds this detail for an agent whose preamble only points at it (the General). */
+export const GENERAL_DETAILS_SKILL_ID = 'timon-general-details';
+
+/** How a lesson goes into the person's vault: what the General's preamble leaves to the skill. */
+export function vaultWritingDetails(): string {
+  return `- **Writing to the knowledge vault**: once a fix is verified (test, CI, merge), keep the lesson:
+  \`vault_propose\` ONE note under \`Fehler/<3-7-search-words>.md\` with a first line \`Kurz: … Stichworte: …\`
+  and the sections ${VAULT_NOTE_SECTIONS}. A person approves it; no secrets in it.
+  Link the note into the graph: name its project and its topic as \`[[...]]\` wikilinks, and only
+  to notes that already exist (find them with \`vault_search\` first); never invent a link target.
+  Searching: \`vault_search\` with 2–4 key words, typos corrected, not a sentence; most of them must
+  occur, so when nothing fits, search again with other key words or \`alternatives\` (the technical
+  term, English, German); \`grep\` for an exact term.
+`;
+}
+
+/** The skill's body: every detail the General's preamble names only by this skill. */
+export function generalDetailsSkill(): string {
+  return `# ${GENERAL_DETAILS_SKILL_ID} — details on demand for the General
+
+Your preamble keeps the rules; this skill holds the detail of the tools you need now and then.
+Read the part you need, when you need it.
+
+## Built-in browser
+
+${timonBrowserBullet()}
+## Showing things in the conversation
+
+${chatShowMediaBullet()}${uiRenderBullet()}
+## Commands you cannot run, secrets
+
+${commandsBullet()}
+## Knowledge vault
+
+${vaultWritingDetails()}`;
+}

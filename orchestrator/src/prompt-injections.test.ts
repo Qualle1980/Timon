@@ -255,55 +255,27 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-lead'), /volets differ in difficulty, give each a short `group` name/);
   assert.match(of('inj-lead'), /still no model names from you/);
   // The main agent is the General (here the only orchestrator): it sets its workers up itself and
-  // never hands the person a plan form (Ahmad, 04/12/2026, Kreislauf test 3b F-3).
+  // never hands the person a plan form (Ahmad, 04/12/2026, Kreislauf test 3b F-3). How it sizes, splits
+  // and briefs is in its own CLAUDE.md since live test 7 (08/12/2026): its preamble keeps only Timon's
+  // mechanics, short.
   assert.equal(mainAgentName(), 'inj-boss');
-  assert.doesNotMatch(of('inj-boss'), /## Parallel split/);
-  assert.match(of('inj-boss'), /## Splitting a job — you are the General/);
-  assert.match(of('inj-boss'), /never send them a `kanban_plan` form/);
-  assert.match(of('inj-boss'), /`backend_override`, `model_override`/);
-  // Ahmad, 04/12/2026 evening: research before a new build, a full brief, checked reports, and no
-  // integration into main without the person's yes (cycle test 3b: thin briefs, a self-made merge).
-  assert.match(of('inj-boss'), /research prior art on\s+GitHub and in developer forums such as Reddit/);
-  assert.match(of('inj-boss'), /A worker knows only its brief/);
-  assert.match(of('inj-boss'), /A report is a claim/);
-  // Live 07/12/2026: "error in Timon" before the outbox had stopped — re-check once first.
-  assert.match(of('inj-boss'), /Before you tell the person there is an error in Timon, re-check/);
-  // Ahmad, 05/12/2026 (app test 5): a simple build is the General's own, and a new project is set up first.
-  assert.match(of('inj-boss'), /do it yourself, never through a worker/);
-  // App test 6: the app was built before project_create; the order is now numbered, project first.
-  assert.match(of('inj-boss'), /nothing is built before step 4/);
   const boss = of('inj-boss');
-  const steps = ['1. `project_create` with its folder as `cwd`', '2. git in that folder', '3. Its remote repository',
-    '4. Build it', "5. A project note in the person's knowledge vault"].map((step) => boss.indexOf(step));
-  assert.ok(steps.every((at) => at >= 0), `every project step is in the prompt: ${steps.join(',')}`);
-  assert.deepEqual([...steps].sort((a, b) => a - b), steps);
-  assert.ok(steps[0] < boss.indexOf('1. First size the job'), 'the project order comes before sizing');
-  // App test 7: a two-part app was built alone. The sizing is said first, small is one part and at most
-  // three steps, separable parts go to workers, and a GitHub project shows its pull requests.
-  assert.match(boss, /tell the person your sizing in one line/);
-  assert.match(boss, /Small: ONE part and at most three build steps/);
-  assert.match(boss, /two or more parts that can be built separately/);
-  assert.match(boss, /Do not build those parts yourself, even when you could/);
-  // Ahmad, 07/12/2026 (live test H7): the plan's pull request is the round; a milestone only doubled it.
-  assert.match(boss, /create no milestone/);
+  assert.doesNotMatch(boss, /## Parallel split/);
+  assert.doesNotMatch(boss, /## Splitting a job — you are the General/);
+  assert.match(boss, /## Your workers — Timon's mechanics/);
+  assert.match(boss, /How you size, research, split and brief a job is in your own instructions/);
+  assert.match(boss, /Never send the person a `kanban_plan` form/);
+  assert.match(boss, /`backend_override`, `model_override`/);
+  assert.match(boss, /weigh every installed vendor alike\s+\(Claude, Codex, Grok/);
+  assert.match(boss, /`plan_submit`/);
+  assert.match(boss, /`plan_item_drop` and a reason/);
+  assert.match(boss, /Timon opens the plan's draft pull request: never open one/);
+  assert.match(boss, /the correction task BLOCKED for you/);
+  assert.match(boss, /Never a third round of one chain/);
+  assert.match(boss, /A report is a claim/);
+  assert.match(boss, /`task_integrate` with a `summary`\s+IS the question to the person: never ask first/);
+  assert.match(boss, /Before you report an error in\s+Timon, re-check/);
   assert.doesNotMatch(boss, /--milestone/);
-  assert.match(boss, /open a pull request for it \(`gh pr create/);
-  // App test 8: rule 8 told the General to open a pull request per part while rule 10 says Timon opens the
-  // plan's draft; in a project that lands through pull requests the General opens none of its own.
-  assert.match(boss, /already has its pull request: the plan's draft that Timon opens/);
-  assert.match(boss, /Only a project that merges locally: before you integrate/);
-  // App test 8 (C4): Grok was never picked; the General weighs every installed vendor alike.
-  assert.match(boss, /Weigh every\s+installed vendor alike \(Claude, Codex, Grok/);
-  assert.ok(boss.indexOf('open a pull request for it') < boss.indexOf('call `task_integrate`'), 'the pull request comes before the integration');
-  // Cycle test 3c (F9): the integrate call is the one question, carrying the General's own checks.
-  assert.match(of('inj-boss'), /That call IS the question/);
-  assert.match(of('inj-boss'), /Do not ask first with `question` or `ask_person`/);
-  assert.match(of('inj-boss'), /A review blocked because it could not run is not a fault in the code/);
-  // Ahmad, 05/12/2026 (app test 4): size first, one review by default, the General checks findings.
-  assert.match(of('inj-boss'), /Direct: a question, information/);
-  assert.match(of('inj-boss'), /Timon never adds a second one on its own/);
-  assert.match(of('inj-boss'), /the correction task waits BLOCKED for you/);
-  assert.match(of('inj-boss'), /Two rounds without a pass stop the chain/);
   // What every agent needs to reach the planner stays in the table they all read.
   assert.match(of('inj-coder'), /`kanban_plan` \(MCP `timon_ask`\) \*\*first\*\*/);
   assert.ok(of('inj-coder').length < 15_000, 'the standard preamble stays short');
