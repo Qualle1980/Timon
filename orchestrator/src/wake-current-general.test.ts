@@ -133,19 +133,32 @@ test('(b) only a person moves the pointer: no task, child, wake or other agent m
   assert.equal(dbApi.currentMainConversation(ownerId), b);
 });
 
-test('(c) no current conversation noted: the return takes the new-wake-mission path, A is not resumed', { timeout: 20000 }, async () => {
+test('(c) no current conversation noted: nothing is superseded, the return goes to A as before', { timeout: 20000 }, async () => {
   const ownerId = owner();
   const a = conversation(GENERAL, ownerId);
   const { noticeId, taskId } = returnOf(a, GENERAL, ownerId);
   assert.equal(dbApi.currentMainConversation(ownerId), null);
-  assert.equal(leadingMainMission(dbApi.getTask(taskId)!), null, 'no lead: the recap carries the job itself');
+  assert.equal(leadingMainMission(dbApi.getTask(taskId)!)?.id, a, 'A leads its own work');
 
   const { delivered, spawned } = await wakeUntilHandled(noticeId);
   assert.equal(dbApi.getMessage(noticeId)?.status, 'picked');
-  assert.deepEqual(delivered, [], 'A is never resumed');
+  assert.deepEqual(delivered, [a.slice(0, 8)], 'the conversation that started the work reads it');
+  assert.deepEqual(spawned, []);
+});
+
+test('(c2) the noted conversation was stopped by the person: the superseded A is still not resumed', { timeout: 20000 }, async () => {
+  const ownerId = owner();
+  const a = conversation(GENERAL, ownerId);
+  const b = conversation(GENERAL, ownerId);
+  notePersonTurn(b);
+  dbApi.finishMission(b, 'terminated', -1, 'user_stop');
+  assert.equal(dbApi.getMission(b)?.interrupted_reason, 'user_stop');
+  const { noticeId } = returnOf(a, GENERAL, ownerId);
+
+  const { delivered, spawned } = await wakeUntilHandled(noticeId);
+  assert.equal(dbApi.getMessage(noticeId)?.status, 'picked');
+  assert.deepEqual(delivered, [], 'neither A nor the stopped B is resumed');
   assert.equal(spawned.length, 1, 'one wake mission handles it');
-  assert.notEqual(spawned[0], a.slice(0, 8));
-  assert.equal(dbApi.getTask(taskId)?.creator_mission_id, a, 'the series is not handed to the wake mission');
 });
 
 test('(d) work an ordinary orchestrator started: its return still goes to that mission', { timeout: 20000 }, async () => {

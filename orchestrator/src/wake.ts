@@ -512,6 +512,10 @@ function currentConversationRoute(missionId: string): ConversationRoute {
   if (!mission) return route;
   const current = dbApi.currentMainConversation(mission.owner_user_id);
   if (current === linked) return route;
+  // Nothing noted yet (a fresh install, the first minutes after an update): no conversation
+  // is known to be superseded, so the return goes where it always went (CI 2026-12-08: a
+  // killed Codex conversation woken in place, #607).
+  if (!current) return route;
   if (current && mayTakeOver(mission, current)) return { missionId: current, redirected: true };
   if (generalStore.generalOfMission(linked)) return route;
   return null;
