@@ -14,12 +14,15 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
 
-const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning } = await import('./agent.js');
+const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning, setFreshSessionSlotWaitForTest } = await import('./agent.js');
+const { LaunchRefusedError } = await import('./launch-boundary.js');
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { setMainAgentName } = await import('./main-agent.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
 
+/** Launches refused as a busy slot before the next one runs (the old process's slot still draining). */
+let busyLaunches = 0;
 /** Each launch: the session it resumed and the first message it was given. */
 const launches: Array<{ resume: string | null; message: string }> = [];
 
@@ -49,6 +52,10 @@ const dialect: Dialect = {
   defaultCmd: WITNESS_CLI, persistentProcess: true, finishMissionOnExit: false,
   sessionResumable: true, sessionStore: 'global', permissionModel: 'mcp-bridge', rateLimitReporting: 'none', hostedConnectors: false,
   async buildSpawn(opts) {
+    if (busyLaunches > 0) {
+      busyLaunches -= 1;
+      throw new LaunchRefusedError('slot_busy', "the General's slot wg is taken by another launch of the General", 'send the message again once wg is free');
+    }
     launches.push({ resume: opts.resumeSession, message: opts.message });
     return { cmd: WITNESS_CLI, args: ['-e', SCRIPT], cwd: opts.cfg.cwd, initialStdin: null };
   },
@@ -137,6 +144,44 @@ test('a person\'s /compact keeps the General\'s session', async () => {
   await until(() => resultCount(missionId) === 2, 'the compacted turn');
   await settle();
   assert.equal(launches.length, before + 1, 'no relaunch');
+});
+
+test('a fresh session waits while the General\'s slot is still taken, then starts (K2)', async () => {
+  setFreshSessionSlotWaitForTest({ waitMs: 3000, retryMs: 50 });
+  try {
+    const before = launches.length;
+    const missionId = await spawnAgent(GENERAL, 'hello');
+    missions.push(missionId);
+    await until(() => resultCount(missionId) === 1, 'the first result');
+    busyLaunches = 2;
+    assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
+    await until(() => launches.length === before + 2, 'the fresh launch after the slot came free');
+    await until(() => resultCount(missionId) === 3, 'the fresh session answers');
+    assert.equal(busyLaunches, 0, 'both busy refusals were met');
+    assert.equal(launches[before + 1]!.resume, null);
+    assert.equal(dbApi.getMission(missionId)?.status, 'running');
+    assert.ok(isRunning(missionId), 'the fresh CLI owns the conversation');
+    assert.ok(!completed.includes(missionId), 'a busy slot does not end the mission');
+  } finally {
+    busyLaunches = 0;
+    setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
+  }
+});
+
+test('a fresh session gives up once its slot stays taken past the wait', async () => {
+  setFreshSessionSlotWaitForTest({ waitMs: 200, retryMs: 50 });
+  try {
+    const missionId = await spawnAgent(GENERAL, 'hello');
+    missions.push(missionId);
+    await until(() => resultCount(missionId) === 1, 'the first result');
+    busyLaunches = 1000;
+    assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
+    await until(() => dbApi.getMission(missionId)?.status !== 'running', 'the mission ends after the wait');
+    assert.equal(dbApi.getMission(missionId)?.status, 'terminated');
+  } finally {
+    busyLaunches = 0;
+    setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
+  }
 });
 
 test('another agent\'s automatic compaction keeps its session', async () => {

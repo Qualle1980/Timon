@@ -4312,27 +4312,50 @@ async function startFreshGeneralSession(live: RunningAgent, handoffPath: string 
     };
     const row = dbApi.insertEvent(missionId, 'context_fresh_session', payload);
     bus.publish({ kind: 'event', missionId, type: 'context_fresh_session', timestamp: row.timestamp, payload });
-    try {
-      await spawnTurn({
-        missionId,
-        agentName: m.agent_name,
-        message: freshSessionKickoff(handoffPath, { reason, facts: opts.facts, lateMessages: opts.lateMessages }),
-        resumeSession: null,
-        logUser: true,
-        origin: { kind: 'system', from: 'orchestrator' },
-      });
-    } catch (err) {
-      if (stoppedByPerson(missionId)) return 'refused';
-      dbApi.finishMission(missionId, launchFailureStatus(err), -1, launchFailureCause(err));
-      throw err;
+    const message = freshSessionKickoff(handoffPath, { reason, facts: opts.facts, lateMessages: opts.lateMessages });
+    // The old process just ended, but its slot (wg) can still be draining: a busy slot is a wait,
+    // not the end of the conversation (live test 4, 2026-12-07). Try again until it is free.
+    const waitUntil = Date.now() + freshSessionSlotWaitMs;
+    for (;;) {
+      try {
+        await spawnTurn({
+          missionId,
+          agentName: m.agent_name,
+          message,
+          resumeSession: null,
+          logUser: true,
+          origin: { kind: 'system', from: 'orchestrator' },
+        });
+        return 'started';
+      } catch (err) {
+        if (stoppedByPerson(missionId)) return 'refused';
+        if (isLaunchWait(err) && Date.now() < waitUntil && dbApi.getMission(missionId)?.status === 'running') {
+          await new Promise((r) => setTimeout(r, freshSessionSlotRetryMs));
+          if (stoppedByPerson(missionId)) return 'refused';
+          if (dbApi.getMission(missionId)?.status === 'running') continue;
+          return 'refused';
+        }
+        dbApi.finishMission(missionId, launchFailureStatus(err), -1, launchFailureCause(err));
+        throw err;
+      }
     }
-    return 'started';
   } finally {
     backendSwitches.delete(missionId);
   }
 }
 
 /* ── The General's handoff before its context limit ──────────────────────── */
+
+/** How long a fresh General session waits for its slot to come free, and how often it tries. */
+const FRESH_SESSION_SLOT_WAIT_MS = 60_000;
+const FRESH_SESSION_SLOT_RETRY_MS = 2_000;
+let freshSessionSlotWaitMs = FRESH_SESSION_SLOT_WAIT_MS;
+let freshSessionSlotRetryMs = FRESH_SESSION_SLOT_RETRY_MS;
+
+export function setFreshSessionSlotWaitForTest(opts: { waitMs?: number | null; retryMs?: number | null }): void {
+  if (opts.waitMs !== undefined) freshSessionSlotWaitMs = opts.waitMs ?? FRESH_SESSION_SLOT_WAIT_MS;
+  if (opts.retryMs !== undefined) freshSessionSlotRetryMs = opts.retryMs ?? FRESH_SESSION_SLOT_RETRY_MS;
+}
 
 /** Handoff requests that already started their fresh session: the same request never starts two. */
 const freshSessionRequests = new Set<string>();
