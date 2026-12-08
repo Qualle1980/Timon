@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentConversationHref, followConversationMove, movedTarget } from './conversation-moved';
+import { currentConversationHref, followConversationMove, movedTarget, openCurrentConversation } from './conversation-moved';
 
 test('the old chat reads where its conversation moved', () => {
   assert.equal(movedTarget({ to: 'new-id', reason: 'handoff_threshold' }), 'new-id');
@@ -22,4 +22,31 @@ test('the current-chat button opens the conversation the daemon names now, not m
   assert.equal(currentConversationHref('jarvis', { id: 'live-id' }, 'next-id'), '/chat?agent=jarvis&mission=live-id');
   assert.equal(currentConversationHref('jarvis', undefined, 'next-id'), '/chat?agent=jarvis&mission=next-id');
   assert.equal(currentConversationHref('jarvis', null, 'next-id'), '/chat?agent=jarvis&mission=next-id');
+});
+
+test('the current-chat button binds the live conversation in the chat itself instead of pushing an address (live test 6, L6-3)', async () => {
+  // The old chat was picked in the rail: bound in place, the router still holds the current chat's
+  // address, and a history push to it changes nothing on screen. The chat binds it itself.
+  const bound: string[] = [];
+  const navigated: string[] = [];
+  await openCurrentConversation('jarvis', 'next-id', {
+    latest: async () => ({ id: 'live-id' }),
+    bind: (id) => { bound.push(id); },
+    navigate: (href) => { navigated.push(href); },
+  });
+  assert.deepEqual(bound, ['live-id']);
+  assert.equal(navigated.length, 0);
+  // The daemon could not say: the direct successor.
+  await openCurrentConversation('jarvis', 'next-id', {
+    latest: async () => undefined,
+    bind: (id) => { bound.push(id); },
+    navigate: (href) => { navigated.push(href); },
+  });
+  assert.deepEqual(bound, ['live-id', 'next-id']);
+  // A chat that cannot bind navigates, as before.
+  await openCurrentConversation('jarvis', 'next-id', {
+    latest: async () => ({ id: 'live-id' }),
+    navigate: (href) => { navigated.push(href); },
+  });
+  assert.deepEqual(navigated, ['/chat?agent=jarvis&mission=live-id']);
 });

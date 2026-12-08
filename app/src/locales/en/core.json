@@ -4478,6 +4478,7 @@
   "compact": {
     "conversationMoved": "The General handed its context on and continues in a new chat.",
     "conversationContinued": "New chat: the General continues here from its handoff.",
+    "conversationWaiting": "Waiting for the General's place to come free: the new chat starts on its own in a moment.",
     "conversationFailed": "The new chat could not start: {error}",
     "freshSessionCompacted": "Context limit reached: the General wrote its handoff and continues on a fresh context.",
     "freshSession": "Handoff checked: the General continues on a fresh context.",
