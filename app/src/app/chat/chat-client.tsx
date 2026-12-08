@@ -332,6 +332,7 @@ import {
   formatCompactedNotice,
   liveStatsAfterContextCompacted,
 } from '@/lib/context-compacted';
+import { hideTrailingHandoffBlocks, hideTrailingHandoffLine } from '@/lib/hide-handoff-line';
 import {
   absorbOptimisticUserMessage,
   dropOptimisticUserMessage,
@@ -7317,8 +7318,13 @@ function MessageBody({
   useGlassBubble(bubbleRef);
   // The thread holds sources; the HTML is built here, for mounted bubbles
   // only, and again when the highlight.js grammars land after a replay.
+  // Display only: strip a trailing `HANDOFF: <path>` line (stored text stays).
   const highlighter = useHighlighterVersion();
-  const html = msg.content + useAgentTextHtml(msg.text);
+  const displayText = useMemo(
+    () => (msg.text?.length ? hideTrailingHandoffBlocks(msg.text) : undefined),
+    [msg.text],
+  );
+  const html = msg.content + useAgentTextHtml(displayText);
   const tools = useMemo(
     () => (hideToolNoise ? undefined : msg.tools?.map((tool) => toolView(tool, highlighter))),
     [msg.tools, hideToolNoise, highlighter],
@@ -8284,7 +8290,7 @@ const StreamingBubble = memo(function StreamingBubble({
           'chat-bubble w-full min-w-0 overflow-hidden rounded-xl rounded-tl-sm px-3.5 py-3 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]',
           flatBubbles ? FLAT_BUBBLE_BOX : 'border border-border bg-card',
         )}>
-          <StreamingMarkdown text={text} />
+          <StreamingMarkdown text={hideTrailingHandoffLine(text)} />
         </div>
       </div>
     </div>
