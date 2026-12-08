@@ -32,6 +32,7 @@ import { getHost } from './host/index.js';
 import { config } from './config/load.js';
 import { hostFenceStatus } from './resources.js';
 import { configuredVaultRoot } from './vault-root.js';
+import { struckPackageOf } from './verification-loop.js';
 
 /**
  * Whether the librarian's mission will run in a Windows worker slot: its working folder is then the
@@ -202,6 +203,14 @@ export async function maybeCreateDocTask(task: TaskRow): Promise<void> {
   // librarian closed every such doc empty, one wasted mission per run and a
   // stray return to the pilot. A code or research routine keeps its doc.
   if (task.type === 'chore' && task.routine_id != null) return;
+
+  // A task of a struck plan package (its own or its chain root's): the work was given up, there is
+  // nothing to document (live test 7, L7-7: a doc task for the review of a struck help page).
+  const struck = struckPackageOf(task);
+  if (struck !== null) {
+    console.log(`[doc-task] skip ${task.id}: it belongs to struck package #${struck}`);
+    return;
+  }
 
   // "Code only" pipelines: day mode explicitly chosen by the user to
   // go fast, the doc does not have to slot in.

@@ -59,3 +59,27 @@ test('a code or research task opened by a routine keeps its doc', async () => {
   assert.ok(await docFor('code', { routineId: 'rtn-1' }));
   assert.ok(await docFor('research', { routineId: 'rtn-1' }));
 });
+
+test('a task of a struck plan package gets no doc, its review included (live test 7, L7-7)', async () => {
+  const { items } = dbApi.createPlanWithItems({ project: PROJECT, title: 'Help page', items: [
+    { text: 'help page', kind: 'code' as const, acceptance: ['the page opens'], base: 'main' },
+    { text: 'log', kind: 'code' as const, acceptance: ['the log saves'], base: 'main' },
+  ] });
+  const [struck, kept] = items;
+  dbApi.dropPlanItem(struck!.id, 'not needed after all');
+  // The code task of the struck package and its review (whose chain root carries the package).
+  const code = randomUUID();
+  dbApi.createTask(code, 'Hilfeseite', 'acme.worker', { type: 'code', project: PROJECT });
+  dbApi.setTaskTodoId(code, struck!.id);
+  dbApi.updateTaskStatus(code, 'DONE', { doneComment: 'closed with its package' });
+  const review = randomUUID();
+  dbApi.createTask(review, 'review iter:1 — Hilfeseite', 'acme.worker', { type: 'review', project: PROJECT });
+  dbApi.setTaskVerificationMeta(review, 1, code);
+  dbApi.updateTaskStatus(review, 'DONE', { doneComment: 'pass' });
+  await maybeCreateDocTask(dbApi.getTask(review)!);
+  await maybeCreateDocTask(dbApi.getTask(code)!);
+  const docs = dbApi.listTasks().filter((t) => t.type === 'doc' && (t.deps.includes(review) || t.deps.includes(code)));
+  assert.deepEqual(docs, [], 'nothing to document for a struck package');
+  // A package that was not struck keeps its doc.
+  assert.ok(await docFor('code', { todoId: kept!.id }));
+});
