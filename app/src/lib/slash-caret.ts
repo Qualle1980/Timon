@@ -40,3 +40,32 @@ export function applySlash(
     caret: span.start + inserted.length,
   };
 }
+
+export type SlashEnterDecision =
+  | { kind: 'send-as-typed' }
+  | { kind: 'accept'; id: string };
+
+/**
+ * What Enter does while the slash popup is open.
+ *
+ * An exact known command (e.g. `/context`) is sent as typed — the popup must
+ * not rewrite it to a longer sibling (`/ahmad-context`). A partial query takes
+ * the highlighted suggestion. Arrow/Tab picking always takes that suggestion.
+ */
+export function slashEnterDecision(input: {
+  query: string;
+  knownIds: readonly string[];
+  suggestionIds: readonly string[];
+  selectedIndex: number;
+  /** True after ArrowUp/ArrowDown moved the highlight. */
+  selectionMoved: boolean;
+}): SlashEnterDecision {
+  const selected = input.suggestionIds[input.selectedIndex];
+  if (input.selectionMoved && selected) return { kind: 'accept', id: selected };
+  const q = input.query.toLowerCase();
+  if (input.knownIds.some((id) => id.toLowerCase() === q)) {
+    return { kind: 'send-as-typed' };
+  }
+  if (selected) return { kind: 'accept', id: selected };
+  return { kind: 'send-as-typed' };
+}

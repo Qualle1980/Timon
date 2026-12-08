@@ -2169,6 +2169,7 @@ export function ChatClient({
   // actual expansion/execution happens on the orchestrator side ON SEND.
   const [slashSel, setSlashSel] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashSelectionMoved, setSlashSelectionMoved] = useState(false);
   /** Caret position, reported by the composer on every input and selection
    *  change. The popup used to key off the whole input matching `^/xxx$`,
    *  which is why it never opened mid-sentence. */
@@ -2179,6 +2180,10 @@ export function ChatClient({
    *  span instead of replacing the whole sentence. */
   const slashHere = useMemo(() => slashSpanAt(input, caret), [input, caret]);
   const slashQuery = slashHere?.query ?? null;
+  const slashKnownIds = useMemo(
+    () => allSkills.filter((s) => !s.shadowed).map((s) => s.id),
+    [allSkills],
+  );
   const slashSuggestions = useMemo(() => {
     if (slashQuery === null) return [] as SkillItem[];
     // The project's own skills come first: they are what one reaches for
@@ -2194,7 +2199,7 @@ export function ChatClient({
   const slashOpen = slashQuery !== null && !slashDismissed && slashSuggestions.length > 0;
   // Resets the selection when the list changes; re-arms the popup when
   // leaving the bare-slash state (send, space, deletion).
-  useEffect(() => { setSlashSel(0); }, [slashQuery]);
+  useEffect(() => { setSlashSel(0); setSlashSelectionMoved(false); }, [slashQuery]);
   useEffect(() => { if (slashQuery === null) setSlashDismissed(false); }, [slashQuery]);
   const acceptSlash = useCallback((id: string) => {
     const here = slashHere;
@@ -6698,9 +6703,13 @@ export function ChatClient({
               capturePastedText,
               setCaret,
               slashOpen,
+              slashQuery: slashQuery ?? '',
               slashSuggestions,
+              slashKnownIds,
               slashSel,
               setSlashSel,
+              slashSelectionMoved,
+              setSlashSelectionMoved,
               setSlashDismissed,
               acceptSlash,
               recording,

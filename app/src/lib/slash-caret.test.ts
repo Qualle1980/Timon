@@ -1,7 +1,7 @@
 // french-ok-file: a French message typed around a slash command
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySlash, slashSpanAt } from './slash-caret';
+import { applySlash, slashEnterDecision, slashSpanAt } from './slash-caret';
 
 test('the menu opens on a slash that starts a word, wherever the caret is', () => {
   assert.deepEqual(slashSpanAt('/ge', 3), { query: 'ge', start: 0 });
@@ -31,4 +31,51 @@ test('accepting replaces the token alone, never the sentence around it', () => {
   // At the start, the historic case, unchanged.
   assert.deepEqual(applySlash('/ge', 3, slashSpanAt('/ge', 3)!, 'geo'),
     { text: '/geo ', caret: 5 });
+});
+
+test('Enter on an exact command sends it; partial and arrow-picked take a suggestion', () => {
+  const known = ['context', 'ahmad-context', 'compact'];
+  // `/context` is itself a command — do not rewrite to ahmad-context (first suggestion).
+  assert.deepEqual(
+    slashEnterDecision({
+      query: 'context',
+      knownIds: known,
+      suggestionIds: ['ahmad-context', 'context'],
+      selectedIndex: 0,
+      selectionMoved: false,
+    }),
+    { kind: 'send-as-typed' },
+  );
+  // `/cont` is only a prefix → first suggestion.
+  assert.deepEqual(
+    slashEnterDecision({
+      query: 'cont',
+      knownIds: known,
+      suggestionIds: ['ahmad-context', 'context'],
+      selectedIndex: 0,
+      selectionMoved: false,
+    }),
+    { kind: 'accept', id: 'ahmad-context' },
+  );
+  // Arrow-picked row wins even when the typed token is an exact command.
+  assert.deepEqual(
+    slashEnterDecision({
+      query: 'context',
+      knownIds: known,
+      suggestionIds: ['ahmad-context', 'context'],
+      selectedIndex: 0,
+      selectionMoved: true,
+    }),
+    { kind: 'accept', id: 'ahmad-context' },
+  );
+  assert.deepEqual(
+    slashEnterDecision({
+      query: 'cont',
+      knownIds: known,
+      suggestionIds: ['ahmad-context', 'context'],
+      selectedIndex: 1,
+      selectionMoved: true,
+    }),
+    { kind: 'accept', id: 'context' },
+  );
 });
