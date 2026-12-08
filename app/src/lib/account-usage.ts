@@ -56,7 +56,7 @@ export type UsageFailureAction = 'retry' | 'keep' | 'show-error';
 /**
  * After a transient usage probe failure: retry once; if it still fails, keep
  * the last good gauges when we have them, and show the error only when we never
- * had a value (avoids "Nutzung nicht verfügbar (500)" flashing over real %).
+ * had a value (avoids the "usage unavailable (500)" notice flashing over real figures).
  */
 export function usageFailureAction(input: {
   transient: boolean;
