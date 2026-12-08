@@ -52,6 +52,27 @@ test('code written on claude, review planned on claude: it moves to grok', () =>
   assert.ok(route?.ok && route.switched && route.backend === 'grok' && route.model !== null, "moved to grok with grok's own model named");
 });
 
+test('a moved review is told to its pilot once, with the reason (LT8 L8-10)', () => {
+  const notices = () => db.prepare(`SELECT to_agent, payload FROM agent_messages WHERE kind = 'notification' ORDER BY rowid`).all() as Array<{ to_agent: string; payload: string }>;
+  const review = chain('claude');
+  const pilotMission = randomUUID();
+  dbApi.createMission(pilotMission, 'Jarvis', 'drive the plan');
+  db.prepare('UPDATE tasks SET creator_mission_id = ? WHERE id = ?').run(pilotMission, review.id);
+  const task = dbApi.getTask(review.id)!;
+  const before = notices().length;
+  assert.ok(routeReviewIndependently(task, 'claude', 'sonnet')?.ok);
+  // The next tick routes it again (a later check may hold it): no second notice.
+  routeReviewIndependently(task, 'claude', 'sonnet');
+  const sent = notices().slice(before);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.to_agent, 'Jarvis');
+  const payload = JSON.parse(sent[0]!.payload) as { title: string; body: string; task_id: string; kind: string };
+  assert.equal(payload.title, `Reviewer moved from claude to grok: ${task.title}`);
+  assert.match(payload.body, /same vendor as the code it judges \(rule P15\)/);
+  assert.equal(payload.task_id, task.id);
+  assert.equal(payload.kind, 'report');
+});
+
 test('the recorded turn names the builder, not the agent config of today (wrong: a repointed agent hides who wrote it)', () => {
   // No frozen override: the agent "coder" may point anywhere now; the turn says claude ran it.
   const route = routeReviewIndependently(chain(null, null, 'claude'), 'claude', null);
