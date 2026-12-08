@@ -4887,6 +4887,9 @@
     "conversationContinued": "Neuer Chat: Der General macht hier mit seiner Übergabe weiter.",
     "conversationWaiting": "Warte, bis der Platz des Generals frei ist: Der neue Chat startet gleich von selbst.",
     "conversationFailed": "Der neue Chat konnte nicht starten: {error}",
+    "compactedNotice": "Kontext komprimiert: {before} → {after}",
+    "compactedNoticeBefore": "Kontext komprimiert: {before}",
+
     "freshSessionCompacted": "Kontextgrenze erreicht: Der General hat seine Übergabe geschrieben und macht mit frischem Kontext weiter.",
     "freshSession": "Übergabe geprüft: Der General macht mit frischem Kontext weiter.",
     "handoffComing": "Übergabe kommt",

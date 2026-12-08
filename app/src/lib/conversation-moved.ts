@@ -19,6 +19,15 @@ export function movedTarget(payload: unknown): string | null {
 }
 
 /**
+ * The successor a cached (or otherwise restored) conversation opens as read-only with
+ * `ConversationMovedBar` (live test 7, L7-5). Absent or empty: the composer stays.
+ */
+export function cachedMovedTo(state: { movedTo?: string | null } | null | undefined): string | null {
+  const to = state?.movedTo;
+  return typeof to === 'string' && to.trim() !== '' ? to : null;
+}
+
+/**
  * Where the window on `current` goes after a move: the new chat when it shows the conversation that
  * moved, null otherwise (another chat or page is never pulled away). A malformed payload moves nothing.
  */
@@ -30,6 +39,33 @@ export function followConversationMove(payload: unknown, current: string): strin
   try { url = new URL(current); } catch { return null; }
   if (url.pathname !== '/chat' || url.searchParams.get('mission') !== from) return null;
   return chatHref(agent, to);
+}
+
+/** What a live `context_conversation_moved` does in the chat that just saw it. */
+export type LiveConversationMoveFollow =
+  | { action: 'navigate'; href: string }
+  | { action: 'bind'; missionId: string };
+
+/**
+ * Live follow of a conversation move (live test 7, L7-2): navigate only when the page itself is
+ * `/chat` showing the old mission (same rule as {@link followConversationMove}); in any other host
+ * that is bound to that mission (embedded /general, forced, compact) bind the successor in place;
+ * another mission on screen does nothing.
+ */
+export function liveConversationMoveFollow(
+  payload: unknown,
+  currentUrl: string,
+  boundMissionId: string | null | undefined,
+): LiveConversationMoveFollow | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const { agent, from, to } = payload as { agent?: unknown; from?: unknown; to?: unknown };
+  if (typeof agent !== 'string' || typeof from !== 'string' || typeof to !== 'string' || !agent || !from || !to) {
+    return null;
+  }
+  const href = followConversationMove(payload, currentUrl);
+  if (href) return { action: 'navigate', href };
+  if (boundMissionId === from) return { action: 'bind', missionId: to };
+  return null;
 }
 
 /**
