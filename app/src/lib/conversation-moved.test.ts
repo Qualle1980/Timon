@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  cachedMovedTo,
   currentConversationHref,
   followConversationMove,
   liveConversationMoveFollow,
@@ -13,6 +14,14 @@ test('the old chat reads where its conversation moved', () => {
   assert.equal(movedTarget({ to: '' }), null);
   assert.equal(movedTarget(null), null);
   assert.equal(movedTarget('new-id'), null);
+});
+
+test('a cached conversation restores its moved-to successor for the read-only bar (L7-5)', () => {
+  assert.equal(cachedMovedTo({ movedTo: 'live-id' }), 'live-id');
+  assert.equal(cachedMovedTo({ movedTo: '  ' }), null);
+  assert.equal(cachedMovedTo({ movedTo: null }), null);
+  assert.equal(cachedMovedTo({}), null);
+  assert.equal(cachedMovedTo(null), null);
 });
 
 test('the window showing the conversation that moved follows it; any other stays put', () => {

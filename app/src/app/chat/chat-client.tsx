@@ -325,7 +325,7 @@ import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/li
 import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
 import { ConversationMovedBar } from '@/components/chat/conversation-moved';
-import { CONVERSATION_MOVED_EVENT, liveConversationMoveFollow, movedTarget } from '@/lib/conversation-moved';
+import { cachedMovedTo, CONVERSATION_MOVED_EVENT, liveConversationMoveFollow, movedTarget } from '@/lib/conversation-moved';
 import {
   CONTEXT_COMPACTED_EVENT,
   compactedContextTokens,
@@ -480,6 +480,8 @@ type ChatCacheState = {
   missionOwner: { missionId: string; owner: MissionOwner | null } | null;
   missionAgent: string | null;
   currentSessionId: string | null;
+  /** Successor when this conversation moved on; restores the read-only bar (L7-5). */
+  movedTo: string | null;
   historyCursor: HistoryCursor;
   turnSeq: number;
   retryLine: { id: string; line: RetryLine } | null;
@@ -2841,7 +2843,7 @@ export function ChatClient({
       seenSize: seenEvents.current.size,
       state: {
         messages, stats, liveStats, agentTodos, missionBackend, missionModel, missionCwd,
-        missionReasoningEffort, missionOwner, missionAgent, currentSessionId,
+        missionReasoningEffort, missionOwner, missionAgent, currentSessionId, movedTo,
       },
     };
   });
@@ -2915,6 +2917,8 @@ export function ChatClient({
     setMissionOwner(state.missionOwner);
     setMissionAgent(state.missionAgent);
     setCurrentSessionId(state.currentSessionId);
+    // clearView reset movedTo; put the successor back so the bar returns (L7-5).
+    setMovedTo(cachedMovedTo(state));
     historyCursor.current = state.historyCursor;
     setHasOlderHistory(state.historyCursor.hasMore);
     turnSeq.current = state.turnSeq;

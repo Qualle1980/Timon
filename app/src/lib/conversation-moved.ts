@@ -19,6 +19,15 @@ export function movedTarget(payload: unknown): string | null {
 }
 
 /**
+ * The successor a cached (or otherwise restored) conversation opens as read-only with
+ * `ConversationMovedBar` (live test 7, L7-5). Absent or empty: the composer stays.
+ */
+export function cachedMovedTo(state: { movedTo?: string | null } | null | undefined): string | null {
+  const to = state?.movedTo;
+  return typeof to === 'string' && to.trim() !== '' ? to : null;
+}
+
+/**
  * Where the window on `current` goes after a move: the new chat when it shows the conversation that
  * moved, null otherwise (another chat or page is never pulled away). A malformed payload moves nothing.
  */
