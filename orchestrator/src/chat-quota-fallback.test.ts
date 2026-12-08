@@ -44,6 +44,16 @@ async function until(check: () => boolean): Promise<void> {
   await mountOfficialProviders();
 }
 
+// The General never falls back on its own (LT8 2026-12-08). A lone test orchestrator would hold
+// the General's seat by role, so the seat goes to an agent of its own first.
+{
+  const { chooseMainAgent } = await import('./main-agent.js');
+  upsertAgent({ name: 'test-general', system_prompt: 'x', config: {
+    role: 'orchestrator', cwd: process.env.TIMON_HOME, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE',
+  } });
+  assert.deepEqual(chooseMainAgent('test-general'), { ok: true, name: 'test-general' });
+}
+
 test('quota rejection resumes the same chat once, with its history and permissions', { timeout: 20000 }, async () => {
   const host = getHost();
   const original = host.spawn;
