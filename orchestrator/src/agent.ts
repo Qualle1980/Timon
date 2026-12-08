@@ -4546,9 +4546,11 @@ async function supersedeGeneralConversations(newId: string): Promise<{ release: 
  * 2026-12-08): the ones its missions used that day, `TaskStop` included (it stopped a command that
  * had gone to the background). Skills and the todo list stay out: it used neither, and both are
  * prompt weight on every request. Timon's own tools come through MCP, behind tool search.
+ * `Agent` (LT8 L8-6): research and broad searches go to a sub-agent, as in Claude Code, which
+ * reads in its own context and hands back a short answer instead of filling the General's.
  */
 export const GENERAL_BUILTIN_TOOLS: readonly string[] = Object.freeze([
-  'Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'ToolSearch', 'TaskStop',
+  'Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'ToolSearch', 'TaskStop', 'Agent',
 ]);
 
 /** How long Timon waits for the General's in-place compaction turn before it gives up on it. */

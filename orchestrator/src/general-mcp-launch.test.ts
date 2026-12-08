@@ -640,8 +640,9 @@ test("the person's conversation with the main agent on claude offers a fixed set
     assert.equal(run.error, undefined);
     // Live test 7: Claude Code's whole built-in set (27k tokens) and its skills listing went out
     // with every request of the General; only the tools it used that day are offered.
+    // LT8 L8-6: Agent lets the General hand research to a sub-agent, as in Claude Code.
     const tools = run.args.filter((arg) => arg.startsWith('--tools'));
-    assert.deepEqual(tools, ['--tools=Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,ToolSearch,TaskStop']);
+    assert.deepEqual(tools, ['--tools=Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,ToolSearch,TaskStop,Agent']);
     // Tool search for every MCP tool, through a settings source that wins over the General's own
     // project settings (W:\wg\.claude\settings.json says auto:5; a launch variable loses to it).
     const settings = valueOf(run.args, '--settings');
