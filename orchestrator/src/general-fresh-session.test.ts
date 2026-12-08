@@ -1,7 +1,7 @@
 /**
- * After the General's CLI compacted on its own, the turn that wrote the handoff ends and the next
- * one starts on a fresh session pointed at that handoff (`general-context-window.ts`): no `--resume`,
- * the mission and its thread go on. A person's `/compact`, and any other agent's conversation,
+ * After the General's CLI compacted on its own, the turn that wrote the handoff ends and the General
+ * moves to a NEW conversation whose first message points at that handoff (owner decision
+ * 2026-12-08): no `--resume`, the old conversation is closed and points at the new one. A person's `/compact`, and any other agent's conversation,
  * keep their session.
  */
 import './test-home.js';
@@ -89,6 +89,8 @@ const missions: string[] = [];
 after(() => {
   bus.off('event', onEvent);
   for (const id of missions) killAgent(id, { source: 'test' });
+  // A conversation a move opened and a failed assertion never named: no process outlives the file.
+  for (const m of dbApi.listRunningMissions()) killAgent(m.id, { source: 'test' });
   removeProfile();
   removeDialect();
 });
@@ -107,31 +109,41 @@ async function settle(ms = 300): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-test('an automatic compaction of the General ends in a fresh session that reads the handoff', async () => {
+/** The conversation `from` moved to, once its move is recorded. */
+const movedTo = (from: string): string | null => {
+  const ev = dbApi.listEvents(from).find((e) => e.type === 'context_conversation_moved');
+  if (!ev) return null;
+  const payload = (typeof ev.payload === 'string' ? JSON.parse(ev.payload) : ev.payload) as { to?: string };
+  return payload.to ?? null;
+};
+
+test('an automatic compaction of the General moves it to a new conversation that reads the handoff', async () => {
   const before = launches.length;
   const missionId = await spawnAgent(GENERAL, 'hello');
   missions.push(missionId);
   await until(() => resultCount(missionId) === 1, 'the first result');
-  const firstSession = dbApi.getMission(missionId)?.session_id;
-  assert.ok(firstSession, 'the first session is recorded');
 
   assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
-  // The compacted turn's result, then the kickoff turn of the fresh process.
-  await until(() => launches.length === before + 2, 'the fresh launch');
-  await until(() => resultCount(missionId) === 3, 'the fresh session answers');
+  // The compacted turn's result, then the kickoff turn of the new conversation.
+  await until(() => launches.length === before + 2, 'the new launch');
+  await until(() => movedTo(missionId) !== null, 'the old conversation points at the new one');
+  const next = movedTo(missionId)!;
+  missions.push(next);
+  await until(() => resultCount(next) === 1, 'the new conversation answers');
   const fresh = launches[before + 1]!;
   assert.equal(fresh.resume, null, 'no --resume: a fresh session');
   assert.match(fresh.message, /Read your handoff first: \/handoffs\/2026-12-05-1730\.md/);
-  await until(() => dbApi.getMission(missionId)?.session_id !== firstSession, 'the new session replaces the old one');
-  assert.ok(isRunning(missionId), 'the fresh CLI owns the conversation');
-  assert.equal(dbApi.getMission(missionId)?.status, 'running');
-  assert.ok(!completed.includes(missionId), 'the fresh start is not the end of the mission');
-  const marker = dbApi.listEvents(missionId).find((e) => e.type === 'context_fresh_session');
-  assert.ok(marker, 'the thread says the session started afresh');
+  assert.notEqual(next, missionId, 'a new conversation, not the same mission');
+  assert.equal(dbApi.getMission(next)?.forked_from, missionId);
+  assert.equal(dbApi.getMission(missionId)?.status, 'terminated', 'the old conversation is closed');
+  await until(() => completed.includes(missionId), 'its window hears that it ended');
+  assert.ok(isRunning(next), 'the new CLI owns the General');
+  assert.ok(!isRunning(missionId));
+  assert.equal(dbApi.currentMainConversation(null), next, 'the current conversation is the new one');
 
-  // Once only: the next message goes to the fresh process.
-  assert.equal(await sendToAgent(missionId, 'go on'), 'delivered');
-  await until(() => resultCount(missionId) === 4, 'the next result');
+  // Once only: the next message goes to the new process.
+  assert.equal(await sendToAgent(next, 'go on'), 'delivered');
+  await until(() => resultCount(next) === 2, 'the next result');
   assert.equal(launches.length, before + 2);
 });
 
@@ -144,9 +156,10 @@ test('a person\'s /compact keeps the General\'s session', async () => {
   await until(() => resultCount(missionId) === 2, 'the compacted turn');
   await settle();
   assert.equal(launches.length, before + 1, 'no relaunch');
+  assert.equal(movedTo(missionId), null, 'no new conversation');
 });
 
-test('a fresh session waits while the General\'s slot is still taken, then starts (K2)', async () => {
+test('the new conversation waits while the General\'s slot is still taken, then starts (K2)', async () => {
   setFreshSessionSlotWaitForTest({ waitMs: 3000, retryMs: 50 });
   try {
     const before = launches.length;
@@ -155,20 +168,22 @@ test('a fresh session waits while the General\'s slot is still taken, then start
     await until(() => resultCount(missionId) === 1, 'the first result');
     busyLaunches = 2;
     assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
-    await until(() => launches.length === before + 2, 'the fresh launch after the slot came free');
-    await until(() => resultCount(missionId) === 3, 'the fresh session answers');
+    await until(() => launches.length === before + 2, 'the new launch after the slot came free');
+    const next = movedTo(missionId)!;
+    missions.push(next);
+    await until(() => resultCount(next) === 1, 'the new conversation answers');
     assert.equal(busyLaunches, 0, 'both busy refusals were met');
     assert.equal(launches[before + 1]!.resume, null);
-    assert.equal(dbApi.getMission(missionId)?.status, 'running');
-    assert.ok(isRunning(missionId), 'the fresh CLI owns the conversation');
-    assert.ok(!completed.includes(missionId), 'a busy slot does not end the mission');
+    assert.equal(dbApi.getMission(next)?.status, 'running');
+    assert.ok(isRunning(next), 'the new CLI owns the General');
+    assert.ok(!completed.includes(next), 'a busy slot does not end the new conversation');
   } finally {
     busyLaunches = 0;
     setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
   }
 });
 
-test('a fresh session gives up once its slot stays taken past the wait', async () => {
+test('the new conversation gives up once its slot stays taken past the wait, and says so', async () => {
   setFreshSessionSlotWaitForTest({ waitMs: 200, retryMs: 50 });
   try {
     const missionId = await spawnAgent(GENERAL, 'hello');
@@ -176,8 +191,12 @@ test('a fresh session gives up once its slot stays taken past the wait', async (
     await until(() => resultCount(missionId) === 1, 'the first result');
     busyLaunches = 1000;
     assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
-    await until(() => dbApi.getMission(missionId)?.status !== 'running', 'the mission ends after the wait');
-    assert.equal(dbApi.getMission(missionId)?.status, 'terminated');
+    await until(() => movedTo(missionId) !== null, 'the move');
+    const next = movedTo(missionId)!;
+    missions.push(next);
+    await until(() => dbApi.getMission(next)?.status !== 'running', 'the new conversation ends after the wait');
+    assert.equal(dbApi.getMission(next)?.status, 'terminated');
+    await until(() => dbApi.listEvents(next).some((e) => e.type === 'context_conversation_failed'), 'the failure is in its thread');
   } finally {
     busyLaunches = 0;
     setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });

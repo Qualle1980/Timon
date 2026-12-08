@@ -291,3 +291,20 @@ test('route: a person cannot write to a worker, only to the General (Ahmad: a pr
     server.close();
   }
 });
+
+// Last in the file: it notes a current conversation for the account-less owner the tests above share.
+test('only the current General conversation decides; one it replaced does not (Wrong: a replaced or stand-in Jarvis answers)', async () => {
+  const { general: replaced, worker } = delegated();
+  const current = randomUUID();
+  dbApi.createMission(current, GENERAL, 'the General, moved to a new conversation');
+  dbApi.setCurrentMainConversation(null, current);
+  const pending = requestPermission(bash(worker, 'node migrate.js'));
+  await tick();
+  const [card] = listPending(worker);
+  const refused = decideAsGeneral(card!.id, replaced, 'allow', 'looks fine');
+  assert.equal(refused.ok, false);
+  assert.equal(refused.ok === false ? refused.code : null, 'general_superseded');
+  assert.equal(listPending(worker).length, 1, 'still waiting');
+  assert.deepEqual(decideAsGeneral(card!.id, current, 'deny', 'not needed'), { ok: true });
+  await pending;
+});

@@ -324,6 +324,8 @@ import { isFenceRefusal } from '@/lib/mission-isolation';
 import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/lib/places';
 import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
+import { ConversationMovedBar } from '@/components/chat/conversation-moved';
+import { CONVERSATION_MOVED_EVENT, movedTarget } from '@/lib/conversation-moved';
 
 // Cards a few messages only carry, and the model dialog: fetched when one is
 // drawn, not with every chat (docs/BUNDLE-SIZE.md).
@@ -1412,6 +1414,9 @@ export function ChatClient({
   // what the bar above the composer offers, and the words to send again (`GeneralSlotOfferBar`).
   const [slotOffer, setSlotOffer] = useState<{ offer: GeneralSlotOffer; text: string } | null>(null);
   const [currentMissionId, setCurrentMissionId] = useState<string | null>(null);
+  // The General's conversation on screen was closed and moved to this one (`context_conversation_moved`):
+  // the thread stays readable, the composer gives way to a way to the current chat.
+  const [movedTo, setMovedTo] = useState<string | null>(null);
   // A draft belongs to the conversation on screen: the bound mission, or the
   // pinned one while binding, else the agent's not-yet-started conversation.
   const draftOwner = draftKey(agentId, currentMissionId ?? forcedMission);
@@ -2956,6 +2961,8 @@ export function ChatClient({
         setMissionCwd(null);
         setMissionReasoningEffort(null);
         setCurrentMissionId(missionId);
+        // Whether this conversation moved on is read again from its own thread.
+        setMovedTo(null);
       };
       clearView();
       const timer = startChatBind(missionId);
@@ -3100,6 +3107,7 @@ export function ChatClient({
     activeStream.current?.close();
     activeStream.current = null;
     activeMissionId.current = null;
+    setMovedTo(null);
     // Pending turns belonged to the conversation we're leaving: keeping
     // them would send them into the next mission, out of their context.
     queuedTurns.current = [];
@@ -3924,6 +3932,42 @@ export function ChatClient({
           content: '',
           notice: recoveryLabel(context),
           handover: { kind: 'recovery', from: side, to: side, context },
+        },
+      ]);
+      return;
+    }
+    // The General handed its context on and Timon moved it to a new conversation (owner decision
+    // 2026-12-08): this one is closed for good. Read live, the window follows at once; read from
+    // the history, the chat stays where it is, read-only, with its way to the current one.
+    if (meta.type === CONVERSATION_MOVED_EVENT) {
+      const to = movedTarget(payload);
+      setLiveStats((s) => (s.generalHandoff === undefined ? s : { ...s, generalHandoff: undefined }));
+      setMessages((m) => [
+        ...m,
+        { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice: i18n('compact.conversationMoved') },
+      ]);
+      if (to) {
+        setMovedTo(to);
+        if (!replaying.current && ingestTarget.current === null) openChat(chatHref(agentId, to), router);
+      }
+      return;
+    }
+    // The first line of the new conversation: where it comes from.
+    if (meta.type === 'context_conversation_continued') {
+      setMessages((m) => [
+        ...m,
+        { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice: i18n('compact.conversationContinued') },
+      ]);
+      return;
+    }
+    // The new conversation could not start: said in its thread, never a silent end.
+    if (meta.type === 'context_conversation_failed') {
+      const error = (payload as { error?: unknown } | null)?.error;
+      setMessages((m) => [
+        ...m,
+        {
+          id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '',
+          notice: i18n('compact.conversationFailed', { error: typeof error === 'string' ? error : '' }),
         },
       ]);
       return;
@@ -6518,6 +6562,9 @@ export function ChatClient({
               like the rail cards. */}
           {/* The composer is the occupant of the `chat.composer` slot: the
               page mounts the slot, not the input. */}
+          {movedTo ? (
+            <ConversationMovedBar agent={agentId} successor={movedTo} />
+          ) : (
           <ChatComposerSlot
             variant={setup ? 'setup' : undefined}
             value={{
@@ -6572,6 +6619,7 @@ export function ChatClient({
               newMission,
             }}
           />
+          )}
         </div>
 
       </div>

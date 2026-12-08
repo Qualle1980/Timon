@@ -1726,6 +1726,10 @@
     "orgRootDrop": "Déposez ici pour remettre un agent sous son responsable par défaut", "mainSeatEmpty": "Aucun orchestrateur principal", "mainSeatEmptyHint": "Les agents sans responsable restent à la racine tant que personne n'occupe la place. Depuis un terminal : `timon agent set-main <name>`.", "mainSeatNoCandidate": "Aucun agent ne peut occuper la place : donnez le rôle d'orchestrateur à un agent sans projet.", "mainSeatSet": "Définir {name} comme orchestrateur principal"
   },
   "chatPage": {
+    "conversationMoved": {
+      "notice": "Cette conversation est fermée : le Général continue dans un nouveau chat.",
+      "openCurrent": "Aller au chat actuel"
+    },
     "allowSession": "Autoriser pour cette session",
     "allowAlways": "Toujours autoriser",
     "allowCovers": "Couvre {motif}",
@@ -4472,6 +4476,9 @@
     "new": "Nouveau"
   },
   "compact": {
+    "conversationMoved": "Le Général a transmis son contexte et continue dans un nouveau chat.",
+    "conversationContinued": "Nouveau chat : le Général continue ici à partir de sa passation.",
+    "conversationFailed": "Le nouveau chat n'a pas pu démarrer : {error}",
     "freshSessionCompacted": "Limite de contexte atteinte : le Général a écrit sa passation et continue avec un contexte neuf.",
     "freshSession": "Passation vérifiée : le Général continue avec un contexte neuf.",
     "handoffComing": "Passation à venir",

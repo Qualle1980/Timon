@@ -425,6 +425,19 @@ test('the board focus of a new project reaches only its owner\'s global stream',
   owner.close(); stranger.close(); perMission.close();
 });
 
+test("the General's move to a new conversation reaches only its owner's global stream", () => {
+  const owner = fakeStream({ auth: adaAuth });
+  const stranger = fakeStream({ auth: adminAuth });
+  const perMission = fakeStream({ missionId: adaMission, auth: adaAuth });
+  const marks = [owner.chunks.length, stranger.chunks.length, perMission.chunks.length];
+  bus.publish({ kind: 'general_conversation_moved', ownerUserId: ada.id, agent: 'ada.agent', from: adaMission, to: 'next-mission' });
+  const got = (s: FakeStream, mark: number) => s.chunks.slice(mark).join('');
+  assert.match(got(owner, marks[0]!), /event: general_conversation_moved\ndata: \{"agent":"ada\.agent","from":"[^"]+","to":"next-mission"\}/);
+  assert.doesNotMatch(got(stranger, marks[1]!), /general_conversation_moved/);
+  assert.doesNotMatch(got(perMission, marks[2]!), /general_conversation_moved/);
+  owner.close(); stranger.close(); perMission.close();
+});
+
 test('a finished turn sounds for an interactive mission of the viewer, never a task\'s or a failed one', () => {
   const taskMission = randomUUID();
   const taskId = randomUUID();

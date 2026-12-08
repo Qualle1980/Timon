@@ -1726,6 +1726,10 @@
     "orgRootDrop": "Drop here to put an agent back under its default manager", "mainSeatEmpty": "No main orchestrator", "mainSeatEmptyHint": "Agents without a manager stay at the root until an agent holds the seat. From a terminal: `timon agent set-main <name>`.", "mainSeatNoCandidate": "No agent can hold the seat: give the orchestrator role to an agent without a project.", "mainSeatSet": "Set {name} as main orchestrator"
   },
   "chatPage": {
+    "conversationMoved": {
+      "notice": "This conversation is closed: the General continues in a new chat.",
+      "openCurrent": "Go to current chat"
+    },
     "allowSession": "Allow for this session",
     "allowAlways": "Always allow",
     "allowCovers": "Covers {motif}",
@@ -4472,6 +4476,9 @@
     "new": "New"
   },
   "compact": {
+    "conversationMoved": "The General handed its context on and continues in a new chat.",
+    "conversationContinued": "New chat: the General continues here from its handoff.",
+    "conversationFailed": "The new chat could not start: {error}",
     "freshSessionCompacted": "Context limit reached: the General wrote its handoff and continues on a fresh context.",
     "freshSession": "Handoff checked: the General continues on a fresh context.",
     "handoffComing": "Handoff coming",

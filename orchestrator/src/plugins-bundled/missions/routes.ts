@@ -991,10 +991,14 @@ export function registerRoutes(
       res.status(400).json(apiError('agent_query_required', 'expected ?agent=NAME'));
       return;
     }
-    const pick = pickLatestMission(
-      scopedDb(viewerFromRequest(req)).listLatestMissionCandidates(agent, undefined, archiveOwner(req) ?? undefined),
-      isRunning,
-    );
+    const viewer = viewerFromRequest(req);
+    const scope = scopedDb(viewer);
+    // The General: the owner's current conversation first (it moves on a handoff, before its
+    // first event), the most recent activity only when none is noted or it is not this agent's.
+    const current = dbApi.currentMainConversation(req.auth?.user?.id ?? (viewer && !viewer.isSuperadmin ? viewer.id : null));
+    const pointed = current ? scope.getMission(current) : undefined;
+    const pick = (pointed && pointed.agent_name.toLowerCase() === agent.toLowerCase() ? pointed : undefined)
+      ?? pickLatestMission(scope.listLatestMissionCandidates(agent, undefined, archiveOwner(req) ?? undefined), isRunning);
     res.json({
       mission: pick
         ? {
@@ -1002,7 +1006,7 @@ export function registerRoutes(
             agent_name: pick.agent_name,
             status: pick.status,
             started_at: pick.started_at,
-            last_event_at: pick.last_event_at,
+            last_event_at: 'last_event_at' in pick ? pick.last_event_at : dbApi.lastEventAt(pick.id) ?? null,
             running: isRunning(pick.id),
           }
         : null,
@@ -2164,6 +2168,7 @@ export function registerRoutes(
       switch (r.code) {
         case 'general_only': res.status(r.status).json(apiError('general_only', r.message)); return;
         case 'general_self_approval': res.status(r.status).json(apiError('general_self_approval', r.message)); return;
+        case 'general_superseded': res.status(r.status).json(apiError('general_superseded', r.message)); return;
         case 'permission_not_delegated': res.status(r.status).json(apiError('permission_not_delegated', r.message)); return;
         case 'permission_person_only': res.status(r.status).json(apiError('permission_person_only', r.message)); return;
         case 'permission_request_gone': res.status(r.status).json(apiError('permission_request_gone', r.message)); return;

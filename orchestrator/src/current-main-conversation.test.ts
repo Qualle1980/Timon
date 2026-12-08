@@ -37,8 +37,11 @@ const tokenMission = randomUUID();
 dbApi.createMission(tokenMission, OTHER, 'an agent that spawns', { channel: 'dispatcher' }, person.id);
 
 // The launch is a stand-in: it only writes the row a real spawn writes first.
+/** Whether each launch was asked to take over from a General conversation still running. */
+const supersedes = new Map<string, boolean>();
 const handler = createSpawnHandler(async (agent, brief, source, opts) => {
   const id = opts!.missionId!;
+  supersedes.set(id, opts?.supersedeGeneral === true);
   dbApi.createMission(id, agent, brief, source, opts?.ownerUserId ?? null);
   return id;
 });
@@ -86,4 +89,14 @@ test('a person who starts a General conversation makes it the current one; an ag
   // Writing into the earlier conversation again makes it the current one.
   notePersonTurn(a);
   assert.equal(dbApi.currentMainConversation(person.id), a);
+});
+
+test("a person's new chat asks to take over from the running General; an agent's spawn or handed-on work does not", async () => {
+  const chat = await spawn('person', { agent: GENERAL, mission: 'a fresh chat', source_channel: 'web' });
+  assert.equal(supersedes.get(chat), true, 'the new chat replaces the General instead of failing on its slot');
+  const byAgent = await spawn('agent', { agent: GENERAL, mission: 'spawned by an agent', source_channel: 'web' });
+  assert.equal(supersedes.get(byAgent), false, 'a token never closes the General');
+  const child = await spawn('person', { agent: GENERAL, mission: 'a child', source_channel: 'web',
+    source_meta: { parent_mission_id: chat, parent_agent: GENERAL } });
+  assert.equal(supersedes.get(child), false, 'work handed on is no new chat');
 });

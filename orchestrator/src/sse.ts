@@ -300,6 +300,12 @@ export function sseHandler(req: Request, res: Response): void {
       writeEvent('board_focus', { project: ev.project });
       return;
     }
+    if (ev.kind === 'general_conversation_moved') {
+      // Same audience as a navigation: the owner's own screen only.
+      if (filter !== null || !viewer || ev.ownerUserId === null || viewer.id !== ev.ownerUserId) return;
+      writeEvent('general_conversation_moved', { agent: ev.agent, from: ev.from, to: ev.to });
+      return;
+    }
     if (ev.kind === 'plugin_realtime') {
       if (filter !== null || !viewer || viewer.id !== ev.ownerUserId) return;
       writeEvent(`plugin:${ev.pluginId}:${ev.topic}`, {

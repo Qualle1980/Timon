@@ -20,7 +20,7 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 process.env.TIMON_WAKE_SWEEP_MS = '100';
 await import('../tests/helpers/claude-provider.js');
 
-const { upsertAgent } = await import('./agent.js');
+const { upsertAgent, holdGeneralRolloverForTest } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { MAIN_AGENT_KEY } = await import('./main-agent.js');
 const { notePersonTurn } = await import('./general-conversation.js');
@@ -172,4 +172,46 @@ test('(d) work an ordinary orchestrator started: its return still goes to that m
   assert.equal(dbApi.getMessage(noticeId)?.status, 'picked');
   assert.deepEqual(delivered, [lead.slice(0, 8)], 'the orchestrator that started the work reads it');
   assert.deepEqual(spawned, []);
+});
+
+test('(e) a return while the General\'s conversation moves waits, then goes to the new one; no wake mission meanwhile', { timeout: 20000 }, async () => {
+  const ownerId = owner();
+  const a = conversation(GENERAL, ownerId);
+  notePersonTurn(a);
+  const { noticeId } = returnOf(a, GENERAL, ownerId);
+  // The move under way: the pointer already names the new conversation B, whose process is not up yet.
+  const b = conversation(GENERAL, ownerId);
+  notePersonTurn(b);
+  const release = holdGeneralRolloverForTest(ownerId, GENERAL, [a, b]);
+  const delivered: string[] = [];
+  const spawned: string[] = [];
+  const log = console.log;
+  console.log = (...args: unknown[]) => {
+    const line = String(args[0]);
+    const into = /msg\(s\) delivered into mission ([0-9a-f]{8})/.exec(line);
+    if (into) delivered.push(into[1]!);
+    const wake = /\[wake\] wake \S+ \(mission ([0-9a-f]{8})/.exec(line);
+    if (wake) spawned.push(wake[1]!);
+    log(...args);
+  };
+  let stop: (() => void) | undefined;
+  let released = false;
+  try {
+    stop = startWake();
+    // Several sweeps (100 ms each) pass during the move.
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(dbApi.getMessage(noticeId)?.status, 'pending', 'the return waits for the move');
+    assert.deepEqual(spawned, [], 'no wake mission stands in for the General');
+    assert.deepEqual(delivered, []);
+    release();
+    released = true;
+    await until(() => dbApi.getMessage(noticeId)?.status !== 'pending');
+    assert.equal(dbApi.getMessage(noticeId)?.status, 'picked');
+    assert.deepEqual(delivered, [b.slice(0, 8)], 'the new conversation reads it');
+    assert.deepEqual(spawned, []);
+  } finally {
+    if (!released) release();
+    stop?.();
+    console.log = log;
+  }
 });
