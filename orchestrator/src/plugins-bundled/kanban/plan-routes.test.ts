@@ -181,6 +181,24 @@ test('a started package whose code card is still PENDING is struck and the card 
   assert.equal(dbApi.listTasksByTodo(item.id).filter((t) => t.status !== 'DONE').length, 0);
 });
 
+test('the review catch-up leaves the card of a struck package DONE (live test 6, L6-1)', async () => {
+  const plan = await submit();
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const root = (started.json.task as { id: string }).id;
+  const r = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'the person changed the goal' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  // The sweep that gives a DONE code card without a review its review: a struck card has no work
+  // to review, and it used to go BLOCKED ("the branch diff could not be read") with an alert.
+  const { reconcileMissingReviews } = await import('../../verification-loop.js');
+  await reconcileMissingReviews();
+  const after = dbApi.getTask(root)!;
+  assert.equal(after.status, 'DONE');
+  assert.equal(after.blocked_reason, null);
+  assert.equal(dbApi.listTasks().filter((t) => t.type === 'review' && t.parent_task_id === root).length, 0);
+});
+
 test('a started package whose code card is IN_PROGRESS stays unstrikable', async () => {
   const plan = await submit();
   const item = plan.items[0]!;
