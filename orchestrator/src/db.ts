@@ -10888,6 +10888,53 @@ export const dbApi = {
     return this.getProjectTodo(todoId);
   },
   /**
+   * Closes what a struck package left on the board (K5, live test 4): every
+   * PENDING or BLOCKED task of its chains (root, reviews, corrections, merge,
+   * documentation) goes DONE with `package #N was struck: <reason>`. A BLOCKED
+   * review stayed on the board after its plan closed.
+   *
+   * Written like `scope-stop.ts` closes a scope: its own SQL, no `task_done`,
+   * because that event would run the chain (a review without a verdict goes
+   * BLOCKED again, a merge without its sha is refused by `guardMergeDone`) and
+   * send the General a work return for a package it struck itself. The chain is
+   * settled (`CHAIN_DONE`) and the return marked given, so neither the chain
+   * sweep nor the return sweep comes back to it. A DONE task stays as it is; a
+   * task IN_PROGRESS is never killed here: it is named in `running`.
+   */
+  closeStruckPackageChain(todoId: number, reason: string): { closed: string[]; running: string[] } {
+    const item = this.getProjectTodo(todoId);
+    if (!item?.drop_reason) return { closed: [], running: [] };
+    const roots = new Set<string>(dbApi.listTasksByTodo(todoId).map((t) => t.id));
+    if (item.promoted_task_id) roots.add(item.promoted_task_id);
+    const tasks = new Map<string, TaskRow>();
+    for (const root of roots) for (const t of dbApi.listVerificationChain(root)) tasks.set(t.id, t);
+    const comment = redactText(`package #${todoId} was struck: ${reason}`);
+    const close = db.prepare(
+      `UPDATE tasks SET status = 'DONE', done_comment = ?, blocked_reason = NULL, blocked_reason_code = NULL,
+                        return_notified = 1, updated_at = ?
+        WHERE id = ? AND mirror = 0 AND status IN ('PENDING', 'BLOCKED')`,
+    );
+    const closed: TaskRow[] = [];
+    db.transaction(() => {
+      const now = Date.now();
+      for (const t of tasks.values()) {
+        if (t.status !== 'PENDING' && t.status !== 'BLOCKED') continue;
+        const prev = getTaskStmt.get(t.id) as TaskRow | undefined;
+        if (!prev) continue;
+        if (close.run(comment, now, t.id).changes !== 1) continue;
+        dbApi.setTaskChainState(t.id, CHAIN_DONE);
+        closed.push(prev);
+      }
+    })();
+    for (const prev of closed) {
+      // Its alert cards go with the block, as on any unblock.
+      if (prev.status === 'BLOCKED') bus.publish({ kind: 'task_unblocked', taskId: prev.id });
+      publishTaskDiff(prev);
+    }
+    const running = [...tasks.values()].filter((t) => t.status === 'IN_PROGRESS').map((t) => t.id);
+    return { closed: closed.map((t) => t.id), running };
+  },
+  /**
    * Records that the closing report was asked for. True only for the first
    * caller: the stamp is what keeps a restart from asking twice.
    */

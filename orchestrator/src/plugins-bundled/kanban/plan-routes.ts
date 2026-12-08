@@ -305,6 +305,11 @@ export function registerPlanRoutes(app: Router): void {
       return;
     }
     const dropped = dbApi.dropPlanItem(item.id, parsed.data.reason) ?? item;
+    // Its chain goes with it: a blocked review or a waiting card stayed on the board.
+    const chain = dbApi.closeStruckPackageChain(item.id, parsed.data.reason);
+    if (chain.running.length) {
+      console.warn(`[plans] package #${item.id} struck: task(s) ${chain.running.map((id) => id.slice(0, 8)).join(', ')} still running, left as they are`);
+    }
     // A commit still waiting for the closed pull request has nowhere to go.
     if (closedPr?.publish_pending_sha) dbApi.clearIntegrationPublishPending(closedPr.id, closedPr.publish_pending_sha);
     publishPlanChanged(plan);

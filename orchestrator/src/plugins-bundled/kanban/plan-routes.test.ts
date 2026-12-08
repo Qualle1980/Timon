@@ -235,6 +235,36 @@ test('in a project that lands through pull requests, every code package goes to 
   assert.equal(dbApi.getPlan(plan.id)?.branch, 'feat/keep-the-shopping-list');
 });
 
+test('K5: striking a stuck package closes its blocked and waiting cards, a done card stays done', async () => {
+  const plan = await submit();
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const root = (started.json.task as { id: string }).id;
+  dbApi.updateTaskStatus(root, 'DONE', { doneComment: 'done' });
+  const review = randomUUID();
+  dbApi.createTask(review, 'review', 'shop.reviewer', { type: 'review', deps: [root], parentTaskId: root });
+  dbApi.setTaskVerificationMeta(review, 1, root);
+  dbApi.updateTaskStatus(review, 'BLOCKED', { blockedReason: 'the review could not run' });
+  const waiting = randomUUID();
+  dbApi.createTask(waiting, 'merge', 'Jarvis', { type: 'merge', deps: [review], parentTaskId: review });
+  dbApi.setTaskVerificationMeta(waiting, 1, root);
+
+  const r = await call('POST', `/api/plans/${plan.id}/items/${item.id}/drop`, 'writer', { reason: 'the person changed the goal' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal((r.json.item as ItemView).stage, 'dropped');
+  for (const id of [review, waiting]) {
+    const closed = dbApi.getTask(id)!;
+    assert.equal(closed.status, 'DONE', id);
+    assert.equal(closed.done_comment, `package #${item.id} was struck: the person changed the goal`);
+    assert.equal(closed.blocked_reason, null);
+    assert.equal(closed.merged_commit_sha, null, 'struck, not merged');
+  }
+  const done = dbApi.getTask(root)!;
+  assert.equal(done.status, 'DONE');
+  assert.equal(done.done_comment, 'done', 'a done card keeps its own report');
+});
+
 test('a package is struck with its reason, then the report must name every package', async () => {
   const plan = await submit();
   const [first, second] = plan.items as [ItemView, ItemView];
