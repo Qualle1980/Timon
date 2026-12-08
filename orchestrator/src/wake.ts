@@ -1070,11 +1070,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     return;
   }
   if (Date.now() < st.retryAfter) return; // backing off after a failed spawn
-  // The General's conversation is moving to a new one: what comes back waits, pending, and goes to
-  // the new conversation once it runs (its first turn's end wakes this agent again). Never a wake
-  // mission meanwhile: it would take over the General's session (live test 5, 2026-12-08).
+  // The General's conversation is being compacted in place or moving to a person's new chat: what
+  // comes back waits, pending, and goes to the current conversation once it runs again (its next
+  // turn's end wakes this agent again). Never a wake mission meanwhile: it would take over the
+  // General's session (live test 5, 2026-12-08).
   if (generalRolloverActive(agent)) {
-    console.log(`[wake] ${agent}: its General conversation is moving to a new one — ${queued.length} msg(s) wait for it`);
+    console.log(`[wake] ${agent}: its General conversation is compacting or moving — ${queued.length} msg(s) wait for it`);
     return;
   }
 

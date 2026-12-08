@@ -1,8 +1,8 @@
 /**
- * After the General's CLI compacted on its own, the turn that wrote the handoff ends and the General
- * moves to a NEW conversation whose first message points at that handoff (owner decision
- * 2026-12-08): no `--resume`, the old conversation is closed and points at the new one. A person's `/compact`, and any other agent's conversation,
- * keep their session.
+ * The General's CLI compacted on its own (the safety net past the handoff threshold): the General
+ * stays in the SAME conversation and session (owner decision 2026-12-08, live test 7), and its
+ * thread says so with `context_compacted`. A person's `/compact` is recorded the same way; any
+ * other agent's conversation keeps its session without a record.
  */
 import './test-home.js';
 import { test, after } from 'node:test';
@@ -14,15 +14,12 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
 
-const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning, setFreshSessionSlotWaitForTest } = await import('./agent.js');
-const { LaunchRefusedError } = await import('./launch-boundary.js');
+const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { setMainAgentName } = await import('./main-agent.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
 
-/** Launches refused as a busy slot before the next one runs (the old process's slot still draining). */
-let busyLaunches = 0;
 /** Each launch: the session it resumed and the first message it was given. */
 const launches: Array<{ resume: string | null; message: string }> = [];
 
@@ -41,7 +38,7 @@ process.stdin.on('data', (d) => {
     const line = buf.slice(0, i); buf = buf.slice(i + 1);
     const trigger = line.startsWith('auto-compact') ? 'auto' : line.startsWith('manual-compact') ? 'manual' : null;
     if (trigger) {
-      out({ type: 'system', payload: { subtype: 'compact_boundary', compact_metadata: { trigger, pre_tokens: 400000 } } });
+      out({ type: 'system', payload: { subtype: 'compact_boundary', compact_metadata: { trigger, pre_tokens: 400000, post_tokens: 9500 } } });
       turn('Handoff written.\\nHANDOFF: /handoffs/2026-12-05-1730.md');
     } else turn('ok');
   }
@@ -52,10 +49,6 @@ const dialect: Dialect = {
   defaultCmd: WITNESS_CLI, persistentProcess: true, finishMissionOnExit: false,
   sessionResumable: true, sessionStore: 'global', permissionModel: 'mcp-bridge', rateLimitReporting: 'none', hostedConnectors: false,
   async buildSpawn(opts) {
-    if (busyLaunches > 0) {
-      busyLaunches -= 1;
-      throw new LaunchRefusedError('slot_busy', "the General's slot wg is taken by another launch of the General", 'send the message again once wg is free');
-    }
     launches.push({ resume: opts.resumeSession, message: opts.message });
     return { cmd: WITNESS_CLI, args: ['-e', SCRIPT], cwd: opts.cfg.cwd, initialStdin: null };
   },
@@ -109,45 +102,34 @@ async function settle(ms = 300): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-/** The conversation `from` moved to, once its move is recorded. */
-const movedTo = (from: string): string | null => {
-  const ev = dbApi.listEvents(from).find((e) => e.type === 'context_conversation_moved');
-  if (!ev) return null;
-  const payload = (typeof ev.payload === 'string' ? JSON.parse(ev.payload) : ev.payload) as { to?: string };
-  return payload.to ?? null;
-};
+const compactions = (missionId: string): Record<string, unknown>[] => dbApi.listEvents(missionId)
+  .filter((e) => e.type === 'context_compacted')
+  .map((e) => (typeof e.payload === 'string' ? JSON.parse(e.payload) : e.payload) as Record<string, unknown>);
+const moved = (missionId: string): boolean => dbApi.listEvents(missionId).some((e) => e.type === 'context_conversation_moved');
 
-test('an automatic compaction of the General moves it to a new conversation that reads the handoff', async () => {
+test('an automatic compaction of the General keeps its conversation and session, and says so in the thread', async () => {
   const before = launches.length;
   const missionId = await spawnAgent(GENERAL, 'hello');
   missions.push(missionId);
   await until(() => resultCount(missionId) === 1, 'the first result');
 
   assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
-  // The compacted turn's result, then the kickoff turn of the new conversation.
-  await until(() => launches.length === before + 2, 'the new launch');
-  await until(() => movedTo(missionId) !== null, 'the old conversation points at the new one');
-  const next = movedTo(missionId)!;
-  missions.push(next);
-  await until(() => resultCount(next) === 1, 'the new conversation answers');
-  const fresh = launches[before + 1]!;
-  assert.equal(fresh.resume, null, 'no --resume: a fresh session');
-  assert.match(fresh.message, /Read your handoff first: \/handoffs\/2026-12-05-1730\.md/);
-  assert.notEqual(next, missionId, 'a new conversation, not the same mission');
-  assert.equal(dbApi.getMission(next)?.forked_from, missionId);
-  assert.equal(dbApi.getMission(missionId)?.status, 'terminated', 'the old conversation is closed');
-  await until(() => completed.includes(missionId), 'its window hears that it ended');
-  assert.ok(isRunning(next), 'the new CLI owns the General');
-  assert.ok(!isRunning(missionId));
-  assert.equal(dbApi.currentMainConversation(null), next, 'the current conversation is the new one');
-
-  // Once only: the next message goes to the new process.
-  assert.equal(await sendToAgent(next, 'go on'), 'delivered');
-  await until(() => resultCount(next) === 2, 'the next result');
-  assert.equal(launches.length, before + 2);
+  await until(() => resultCount(missionId) === 2, 'the compacted turn');
+  await until(() => compactions(missionId).length === 1, 'the compaction is recorded');
+  assert.deepEqual(compactions(missionId)[0], { reason: 'auto_compact', before_tokens: 400_000, after_tokens: 9_500, handoff: null });
+  await settle();
+  assert.equal(launches.length, before + 1, 'no relaunch');
+  assert.equal(moved(missionId), false, 'no new conversation');
+  assert.equal(dbApi.getMission(missionId)?.status, 'running');
+  assert.ok(!completed.includes(missionId));
+  assert.ok(isRunning(missionId));
+  // The next message goes to the same process.
+  assert.equal(await sendToAgent(missionId, 'go on'), 'delivered');
+  await until(() => resultCount(missionId) === 3, 'the next result');
+  assert.equal(launches.length, before + 1);
 });
 
-test('a person\'s /compact keeps the General\'s session', async () => {
+test("a person's /compact keeps the General's session and is recorded as theirs", async () => {
   const before = launches.length;
   const missionId = await spawnAgent(GENERAL, 'hello');
   missions.push(missionId);
@@ -156,54 +138,11 @@ test('a person\'s /compact keeps the General\'s session', async () => {
   await until(() => resultCount(missionId) === 2, 'the compacted turn');
   await settle();
   assert.equal(launches.length, before + 1, 'no relaunch');
-  assert.equal(movedTo(missionId), null, 'no new conversation');
+  assert.equal(moved(missionId), false, 'no new conversation');
+  assert.deepEqual(compactions(missionId), [{ reason: 'person', before_tokens: 400_000, after_tokens: 9_500, handoff: null }]);
 });
 
-test('the new conversation waits while the General\'s slot is still taken, then starts (K2)', async () => {
-  setFreshSessionSlotWaitForTest({ waitMs: 3000, retryMs: 50 });
-  try {
-    const before = launches.length;
-    const missionId = await spawnAgent(GENERAL, 'hello');
-    missions.push(missionId);
-    await until(() => resultCount(missionId) === 1, 'the first result');
-    busyLaunches = 2;
-    assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
-    await until(() => launches.length === before + 2, 'the new launch after the slot came free');
-    const next = movedTo(missionId)!;
-    missions.push(next);
-    await until(() => resultCount(next) === 1, 'the new conversation answers');
-    assert.equal(busyLaunches, 0, 'both busy refusals were met');
-    assert.equal(launches[before + 1]!.resume, null);
-    assert.equal(dbApi.getMission(next)?.status, 'running');
-    assert.ok(isRunning(next), 'the new CLI owns the General');
-    assert.ok(!completed.includes(next), 'a busy slot does not end the new conversation');
-  } finally {
-    busyLaunches = 0;
-    setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
-  }
-});
-
-test('the new conversation gives up once its slot stays taken past the wait, and says so', async () => {
-  setFreshSessionSlotWaitForTest({ waitMs: 200, retryMs: 50 });
-  try {
-    const missionId = await spawnAgent(GENERAL, 'hello');
-    missions.push(missionId);
-    await until(() => resultCount(missionId) === 1, 'the first result');
-    busyLaunches = 1000;
-    assert.equal(await sendToAgent(missionId, 'auto-compact'), 'delivered');
-    await until(() => movedTo(missionId) !== null, 'the move');
-    const next = movedTo(missionId)!;
-    missions.push(next);
-    await until(() => dbApi.getMission(next)?.status !== 'running', 'the new conversation ends after the wait');
-    assert.equal(dbApi.getMission(next)?.status, 'terminated');
-    await until(() => dbApi.listEvents(next).some((e) => e.type === 'context_conversation_failed'), 'the failure is in its thread');
-  } finally {
-    busyLaunches = 0;
-    setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
-  }
-});
-
-test('another agent\'s automatic compaction keeps its session', async () => {
+test("another agent's automatic compaction keeps its session", async () => {
   const before = launches.length;
   const missionId = await spawnAgent(WORKER, 'hello');
   missions.push(missionId);
@@ -212,4 +151,5 @@ test('another agent\'s automatic compaction keeps its session', async () => {
   await until(() => resultCount(missionId) === 2, 'the compacted turn');
   await settle();
   assert.equal(launches.length, before + 1, 'no relaunch');
+  assert.equal(compactions(missionId).length, 0, "only the General's thread records it");
 });

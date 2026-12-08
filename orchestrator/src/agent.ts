@@ -52,7 +52,7 @@ import { buildGlobalDigest } from './global-digest.js';
 import { enqueueMissionReturn } from './mission-return.js';
 import { moduleActive } from './kernel/module-state.js';
 import { apiBaseUrl } from './api-url.js';
-import { bus, type AgentEventSnapshot } from './bus.js';
+import { bus, type AgentEventSnapshot, type BusEvent } from './bus.js';
 import { noteUnprotectedLaunch } from './launch-unprotected.js';
 import { redactDeep, redactText } from './secrets/redact.js';
 import { loadGeneralToolSource, missionToolPort, type GeneralToolSource } from './host-tools/general-tools.js';
@@ -74,7 +74,7 @@ import { setAcpFenceSource } from './backends/acp/provider.js';
 import type { FenceTarget } from './host/isolation.js';
 import { journalDirectSkillReads } from './skill-reads.js';
 import {
-  getBackend, backendMetadata, assertBackendEnabled, backendForModel, catalogBackend, catalogClaimsModel, asBackendName,
+  getBackend, backendMetadata, assertBackendEnabled, nativeCompactCommand, backendForModel, catalogBackend, catalogClaimsModel, asBackendName,
   ASSISTANT_DELTA, PROVIDER_RETRY, backendCapabilities, backendNames, canReadSkillOnDemand, defaultBackendName, implicitBackendName,
   type Backend, type BackendCapabilities, type BackendName, type BuildSpawnOpts, type ImageAttachment, type NormalizedEvent, type SpawnResult,
   type RemoteRequestMeasure, type RemoteSessionHost, type RemoteSessionResume, type SessionDriver, type SessionEnd,
@@ -169,9 +169,10 @@ import { isGeneralConversation } from './general-conversation.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
 import {
-  contextTokensOfAssistant, freshSessionKickoff, generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct,
-  generalHandoffThresholdTokens, handoffDue, handoffPathOf, isAutoCompactBoundary, isClaudeBackend,
-  type FreshSessionReason,
+  compactBoundaryOf, compactedKickoff, contextTokensOfAssistant, freshSessionKickoff, generalCompactInstruction,
+  generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct, generalHandoffThresholdTokens, handoffDue,
+  isClaudeBackend,
+  type ContextCompactedPayload, type ContextCompactedReason, type FreshSessionReason,
 } from './general-context-window.js';
 import {
   handoffDirFor, handoffFactsFor, handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile,
@@ -503,8 +504,9 @@ export type RunningAgent = {
    *  Defer it without losing the request. A newer request replaces it: only
    *  the latest one counts. */
   pendingModel?: string;
-  /** The General's CLI compacted its context during this turn: the next one starts on a fresh session. */
-  freshSessionDue?: boolean;
+  /** Timon is compacting the General's context in place (`compactGeneralInPlace`): no handoff is
+   *  asked meanwhile, and the boundary the CLI reports belongs to that compaction. */
+  compacting?: { readonly reason: ContextCompactedReason };
   /** The General's context size, from its last main-chain `assistant` event (`contextTokensOfAssistant`). */
   contextTokens?: number;
   /** The handoff Timon asked the General for at its threshold (`general-handoff.ts`); absent = none asked. */
@@ -4591,92 +4593,143 @@ async function supersedeGeneralConversations(newId: string): Promise<{ release: 
   return { release: taken.release };
 }
 
+/** How long Timon waits for the General's in-place compaction turn before it gives up on it. */
+const IN_PLACE_COMPACT_TIMEOUT_MS = 5 * 60_000;
+let inPlaceCompactTimeoutMs = IN_PLACE_COMPACT_TIMEOUT_MS;
+
+export function setInPlaceCompactTimeoutForTest(ms: number | null): void {
+  inPlaceCompactTimeoutMs = ms ?? IN_PLACE_COMPACT_TIMEOUT_MS;
+}
+
+/** The command that makes this agent's CLI compact its own session; test backends speak Claude's. */
+function generalCompactCommand(agent: RunningAgent): string | null {
+  return nativeCompactCommand(agent.backend.name)
+    ?? (handoffTestBackends.has(baseBackendId(agent.backend.name)) ? '/compact' : null);
+}
+
+/** The thread of a General conversation says its context was compacted, and the screen hears it. */
+function recordContextCompacted(missionId: string, payload: ContextCompactedPayload): void {
+  recordHandoffEvent(missionId, 'context_compacted', { ...payload });
+}
+
+/** After a compaction the context is measured again from its new size: no handoff on the old figure. */
+function resetContextMeasure(agent: RunningAgent, after: number | null): void {
+  agent.contextTokens = after ?? undefined;
+  agent.sessionContextStart = undefined;
+}
+
 /**
- * The General hands its context on (its handoff before the limit, or the CLI's own compaction):
- * Timon opens a NEW conversation for it, with the handoff kickoff as its first message, and closes
- * the old one (owner decision 2026-12-08). In order: the old process ends; the new mission is
- * written, the owner's current conversation points at it at once, the old one is closed with
- * `context_conversation_moved` and the screen is told (`general_conversation_moved`); then the new
- * one launches, waiting for the General's slot to drain. Never two General processes: the old one
- * is gone before the new one starts. A P13 General mission keeps its fresh session in place
- * (`startFreshGeneralSession`): its instance links to the mission id.
+ * The General handed its context on at the threshold: Timon compacts it IN PLACE (owner decision
+ * 2026-12-08, live test 7), in the same mission, session and window. The handoff file holds the
+ * durable state, so the CLI's `/compact` is told to keep a pointer to it and nothing else; once the
+ * compaction turn is over, the next turn starts with the kickoff that has the General read the file.
+ * The owner's move lock is held throughout: what comes back for the General meanwhile waits
+ * (`underGeneralRollover`, `generalRolloverActive`) and then reaches this same conversation, and a
+ * person's new chat waits for it. A compaction that fails leaves the session as it was: the CLI's
+ * own compaction stays the safety net.
  */
-async function rolloverGeneralConversation(live: RunningAgent, handoffPath: string | null, opts: {
-  readonly reason?: FreshSessionReason;
+async function compactGeneralInPlace(live: RunningAgent, handoffPath: string, opts: {
   readonly requestId?: string;
-  readonly bytes?: number;
   readonly facts?: string | null;
   readonly lateMessages?: readonly string[];
-} = {}): Promise<'started' | 'busy' | 'refused'> {
-  const from = live.missionId;
-  if (generalStore.isGeneralMission(from)) return startFreshGeneralSession(live, handoffPath, opts);
+}): Promise<'compacted' | 'busy' | 'refused' | 'failed'> {
+  const missionId = live.missionId;
   if (opts.requestId !== undefined && freshSessionRequests.has(opts.requestId)) return 'refused';
-  if (running.get(from) !== live || live.turnActive || backendSwitches.has(from)) return 'busy';
-  const old = dbApi.getMission(from);
-  if (!old || old.status !== 'running') return 'refused';
-  const owner = old.owner_user_id ?? null;
-  const to = randomUUID();
-  const taken = takeSuccession(owner, old.agent_name, [from, to]);
+  if (running.get(missionId) !== live || live.turnActive || live.compacting || backendSwitches.has(missionId)) return 'busy';
+  const mission = dbApi.getMission(missionId);
+  if (!mission || mission.status !== 'running') return 'refused';
+  const command = generalCompactCommand(live);
+  if (!command) {
+    console.warn(`[context] mission ${missionId.slice(0, 8)}: backend ${live.backend.name} cannot compact in place`);
+    return 'refused';
+  }
+  const taken = takeSuccession(mission.owner_user_id ?? null, mission.agent_name, [missionId]);
   if (!taken) return 'busy';
   if (opts.requestId !== undefined) freshSessionRequests.add(opts.requestId);
-  backendSwitches.add(from);
-  const reason: FreshSessionReason = opts.reason ?? 'auto_compact';
-  const payload = {
-    reason,
-    handoff: handoffPath,
-    ...(opts.requestId !== undefined ? { request_id: opts.requestId } : {}),
-    ...(old.session_id ? { previous_session: old.session_id } : {}),
-    ...(opts.bytes !== undefined ? { bytes: opts.bytes } : {}),
-  };
-  try {
-    await stopForSuccession(from);
-    if (stoppedByPerson(from)) return 'refused';
-    const message = freshSessionKickoff(handoffPath, { reason, facts: opts.facts, lateMessages: opts.lateMessages });
-    await spawnAgent(old.agent_name, message, old.source_channel ? { channel: old.source_channel } : undefined, {
-      missionId: to,
-      ownerUserId: owner,
-      explicitResume: null,
-      origin: { kind: 'system', from: 'orchestrator' },
-      backendOverride: old.backend_override ? asBackendName(old.backend_override) : null,
-      modelOverride: old.model_override ?? null,
-      ...(old.cwd_override ? { cwdOverride: old.cwd_override } : {}),
-      ...(old.permission_mode_override ? { permissionModeOverride: old.permission_mode_override } : {}),
-      ...(old.reasoning_effort ? { reasoningEffort: old.reasoning_effort } : {}),
-      launchWaitMs: freshSessionSlotWaitMs,
-      onCreated: (id) => {
-        dbApi.setForkedFrom(id, from);
-        const row = dbApi.insertEvent(id, 'context_conversation_continued', { from, ...payload });
-        bus.publish({ kind: 'event', missionId: id, type: 'context_conversation_continued', timestamp: row.timestamp, payload: { from, ...payload } });
-        dbApi.setCurrentMainConversation(owner, id);
-        closeMovedConversation(from, id, payload);
-        announceConversationMove(owner, old.agent_name, from, id);
-      },
-    });
-    return 'started';
-  } catch (err) {
-    if (err instanceof MissionStoppedError || stoppedByPerson(to)) return 'refused';
-    // The new conversation could not start: its thread says so, never a silent end.
-    if (dbApi.getMission(to)) {
-      const detail = err instanceof Error ? err.message : String(err);
-      const row = dbApi.insertEvent(to, 'context_conversation_failed', { from, reason, error: detail.slice(0, 500) });
-      bus.publish({ kind: 'event', missionId: to, type: 'context_conversation_failed', timestamp: row.timestamp, payload: { from, reason, error: detail.slice(0, 500) } });
-    } else if (dbApi.getMission(from)?.status === 'running') {
-      // Nothing new was written: the old conversation is closed rather than left without a process.
-      const ended = dbApi.finishMission(from, 'terminated', 0, 'killed');
-      publishMissionComplete({ kind: 'mission_complete', missionId: from, status: 'terminated', exitCode: 0, reason: ended });
+  clearHandoffTimer(live);
+  live.compacting = { reason: 'handoff_threshold' };
+  const before = live.contextTokens ?? null;
+  const seen: { boundary: ReturnType<typeof compactBoundaryOf> } = { boundary: null };
+  let settle!: (outcome: { error: string } | { ok: true }) => void;
+  const ended = new Promise<{ error: string } | { ok: true }>((resolve) => { settle = resolve; });
+  const channel = `mission:${missionId}`;
+  const listener = (ev: BusEvent): void => {
+    if (ev.kind === 'event') {
+      const boundary = compactBoundaryOf(ev.type, ev.payload);
+      if (boundary) seen.boundary = boundary;
+      return;
     }
-    throw err;
+    if (ev.kind === 'turn_complete') {
+      if (seen.boundary) settle({ ok: true });
+      else if (ev.outcome === 'failed') settle({ error: 'the compaction turn failed' });
+      // A turn the CLI still owed before the command (a message queued behind the handoff turn)
+      // ends first: only once nothing more is owed did the command's own turn end without compacting.
+      else setImmediate(() => {
+        if (!live.turnActive && !live.followUpOwed && !live.session?.hasQueuedTurn) settle({ error: 'the turn ended without a compaction' });
+      });
+    } else if (ev.kind === 'mission_complete') {
+      settle(seen.boundary ? { ok: true } : { error: 'the conversation ended before the compaction' });
+    }
+  };
+  // Subscribed before the command leaves: a short session compacts in seconds.
+  bus.on(channel, listener);
+  const timer = setTimeout(() => settle({ error: `no compaction after ${Math.round(inPlaceCompactTimeoutMs / 1000)} s` }), inPlaceCompactTimeoutMs);
+  timer.unref?.();
+  try {
+    const sent = await sendToAgent(missionId, `${command} ${generalCompactInstruction(handoffPath)}`, undefined,
+      { kind: 'system', from: 'orchestrator' }, null, undefined, { agentCommand: true });
+    if (sent !== 'delivered') {
+      if (opts.requestId !== undefined && sent === 'turn_in_flight') freshSessionRequests.delete(opts.requestId);
+      if (sent === 'turn_in_flight') return 'busy';
+      settle({ error: `the compaction command was not delivered (${sent})` });
+    }
+    const outcome = await ended;
+    if ('error' in outcome) {
+      recordHandoffEvent(missionId, 'context_compact_failed', {
+        reason: 'handoff_threshold', error: outcome.error, handoff: handoffPath,
+        ...(opts.requestId !== undefined ? { request_id: opts.requestId } : {}),
+      });
+      console.warn(`[context] mission ${missionId.slice(0, 8)}: in-place compaction failed (${outcome.error}); the CLI's compaction stays the safety net`);
+      return 'failed';
+    }
+    const after = seen.boundary?.postTokens ?? null;
+    recordContextCompacted(missionId, {
+      reason: 'handoff_threshold', before_tokens: seen.boundary?.preTokens ?? before ?? 0, after_tokens: after, handoff: handoffPath,
+    });
+    resetContextMeasure(live, after);
+    live.handoff = undefined;
+    if (running.get(missionId) !== live || stoppedByPerson(missionId)) return 'compacted';
+    // Still under the lock: nothing that waited may slip in before the General reads its handoff.
+    const kickoff = compactedKickoff(handoffPath, { facts: opts.facts, lateMessages: opts.lateMessages });
+    const delivered = await sendToAgent(missionId, kickoff, undefined, { kind: 'system', from: 'orchestrator' });
+    if (delivered !== 'delivered') console.warn(`[context] mission ${missionId.slice(0, 8)}: compacted, but the kickoff was not delivered (${delivered})`);
+    return 'compacted';
   } finally {
-    backendSwitches.delete(from);
+    clearTimeout(timer);
+    bus.off(channel, listener);
+    if (live.compacting) live.compacting = undefined;
     taken.release();
   }
 }
 
-/** Tests: moves the live General conversation `missionId` to a new one, as a verified handoff does. */
-export function rolloverGeneralConversationForTest(missionId: string, handoffPath: string | null = null): Promise<'started' | 'busy' | 'refused'> {
-  const live = running.get(missionId);
-  if (!live) return Promise.resolve('refused');
-  return rolloverGeneralConversation(live, handoffPath, { reason: 'handoff_threshold' });
+/**
+ * A compaction the CLI reported in a General conversation that Timon did not ask for: its own
+ * automatic one (the safety net) or a person's `/compact`. The conversation stays where it is
+ * (owner decision 2026-12-08); its thread says so, and a handoff still pending is dropped.
+ */
+function onGeneralCompactBoundary(agent: RunningAgent, type: string, payload: unknown): void {
+  if (agent.compacting) return;
+  const boundary = compactBoundaryOf(type, payload);
+  if (!boundary || !isGeneralConversation(agent.missionId)) return;
+  const reason: ContextCompactedReason = boundary.trigger === 'auto' ? 'auto_compact' : 'person';
+  recordContextCompacted(agent.missionId, {
+    reason, before_tokens: boundary.preTokens ?? agent.contextTokens ?? 0, after_tokens: boundary.postTokens, handoff: null,
+  });
+  resetContextMeasure(agent, boundary.postTokens);
+  if (reason === 'auto_compact') {
+    clearHandoffTimer(agent);
+    agent.handoff = undefined;
+  }
 }
 
 /** Tests: holds the owner's move lock as a move under way does; the returned function releases it. */
@@ -4828,14 +4881,18 @@ function stepGeneralHandoff(
     try { facts = handoffFactsFor(agent.missionId, { workdir: join(h.dir, '..') }); } catch (err) {
       console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: handoff facts not read: ${err instanceof Error ? err.message : String(err)}`);
     }
-    void rolloverGeneralConversation(agent, check.path, {
-      reason: 'handoff_threshold', requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
-    }).then((outcome) => {
+    // A P13 General mission is launched lean, with no slash command: it keeps its fresh session.
+    const next = generalStore.isGeneralMission(agent.missionId)
+      ? startFreshGeneralSession(agent, check.path, {
+        reason: 'handoff_threshold', requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
+      })
+      : compactGeneralInPlace(agent, check.path, { requestId: h.requestId, facts, lateMessages: h.lateMessages });
+    void next.then((outcome) => {
       // A turn began in between (a message queued at that very moment): the request stays open and
       // the next clean end of turn checks the handoff again.
       if (outcome === 'busy' && agent.handoff === h && running.get(agent.missionId) === agent) h.state = 'handoff_requested';
     }).catch((err: unknown) => {
-      console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: fresh session after handoff failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: compaction after handoff failed: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
 }
@@ -4846,6 +4903,8 @@ function stepGeneralHandoff(
  * that carried the request ended. Never in the middle of a turn, never by interrupting one.
  */
 function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
+  // The compaction's own turn: its end measures nothing, the kickoff turn after it does.
+  if (agent.compacting) return;
   const h = agent.handoff;
   if (!h) {
     const limit = generalContextWindowTokens();
@@ -9663,10 +9722,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       agent.pendingModel = undefined;
       void applyHotModel(agent, queuedModel, null);
     }
-    // The General compacted during this turn and wrote its handoff in it: its next turn starts on
-    // a fresh session (`general-context-window.ts`). Not after a failed or cut turn (the handoff may
-    // be missing), not while a message waits in the CLI (it would be lost with the process), and
-    // not for a replay of the turn: the flag stays and the next clean end tries again.
+    // The handoff is decided at a clean end only: not after a failed or cut turn (the handoff may be
+    // missing), not while a message waits in the CLI, and not for a replay of the turn.
     const cleanIdleEnd = !failed && !cut && !replaying && !echo && !agent.rateLimited
       && !agent.session?.hasQueuedTurn && !agent.terminationIntent && !agent.switching;
     const answer = (stored as { result?: unknown }).result;
@@ -9674,24 +9731,14 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     if (agent.handoff?.turnSeen && agent.handoff.answer === undefined && !replaying && !echo) {
       agent.handoff.answer = typeof answer === 'string' ? answer : '';
     }
-    if (agent.freshSessionDue && cleanIdleEnd) {
-      agent.freshSessionDue = false;
-      void rolloverGeneralConversation(agent, handoffPathOf(typeof answer === 'string' ? answer : null)).catch((err: unknown) => {
-        console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: fresh session after compaction failed: ${err instanceof Error ? err.message : String(err)}`);
-      });
-    } else if (!agent.freshSessionDue && cleanIdleEnd && handoffApplies(agent)) {
-      // Before the limit: the handoff Timon asks for at the threshold (`general-handoff.ts`), at the
-      // same clean end as above and never while a compaction's fresh session is due.
+    if (cleanIdleEnd && handoffApplies(agent)) {
+      // Before the limit: the handoff Timon asks for at the threshold (`general-handoff.ts`).
       onGeneralTurnEndForHandoff(agent);
     }
   }
-  // The CLI compacted the General's context on its own: remembered until the turn is over. The
-  // existing path wins over a pending handoff request, which is dropped.
-  if (isAutoCompactBoundary(type, payload) && isGeneralConversation(agent.missionId)) {
-    agent.freshSessionDue = true;
-    clearHandoffTimer(agent);
-    agent.handoff = undefined;
-  }
+  // The CLI compacted the General's context (its own safety net, or a person's /compact): the
+  // conversation stays, its thread says so (`onGeneralCompactBoundary`).
+  if (type === 'system') onGeneralCompactBoundary(agent, type, payload);
   // system:init payloads from the Claude backend carry the full tools[]
   // and mcp_servers[] catalog — feed it into the MCP discovery cache.
   // Codex emits a synthetic system:init with empty arrays, so this is a
