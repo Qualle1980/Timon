@@ -1464,6 +1464,17 @@ db.exec(`CREATE TABLE IF NOT EXISTS mission_prelude_fold (
   updated_at INTEGER NOT NULL
 )`);
 
+// The person's current conversation with the main agent (the General): the one
+// they last wrote into or started, i.e. the window they have open. A return for
+// work an older General conversation started goes there (`wake.ts`), never to
+// the superseded one. One row per owner ('' = no account); a project column
+// could later join the key when main conversations carry a project.
+db.exec(`CREATE TABLE IF NOT EXISTS current_main_conversation (
+  owner_key TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  set_at INTEGER NOT NULL
+)`);
+
 // Phase M.1 — accounts and sessions. Additive: CREATE TABLE IF NOT EXISTS so a
 // database that already has everything else keeps working. `is_superadmin` is a
 // flag, not a role (`docs/MULTI-USER.md` §3). Sessions store a hash of the
@@ -8470,6 +8481,19 @@ export const dbApi = {
   /** See the `user_engaged` column. Never cleared: a conversation a person took part in stays theirs. */
   markMissionUserEngaged(id: string): void {
     db.prepare(`UPDATE missions SET user_engaged = 1 WHERE id = ? AND user_engaged = 0`).run(id);
+  },
+  /** See the `current_main_conversation` table: the person wrote into or started `missionId`. */
+  setCurrentMainConversation(ownerUserId: string | null, missionId: string, at: number = Date.now()): void {
+    db.prepare(
+      `INSERT INTO current_main_conversation (owner_key, mission_id, set_at) VALUES (?, ?, ?)
+       ON CONFLICT(owner_key) DO UPDATE SET mission_id = excluded.mission_id, set_at = excluded.set_at`,
+    ).run(ownerUserId ?? '', missionId, at);
+  },
+  /** The owner's current General conversation, null when the person never wrote to one. */
+  currentMainConversation(ownerUserId: string | null): string | null {
+    const row = db.prepare(`SELECT mission_id FROM current_main_conversation WHERE owner_key = ?`)
+      .get(ownerUserId ?? '') as { mission_id: string } | undefined;
+    return row?.mission_id ?? null;
   },
   /** See the `closure_ignored` column: the question was refused, nobody will ask. */
   markMissionClosureRefused(id: string): void {

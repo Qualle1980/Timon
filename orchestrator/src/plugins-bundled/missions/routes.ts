@@ -62,6 +62,7 @@ import { scopedDb } from '../../users/scoped-db.js';
 import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
 import { rejectGeneralForm } from '../../general-guard.js';
+import { notePersonTurn } from '../../general-conversation.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
@@ -340,6 +341,16 @@ export function personWrote(req: Pick<Request, 'auth'>, origin: UserEventOrigin 
   return req.auth ? isPersonAuth(req.auth) : anonymousCallerIsPerson(config());
 }
 
+/**
+ * A person's own message reached `missionId`: the conversation is theirs
+ * (`user_engaged`), and a General conversation becomes the one the General's
+ * returns go to (`notePersonTurn`).
+ */
+function notePersonMessage(missionId: string): void {
+  dbApi.markMissionUserEngaged(missionId);
+  notePersonTurn(missionId);
+}
+
 /** Kanban sentence for a DELETE stop: the General's token vs a person at the screen. */
 function missionStopBlockedReason(req: Pick<Request, 'auth'>): string {
   const auth = req.auth;
@@ -456,7 +467,7 @@ async function spawnOrContinueSession(req: Request, res: Response): Promise<void
     res.status(outcome.status).json(outcome.body);
     return;
   }
-  if (personWrote(req, origin)) dbApi.markMissionUserEngaged(open.id);
+  if (personWrote(req, origin)) notePersonMessage(open.id);
   console.log(`[spawn] session already carried by open mission ${open.id.slice(0, 8)} (${open.agent_name}) → continued in place`);
   res.status(200).json({ ...outcome.body, mission_id: open.id, continued: true });
 }
@@ -1422,7 +1433,7 @@ export function registerRoutes(
     const outcome = await (person
       ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
       : sendMissionTurn(m, body, origin));
-    if (outcome.status < 300 && person) dbApi.markMissionUserEngaged(m.id);
+    if (outcome.status < 300 && person) notePersonMessage(m.id);
     res.status(outcome.status).json(outcome.body);
   });
 
@@ -1462,7 +1473,7 @@ export function registerRoutes(
         ? runAttendedByPerson(owned.id, steer, { userId: req.auth?.user?.id ?? null })
         : steer());
       if (outcome === 'steered') {
-        if (personWrote(req, origin)) dbApi.markMissionUserEngaged(owned.id);
+        if (personWrote(req, origin)) notePersonMessage(owned.id);
         res.json({ ok: true, method });
         return;
       }
