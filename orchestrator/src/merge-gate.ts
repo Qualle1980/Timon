@@ -20,7 +20,7 @@
  */
 import type { TaskRow } from './db.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
-import { parseReviewVerdict } from './review-verdict.js';
+import { effectiveReviewVerdict } from './review-verdict.js';
 
 /** Result of the evaluation of a task's deps.
  *  - `ok`: the task can be dispatched.
@@ -87,7 +87,7 @@ type DepTask = Pick<TaskRow, 'id' | 'type' | 'status' | 'done_comment'> &
       TaskRow,
       'iteration' | 'verification_root_id' | 'pipeline' | 'branch_name' | 'worktree_path' | 'deps' | 'updated_at'
       | 'reviewed_commit_sha' | 'reviewed_heads'
-      | 'merged_commit_sha' | 'base_branch' | 'integration_mode'
+      | 'merged_commit_sha' | 'base_branch' | 'integration_mode' | 'review_decision'
     >
   >;
 
@@ -146,7 +146,7 @@ function concurrentReviews(dep: DepTask, listChain: ChainLookup): DepTask[] {
  * to reopen the review.
  */
 function verdictGate(review: DepTask): DepGate | null {
-  const { verdict, feedback } = parseReviewVerdict(review.done_comment);
+  const { verdict, feedback } = effectiveReviewVerdict(review);
   if (verdict === 'pass') return null;
   if (verdict === 'changes_requested') {
     const finding = feedback?.trim() ?? '';
@@ -187,7 +187,7 @@ function recordedHead(review: DepTask, branch: string): string | null {
 }
 
 function hasPassed(review: DepTask): boolean {
-  return review.status === 'DONE' && parseReviewVerdict(review.done_comment).verdict === 'pass';
+  return review.status === 'DONE' && effectiveReviewVerdict(review).verdict === 'pass';
 }
 
 function approves(review: DepTask, sources: ReviewSource[]): boolean {
@@ -280,9 +280,9 @@ function chainWait(
   }
   const open = latest.find((t) => t.status !== 'DONE');
   if (open) return { reason: `review ${open.id} of code ${dep.id} is ${open.status}` };
-  const refused = latest.find((t) => parseReviewVerdict(t.done_comment).verdict !== 'pass');
+  const refused = latest.find((t) => effectiveReviewVerdict(t).verdict !== 'pass');
   if (refused) {
-    const { verdict } = parseReviewVerdict(refused.done_comment);
+    const { verdict } = effectiveReviewVerdict(refused);
     return verdict === 'changes_requested'
       ? {
           reason: `review ${refused.id} of code ${dep.id} requested changes, waiting for the repair iteration`,
@@ -370,7 +370,7 @@ function codeChainGate(
   const approved =
     !pendingCode &&
     latest.length > 0 &&
-    latest.every((t) => t.status === 'DONE' && parseReviewVerdict(t.done_comment).verdict === 'pass');
+    latest.every((t) => t.status === 'DONE' && effectiveReviewVerdict(t).verdict === 'pass');
   const merge = approved ? latestMerge(chainTasks, latest) : undefined;
   if (merge?.status === 'DONE') return null;
 

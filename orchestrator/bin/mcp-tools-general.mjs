@@ -169,7 +169,9 @@ export const GENERAL_READ_TOOLS = Object.freeze([
  */
 // The clockwork's work plan tools (phase 3): the General leads, so only its conversation plans.
 export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
-export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS]);
+// The General's final word on a review (accept or send back, with its reason on record).
+export const REVIEW_TOOLS = Object.freeze(['review_decide']);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -180,14 +182,15 @@ export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 
 // `task_integrate`: the General alone moves a base, by integrating a reviewed task branch (the
 // daemon proves the review and does the git work, `src/general-integrate.ts`).
 // `permission_decide`: the General answers its workers' permission requests (never a person-only one).
-export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_remember', 'task_integrate', 'permission_decide']);
+// `review_decide`: the General settles a review; the daemon records the reason and moves the chain.
+export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_remember', 'task_integrate', 'permission_decide', ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the person's conversation with the main agent also shows (profile `main`): it
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS]);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the

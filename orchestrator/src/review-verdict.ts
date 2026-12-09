@@ -12,8 +12,20 @@
 export type Verdict = 'pass' | 'changes_requested' | 'cannot_review' | 'unknown';
 /** One acceptance criterion the reviewer judged (phase 3 plans): its number from 1, met or not. */
 export type CriterionVerdict = { n: number; met: boolean };
-/** `criteria`: present only when the review judged the package's acceptance criteria. */
-export type ParsedReview = { verdict: Verdict; feedback: string | null; criteria?: CriterionVerdict[] };
+/**
+ * `criteria`: present only when the review judged the package's acceptance criteria.
+ * `notes`: on a `pass` that stands over a `changes_requested` (every criterion met, a check
+ * green, nothing blocking; or the General's acceptance), the findings the reviewer wrote: they
+ * travel with the merge as notes, they block nothing.
+ * `settledBy`: why a `pass` stands over the reviewer's own word.
+ */
+export type ParsedReview = {
+  verdict: Verdict;
+  feedback: string | null;
+  criteria?: CriterionVerdict[];
+  notes?: string | null;
+  settledBy?: 'criteria_met' | 'general';
+};
 
 /** Normalises a verdict token, tolerating the common synonyms a
  *  reviewer may produce despite the contract (approved/lgtm = pass;
@@ -110,10 +122,7 @@ export function parseReviewVerdict(comment: string | null): ParsedReview {
     if (v === 'cannot_review') return { verdict: 'cannot_review', feedback: trimmed };
     if (v === 'changes_requested') {
       const fbMatch = /suggested[ _-]?fixes\s*[:=]\s*([\s\S]+?)(?:\n\s*\n|$)/i.exec(comment);
-      return {
-        verdict: 'changes_requested',
-        feedback: extractJsonFeedback(comment) ?? (fbMatch ? fbMatch[1]!.trim() : trimmed),
-      };
+      return changesUnlessSettled(comment, extractJsonFeedback(comment) ?? (fbMatch ? fbMatch[1]!.trim() : trimmed));
     }
   }
 
@@ -124,9 +133,7 @@ export function parseReviewVerdict(comment: string | null): ParsedReview {
       const v = normalizeVerdict(j.verdict);
       if (v === 'pass') return passUnlessSevere(comment, trimmed);
       if (v === 'cannot_review') return { verdict: 'cannot_review', feedback: trimmed };
-      if (v === 'changes_requested') {
-        return { verdict: 'changes_requested', feedback: extractJsonFeedback(comment) ?? trimmed };
-      }
+      if (v === 'changes_requested') return changesUnlessSettled(comment, extractJsonFeedback(comment) ?? trimmed);
     } catch { /* broken JSON and no recoverable verdict token → unknown */ }
   }
 
@@ -154,6 +161,78 @@ function passUnlessSevere(comment: string, trimmed: string): ParsedReview {
     };
   }
   return { verdict: 'pass', feedback: null, ...withCriteria };
+}
+
+/**
+ * A `changes_requested` that the review's own record answers (live test 09/12/2026: a correct
+ * booking module refused three times for dates before the year 100): every acceptance criterion
+ * met, at least one check passed and none failed, and no finding marked critical, high or
+ * blocking. Then the wishes are notes and the verdict is `pass`. A review that judged no
+ * criterion keeps its `changes_requested`: without criteria nothing proves the work complete.
+ */
+function changesUnlessSettled(comment: string, feedback: string): ParsedReview {
+  const criteria = parseCriteria(comment);
+  const withCriteria = criteria.length ? { criteria } : {};
+  if (criteria.length > 0 && criteria.every((c) => c.met) && reviewRanChecks(comment) && !hasBlockingFinding(comment)) {
+    return { verdict: 'pass', feedback: null, criteria, notes: feedback, settledBy: 'criteria_met' };
+  }
+  return { verdict: 'changes_requested', feedback, ...withCriteria };
+}
+
+/**
+ * Whether the review marks any finding as blocking: a severity critical, high or blocking in
+ * its JSON (`hasSevereFinding`), or written as plain text (`severity: high`). Read wide on
+ * purpose: it decides whether a refusal may be turned into a pass.
+ */
+export function hasBlockingFinding(comment: string | null): boolean {
+  if (hasSevereFinding(comment)) return true;
+  return /severity\W{0,4}(critical|high|blocking)\b/i.test(comment ?? '');
+}
+
+/** What the General decided about a review (`review_decide`), as the task records it. */
+export type ReviewDecision = {
+  decision: 'accept' | 'send_back';
+  reason: string;
+  /** For `send_back`: the General's exact instructions for the coder. */
+  instructions?: string;
+  /** Who decided: the General's agent name, or the person or operator who called the route. */
+  by: string;
+  at: number;
+};
+
+/** The recorded decision of `tasks.review_decision`, or null (none, or unreadable). */
+export function parseReviewDecision(raw: string | null | undefined): ReviewDecision | null {
+  if (!raw) return null;
+  try {
+    const j = JSON.parse(raw) as Partial<ReviewDecision>;
+    if ((j.decision !== 'accept' && j.decision !== 'send_back') || typeof j.reason !== 'string') return null;
+    return {
+      decision: j.decision,
+      reason: j.reason,
+      ...(typeof j.instructions === 'string' ? { instructions: j.instructions } : {}),
+      by: typeof j.by === 'string' ? j.by : 'unknown',
+      at: typeof j.at === 'number' ? j.at : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The verdict a review stands for: its own comment, unless the General settled it. The
+ * General's acceptance is a `pass` (the reviewer's findings become notes); a send-back is a
+ * `changes_requested` carrying the General's instructions. Every reader that moves a chain
+ * (verification loop, merge gate, plan stage) reads this, never the bare comment.
+ */
+export function effectiveReviewVerdict(task: { done_comment: string | null; review_decision?: string | null }): ParsedReview {
+  const own = parseReviewVerdict(task.done_comment);
+  const decided = parseReviewDecision(task.review_decision);
+  if (!decided) return own;
+  const withCriteria = own.criteria ? { criteria: own.criteria } : {};
+  if (decided.decision === 'accept') {
+    return { verdict: 'pass', feedback: null, ...withCriteria, notes: own.feedback ?? own.notes ?? null, settledBy: 'general' };
+  }
+  return { verdict: 'changes_requested', feedback: decided.instructions ?? decided.reason, ...withCriteria, settledBy: 'general' };
 }
 
 /**
@@ -214,7 +293,7 @@ export function reviewRanChecks(comment: string | null): boolean {
   return checks.some((c) => c.result === 'pass') && !checks.some((c) => c.result === 'fail');
 }
 
-/** Whether the optional JSON of a review names a finding of severity critical or high. */
+/** Whether the optional JSON of a review names a finding of severity critical, high or blocking. */
 export function hasSevereFinding(comment: string | null): boolean {
   const start = (comment ?? '').indexOf('{');
   if (start < 0) return false;
@@ -227,7 +306,7 @@ export function hasSevereFinding(comment: string | null): boolean {
     try {
       const j = JSON.parse(candidate) as { findings?: unknown };
       return Array.isArray(j.findings) && j.findings.some((f) =>
-        typeof f === 'object' && f !== null && /^(critical|high)$/i.test(String((f as { severity?: unknown }).severity ?? '')));
+        typeof f === 'object' && f !== null && /^(critical|high|blocking)$/i.test(String((f as { severity?: unknown }).severity ?? '')));
     } catch { /* the repaired variant, then nothing */ }
   }
   return false;

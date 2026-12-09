@@ -16,7 +16,7 @@
  * (`dbApi.listVerificationChain`) and what it knows of the landing.
  */
 import type { ProjectTodoRow, TaskRow } from './db.js';
-import { parseReviewVerdict } from './review-verdict.js';
+import { effectiveReviewVerdict } from './review-verdict.js';
 
 /** Review rounds of a code chain before it waits for the General (`verification-loop.ts`). */
 export const MAX_REVIEW_ROUNDS = 2;
@@ -50,7 +50,7 @@ export type StageContext = {
 
 type ChainTask = Pick<TaskRow,
   'id' | 'type' | 'status' | 'iteration' | 'created_at' | 'verification_root_id' | 'blocked_reason'
-  | 'blocked_reason_code' | 'done_comment' | 'merged_commit_sha' | 'pipeline'>;
+  | 'blocked_reason_code' | 'done_comment' | 'merged_commit_sha' | 'pipeline' | 'review_decision'>;
 
 type PlanItemFields = Pick<ProjectTodoRow, 'status' | 'promoted_task_id'> & Partial<Pick<ProjectTodoRow, 'kind' | 'drop_reason'>>;
 
@@ -123,7 +123,7 @@ export function chainStage(root: ChainTask, chain: readonly ChainTask[], ctx: St
   const reviews = tasks.filter((t) => t.type === 'review' && t.iteration === latest.iteration
     && (t.verification_root_id === root.id || t.verification_root_id === null));
   if (reviews.length === 0 || reviews.some((r) => r.status !== 'DONE')) return result('review', round, 'review');
-  const verdicts = reviews.map((r) => parseReviewVerdict(r.done_comment).verdict);
+  const verdicts = reviews.map((r) => effectiveReviewVerdict(r).verdict);
   if (verdicts.every((v) => v === 'pass')) return result('integrate', round, 'daemon', 'review passed, the merge is being prepared');
   if (verdicts.includes('changes_requested')) {
     if (round >= MAX_REVIEW_ROUNDS) return result('stuck', round, 'general', `review failed ${MAX_REVIEW_ROUNDS} times`);

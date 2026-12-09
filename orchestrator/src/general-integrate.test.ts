@@ -161,6 +161,30 @@ test('a branch moved after its review: refused, nothing moves (Wrong: unreviewed
   assert.equal(git(c.repo, 'rev-parse', 'main'), c.a);
 });
 
+/**
+ * Since 09/12/2026 a clean review of a local project integrates at once (`routineRefusal`). The card
+ * still comes when the review named no check that ran: these tests exercise the card on that case.
+ */
+const NO_CHECK_COMMENT = 'verdict: pass\n\n```json\n{"findings": [], "suggested_fixes": ""}\n```';
+function cardCase<T extends { reviewId: string }>(c: T): T {
+  dbApi.updateTaskStatus(c.reviewId, 'DONE', { doneComment: NO_CHECK_COMMENT });
+  return c;
+}
+
+test('the General integrates a cleanly reviewed package of a local project at once, no card (Wrong: Livetest 9, the person clicked through every package)', async () => {
+  const { listPending } = await import('./permissions.js');
+  const { INTEGRATE_TOOL } = await import('./general-integrate-approval.js');
+  const c = chain({ onMain: false });
+  const general = randomUUID();
+  dbApi.createMission(general, GENERAL, 'the General');
+  await withApi(async (base) => {
+    const res = await post(base, `/api/tasks/${c.mergeId}/integrate`, { 'X-Test-Mission': general });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(listPending(general).filter((p) => p.tool_name === INTEGRATE_TOOL).length, 0);
+    assert.equal(dbApi.getTask(c.mergeId)!.status, 'DONE');
+  });
+});
+
 test('a passed review makes the merge the General\'s, never dispatched to a mission (Wrong: a worker merger moves main)', async () => {
   assert.equal(generalIntegrates(), true);
   const c = chain({ onMain: false });
@@ -269,7 +293,7 @@ test('route: anonymous 401, a worker\'s mission 403, the person\'s own call inte
 test('the General\'s call waits for the person: a card, no merge, one card for two calls; the yes merges and wakes the General (Wrong: the General moves main on its own, cycle test 3b)', async () => {
   const { listPending, resolvePermission } = await import('./permissions.js');
   const { INTEGRATE_TOOL, INTEGRATE_WAKE_WORD } = await import('./general-integrate-approval.js');
-  const c = chain({ onMain: false });
+  const c = cardCase(chain({ onMain: false }));
   const general = randomUUID();
   dbApi.createMission(general, GENERAL, 'the General');
   await withApi(async (base) => {
@@ -303,7 +327,7 @@ test('the General\'s call waits for the person: a card, no merge, one card for t
 test('the person\'s no leaves main alone and tells the General (Wrong: a declined merge still lands, or the General keeps waiting)', async () => {
   const { listPending, resolvePermission } = await import('./permissions.js');
   const { INTEGRATE_TOOL, INTEGRATE_WAKE_WORD } = await import('./general-integrate-approval.js');
-  const c = chain({ onMain: false });
+  const c = cardCase(chain({ onMain: false }));
   const general = randomUUID();
   dbApi.createMission(general, GENERAL, 'the General');
   await withApi(async (base) => {
@@ -334,7 +358,7 @@ async function mergeAnswer(general: string, word: string): Promise<string> {
 test('the review ran again on another commit while the card was open: the yes merges nothing and tells the General (Wrong: the person\'s yes lands a commit they never saw)', async () => {
   const { listPending, resolvePermission } = await import('./permissions.js');
   const { INTEGRATE_TOOL, INTEGRATE_WAKE_WORD } = await import('./general-integrate-approval.js');
-  const c = chain({ onMain: false });
+  const c = cardCase(chain({ onMain: false }));
   const general = randomUUID();
   dbApi.createMission(general, GENERAL, 'the General');
   await withApi(async (base) => {

@@ -17,6 +17,7 @@ import { planView, planItemOfTask, type PlanItemView } from './plan-service.js';
 import { mainAgentName } from './main-agent.js';
 import { sendDaemonRecap } from './wake.js';
 import { bus, type BusEvent } from './bus.js';
+import { parseReviewDecision } from './review-verdict.js';
 
 /** The table cells of one package: stage, the review that judged it, the merge. */
 function packageRow(item: PlanItemView): string {
@@ -156,7 +157,35 @@ export function planReportRecord(items: readonly PlanItemView[]): string {
     `| Package | Planned | Ran |`,
     `|---|---|---|`,
     ...items.map(whoRow),
+    ...decisionsSection(items),
   ].join('\n');
+}
+
+/**
+ * The reviews the General settled (`review_decide`), with its decision and reason: a review is
+ * advice and the General has the final word, so that word stays on the plan's record.
+ */
+function decisionsSection(items: readonly PlanItemView[]): string[] {
+  const cell = (text: string) => text.replace(/\|/g, '/').replace(/\s+/g, ' ').trim() || '-';
+  const rows: string[] = [];
+  for (const item of items) {
+    const chain = item.task_id ? dbApi.listVerificationChain(item.task_id) : [];
+    for (const review of chain.filter((t) => t.type === 'review')) {
+      const decided = parseReviewDecision(review.review_decision);
+      if (!decided) continue;
+      const what = decided.decision === 'accept' ? 'accepted' : 'sent back';
+      rows.push(`| #${item.id} | \`${review.id}\` (round ${review.iteration}) | ${what} by ${cell(decided.by)} | ${cell(decided.reason)} |`);
+    }
+  }
+  if (rows.length === 0) return [];
+  return [
+    ``,
+    `Reviews the General decided: the review is advice, the General's decision and reason are final.`,
+    ``,
+    `| Package | Review | Decision | Reason |`,
+    `|---|---|---|---|`,
+    ...rows,
+  ];
 }
 
 /** The General's report with the plan's record below it, as the plan stores it. */
@@ -169,7 +198,17 @@ function packageLine(item: PlanItemView): string {
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
   const why = item.stage === 'done' ? '' : flat(item.drop_reason ?? item.reason ?? '');
   const open = item.stage === 'done' ? '' : ` (${item.stage}${why ? `: ${why.length > 120 ? `${why.slice(0, 119)}…` : why}` : ''})`;
-  return `- #${item.id} ${flat(item.text)}${open}`;
+  // The last review decision of the package, so the report can name it with its reason.
+  const chain = item.task_id ? dbApi.listVerificationChain(item.task_id) : [];
+  const decided = chain.filter((t) => t.type === 'review')
+    .map((t) => parseReviewDecision(t.review_decision))
+    .filter((d): d is NonNullable<typeof d> => d !== null)
+    .sort((a, b) => b.at - a.at)[0];
+  const reason = decided ? flat(decided.reason) : '';
+  const decision = decided
+    ? ` [review ${decided.decision === 'accept' ? 'accepted' : 'sent back'} by the General: ${reason.length > 120 ? `${reason.slice(0, 119)}…` : reason}]`
+    : '';
+  return `- #${item.id} ${flat(item.text)}${open}${decision}`;
 }
 
 /** The request the General reads: what to write, and the packages to name. */

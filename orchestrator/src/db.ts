@@ -2341,6 +2341,10 @@ if (!taskCols.includes('spawn_head_sha')) db.exec(`ALTER TABLE tasks ADD COLUMN 
 // of merging a task branch into it (`docs/KANBAN-PR-PIPELINE.md` §2.4). Set at
 // creation, never inherited by another task. NULL = an ordinary task.
 if (!taskCols.includes('landing')) db.exec(`ALTER TABLE tasks ADD COLUMN landing TEXT`);
+// On a review: what the General decided about it (`review_decide`), JSON
+// `{ decision, reason, instructions?, by, at }` (`review-verdict.ts` ReviewDecision). The review
+// is advice; the decision is the General's final word with its reason on record. NULL = none.
+if (!taskCols.includes('review_decision')) db.exec(`ALTER TABLE tasks ADD COLUMN review_decision TEXT`);
 // One row per integration branch of a repository. The branch is created here
 // (state 'branch'); the later steps of the pull request pipeline fill the PR
 // columns and move the state to 'open', 'merged' or 'closed'. Keyed by the
@@ -2967,6 +2971,8 @@ export type TaskRow = {
   spawn_head_sha?: string | null;
   /** see migration: 'pr' = the `merge` task that opens the job's pull request. */
   landing?: string | null;
+  /** On a review: the General's decision about it, JSON (see migration). */
+  review_decision?: string | null;
 };
 
 /** What a job's pilot is told of its integration: its pull request opened,
@@ -3767,9 +3773,19 @@ const setTaskReviewedCommitStmt = db.prepare(
 );
 // With the former verdict gone: it was given on another commit, and an automatic close keeps the comment
 // it finds. Only under the caller's own claim: a close written meanwhile stands.
+// The General's decision goes with it: it was about the former verdict.
 const bindReviewRunStmt = db.prepare(
-  `UPDATE tasks SET reviewed_commit_sha = ?, reviewed_heads = ?, done_comment = NULL
+  `UPDATE tasks SET reviewed_commit_sha = ?, reviewed_heads = ?, done_comment = NULL, review_decision = NULL
    WHERE id = ? AND dispatch_claim = ? AND status = 'IN_PROGRESS'`,
+);
+const setTaskReviewDecisionStmt = db.prepare(
+  `UPDATE tasks SET review_decision = ?, updated_at = ? WHERE id = ? AND type = 'review'`,
+);
+// Only a repair iteration that never ran: no start, no mission, nothing hanging off it.
+const discardUnstartedRepairStmt = db.prepare(
+  `DELETE FROM tasks WHERE id = ? AND type = 'code' AND status IN ('PENDING', 'BLOCKED')
+   AND started_at IS NULL AND mission_id IS NULL AND iteration > 1
+   AND NOT EXISTS (SELECT 1 FROM tasks d, json_each(d.deps) WHERE json_each.value = ?)`,
 );
 const setTaskSpawnHeadStmt = db.prepare(
   `UPDATE tasks SET spawn_head_sha = ? WHERE id = ?`,
@@ -6830,6 +6846,31 @@ export const dbApi = {
    *  with a former sha or done_comment. */
   bindReviewRun(id: string, claim: string, sha: string | null, heads: string | null): boolean {
     return bindReviewRunStmt.run(sha, heads, id, claim).changes === 1;
+  },
+  /** Records the General's decision about a review (`review-verdict.ts` ReviewDecision), or clears it. */
+  setTaskReviewDecision(id: string, decision: string | null): void {
+    const prev = getTaskStmt.get(id) as TaskRow | undefined;
+    setTaskReviewDecisionStmt.run(decision, Date.now(), id);
+    publishTaskDiff(prev);
+  },
+  /**
+   * Removes a repair iteration the General overruled before it ever ran (`review_decide`
+   * accept): its correction is no longer wanted, and a waiting iteration holds the chain's
+   * merge. Its worktree is the chain's and stays. False when it started meanwhile.
+   */
+  discardUnstartedRepair(id: string): boolean {
+    const t = getTaskStmt.get(id) as TaskRow | undefined;
+    if (!t || discardUnstartedRepairStmt.run(id, id).changes !== 1) return false;
+    console.warn(`[tasks] deleted task ${t.id} (${t.type}, ${t.status}) "${t.title}" (repair iteration overruled by the General)`);
+    bus.publish({
+      kind: 'task_deleted',
+      taskId: t.id,
+      task: Object.freeze({
+        id: t.id, title: t.title, agent_name: t.agent_name, status: t.status, type: t.type, project: t.project,
+        owner_user_id: t.owner_user_id, mirror: t.mirror === 1, links: Object.freeze([]),
+      }),
+    });
+    return true;
   },
   /** Back to "never chained", attempts included. */
   resetTaskChain(id: string): void {

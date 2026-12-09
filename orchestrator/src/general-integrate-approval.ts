@@ -13,7 +13,7 @@ import { dbApi, type TaskRow } from './db.js';
 import { listPending, requestPermission, type PermissionDecision } from './permissions.js';
 import { integrateTaskBranch, type IntegrateResult } from './general-integrate.js';
 import { planOfPlanBranch } from './plan-pr.js';
-import { hasSevereFinding, reviewRanChecks } from './review-verdict.js';
+import { hasSevereFinding, parseReviewDecision, reviewRanChecks } from './review-verdict.js';
 import { messageDateTime } from './message-dates.js';
 import { WAKE_SENDER } from './user-origin.js';
 
@@ -133,6 +133,9 @@ export function routineRefusal(task: TaskRow): string | null {
   const reviews = deps.map((id) => dbApi.getTask(id)).filter((t): t is TaskRow => t?.type === 'review');
   for (const review of reviews) {
     if (review.status !== 'DONE') return `review ${review.id.slice(0, 8)} is ${review.status}`;
+    // The General accepted it (`review_decide`): its reason on record stands for the checks and
+    // the findings, as it does at the review gate (`verification-loop.ts`).
+    if (parseReviewDecision(review.review_decision)?.decision === 'accept') continue;
     if (!reviewRanChecks(review.done_comment)) return `review ${review.id.slice(0, 8)} names no check that passed, or one that failed`;
     if (hasSevereFinding(review.done_comment)) return `review ${review.id.slice(0, 8)} found something critical or high`;
   }
