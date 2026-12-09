@@ -169,6 +169,25 @@ test('a digest splits into one bubble per return, under its own sender and time'
   assert.match(visible(reviewer.html), /Le focus clavier se perd/, 'findings that call a decision stay visible');
 });
 
+test('a runtime message without a card shows one title line, its tables folded', () => {
+  setLocale('en');
+  const preamble = 'Mission return — preamble\n\n';
+  const h1 = '── Message 1 (from `orchestrator-wake`) — PLAN-REPORT: write the closing report ──\n';
+  const b1 = '| Package | Planned | Ran |\n|---|---|---|\n| #40 | kern | kern |\n';
+  const parts = [
+    { kind: 'instruction', text: preamble },
+    { kind: 'instruction', label: 'taskDone', text: h1, segment: 0 },
+    { kind: 'text', text: b1, segment: 0 },
+  ];
+  const origin = { kind: 'task_return', from: 'orchestrator-wake',
+    presentation: { version: 1, parts, segments: [{ from: 'orchestrator-wake', at: 1_000, mission_id: null }] } };
+  const [view] = renderPromptSegments(preamble + h1 + b1, origin)!;
+  const visible = view!.html.replace(/<details[\s\S]*<\/details>/, '');
+  assert.equal(visible, '', 'nothing of the runtime message stays open');
+  assert.match(view!.html, /<span class="tool-summary-name">PLAN-REPORT: write the closing report<\/span>/);
+  assert.match(view!.html, /<table>/, 'the table is still there, folded');
+});
+
 test('history and malformed segments fall back to the single-message rendering', () => {
   const { text, origin } = digest();
   assert.equal(renderPromptSegments(text, undefined), null);
