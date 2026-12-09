@@ -52,7 +52,7 @@ import { planBranchName, planLanding, planLandingForm } from './plan-landing.js'
 import type { ApprovalScope } from './backends/types.js';
 import { approvalMotif, canonicalJson, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
 import { personOnlyReason } from './general/person-only.js';
-import { envelopeAllows } from './general/task-envelope.js';
+import { browserNavigation, envelopeAllows } from './general/task-envelope.js';
 import { config } from './config/load.js';
 import { mainAgentName } from './main-agent.js';
 import { WAKE_SENDER } from './user-origin.js';
@@ -894,8 +894,17 @@ export function taskEnvelopeReason(input: Pick<RequestInput, 'mission_id' | 'too
     if (!task.branch_name?.startsWith('timon/task/')) return null;
     if (task.branch_name === task.base_branch) return null;
   }
-  return envelopeAllows(input.tool_name, input.input, projectWorkerAllow(task.project));
+  const nav = browserNavigation(input.tool_name, input.input);
+  const reason = envelopeAllows(input.tool_name, input.input, projectWorkerAllow(task.project), BROWSER_PAGE_LOCAL.has(input.mission_id));
+  // What the selected page is after this call: a page on this machine only after a load
+  // the envelope let through; anything else (another site, another page) until the next one.
+  if (nav === 'local' && reason !== null) BROWSER_PAGE_LOCAL.add(input.mission_id);
+  else if (nav !== null) BROWSER_PAGE_LOCAL.delete(input.mission_id);
+  return reason;
 }
+
+/** Missions whose selected browser page is one on this machine (T-1, `browserNavigation`). */
+const BROWSER_PAGE_LOCAL = new Set<string>();
 
 /**
  * How long the General has to answer a request routed to it before it is woken again.
