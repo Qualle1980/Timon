@@ -63,6 +63,11 @@ test('a worker request goes to its General, not to the person (Wrong: every Bash
   assert.match(inbox[0]!, /PERMISSION-REQUEST: p\.coder asks for Bash/, 'the title carries the wake word');
   assert.match(inbox[0]!, /node scripts\/seed\.js/);
   assert.ok(inbox[0]!.includes(card.id), 'the message names the request id');
+  // Fable 09/12 #3e: the footer after the command stays short and still names the decision.
+  const body = String((JSON.parse(inbox[0]!) as { body: string }).body);
+  const footer = body.slice(body.indexOf('node scripts/seed.js') + 'node scripts/seed.js'.length);
+  assert.ok(footer.length <= 700, `footer of ${footer.length} chars`);
+  for (const word of ['permission_decide', 'allow', 'deny', 'ask_person', 'the worker waits']) assert.ok(footer.includes(word), word);
   // Kreislauf test 3: the message sat unread because the wake loop does not give an
   // informational message a turn. It must be one that wakes the General.
   const row = dbApi.listMessagesForMission(general, 50).find((m) => m.to_mission === general)!;
