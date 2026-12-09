@@ -25,6 +25,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { FILE_WRITE_RULE } from './agent-roles.js';
 import { config } from './config/load.js';
 import { db, dbApi, generalStore, type TaskRow } from './db.js';
 import { mainAgentName } from './main-agent.js';
@@ -419,7 +420,10 @@ export function fencedDirective(branch: string, baseSha: string, carried: Bundle
     + 'There is no `timon` command in the slot. A close without `merged_sha` is refused: the sha is how your result is handed in.\n'
     + (own
       ? `Timon imports the bundle onto ${branch} and closes the task itself; a review follows, and only the General integrates the branch into its base.\n`
-      : `Timon imports the bundle, lands it on ${branch} and closes the task itself; until then it stays in progress.\n`);
+      : `Timon imports the bundle, lands it on ${branch} and closes the task itself; until then it stays in progress.\n`)
+    // Fable analysis 09/12/2026: heredoc and script writes are outside the envelope, so
+    // each one became a permission request to the General.
+    + `4. ${FILE_WRITE_RULE}\n`;
 }
 
 /**
@@ -440,5 +444,9 @@ export function fencedReviewDirective(branch: string, sha: string, carried: Bund
     + (base
       ? `3. The project's base is \`${base.name}\`${base.fetch ? ` after \`${base.fetch}\` in \`repo\`` : ''}: read the change with \`git diff ${base.name}...HEAD\`.\n`
       : '3. Read the change with `git log` and `git show` on the branch.\n')
-    + '4. Run the checks the task names, in `repo`. Change nothing, commit nothing, deliver nothing but your verdict.\n';
+    + '4. Run the checks the task names, in `repo`. Change nothing, commit nothing, deliver nothing but your verdict.\n'
+    // Fable analysis 09/12/2026: a reviewer followed the `--comment-file` hint, wrote its
+    // verdict with a heredoc and had to ask the General for it.
+    + `5. ${FILE_WRITE_RULE} Put the review verdict directly into the done comment: close with the MCP tool \`kanban_mark_as_done\`, the whole verdict in its \`comment\` field. `
+    + 'There is no `timon` command here: ignore any `timon task done`, `--comment-file` or `--comment-stdin` hint, and write no file for the verdict.\n';
 }

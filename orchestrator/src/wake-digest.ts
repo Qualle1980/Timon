@@ -405,8 +405,11 @@ export function presentInboxDigest(messages: DigestMessage[], options: DigestOpt
  *
  * @param followUpExists a follow-up task (non-doc) depending on this one
  *   already exists — so the chain has already resumed without the pilot.
+ * @param resultHandedIn the worker handed its result in (a fenced landing holds
+ *   its sha) or the task closed since: a mission ended while its task still says
+ *   IN_PROGRESS is then the deliberate stop after the hand-in, not an abort.
  */
-export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boolean {
+export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean, resultHandedIn = false): boolean {
   // Mission without a task = free sub-mission (`timon spawn`): the pilot is explicitly
   // waiting for its result, nobody else will chain it.
   if (!p.task_id) return true;
@@ -422,6 +425,11 @@ export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boole
   // woke via `task_blocked` and marked the return notified, so this path is
   // not reached twice (B8 / A4).
   if (p.task_status !== 'DONE') {
+    // Fable analysis 09/12/2026: a fenced worker's mission is stopped right after it
+    // submits its result, while the task stays IN_PROGRESS until the landing. That
+    // return carries no decision (three woke the General with a bare
+    // "[code] IN_PROGRESS"); the landing's own close or block follows and wakes.
+    if (p.task_status === 'IN_PROGRESS' && resultHandedIn) return false;
     if (p.end_reason && URGENT_END_REASONS.has(p.end_reason)) return true;
     if (p.status && URGENT_END_STATUSES.has(p.status)) return true;
     return false;

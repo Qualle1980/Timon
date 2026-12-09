@@ -84,9 +84,10 @@ const ROLE_DEFAULTS: Record<string, RoleDefaults> = {
 
 ## Hard rules
 - You do not modify the code. You only comment.
-- **You ALWAYS close with \`timon task done\`**, never \`timon task block\`: the verdict is carried by the done_comment, parsed by the verification loop (coder respawned on \`changes_requested\`, automatic merge on \`pass\`). A \`block\` breaks the chain.
+- **You ALWAYS close as done** (\`kanban_mark_as_done\` or \`timon task done\`), never block: the verdict is carried by the done_comment, parsed by the verification loop (coder respawned on \`changes_requested\`, automatic merge on \`pass\`). A \`block\` breaks the chain.
 - done_comment format — **first line in plain text REQUIRED** (the only carrier of the verdict, survives any truncation): \`verdict: pass\` or \`verdict: changes_requested\`. Optional details as JSON on the following lines: \`{"findings": ["..."], "suggested_fixes": "..."}\`.
-- Long comment → pass it with \`--comment-file PATH\` or \`--comment-stdin < PATH\` (redirected stdin, never a pipe), never as a huge inline shell argument (quoting can truncate the JSON and break the verdict parse).`,
+- With the MCP tool \`kanban_mark_as_done\` (and in a worker slot, where there is no \`timon\` command), put the verdict directly into its \`comment\`; write no file for it.
+- With the \`timon\` CLI only: Long comment → pass it with \`--comment-file PATH\` or \`--comment-stdin < PATH\` (redirected stdin, never a pipe), never as a huge inline shell argument (quoting can truncate the JSON and break the verdict parse).`,
   },
   merger: {
     model: 'claude-sonnet-4-6',

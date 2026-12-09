@@ -81,6 +81,7 @@ import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, generalStore, type
 import { diedOfSystemCause } from './crash-loop.js';
 import { isRequeueableInterruption, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 import { presentInboxDigest, isUrgentReturn, returnPayloadOf, type ReturnPayload } from './wake-digest.js';
+import { landingOf } from './task-landings.js';
 import { hookWake, observe, runFieldsOf } from './supervision/hooks.js';
 import { planTodoClosure } from './todo-closure.js';
 import { originOfDigest, type UserEventOrigin } from './user-origin.js';
@@ -881,17 +882,15 @@ async function routeToOwnerMissions(
       continue;
     }
 
-    const instruction = (msgs.some((m) => redirected.has(m.id)) ? [
-      `Mission return — delivered INTO THIS conversation because it is the one the`,
-      `person has open now; an earlier conversation started the work. Process each`,
-      `return, then continue the plan or close the project.`,
+    // Fable analysis 09/12/2026: at 13 wakes a run, the header is paid on every one;
+    // and the General answered each status-only return with a sentence in the chat.
+    const instruction = [
+      msgs.some((m) => redirected.has(m.id))
+        ? `Mission return (into the conversation open now; an earlier one started the work).`
+        : `Mission return for work you started.`,
+      `Act where a decision is needed, then go on with the plan; no chat reply to a status-only return.`,
       ``,
-    ] : [
-      `Mission return — delivered INTO THIS mission because it is the one that`,
-      `started the work. Process each return, then continue the rest of your plan`,
-      `or close the project.`,
-      ``,
-    ]).join('\n') + '\n';
+    ].join('\n') + '\n';
     const digest = presentInboxDigest(msgs, { displayName: digestDisplayName });
     const composed = composePrompt([
       { kind: 'instruction', text: instruction },
@@ -1062,8 +1061,7 @@ function splitByUrgency(messages: AgentMessageRow[]): {
   for (const m of messages) {
     const ret = returnPayloadOf(m);
     if (!ret) { urgent.push(m); continue; }
-    const followUp = ret.task_id ? dbApi.hasFollowUpTask(ret.task_id) : false;
-    if (!isUrgentReturn(ret, followUp)) { held.push(m); continue; }
+    if (!returnIsUrgent(ret)) { held.push(m); continue; }
     // Task of a BATCH still in progress: the wake-loop will send a
     // consolidated recap anyway when the whole group is finished (evaluateGroupComplete).
     // Waking on top of that for every slice is N turns for a batch of N — the
@@ -1076,6 +1074,91 @@ function splitByUrgency(messages: AgentMessageRow[]): {
     urgent.push(m);
   }
   return { urgent, held };
+}
+
+/** `isUrgentReturn` with what only the database knows: a follow-up, a handed-in result. */
+function returnIsUrgent(ret: ReturnPayload): boolean {
+  const followUp = ret.task_id ? dbApi.hasFollowUpTask(ret.task_id) : false;
+  return isUrgentReturn(ret, followUp, ret.task_id ? resultHandedIn(ret.task_id) : false);
+}
+
+/** The worker handed its result in: a fenced landing holds its sha, or the task closed since. */
+function resultHandedIn(taskId: string): boolean {
+  const task = dbApi.getTask(taskId);
+  if (!task) return false;
+  if (task.status === 'DONE') return true;
+  if (task.status !== 'IN_PROGRESS') return false;
+  const row = landingOf(taskId);
+  return !!row?.result_sha && row.state !== 'landing_failed';
+}
+
+/** A message that calls for a turn of its own: anything but a work return held as "no decision". */
+function wouldWake(m: AgentMessageRow): boolean {
+  const ret = returnPayloadOf(m);
+  return !ret || returnIsUrgent(ret);
+}
+
+/** Task ids of a task's `deps` column, or none when it does not parse. */
+function depsOfTask(task: TaskRow): string[] {
+  let deps: unknown;
+  try { deps = JSON.parse(task.deps ?? '[]'); } catch { return []; }
+  return Array.isArray(deps) ? deps.filter((d): d is string => typeof d === 'string') : [];
+}
+
+/**
+ * A merge below this task (in its own chain) closed DONE with its sha: the work
+ * the task belongs to is integrated already.
+ */
+function chainIntegrated(taskId: string): boolean {
+  const lineage = dbApi.listTaskLineage(taskId);
+  if (!lineage) return false;
+  const below = new Set([taskId]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const t of lineage) {
+      if (below.has(t.id) || !depsOfTask(t).some((d) => below.has(d))) continue;
+      below.add(t.id);
+      grew = true;
+    }
+  }
+  return lineage.some((t) => t.id !== taskId && below.has(t.id) && t.type === 'merge' && t.status === 'DONE' && !!t.merged_commit_sha);
+}
+
+/**
+ * A message about work the General already integrated: a return of a step of the
+ * chain (a review's pass arriving after `task_integrate` landed the branch), or a
+ * "ready to integrate" for a merge task no longer waiting. Live run 09/12/2026: the
+ * General was woken once more for a review pass of a branch it had already landed.
+ * A BLOCKED return is never one of them.
+ */
+export function aboutIntegratedWork(m: AgentMessageRow): boolean {
+  const ret = returnPayloadOf(m);
+  if (ret) {
+    if (!ret.task_id || ret.task_status === 'BLOCKED' || ret.task_type === 'merge') return false;
+    return chainIntegrated(ret.task_id);
+  }
+  let payload: unknown;
+  try { payload = JSON.parse(m.payload); } catch { return false; }
+  if (!payload || typeof payload !== 'object') return false;
+  const p = payload as Record<string, unknown>;
+  if (p.kind !== 'wake_recap' || p.wake_reason !== 'merge_ready' || typeof p.task_id !== 'string') return false;
+  const merge = dbApi.getTask(p.task_id);
+  return !!merge && merge.status === 'DONE' && !!merge.merged_commit_sha;
+}
+
+/**
+ * Takes messages about already-integrated work out of delivery: marked read
+ * (`picked`), kept on record. Returns what is left to deliver.
+ */
+function dropIntegratedReturns(agent: string, messages: AgentMessageRow[]): AgentMessageRow[] {
+  const left: AgentMessageRow[] = [];
+  let dropped = 0;
+  for (const m of messages) {
+    if (aboutIntegratedWork(m) && dbApi.pickMessage(m.id)) { dropped++; continue; }
+    left.push(m);
+  }
+  if (dropped > 0) console.log(`[wake] ${agent}: ${dropped} return(s) about work already integrated — marked read, not delivered`);
+  return left;
 }
 
 async function flushWake(agent: string): Promise<void> {
@@ -1145,7 +1228,7 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   // Re-read after the wait: in normal operation it lasts a few ms, but
   // nothing guarantees an agent has not consumed a message in the meantime
   // (`agent_pick_message`). We only deliver what is STILL pending.
-  const pending = deliverablePending(agent);
+  const pending = dropIntegratedReturns(agent, deliverablePending(agent));
   if (pending.length === 0) return;
 
   // Nothing urgent in the batch → do not spend an orchestrator turn on
@@ -1165,10 +1248,16 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
       }
       return;
     }
+    // Fable analysis 09/12/2026: forcing these in woke the General ten minutes after
+    // the run for two documentation returns. Nothing in them needs a decision (that
+    // is why they were held): they are marked read and stay on record.
+    const read = held.filter((m) => dbApi.pickMessage(m.id)).length;
     console.log(
-      `[wake] ${agent}: ${held.length} return(s) held for ` +
-      `${Math.round((Date.now() - oldest) / 60_000)} min — forcing delivery`,
+      `[wake] ${agent}: ${read} return(s) held for ` +
+      `${Math.round((Date.now() - oldest) / 60_000)} min need no decision — marked read, not delivered`,
     );
+    st.heldCount = 0;
+    return;
   }
   st.heldCount = 0;
 
@@ -1239,10 +1328,8 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
 
   const spawnedAt = Date.now();
   const instruction = [
-    `You have ${deliverable.length} message(s) waiting in your inbox. Their content`,
-    `is reproduced below (already handled on the inbox side — no need to`,
-    `pick them again). Process each request, then continue the rest of the plan or close the`,
-    `project.`,
+    `${deliverable.length} inbox message(s) below, already picked for you.`,
+    `Act where a decision is needed, then go on with the plan; no chat reply to a status-only return.`,
     ``,
   ].join('\n') + '\n';
   const digest = presentInboxDigest(deliverable, { displayName: digestDisplayName });
@@ -2514,14 +2601,15 @@ function handleMissionComplete(missionId: string, status: 'completed' | 'failed'
  *  scheduleWake had failed was never retried. */
 function sweepInboxes(label: string): void {
   try {
-    const pending = dbApi.listAllInbox({ status: 'pending', limit: 500 });
-    const recipients = new Set(
-      pending
-        .filter((m) => m.from_agent !== HUMAN_ESCALATION_SENDER && callsForTurn(m))
-        .map((m) => m.to_agent),
-    );
+    const pending = dbApi.listAllInbox({ status: 'pending', limit: 500 })
+      .filter((m) => m.from_agent !== HUMAN_ESCALATION_SENDER && callsForTurn(m));
+    const recipients = new Set(pending.map((m) => m.to_agent));
+    // Every recipient is still flushed (that is what ends a hold), but the line
+    // names only inboxes with something to deliver: held returns alone kept it
+    // printing every 30 s for ten minutes (Fable analysis 09/12/2026).
     for (const a of recipients) scheduleWake(a);
-    if (recipients.size) console.log(`[wake] ${label}: ${recipients.size} inbox(es) to drain`);
+    const deliverable = new Set(pending.filter(wouldWake).map((m) => m.to_agent));
+    if (deliverable.size) console.log(`[wake] ${label}: ${deliverable.size} inbox(es) to drain`);
   } catch (err) {
     console.error(`[wake] ${label} error: ${(err as Error).message}`);
   }

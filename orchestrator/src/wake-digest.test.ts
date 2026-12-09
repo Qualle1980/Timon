@@ -215,6 +215,17 @@ test('a worker mission that ended killed or crashed wakes even while the task is
   );
 });
 
+test('a mission stopped after its worker handed the result in stays quiet while the task is IN_PROGRESS (Fable 09/12 #3a)', () => {
+  const stopped = ret({ kind: 'mission_complete', task_status: 'IN_PROGRESS', task_type: 'code', end_reason: 'killed', status: 'terminated' });
+  assert.equal(isUrgentReturn(stopped, false, true), false, 'a status-only return: the landing closes or blocks the task itself');
+  // Wrong variants: the same end without a handed-in result is an abort, and a hand-in
+  // never hides a BLOCKED task or a non-pass verdict.
+  assert.equal(isUrgentReturn(stopped, false, false), true);
+  assert.equal(isUrgentReturn(ret({ task_status: 'BLOCKED', task_type: 'code' }), false, true), true);
+  assert.equal(isUrgentReturn(ret({ task_type: 'review', done_comment: 'verdict: changes_requested' }), true, true), true);
+  assert.equal(isUrgentReturn(ret({ kind: 'mission_complete', task_status: 'PENDING', task_type: 'code', end_reason: 'crash', status: 'failed' }), false, true), true);
+});
+
 /** Part 3 (card #101): the final report of a mission WITHOUT a task is the only
  *  deliverable; no task carries the full text, so the pointer "full
  *  comment on the task" designates an object that does not exist. */

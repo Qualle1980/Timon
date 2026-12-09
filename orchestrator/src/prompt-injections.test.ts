@@ -272,7 +272,10 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(boss, /Timon opens the plan's draft pull request: never open one/);
   assert.match(boss, /the correction task BLOCKED for you/);
   assert.match(boss, /Never a third round of one chain/);
-  assert.match(boss, /A report is a claim/);
+  assert.match(boss, /A report is a claim: read the diff and run the tests yourself/);
+  // Fable 09/12 #2: the browser check of a UI part belongs to the review, not to the General's context.
+  assert.match(boss, /acceptance criteria is a real browser run of its flow, which the review does and reports in 3 lines/);
+  assert.match(boss, /you drive the browser yourself only when something is unclear/);
   assert.match(boss, /`task_integrate` with a `summary`\s+IS the question to the person: never ask first/);
   assert.match(boss, /Before you report an error in\s+Timon, re-check/);
   assert.doesNotMatch(boss, /--milestone/);

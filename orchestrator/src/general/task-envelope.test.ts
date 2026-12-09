@@ -51,6 +51,24 @@ test('the fence directive\'s own start (delete the slot repo, clone the bundle) 
   }
 });
 
+// `fenced-review-start.test.ts` checks this is the very command `fencedReviewDirective` writes.
+test('the review directive\'s own clone (the bundle next to repo) is inside, nothing wider (Fable 09/12 #4a)', () => {
+  const clone = 'git clone --branch timon/task/abc base.bundle repo';
+  assert.equal(bash(clone), 'local-command');
+  assert.equal(envelopeAllows('PowerShell', { command: clone }), 'local-command');
+  for (const command of [
+    'git clone --branch main ../base.bundle repo',
+    'git clone --branch main other.bundle repo',
+    'git clone --branch main base.bundle',
+    'git clone --branch main base.bundle ../../elsewhere',
+    'git clone --branch main base.bundle /tmp/repo',
+    'git clone base.bundle https://github.com/x/y',
+    'git clone --branch main base.bundle C:\\Projects\\repo',
+  ]) {
+    assert.equal(bash(command), null, command);
+  }
+});
+
 test('file tools are inside the envelope', () => {
   for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'NotebookEdit']) {
     assert.equal(envelopeAllows(tool, { file_path: 'script/cartLogic.js' }), 'file-tool', tool);

@@ -43,6 +43,13 @@ const SVG = {
     '<path d="M17 21a1 1 0 0 0 1-1v-5.35c0-.457.316-.844.727-1.041a4 4 0 0 0-2.134-7.589 5 5 0 0 0-9.186 0 4 4 0 0 0-2.134 7.588c.411.198.727.585.727 1.041V20a1 1 0 0 0 1 1Z"/><path d="M6 17h12"/>',
 } as const;
 
+/**
+ * Fable analysis 09/12/2026: workers wrote files through heredocs, python and
+ * `node -e`, which the fence envelope cannot judge, so each write became a
+ * permission request to the General. Write and Edit pass without one.
+ */
+export const FILE_WRITE_RULE = 'Write and edit files only with the Write/Edit tools, never via shell heredocs, python or node scripts.';
+
 export const ROLE_REGISTRY: readonly AgentRole[] = [
   {
     id: 'coder',
@@ -54,6 +61,7 @@ export const ROLE_REGISTRY: readonly AgentRole[] = [
       "You write and modify code. Read a file before touching it.",
       "Clean commits, clear messages. No Claude / Anthropic / Co-Authored-By mention.",
       "Prefer editing what exists over creating something new. No premature abstraction.",
+      FILE_WRITE_RULE,
       "A full test suite runs in the foreground, with a 600000 ms timeout, never in the background (`run_in_background`): the turn would end while waiting for it and the mission would be released as idle. Beyond 10 min, split it by file.",
     ].join('\n'),
     default_model: 'opus',
@@ -69,7 +77,9 @@ export const ROLE_REGISTRY: readonly AgentRole[] = [
     default_directives: [
       "You audit a diff. You do not commit.",
       "Focus: security, quality, consistency with the original mission. Tests where relevant.",
-      'You ALWAYS close with `timon task done` (never `block`). The first line of the done_comment, in plain text, is REQUIRED: `verdict: pass` or `verdict: changes_requested` (it alone carries the verdict and survives truncation). Optional details as JSON below it: {"findings": [...], "suggested_fixes": "..."}. Long comment → `--comment-file PATH` or `--comment-stdin < PATH` (redirected stdin, never a pipe), not a huge shell argument.',
+      'You ALWAYS close as done (never `block`). The first line of the done_comment, in plain text, is REQUIRED: `verdict: pass` or `verdict: changes_requested` (it alone carries the verdict and survives truncation). Optional details as JSON below it: {"findings": [...], "suggested_fixes": "..."}.',
+      'Put the verdict directly into the `comment` of the MCP tool `kanban_mark_as_done`; write no file for it. In a worker slot there is no `timon` command. Only with the `timon` CLI (`timon task done`): Long comment → `--comment-file PATH` or `--comment-stdin < PATH` (redirected stdin, never a pipe), not a huge shell argument.',
+      FILE_WRITE_RULE,
     ].join('\n'),
     default_model: 'claude-sonnet-4-6',
     default_permission_mode: 'auto',
@@ -173,6 +183,25 @@ const STALE_CLOSE_FLAG_SENTENCES: ReadonlyArray<readonly [string, string]> = [
     'Comment long → passe-le via `--comment-file PATH` ou `--comment-stdin < PATH` (stdin redirigé, jamais un pipe), jamais en gros argument shell inline',
   ],
 ];
+
+/**
+ * What the General says in the chat (Ahmad, 09/12/2026): only the result. The
+ * live run's chat held 9.2k characters of overviews, part reports and a line
+ * after each permission; the details are on the board and in the plan report.
+ */
+export const GENERAL_CHAT_RULE = 'Tell the user only the result in 2-4 plain sentences; no tables, no timing/package/commit lists, no messages about permissions or worker status.';
+const REGULAR_SUMMARIES = ' Regular summaries to the user.';
+
+/**
+ * A role's directives as an agent reads them. The General shares the
+ * orchestrator role with other pilots, so its chat rule replaces the role's
+ * "regular summaries" for it alone.
+ */
+export function roleDirectivesFor(directives: string, general: boolean): string {
+  const text = withCurrentCloseFlags(directives);
+  if (!general) return text;
+  return `${text.split(REGULAR_SUMMARIES).join('')}\n${GENERAL_CHAT_RULE}`;
+}
 
 export function withCurrentCloseFlags(text: string): string {
   let out = text;
