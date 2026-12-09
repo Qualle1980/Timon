@@ -106,6 +106,14 @@ test('the clone the review brief prescribes passes the fence envelope without a 
   assert.equal(envelopeAllows('PowerShell', { command: clone }), 'local-command');
 });
 
+test('the review brief puts the verdict straight into the done comment, written with no file (Wrong: the reviewer followed `--comment-file` and wrote a heredoc, Fable 09/12 #4b/c)', () => {
+  const text = fencedReviewDirective('timon/task/x', 'a'.repeat(40));
+  assert.match(text, /Write and edit files only with the Write\/Edit tools, never via shell heredocs, python or node scripts\./);
+  assert.match(text, /Put the review verdict directly into the done comment/);
+  assert.match(text, /`kanban_mark_as_done`, the whole verdict in its `comment` field/);
+  assert.match(text, /There is no `timon` command here: ignore any `timon task done`, `--comment-file`/);
+});
+
 test('a base carried under a ref that is no branch is fetched from `..\\base.bundle`, written as such (wrong: `\\b` in the template made a backspace of it)', () => {
   const text = fencedReviewDirective('timon/task/x', 'a'.repeat(40), { sha: 'b'.repeat(40), ref: 'refs/remotes/origin/main' });
   assert.ok(text.includes('git fetch ..\\base.bundle refs/remotes/origin/main'), text);

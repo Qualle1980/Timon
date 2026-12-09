@@ -460,7 +460,9 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     `  "suggested_fixes": "actionable instructions for the coder if changes_requested, otherwise empty"`,
     `}`,
     '```',
-    `If the comment is long, pass it via \`--comment-file PATH\` or \`--comment-stdin\` rather than as an inline shell argument (avoids quoting truncation).`,
+    // Fable analysis 09/12/2026: the `--comment-file` hint here sent fenced reviewers (no
+    // `timon` CLI) to write the verdict with a heredoc, a permission request each time.
+    `Put the whole comment directly into that field; write no file for it first.`,
     `If \`changes_requested\`, the General checks every finding against the mission and gives the coder exact instructions — be precise and actionable.`,
   ].join('\n');
 
