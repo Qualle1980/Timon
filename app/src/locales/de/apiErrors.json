@@ -818,6 +818,9 @@
     "mission_result_submitted": "Diese Mission hat ihr Ergebnis schon eingereicht, es wartet auf die Übernahme. Sie nimmt keinen weiteren Auftrag an.",
     "plan_item_required": "Ohne Paket aus dem Arbeitsplan startet kein Worker: {detail}",
     "plan_item_closed_by_daemon": "Nur Timon hakt ein Paket des Arbeitsplans ab, sobald seine Arbeit geprüft und gelandet ist: {detail}",
+    "review_decision_invalid": "Diese Review-Entscheidung wurde abgelehnt: {detail}",
+    "review_decision_refused": "Diese Review-Entscheidung lässt sich nicht anwenden: {detail}",
+    "review_decision_failed": "Die Review-Entscheidung konnte nicht angewendet werden.",
     "review_outside_chain": "Reviews legt Timon selbst an, während der General zusammenführt: {detail}",
     "draft_pr_failed": "Der Entwurfs-Pull-Request konnte vor dem Worker-Start nicht angelegt werden. Korrigiere die Forge-Einrichtung und starte das Paket erneut."
   }
