@@ -92,6 +92,7 @@ import { composerShowsBranch } from '@/components/chat/composer-branch';
 import { GitBranchPicker } from '@/plugins-client/git/git-branch-picker';
 import { COMPOSER_MAX_HEIGHT, observeTextareaWidth } from '@/lib/textarea-autosize';
 import { canRecallPrompt, isTextareaWrapped, usePromptHistory } from '@/lib/prompt-history';
+import { slashEnterDecision } from '@/lib/slash-caret';
 import type { ComposerDraftSetter } from '@/lib/composer-draft';
 import type {
   Agent,
@@ -161,9 +162,16 @@ export type ChatComposerValue = {
   /** Reports the caret so the slash popup can open mid-sentence. */
   setCaret: Dispatch<SetStateAction<number>>;
   slashOpen: boolean;
+  /** Typed token after `/` (lower-cased), while the popup is open. */
+  slashQuery: string;
   slashSuggestions: SkillItem[];
+  /** All skill ids (unfiltered) — Enter on an exact match sends that command. */
+  slashKnownIds: readonly string[];
   slashSel: number;
   setSlashSel: Dispatch<SetStateAction<number>>;
+  /** True after ArrowUp/ArrowDown moved the highlight in the open popup. */
+  slashSelectionMoved: boolean;
+  setSlashSelectionMoved: Dispatch<SetStateAction<boolean>>;
   setSlashDismissed: Dispatch<SetStateAction<boolean>>;
   acceptSlash: (id: string) => void;
   recording: boolean;
@@ -295,7 +303,8 @@ function ChatComposer() {
     missionReasoningEffort, applyReasoningEffort, dense, narrow, input, setInput,
     placeholder, send, fileRef, pendingImages, setPendingImages, addImageFiles,
     pendingFiles, setPendingFiles, addAnyFiles, capturePastedText, setCaret,
-    slashOpen, slashSuggestions, slashSel, setSlashSel, setSlashDismissed, acceptSlash,
+    slashOpen, slashQuery, slashSuggestions, slashKnownIds, slashSel, setSlashSel,
+    slashSelectionMoved, setSlashSelectionMoved, setSlashDismissed, acceptSlash,
     recording, toggleDictation, dictationUnavailable, audioLevels, visualizerActive, missionCwd,
     gptLive, thinking, stopping, turnResumable, stopTurn, onNewConversation, newMission,
   } = c;
@@ -469,17 +478,37 @@ function ChatComposer() {
           if (slashOpen) {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
+              setSlashSelectionMoved(true);
               setSlashSel((i) => (i + 1) % slashSuggestions.length);
               return;
             }
             if (e.key === 'ArrowUp') {
               e.preventDefault();
+              setSlashSelectionMoved(true);
               setSlashSel((i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length);
               return;
             }
-            if (e.key === 'Enter' || e.key === 'Tab') {
+            if (e.key === 'Tab') {
               e.preventDefault();
               acceptSlash(slashSuggestions[slashSel]!.id);
+              return;
+            }
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              const decision = slashEnterDecision({
+                query: slashQuery,
+                knownIds: slashKnownIds,
+                suggestionIds: slashSuggestions.map((s) => s.id),
+                selectedIndex: slashSel,
+                selectionMoved: slashSelectionMoved,
+              });
+              if (decision.kind === 'accept') {
+                acceptSlash(decision.id);
+                return;
+              }
+              // Exact known command: dismiss the popup and send the typed text.
+              setSlashDismissed(true);
+              submit(e.ctrlKey || e.metaKey);
               return;
             }
             if (e.key === 'Escape') {

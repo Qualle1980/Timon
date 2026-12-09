@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { interpretUsageResponse, usageShouldKeepPolling } from './account-usage';
+import {
+  interpretUsageResponse,
+  isTransientUsageFailure,
+  usageFailureAction,
+  usageShouldKeepPolling,
+} from './account-usage';
 import { AccountUsageStatus } from '@/components/account-usage-status';
 import { setLocale } from './i18n';
 
@@ -87,4 +92,21 @@ test('a signed-out subscription account points at its provider\'s page, not at t
   }));
   assert.doesNotMatch(hidden, /Providers|Settings/);
   assert.match(hidden, /administrator/);
+});
+
+test('transient usage failures retry once then keep last good value', () => {
+  assert.equal(isTransientUsageFailure(null), true);
+  assert.equal(isTransientUsageFailure(500), true);
+  assert.equal(isTransientUsageFailure(503), true);
+  assert.equal(isTransientUsageFailure(502), true);
+  assert.equal(isTransientUsageFailure(404), false);
+  assert.equal(isTransientUsageFailure(200), false);
+
+  assert.equal(usageFailureAction({ transient: true, attempt: 0, hadGoodValue: true }), 'retry');
+  assert.equal(usageFailureAction({ transient: true, attempt: 0, hadGoodValue: false }), 'retry');
+  assert.equal(usageFailureAction({ transient: true, attempt: 1, hadGoodValue: true }), 'keep');
+  assert.equal(usageFailureAction({ transient: true, attempt: 1, hadGoodValue: false }), 'show-error');
+  // Non-transient (e.g. 4xx body already interpreted): no retry, same keep/show rule.
+  assert.equal(usageFailureAction({ transient: false, attempt: 0, hadGoodValue: true }), 'keep');
+  assert.equal(usageFailureAction({ transient: false, attempt: 0, hadGoodValue: false }), 'show-error');
 });

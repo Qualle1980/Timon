@@ -4,6 +4,7 @@ import {
   CONTEXT_COMPACTED_EVENT,
   compactedContextTokens,
   formatCompactedNotice,
+  liveStatsAfterContextCompacted,
   parseContextCompacted,
 } from './context-compacted';
 
@@ -69,4 +70,19 @@ test('parseContextCompacted reads the daemon payload shape', () => {
     { reason: 'handoff_threshold', before_tokens: 10, after_tokens: 2, handoff: 'h' },
   );
   assert.equal(parseContextCompacted({ before_tokens: 'x' }), null);
+});
+
+test('after verified → compacted the handoff state is cleared', () => {
+  // context_handoff_verified sets generalHandoff: 'running'; compaction must clear it.
+  const afterVerified = { generalHandoff: 'running' as const, lastContextTokens: 121_000 };
+  assert.deepEqual(
+    liveStatsAfterContextCompacted(afterVerified, 24_000),
+    { generalHandoff: undefined, lastContextTokens: 24_000 },
+  );
+  assert.deepEqual(
+    liveStatsAfterContextCompacted({ generalHandoff: 'coming' as const }, null),
+    { generalHandoff: undefined },
+  );
+  const idle = { lastContextTokens: 10 };
+  assert.equal(liveStatsAfterContextCompacted(idle, null), idle);
 });

@@ -81,7 +81,13 @@ import {
   isSessionResumable,
   backendLabel,
 } from '@/lib/backends';
-import { interpretUsageResponse, usageShouldKeepPolling } from '@/lib/account-usage';
+import {
+  interpretUsageResponse,
+  isTransientUsageFailure,
+  USAGE_RETRY_DELAY_MS,
+  usageFailureAction,
+  usageShouldKeepPolling,
+} from '@/lib/account-usage';
 import { useProjectMeta } from '@/hooks/use-project-meta';
 import { copyButtonHtml, currentHighlighterVersion, highlightCode } from '@/lib/markdown';
 import { agentTextHtml, createObjectHtmlCache, useAgentTextHtml, useHighlighterVersion } from '@/components/chat/bubble-html';
@@ -127,7 +133,7 @@ import { annotationCardView, applyAnnotationStatus, readAnnotationStatus, userEv
 import { AnnotationCard } from '@/components/chat/annotation-card';
 import { compressForChat } from '@/lib/chat-image';
 import { MAX_IMAGE_UPLOAD_BYTES } from '@/lib/image-upload';
-import { applySlash, slashSpanAt } from '@/lib/slash-caret';
+import { applySlash, CLI_BUILTIN_SLASH_COMMANDS, slashSpanAt } from '@/lib/slash-caret';
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_TURN_BYTES,
@@ -330,7 +336,9 @@ import {
   CONTEXT_COMPACTED_EVENT,
   compactedContextTokens,
   formatCompactedNotice,
+  liveStatsAfterContextCompacted,
 } from '@/lib/context-compacted';
+import { hideTrailingHandoffBlocks, hideTrailingHandoffLine } from '@/lib/hide-handoff-line';
 import {
   absorbOptimisticUserMessage,
   dropOptimisticUserMessage,
@@ -2064,8 +2072,26 @@ export function ChatClient({
     if (!usageSupported || !afterConversation) return;
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let poll = true;
-    async function refresh() {
+    /** True after at least one successful ok payload for this backend. */
+    let hadGoodValue = false;
+
+    const applyError = (view: { kind: 'error'; message: string }, attempt: number, status: number | null) => {
+      const action = usageFailureAction({
+        transient: isTransientUsageFailure(status),
+        attempt,
+        hadGoodValue,
+      });
+      if (action === 'retry') {
+        retryTimer = setTimeout(() => { void refresh(1); }, USAGE_RETRY_DELAY_MS);
+        return;
+      }
+      if (action === 'keep') return;
+      setLiveStats((s) => ({ ...s, accountUsage: view }));
+    };
+
+    async function refresh(attempt = 0) {
       try {
         const r = await fetch(
           `/api/ui/usage?backend=${encodeURIComponent(usageBackend)}`,
@@ -2081,7 +2107,7 @@ export function ChatClient({
           return;
         }
         if (view.kind === 'error') {
-          setLiveStats((s) => ({ ...s, accountUsage: view }));
+          applyError(view, attempt, r.status);
           return;
         }
         if (view.kind !== 'ok') return;
@@ -2101,6 +2127,7 @@ export function ChatClient({
           monthly: rec.windows?.monthly ?? null,
           extra_usage: rec.extra ?? null,
         };
+        hadGoodValue = true;
         setLiveStats((s) => {
           const merge = (
             cur: RateLimitInfo | undefined,
@@ -2143,10 +2170,11 @@ export function ChatClient({
         });
       } catch {
         if (!cancelled) {
-          setLiveStats((s) => ({
-            ...s,
-            accountUsage: { kind: 'error', message: i18n('cockpit.accountUsage.error') },
-          }));
+          applyError(
+            { kind: 'error', message: i18n('cockpit.accountUsage.error') },
+            attempt,
+            null,
+          );
         }
       }
     }
@@ -2154,7 +2182,11 @@ export function ChatClient({
       if (cancelled || !poll) return;
       timer = setInterval(() => { void refresh(); }, 30_000);
     });
-    return () => { cancelled = true; if (timer) clearInterval(timer); };
+    return () => {
+      cancelled = true;
+      if (timer) clearInterval(timer);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [usageBackend, usageSupported, afterConversation]);
 
   // Available skills + MCP servers for the side-panel pickers.
@@ -2167,6 +2199,7 @@ export function ChatClient({
   // actual expansion/execution happens on the orchestrator side ON SEND.
   const [slashSel, setSlashSel] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashSelectionMoved, setSlashSelectionMoved] = useState(false);
   /** Caret position, reported by the composer on every input and selection
    *  change. The popup used to key off the whole input matching `^/xxx$`,
    *  which is why it never opened mid-sentence. */
@@ -2177,6 +2210,10 @@ export function ChatClient({
    *  span instead of replacing the whole sentence. */
   const slashHere = useMemo(() => slashSpanAt(input, caret), [input, caret]);
   const slashQuery = slashHere?.query ?? null;
+  const slashKnownIds = useMemo(
+    () => [...CLI_BUILTIN_SLASH_COMMANDS, ...allSkills.filter((s) => !s.shadowed).map((s) => s.id)],
+    [allSkills],
+  );
   const slashSuggestions = useMemo(() => {
     if (slashQuery === null) return [] as SkillItem[];
     // The project's own skills come first: they are what one reaches for
@@ -2192,7 +2229,7 @@ export function ChatClient({
   const slashOpen = slashQuery !== null && !slashDismissed && slashSuggestions.length > 0;
   // Resets the selection when the list changes; re-arms the popup when
   // leaving the bare-slash state (send, space, deletion).
-  useEffect(() => { setSlashSel(0); }, [slashQuery]);
+  useEffect(() => { setSlashSel(0); setSlashSelectionMoved(false); }, [slashQuery]);
   useEffect(() => { if (slashQuery === null) setSlashDismissed(false); }, [slashQuery]);
   const acceptSlash = useCallback((id: string) => {
     const here = slashHere;
@@ -3964,7 +4001,8 @@ export function ChatClient({
       return;
     }
     // In-place compaction of this same conversation (daemon `context_compacted`): a notice line
-    // and a fresher ring size. Never navigates, never sets `movedTo`.
+    // and a fresher ring size. Never navigates, never sets `movedTo`. Also clears
+    // generalHandoff so the ring stops spinning after context_handoff_verified.
     if (meta.type === CONTEXT_COMPACTED_EVENT) {
       const noticeParts = formatCompactedNotice(payload);
       if (noticeParts) {
@@ -3977,7 +4015,7 @@ export function ChatClient({
         ]);
       }
       const after = compactedContextTokens(payload);
-      if (after !== null) setLiveStats((s) => ({ ...s, lastContextTokens: after }));
+      setLiveStats((s) => liveStatsAfterContextCompacted(s, after));
       return;
     }
     // The General handed its context on and Timon moved it to a new conversation (owner decision
@@ -6695,9 +6733,13 @@ export function ChatClient({
               capturePastedText,
               setCaret,
               slashOpen,
+              slashQuery: slashQuery ?? '',
               slashSuggestions,
+              slashKnownIds,
               slashSel,
               setSlashSel,
+              slashSelectionMoved,
+              setSlashSelectionMoved,
               setSlashDismissed,
               acceptSlash,
               recording,
@@ -7315,8 +7357,13 @@ function MessageBody({
   useGlassBubble(bubbleRef);
   // The thread holds sources; the HTML is built here, for mounted bubbles
   // only, and again when the highlight.js grammars land after a replay.
+  // Display only: strip a trailing `HANDOFF: <path>` line (stored text stays).
   const highlighter = useHighlighterVersion();
-  const html = msg.content + useAgentTextHtml(msg.text);
+  const displayText = useMemo(
+    () => (msg.text?.length ? hideTrailingHandoffBlocks(msg.text) : undefined),
+    [msg.text],
+  );
+  const html = msg.content + useAgentTextHtml(displayText);
   const tools = useMemo(
     () => (hideToolNoise ? undefined : msg.tools?.map((tool) => toolView(tool, highlighter))),
     [msg.tools, hideToolNoise, highlighter],
@@ -8282,7 +8329,7 @@ const StreamingBubble = memo(function StreamingBubble({
           'chat-bubble w-full min-w-0 overflow-hidden rounded-xl rounded-tl-sm px-3.5 py-3 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]',
           flatBubbles ? FLAT_BUBBLE_BOX : 'border border-border bg-card',
         )}>
-          <StreamingMarkdown text={text} />
+          <StreamingMarkdown text={hideTrailingHandoffLine(text)} />
         </div>
       </div>
     </div>
