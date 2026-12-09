@@ -28,7 +28,7 @@ import { personOnlyReason } from './person-only.js';
 import { patternProgramOf as programOf, workerAllowPatternProblem } from './worker-allow.js';
 
 /** Why a tool use is inside the envelope, for the audit event. */
-export type EnvelopeReason = 'file-tool' | 'local-command' | 'project-allow';
+export type EnvelopeReason = 'file-tool' | 'local-command' | 'project-allow' | 'browser-local' | 'local-server';
 
 /** File tools: inside the fence they reach the slot copy only. */
 const FILE_TOOLS: ReadonlySet<string> = new Set([
@@ -91,7 +91,12 @@ function matchesPattern(tokens: readonly string[], patterns: readonly string[]):
  * Returns the reason, or null when someone has to decide. `projectAllow` is the task's
  * project allowlist (`workerAllow`), already read from the configuration by the caller.
  */
-export function envelopeAllows(toolName: string, input: unknown, projectAllow: readonly string[] = []): EnvelopeReason | null {
+export function envelopeAllows(
+  toolName: string,
+  input: unknown,
+  projectAllow: readonly string[] = [],
+  browserPageLocal = false,
+): EnvelopeReason | null {
   // A person-only action stays with the person, whatever the context. One exception:
   // the fence directive itself tells the worker to delete a `repo` folder left in its
   // slot before it clones (`fencedDirective`); Kreislauf test 3 put that card in front
@@ -102,6 +107,7 @@ export function envelopeAllows(toolName: string, input: unknown, projectAllow: r
     if (personOnly !== 'delete' || command === null || !onlySlotRepoDeletes(command)) return null;
   }
   if (FILE_TOOLS.has(toolName)) return 'file-tool';
+  if (toolName.startsWith(BROWSER_PREFIX) && browserAllows(toolName, input, browserPageLocal)) return 'browser-local';
   if (!SHELL_TOOLS.has(toolName)) {
     return toolName.startsWith('mcp__') && workerAllowPatternProblem(toolName) === null && projectAllow.includes(toolName)
       ? 'project-allow'
@@ -110,10 +116,138 @@ export function envelopeAllows(toolName: string, input: unknown, projectAllow: r
   const command = commandOf(input);
   if (command === null) return null;
   if (localCommand(command, personOnly === 'delete')) return 'local-command';
+  if (personOnly === null && localServeCommand(command)) return 'local-server';
   // The project's patterns: the same guards as the fixed list, each segment local or allowed.
   const shellPatterns = projectAllow.filter((p) => !p.startsWith('mcp__'));
   if (shellPatterns.length > 0 && personOnly === null && localCommand(command, false, shellPatterns)) return 'project-allow';
   return null;
+}
+
+/**
+ * The browser a review checks the app in (Testlauf 09/12/2026, T-1): a reviewer opened its
+ * own test server on localhost and asked the General six times to load and probe the page.
+ * Loading a page on the machine itself, and working in it while the selected page is such a
+ * page, is inside the envelope. Leaving localhost, picking another page of the session (a
+ * project's browser profile may carry logins), credentials and file transfer still ask.
+ */
+const BROWSER_PREFIX = 'mcp__timon-browser__';
+
+/** Browser tools that act on the selected page only. */
+const BROWSER_PAGE_TOOLS: ReadonlySet<string> = new Set([
+  'click', 'drag', 'emulate', 'evaluate_script', 'fill', 'fill_form', 'get_console_message',
+  'get_network_request', 'handle_dialog', 'hover', 'list_console_messages', 'list_network_requests',
+  'press_key', 'resize_page', 'scroll_page', 'take_screenshot', 'take_snapshot', 'wait_for',
+]);
+
+/** `http(s)://localhost`, `127.0.0.1` or `[::1]`, any port, any path. */
+const LOCAL_URL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?(\/[^\s]*)?$/i;
+
+/**
+ * Where a browser call leaves the selected page: `local` for a page on this machine,
+ * `other` for anything else (another site, another page of the session), null when the
+ * call stays on the page it is on. The caller keeps this per mission.
+ */
+export function browserNavigation(toolName: string, input: unknown): 'local' | 'other' | null {
+  if (!toolName.startsWith(BROWSER_PREFIX)) return null;
+  const tool = toolName.slice(BROWSER_PREFIX.length);
+  const rec = input !== null && typeof input === 'object' ? input as Record<string, unknown> : {};
+  if (tool === 'navigate_page') {
+    const type = typeof rec.type === 'string' ? rec.type : 'url';
+    if (type === 'reload') return null;
+    if (type !== 'url') return 'other';
+    return typeof rec.url === 'string' && LOCAL_URL.test(rec.url.trim()) ? 'local' : 'other';
+  }
+  if (tool === 'new_page') return typeof rec.url === 'string' && LOCAL_URL.test(rec.url.trim()) ? 'local' : 'other';
+  if (tool === 'select_page' || tool === 'close_page') return 'other';
+  return null;
+}
+
+function browserAllows(toolName: string, input: unknown, pageLocal: boolean): boolean {
+  const tool = toolName.slice(BROWSER_PREFIX.length);
+  if (tool === 'list_pages') return true;
+  const nav = browserNavigation(toolName, input);
+  if (nav === 'local') return true;
+  if (nav === 'other') return false;
+  if (tool === 'navigate_page') return pageLocal; // reload
+  if (!pageLocal || !BROWSER_PAGE_TOOLS.has(tool)) return false;
+  if (tool === 'evaluate_script') return !reachesOutside(JSON.stringify(input ?? ''));
+  return true;
+}
+
+/** A script that names an address other than this machine (`fetch('https://…')`, `//host`). */
+function reachesOutside(text: string): boolean {
+  const re = /(?:[a-z][a-z0-9+.-]*:)?\/\/([^\s/'"`\\:]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const host = (m[1] ?? '').toLowerCase();
+    if (host !== 'localhost' && host !== '127.0.0.1' && host !== '[') return true;
+  }
+  return false;
+}
+
+/**
+ * The reviewer's own test server for the browser check (T-1): `node <script in the repo> &`,
+ * `npm start`, `npm run dev|start|serve|preview` or `python -m http.server`, optionally with a
+ * `PORT=<n>` prefix, a `timeout <n>` limit, output to null and in the background. Runs what
+ * the worker wrote, like `npm test` does; nothing else may be chained to it.
+ */
+const SERVE_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
+
+export function localServeCommand(command: string): boolean {
+  // The same guards as `localCommand`: nothing this module cannot read.
+  if (/\$\(|\$\{|`|<\(|>\(|%[A-Za-z_]|\/dev\/(tcp|udp)|[$<]/.test(command)) return false;
+  if (/\\["']/.test(command)) return false;
+  if (/[(){}]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return false;
+  // The reviewer of the Testlauf sent the start, a pause and a probe as one command.
+  const segments = splitCommandSegments(command);
+  if (segments.length === 0) return false;
+  let served = false;
+  for (const segment of segments) {
+    if (serveSegment(segment)) { served = true; continue; }
+    if (/^sleep\s+\d{1,3}(\.\d+)?s?$/i.test(segment) || localCurl(segment)) continue;
+    if (/&\s*$/.test(segment) || !localSegment(segment)) return false;
+  }
+  return served || segments.some(localCurl);
+}
+
+function serveSegment(segment: string): boolean {
+  let rest = segment.trim();
+  // A bare `node x.js` stays a question (any script); only one started as a background server.
+  const background = /(^|[^&])&\s*$/.test(rest);
+  rest = rest.replace(/\s*&\s*$/, '').replace(/\s+2>&1\s*$/, '').replace(/\s+>\s*(\/dev\/null|nul)\s*$/i, '');
+  rest = rest.replace(/\s+2>&1\s*$/, '').trim();
+  rest = rest.replace(/^PORT=\d{1,5}\s+/, '').replace(/^timeout\s+\d{1,5}s?\s+/, '');
+  if (/[&>]/.test(rest)) return false;
+  const tokens = tokenize(rest).map((t) => t.toLowerCase());
+  const [word, a1, a2, ...more] = tokens;
+  if (word === 'node' && background && a1 !== undefined && a2 === undefined) {
+    return /^(\.\/)?[a-z0-9_-]+(\/[a-z0-9_.-]+)*\.(c|m)?js$/.test(a1) && !a1.includes('..');
+  }
+  if (word === 'npm' || word === 'npm.cmd') {
+    if (a1 === 'start' && a2 === undefined) return true;
+    return a1 === 'run' && SERVE_SCRIPTS.has(a2 ?? '') && more.length === 0;
+  }
+  return false;
+}
+
+/** `curl` that only reads a page on this machine: a few output flags, nothing sent, nothing written. */
+const CURL_FLAGS = new Set(['-s', '-S', '-sS', '-f', '-fsS', '-sf', '-I', '-i', '-L', '--silent', '--show-error', '--fail', '--head', '--include']);
+
+function localCurl(segment: string): boolean {
+  const tokens = tokenize(segment.replace(/\s+2>&1\s*$/, ''));
+  if ((tokens[0] ?? '').toLowerCase() !== 'curl') return false;
+  let url = false;
+  for (let i = 1; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (CURL_FLAGS.has(t)) continue;
+    if (t === '-o' || t === '--output') { if (!/^(\/dev\/null|nul)$/i.test(tokens[++i] ?? '')) return false; continue; }
+    if (t === '-w' || t === '--write-out') { i++; continue; }
+    if (t === '-m' || t === '--max-time') { if (!/^\d{1,3}$/.test(tokens[++i] ?? '')) return false; continue; }
+    const target = /^https?:\/\//i.test(t) ? t : `http://${t}`;
+    if (!LOCAL_URL.test(target)) return false;
+    url = true;
+  }
+  return url;
 }
 
 function commandOf(input: unknown): string | null {

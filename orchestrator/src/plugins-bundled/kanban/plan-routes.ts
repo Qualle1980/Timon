@@ -32,6 +32,7 @@ import { planItemView, planView, publishPlanChanged } from '../../plan-service.j
 import { requestPlanReportIfSettled, withPlanRecord } from '../../plan-report.js';
 import { planBranchFor } from '../../plan-pr.js';
 import { integrationOfTask } from '../../chain-landing.js';
+import { describeRouting, previewTaskRouting, resolveTaskLlm } from '../../dispatcher.js';
 
 /** Packages in one plan, criteria in one package: small on purpose ("1 worker + 1 review"). */
 export const PLAN_MAX_ITEMS = 12;
@@ -279,8 +280,10 @@ export function registerPlanRoutes(app: Router): void {
     }));
     if (!outcome.ok) { res.status(outcome.status).json(outcome.json); return; }
     publishPlanChanged(plan);
-    const fresh = scopedDb(viewerFromRequest(req)).getProjectTodo(item.id) ?? item;
-    res.status(201).json({ task: outcome.task, item: planItemView(fresh) });
+    const scope = scopedDb(viewerFromRequest(req));
+    const fresh = scope.getProjectTodo(item.id) ?? item;
+    const runsAs = runsAsOf(scope, (outcome.task as { id?: unknown } | undefined)?.id, parsed.data.agent_name);
+    res.status(201).json({ task: outcome.task, item: planItemView(fresh), ...(runsAs ? { runs_as: runsAs } : {}) });
   });
 
   /** Strike a package that is not running, with its reason (named in the closing report). */
@@ -365,4 +368,23 @@ export function registerPlanRoutes(app: Router): void {
 export function reportNames(report: string, item: Pick<ProjectTodoRow, 'id' | 'text'>): boolean {
   if (new RegExp(`#${item.id}(?!\\d)`).test(report)) return true;
   return report.toLowerCase().includes(item.text.trim().toLowerCase());
+}
+
+/**
+ * Who really runs a started package when it is not the agent the General named (Testlauf
+ * 09/12/2026, T-2): a role pinned in roles.json took a package meant for another worker, and
+ * the General told the person the wrong worker built it. Null when the named agent runs it.
+ */
+function runsAsOf(scope: ScopedDb, taskId: unknown, named: string): { agent: string; backend: string; model: string | null; why: string } | null {
+  if (typeof taskId !== 'string') return null;
+  try {
+    const task = scope.getTask(taskId);
+    if (!task) return null;
+    const routing = previewTaskRouting(task);
+    if (routing.agent.toLowerCase() === named.toLowerCase()) return null;
+    const llm = resolveTaskLlm(task, undefined, routing.agent);
+    return { agent: routing.agent, backend: llm.backend, model: llm.model, why: describeRouting(named, routing) };
+  } catch {
+    return null;
+  }
 }

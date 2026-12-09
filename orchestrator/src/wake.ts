@@ -891,7 +891,10 @@ async function routeToOwnerMissions(
       `Act where a decision is needed, then go on with the plan; no chat reply to a status-only return.`,
       ``,
     ].join('\n') + '\n';
-    const digest = presentInboxDigest(msgs, { displayName: digestDisplayName });
+    // T-5 (Testlauf 09/12/2026): a held bare hand-in ("[code] IN_PROGRESS", nothing else)
+    // rode along with every real message. It is delivered with the batch, not shown.
+    const shown = msgs.filter((m) => !isBareHandIn(m));
+    const digest = presentInboxDigest(shown.length > 0 ? shown : msgs, { displayName: digestDisplayName });
     const composed = composePrompt([
       { kind: 'instruction', text: instruction },
       ...digest.presentation.parts,
@@ -967,7 +970,7 @@ function isPermissionRequestMessage(msg: AgentMessageRow): boolean {
 async function deliverIntoRunningTurn(agent: string, missionId: string, msgs: AgentMessageRow[]): Promise<boolean> {
   const instruction = [
     'Permission request of a worker — delivered INTO your running turn because the worker waits on it.',
-    'Decide it now with permission_decide, then go on with what you were doing.',
+    'Decide it now with permission_decide (reason in German, nothing about it in the chat), then go on with what you were doing.',
     '',
   ].join('\n') + '\n';
   const digest = presentInboxDigest(msgs, { displayName: digestDisplayName });
@@ -1090,6 +1093,15 @@ function resultHandedIn(taskId: string): boolean {
   if (task.status !== 'IN_PROGRESS') return false;
   const row = landingOf(taskId);
   return !!row?.result_sha && row.state !== 'landing_failed';
+}
+
+/**
+ * A fenced worker's return after its hand-in: the task still says IN_PROGRESS until the
+ * landing, the return holds nothing to read. The landing's own close or block follows.
+ */
+export function isBareHandIn(m: AgentMessageRow): boolean {
+  const ret = returnPayloadOf(m);
+  return !!ret?.task_id && ret.task_status === 'IN_PROGRESS' && resultHandedIn(ret.task_id) && !returnIsUrgent(ret);
 }
 
 /** A message that calls for a turn of its own: anything but a work return held as "no decision". */
@@ -1327,12 +1339,15 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   st.backpressureEscalated = false;
 
   const spawnedAt = Date.now();
+  // T-5: a bare hand-in is picked with the rest, not shown (`isBareHandIn`).
+  const bare = deliverable.filter((m) => !isBareHandIn(m));
+  const shownDeliverable = bare.length > 0 ? bare : deliverable;
   const instruction = [
-    `${deliverable.length} inbox message(s) below, already picked for you.`,
+    `${shownDeliverable.length} inbox message(s) below, already picked for you.`,
     `Act where a decision is needed, then go on with the plan; no chat reply to a status-only return.`,
     ``,
   ].join('\n') + '\n';
-  const digest = presentInboxDigest(deliverable, { displayName: digestDisplayName });
+  const digest = presentInboxDigest(shownDeliverable, { displayName: digestDisplayName });
   const composed = composePrompt([
     { kind: 'instruction', text: instruction },
     ...digest.presentation.parts,

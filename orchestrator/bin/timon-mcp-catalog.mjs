@@ -72,17 +72,30 @@ class TextResult {
  * One line per agent (LT8 L8-6): the full roster with looks and pictures was 4.5k characters in
  * the General's context for a name lookup. `verbose: true` keeps the whole answer.
  */
-function compactAgentList(agents) {
-  const lines = agents.map((a) => {
+function compactAgentList(agents, project) {
+  // T-3 (Testlauf 09/12/2026): 42 agents of every old project cost 2.9k characters per call.
+  // `project` keeps one project's agents (and those of no project); the reporting line every
+  // agent shares is named once in the header instead of on every line.
+  const wanted = typeof project === 'string' && project.trim() ? project.trim().toLowerCase() : null;
+  const projectOf = (a) => String(a.project ?? (a.name.includes('.') ? a.name.slice(0, a.name.indexOf('.')) : '')).toLowerCase();
+  const shown = wanted ? agents.filter((a) => projectOf(a) === wanted || projectOf(a) === '') : agents;
+  const counts = new Map();
+  for (const a of shown) if (a.reports_to) counts.set(a.reports_to, (counts.get(a.reports_to) ?? 0) + 1);
+  const common = [...counts.entries()].sort((x, y) => y[1] - x[1])[0];
+  const shared = common && common[1] > 1 ? common[0] : null;
+  const lines = shown.map((a) => {
     const parts = [a.name];
     if (a.role) parts.push(a.role);
     const llm = [a.backend, a.model].filter(Boolean).join(' ');
     if (llm) parts.push(llm);
-    if (a.reports_to) parts.push(`reports to ${a.reports_to}`);
+    if (a.reports_to && a.reports_to !== shared) parts.push(`reports to ${a.reports_to}`);
     if (a.main === true) parts.push('main');
     return `- ${parts.join(' | ')}`;
   });
-  return [`${agents.length} agent(s): name | role | backend model | reporting line. verbose: true for every field.`, ...lines].join('\n');
+  const scope = wanted ? ` of project ${project.trim()} (of ${agents.length})` : '';
+  const reports = shared ? ` Unless a line says otherwise they report to ${shared}.` : '';
+  const hint = wanted ? '' : ' project: <slug> for one project only.';
+  return [`${shown.length} agent(s)${scope}: name | role | backend model.${reports}${hint} verbose: true for every field.`, ...lines].join('\n');
 }
 
 let docsPromise = null;
@@ -150,7 +163,10 @@ const TOOLS = [
       + 'With `verbose: true`: every field as JSON, profile picture (`icon_url`, null when none) and mascot look (`look`, null when none) included.',
     inputSchema: {
       type: 'object',
-      properties: { verbose: { type: 'boolean', description: 'Every field as JSON instead of one line per agent.' } },
+      properties: {
+        verbose: { type: 'boolean', description: 'Every field as JSON instead of one line per agent.' },
+        project: { type: 'string', description: 'Only this project\'s agents (and agents of no project). Use it when you staff one project.' },
+      },
       additionalProperties: false,
     },
   },
@@ -1795,7 +1811,7 @@ async function runTool(rawName, args, ctx) {
       if (args.verbose === true) {
         return { agents: r.agents.map(({ name, role, reports_to, orchestrator, icon_url, look }) => ({ name, role, reports_to, orchestrator, icon_url: icon_url ?? null, look: look ?? null })) };
       }
-      return new TextResult(compactAgentList(r.agents ?? []));
+      return new TextResult(compactAgentList(r.agents ?? [], args.project));
     }
     case 'agent_set_avatar': {
       const given = [args.file, args.data_url, args.clear === true ? true : undefined].filter((v) => v !== undefined);
@@ -2073,4 +2089,4 @@ function readHostAvatar(ctx, file) {
   return readAvatarFile(file);
 }
 
-export { TOOLS, httpCaller, profileToolNames, runTool, stdioContext, TextResult, toolOffered };
+export { TOOLS, compactAgentList, httpCaller, profileToolNames, runTool, stdioContext, TextResult, toolOffered };

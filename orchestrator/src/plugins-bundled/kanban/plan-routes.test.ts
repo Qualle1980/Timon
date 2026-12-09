@@ -345,3 +345,27 @@ test('packages can be added with a reason, up to the cap', async () => {
   });
   assert.equal(tooMany.status, 409);
 });
+
+test('T-2: a package started with one worker but run by a pinned role names who really runs it', async () => {
+  const { upsertAgent } = await import('../../agent.js');
+  const { setRole } = await import('../../projects.js');
+  const cwd = process.env.TIMON_HOME!;
+  upsertAgent({ name: 'shop.kern', system_prompt: '# kern\n', config: { cwd, project: 'shop', role: 'coder', backend: 'codex' } });
+  upsertAgent({ name: 'shop.ui', system_prompt: '# ui\n', config: { cwd, project: 'shop', backend: 'claude' } });
+  setRole('shop', 'code', { agent: 'shop.kern' });
+  try {
+    const plan = await submit();
+    const item = plan.items[0]!;
+    const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.ui' });
+    assert.equal(started.status, 201, JSON.stringify(started.json));
+    const runsAs = started.json.runs_as as { agent: string; backend: string; why: string };
+    assert.equal(runsAs.agent, 'shop.kern');
+    assert.equal(runsAs.backend, 'codex');
+    assert.match(runsAs.why, /pinned to shop\.kern in roles\.json/);
+    const own = await submit();
+    const mine = await call('POST', `/api/plans/${own.id}/items/${own.items[0]!.id}/start`, 'writer', { agent_name: 'shop.kern' });
+    assert.equal(mine.json.runs_as, undefined);
+  } finally {
+    setRole('shop', 'code', null);
+  }
+});

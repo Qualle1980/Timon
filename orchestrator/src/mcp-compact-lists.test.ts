@@ -68,7 +68,9 @@ test('agent_list: one line per agent by default, every field with verbose', asyn
   const lines = text.split('\n');
   assert.equal(lines.length, 11);
   assert.equal(lines[1], '- Jarvis | orchestrator | claude opus | main');
-  assert.equal(lines[2], '- team.worker-1 | coder | codex gpt-5.5 | reports to Jarvis');
+  // T-3: the reporting line every worker shares is named once in the heading.
+  assert.match(lines[0]!, /Unless a line says otherwise they report to Jarvis\./);
+  assert.equal(lines[2], '- team.worker-1 | coder | codex gpt-5.5');
   assert.ok(text.length < 2000, `${text.length} characters`);
   const verbose = await runTool('agent_list', { verbose: true }, { call, env: {}, hostFiles: true }) as { agents: Array<Record<string, unknown>> };
   assert.deepEqual(verbose.agents[0], {
