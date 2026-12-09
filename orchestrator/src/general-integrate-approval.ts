@@ -119,9 +119,14 @@ export function staleApproval(approved: string | null, now: string | null): stri
  * `integrateTaskBranch`), and a conflict still blocks the task with its files.
  */
 export function routineRefusal(task: TaskRow): string | null {
+  // A project that integrates locally ('branch' mode) never reaches a forge by this merge: pushing
+  // stays a separate step behind the person's yes. Ahmad, 09/12/2026: the General integrates such
+  // reviewed packages himself; a card per package only made the person click through (Livetest 9).
+  // Local projects carry no mode at all (salon-termine: integration_mode null) or 'branch'.
+  const local = task.integration_mode !== 'pr' && task.landing !== 'pr';
   const plan = task.integration_mode === 'pr' && task.landing !== 'pr' && task.base_branch
     ? planOfPlanBranch(task, task.base_branch) : null;
-  if (!plan) return 'it is not a package of a work plan going into the plan\'s branch';
+  if (!plan && !local) return 'it is not a package of a work plan going into the plan\'s branch, nor a locally integrated project';
   if (approvedSha(task) === null) return 'its reviews do not stand for one commit';
   let deps: string[] = [];
   try { deps = JSON.parse(task.deps) as string[]; } catch { /* none */ }
