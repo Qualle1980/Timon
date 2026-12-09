@@ -280,8 +280,9 @@ export function registerPlanRoutes(app: Router): void {
     }));
     if (!outcome.ok) { res.status(outcome.status).json(outcome.json); return; }
     publishPlanChanged(plan);
-    const fresh = scopedDb(viewerFromRequest(req)).getProjectTodo(item.id) ?? item;
-    const runsAs = runsAsOf((outcome.task as { id?: unknown } | undefined)?.id, parsed.data.agent_name);
+    const scope = scopedDb(viewerFromRequest(req));
+    const fresh = scope.getProjectTodo(item.id) ?? item;
+    const runsAs = runsAsOf(scope, (outcome.task as { id?: unknown } | undefined)?.id, parsed.data.agent_name);
     res.status(201).json({ task: outcome.task, item: planItemView(fresh), ...(runsAs ? { runs_as: runsAs } : {}) });
   });
 
@@ -374,10 +375,10 @@ export function reportNames(report: string, item: Pick<ProjectTodoRow, 'id' | 't
  * 09/12/2026, T-2): a role pinned in roles.json took a package meant for another worker, and
  * the General told the person the wrong worker built it. Null when the named agent runs it.
  */
-function runsAsOf(taskId: unknown, named: string): { agent: string; backend: string; model: string | null; why: string } | null {
+function runsAsOf(scope: ScopedDb, taskId: unknown, named: string): { agent: string; backend: string; model: string | null; why: string } | null {
   if (typeof taskId !== 'string') return null;
   try {
-    const task = dbApi.getTask(taskId);
+    const task = scope.getTask(taskId);
     if (!task) return null;
     const routing = previewTaskRouting(task);
     if (routing.agent.toLowerCase() === named.toLowerCase()) return null;
