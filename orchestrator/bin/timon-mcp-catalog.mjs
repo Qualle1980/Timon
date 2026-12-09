@@ -329,13 +329,22 @@ const TOOLS = [
   {
     name: 'kanban_update',
     title: 'Edit a Kanban task',
-    description: 'Edits an existing TIMON Kanban task (title, description, agent, priority, status, deps, scheduling).',
+    description:
+      'Edits an existing TIMON Kanban task (title, description, agent, priority, status, deps, scheduling). '
+      + '`instructions` appends under "## The General\'s instructions" (does not replace earlier content) and sets BLOCKED tasks back to PENDING. '
+      + 'Default answer is `{ id, status }`; pass `full: true` for the raw task body.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', description: 'ID of the task to edit.' },
         title: { type: 'string' },
         description: { type: 'string' },
+        instructions: {
+          type: 'string',
+          description:
+            'Append under "## The General\'s instructions" in the description (create the heading if missing). '
+            + 'When the task is BLOCKED, also sets status to PENDING.',
+        },
         agent_name: { type: 'string' },
         priority: { type: 'number', minimum: 1, maximum: 5 },
         status: {
@@ -374,6 +383,7 @@ const TOOLS = [
           type: ['integer', 'null'],
           description: 'Attach the TO DO idea this task implements (closes itself when the last chain carrying it is merged), or null to detach it.',
         },
+        full: { type: 'boolean', description: 'When true, return the raw update response instead of `{ id, status }`.' },
       },
       required: ['id'],
     },
@@ -1240,11 +1250,8 @@ const TOOLS = [
     name: 'agent_create',
     title: 'Create an agent',
     description:
-      'Creates an agent in this Timon instance (or REPLACES it when the name exists: for a partial change use agent_update). ' +
-      'Same route as the CLI `timon agent create`, usable when no `timon` command is on the PATH. ' +
-      'Requires `agents:manage` on the launcher account: a 403 carries a `reason` naming the refused field, ' +
-      'not a reason to write files under the Timon home by hand. The cwd must lie inside ' +
-      'a REGISTERED project directory (a sub-folder counts): call project_create first, then agent_create.',
+      'Creates an agent, or REPLACES it when the name exists (partial: agent_update). CLI `timon agent create`. '
+      + 'Needs `agents:manage` (403 names the field). cwd must be inside a REGISTERED project: project_create first if needed.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1522,6 +1529,24 @@ function kanbanListRow(task) {
   return row;
 }
 
+/** Where the General writes exact coder instructions on a correction task (verification-loop.ts). */
+const GENERAL_INSTRUCTIONS_HEADING = `## The General's instructions`;
+
+/**
+ * Append `instructions` under the General's heading: create the heading when
+ * missing; when it exists, append below the current section (never replace).
+ */
+function appendGeneralInstructions(description, instructions) {
+  const text = String(instructions ?? '');
+  const desc = typeof description === 'string' ? description : '';
+  const at = desc.indexOf(GENERAL_INSTRUCTIONS_HEADING);
+  if (at < 0) {
+    const base = desc.trimEnd();
+    return `${base}${base ? '\n\n' : ''}${GENERAL_INSTRUCTIONS_HEADING}\n${text}`;
+  }
+  return `${desc.trimEnd()}\n\n${text}`;
+}
+
 /** Context of the agent running inside this process (the stdio server). */
 function stdioContext() {
   return {
@@ -1604,11 +1629,40 @@ async function runTool(rawName, args, ctx) {
       return r;
     }
     case 'kanban_update': {
-      const { id, ...rest } = args;
-      const r = await call('PUT', `/api/tasks/${encodeURIComponent(id)}`, rest);
+      const { id, full, instructions, ...rest } = args;
+      const body = { ...rest };
+      if (typeof instructions === 'string' && instructions.length) {
+        // Shape the PUT in the MCP layer: other HTTP clients keep sending description themselves.
+        const current = (await call('GET', `/api/tasks/${encodeURIComponent(id)}`)).task;
+        if (!current) throw new Error(`task ${id} not found`);
+        body.description = appendGeneralInstructions(current.description, instructions);
+        // A correction waiting for the General (BLOCKED after changes_requested) goes back to PENDING.
+        if (body.status === undefined && current.status === 'BLOCKED') body.status = 'PENDING';
+      }
+      const r = await call('PUT', `/api/tasks/${encodeURIComponent(id)}`, body);
       // A fenced task's sha is a submission (202 `{ landing, sha }`, no task):
       // returning `r.task` handed the server `undefined`, a malformed result.
-      return r.task ?? r;
+      const raw = r.task ?? r;
+      if (full === true) return raw;
+      if (raw && typeof raw === 'object' && (raw.error != null || raw.code != null)) {
+        return {
+          ...(raw.id != null ? { id: raw.id } : { id }),
+          ...(raw.status != null ? { status: raw.status } : {}),
+          error: raw.error ?? raw.code,
+          ...(raw.message != null ? { message: raw.message } : {}),
+        };
+      }
+      // Submission answers keep sha/landing; ordinary edits return id + status only.
+      if (raw && typeof raw === 'object' && raw.landing != null) {
+        const out = { id, ...(raw.status != null ? { status: raw.status } : {}) };
+        if (raw.landing != null) out.landing = raw.landing;
+        if (raw.sha != null) out.sha = raw.sha;
+        return out;
+      }
+      return {
+        id: raw?.id ?? id,
+        status: raw?.status,
+      };
     }
     case 'kanban_mark_as_done': {
       const body = { outcome: 'done', comment: args.comment };

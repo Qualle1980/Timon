@@ -252,12 +252,19 @@ test('kanban_mark_as_done returns the submission answer, not undefined (Wrong: "
   assert.deepEqual(done, answer);
   assert.equal(typeof JSON.stringify(done), 'string');
   assert.deepEqual(sent[0], { method: 'POST', path: '/api/tasks/close', body: { outcome: 'done', comment: 'c', merged_sha: answer.sha, summary: 's' } });
+  // Compact by default: submission keeps landing/sha; pass full: true for the raw body.
   const updated = await runTool('kanban_update', { id: 't1', status: 'DONE', merged_commit_sha: answer.sha }, ctx);
-  assert.deepEqual(updated, answer);
+  assert.deepEqual(updated, { id: 't1', landing: answer.landing, sha: answer.sha });
+  assert.deepEqual(
+    await runTool('kanban_update', { id: 't1', status: 'DONE', merged_commit_sha: answer.sha, full: true }, ctx),
+    answer,
+  );
   // A closing answer still hands back the task itself.
   const task = { id: 't1', status: 'DONE' };
   const closed = await runTool('kanban_mark_as_done', { comment: 'c' }, { ...ctx, call: async () => ({ task }) });
   assert.deepEqual(closed, task);
+  const compactEdit = await runTool('kanban_update', { id: 't1', title: 'x' }, { ...ctx, call: async () => ({ task }) });
+  assert.deepEqual(compactEdit, { id: 't1', status: 'DONE' });
 });
 
 test('the reuse check of step 1 runs without a permission card (Wrong: every follow-up round asks the person)', async () => {

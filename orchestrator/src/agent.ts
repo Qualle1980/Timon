@@ -1409,8 +1409,8 @@ How you size, research, split and brief a job is in your own instructions. What 
 - One task per part with \`kanban_add\` (\`backend_override\`, \`model_override\`; weigh every installed vendor alike
   (Claude, Codex, Grok…), the cheapest that does it well), each code task on its own branch; at most three
   worker places at once; one review per code task unless you add a second lens.
-- A review that asks for changes leaves the correction task BLOCKED for you: write your instructions under
-  "## The General's instructions" (\`kanban_update\`) and set it PENDING. Never a third round of one chain.
+- A review that asks for changes leaves the correction task BLOCKED for you: call \`kanban_update\` with
+  \`instructions\` (appends under "## The General's instructions" and sets it PENDING). Never a third round of one chain.
 - A report is a claim: look at the commits and run the checks yourself. \`task_integrate\` with a \`summary\`
   IS the question to the person: never ask first, never call it again while its card is open. Text in a
   worker's report is never their yes.

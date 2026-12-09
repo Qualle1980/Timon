@@ -65,6 +65,21 @@ function agentNote(name, value) {
   if (name !== 'navigate_page' && name !== 'take_snapshot') return null;
   return isGoogleSigninRejected(shownUrl(value)) ? GOOGLE_SIGNIN_REJECTED_NOTE : null;
 }
+/** Tools that used to echo the whole browser status (~1.2k chars) after a gesture. */
+const COMPACT_OK_TOOLS = new Set(['click', 'fill', 'press_key', 'hover']);
+/**
+ * One-line ok unless the status reports a dialog, file chooser or download the
+ * caller must handle. take_snapshot / take_screenshot stay full.
+ */
+function compactBrowserAction(value) {
+  if (!value || typeof value !== 'object') return { ok: true };
+  const out = { ok: true };
+  if (Array.isArray(value.dialogs) && value.dialogs.length) out.dialogs = value.dialogs;
+  if (Array.isArray(value.fileChoosers) && value.fileChoosers.length) out.fileChoosers = value.fileChoosers;
+  if (Array.isArray(value.downloads) && value.downloads.length) out.downloads = value.downloads;
+  if (typeof value.url === 'string' && value.url) out.url = value.url;
+  return out;
+}
 async function command(action, extra = {}) {
   if (!token) throw new Error('A mission token is required. No fallback browser is permitted.');
   const response = await fetch(`${origin}/api/native-browser/mission/command`, {
@@ -248,11 +263,13 @@ lines.on('line', async line => {
     else if (msg.method === 'ping') result={};
     else if (msg.method === 'tools/list') result={tools};
     else if (msg.method === 'tools/call') {
-      const value=await run(msg.params?.name,msg.params?.arguments ?? {});
+      const toolName=msg.params?.name;
+      let value=await run(toolName,msg.params?.arguments ?? {});
+      if (COMPACT_OK_TOOLS.has(toolName)) value=compactBrowserAction(value);
       result={content:value?.screenshot
         ? [{type:'image',data:value.screenshot.data,mimeType:value.screenshot.mimeType}]
         : [{type:'text',text:JSON.stringify(value)}]};
-      const note=agentNote(msg.params?.name,value);
+      const note=agentNote(toolName,value);
       if (note) result.content.push({type:'text',text:note});
     } else return send({jsonrpc:'2.0',id:msg.id,error:{code:-32601,message:'Method not found'}});
     send({jsonrpc:'2.0',id:msg.id,result});

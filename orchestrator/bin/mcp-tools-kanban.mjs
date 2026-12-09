@@ -32,9 +32,18 @@ export const tools = [
   {
     name: 'kanban_get',
     title: 'Read a Kanban task',
-    description: 'Reads one task with all its fields, its attached files included (id, name, size, type; CLI `timon task get`). ' +
-      'A running task whose mission waits on an Allow / Deny card or a question carries `pending_permission` (tool, since, time left).',
-    inputSchema: { type: 'object', properties: { id: id('Task') }, required: ['id'] },
+    description:
+      'Reads one Kanban task as a short summary (id, title, status, type, agent, verdict, truncated done comment, branch, sha, iteration, project; CLI `timon task get`). '
+      + 'Pass `full: true` for every field including description and attachments. '
+      + 'A running task whose mission waits on an Allow / Deny card or a question carries `pending_permission` (tool, since, time left).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: id('Task'),
+        full: { type: 'boolean', description: 'When true, return every task field instead of the short summary.' },
+      },
+      required: ['id'],
+    },
   },
   {
     name: 'kanban_attach_series',
@@ -57,13 +66,9 @@ export const tools = [
     name: 'task_integrate',
     title: 'Integrate a reviewed task branch',
     description:
-      'The General integrates the task branch of a merge task waiting for it into its base (CLI `timon task integrate`). ' +
-      'Your call puts the merge in front of the person on an approval card and returns at once (waiting_for_person); you ' +
-      'are woken with their answer (MERGE-ANSWER), and on a yes the daemon does the merge. ' +
-      'The daemon checks the review still approves the branch, merges it with --no-ff onto the current base, moves the base ' +
-      'by compare-and-swap and closes the merge task with the sha. A conflict changes nothing and blocks the merge task with ' +
-      'the files: have a worker bring the branch up to date, then integrate again. Refused to any mission but the General. ' +
-      'This call IS the question to the person: do not ask them first with `question` or `ask_person`.',
+      'General only (CLI `timon task integrate`): opens the person\'s merge card and returns waiting_for_person; MERGE-ANSWER wakes you; on yes the daemon merges --no-ff, CAS-moves the base, closes with the sha. '
+      + 'Conflict leaves the task blocked — worker updates the branch, then call again. IS the question: do not ask first. '
+      + 'Answer `{ sha, published, note }` (+ waiting/error); `full: true` for the raw body.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -73,6 +78,7 @@ export const tools = [
           maxLength: 1200,
           description: 'For the person, in plain words: what lands, the checks you ran yourself with their results, your recommendation. No tables, no commit hashes.',
         },
+        full: { type: 'boolean', description: 'When true, return the raw integrate response instead of the short summary.' },
       },
       required: ['id', 'summary'],
     },
@@ -168,10 +174,15 @@ export const tools = [
     title: 'Close a plan with its report',
     description: 'The closing report of a plan, asked for by PLAN-REPORT once nothing moves any more. Name every package '
       + '(`#<id>` or its title) with its outcome: review and merge for code, your evidence for research, docs and chores, '
-      + 'the reason for a struck or stuck one. Then the plan closes.',
+      + 'the reason for a struck or stuck one. Then the plan closes. '
+      + 'Default answer is `{ id, state }`; pass `full: true` for the raw plan body.',
     inputSchema: {
       type: 'object',
-      properties: { plan_id: id('Plan'), report: { type: 'string', minLength: 20 } },
+      properties: {
+        plan_id: id('Plan'),
+        report: { type: 'string', minLength: 20 },
+        full: { type: 'boolean', description: 'When true, return the raw plan response instead of `{ id, state }`.' },
+      },
       required: ['plan_id', 'report'],
     },
   },
@@ -452,15 +463,78 @@ function compactPlanChange(plan, item) {
   };
 }
 
+const DONE_COMMENT_MAX = 1500;
+const DONE_COMMENT_MARKER = '… (full: true for all)';
+
+/** Verdict line from a review done_comment (`verdict: pass` …), when present. */
+function verdictOf(task) {
+  if (typeof task?.verdict === 'string' && task.verdict) return task.verdict;
+  const line = String(task?.done_comment ?? '').split(/\r?\n/, 1)[0] ?? '';
+  const m = /^verdict:\s*(\S+)/i.exec(line.trim());
+  return m ? m[1] : undefined;
+}
+
+/** Drop null/empty; keep only the short kanban_get fields. */
+function compactKanbanTask(task) {
+  if (!task || typeof task !== 'object') return task;
+  const out = {};
+  const put = (key, value) => {
+    if (value === undefined || value === null || value === '') return;
+    out[key] = value;
+  };
+  put('id', task.id);
+  put('title', task.title);
+  put('status', task.status);
+  put('type', task.type ?? task.kind);
+  put('agent', task.agent_name ?? task.agent);
+  put('verdict', verdictOf(task));
+  if (typeof task.done_comment === 'string' && task.done_comment) {
+    out.done_comment = task.done_comment.length > DONE_COMMENT_MAX
+      ? `${task.done_comment.slice(0, DONE_COMMENT_MAX).trimEnd()}${DONE_COMMENT_MARKER}`
+      : task.done_comment;
+  }
+  put('branch', task.branch_name ?? task.branch);
+  put('sha', task.merged_commit_sha ?? task.reviewed_commit_sha ?? task.sha);
+  if (task.iteration != null) out.iteration = task.iteration;
+  put('project', task.project);
+  // Operational: a waiting Allow/Deny card — callers act on it without full: true.
+  if (task.pending_permission) out.pending_permission = task.pending_permission;
+  return out;
+}
+
+/** Integrate answer without the fat task row; keep waiting/error fields. */
+function compactIntegrate(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  if (raw.error != null || raw.code != null) {
+    const err = {};
+    for (const key of ['error', 'code', 'message', 'detail', 'hint', 'sha', 'published', 'note']) {
+      if (raw[key] !== undefined && raw[key] !== null) err[key] = raw[key];
+    }
+    return err;
+  }
+  const out = {};
+  for (const key of [
+    'sha', 'published', 'note', 'message', 'status', 'request_id', 'reused',
+    'waiting_for_person', 'routine', 'base', 'branch',
+  ]) {
+    if (raw[key] !== undefined && raw[key] !== null) out[key] = raw[key];
+  }
+  return out;
+}
+
 export const handlers = {
   async kanban_get(args, { call }) {
-    return (await call('GET', `/api/tasks/${enc(args.id)}`)).task;
+    const task = (await call('GET', `/api/tasks/${enc(args.id)}`)).task;
+    if (args.full === true) return task;
+    return compactKanbanTask(task);
   },
   async kanban_attach_series(args, { call }) {
     return await call('POST', `/api/tasks/${enc(args.id)}/attach-series`, { series: args.series_id ?? 'current' });
   },
   async task_integrate(args, { call }) {
-    return await call('POST', `/api/tasks/${enc(args.id)}/integrate`, { summary: String(args.summary ?? '').slice(0, 1200) });
+    const raw = await call('POST', `/api/tasks/${enc(args.id)}/integrate`, { summary: String(args.summary ?? '').slice(0, 1200) });
+    if (args.full === true) return raw;
+    return compactIntegrate(raw);
   },
   async plan_submit(args, { call }) {
     let raw;
@@ -496,7 +570,11 @@ export const handlers = {
     return compactPlanChange(got.plan, dropped.item);
   },
   async plan_report(args, { call }) {
-    return await call('POST', `/api/plans/${enc(args.plan_id)}/report`, { report: args.report });
+    const raw = await call('POST', `/api/plans/${enc(args.plan_id)}/report`, { report: args.report });
+    if (args.full === true) return raw;
+    const plan = raw?.plan ?? raw;
+    if (!plan || typeof plan !== 'object') return raw;
+    return { id: plan.id, state: plan.state };
   },
   async series_fallback_clear(args, { call }) {
     const query = args.group ? `?group=${enc(args.group)}` : '';

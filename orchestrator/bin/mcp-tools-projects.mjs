@@ -9,7 +9,17 @@ const enc = encodeURIComponent;
 const ROLES = ['code', 'review', 'merge', 'research', 'doc', 'chore'];
 
 export const tools = [
-  { name: 'project_list', title: 'List projects', description: 'Lists the registered projects (CLI `timon project list`).', inputSchema: { type: 'object', properties: {} } },
+  {
+    name: 'project_list',
+    title: 'List projects',
+    description: 'Lists the registered projects as slug, name and cwd (CLI `timon project list`). Pass `full: true` for every project field.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        full: { type: 'boolean', description: 'When true, return every project field instead of slug/name/cwd.' },
+      },
+    },
+  },
   {
     name: 'project_roles',
     title: 'List a project\'s roles',
@@ -153,9 +163,19 @@ export const tools = [
 ];
 
 export const handlers = {
-  async project_list(_args, { call }) {
+  async project_list(args, { call }) {
     const r = await call('GET', '/api/projects');
-    return r.projects ?? r;
+    const projects = r.projects ?? r;
+    if (args.full === true) return projects;
+    const rows = Array.isArray(projects) ? projects : [];
+    return rows.map((p) => {
+      if (typeof p === 'string') return { slug: p };
+      const out = {};
+      if (p?.slug) out.slug = p.slug;
+      if (p?.name) out.name = p.name;
+      if (p?.cwd) out.cwd = p.cwd;
+      return out;
+    });
   },
   async project_roles(args, { call }) {
     return (await call('GET', `/api/projects/${enc(args.slug)}/roles`)).roles;
