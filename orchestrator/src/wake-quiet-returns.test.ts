@@ -19,7 +19,7 @@ await import('../tests/helpers/claude-provider.js');
 
 const { upsertAgent } = await import('./agent.js');
 const { db, dbApi } = await import('./db.js');
-const { startWake, aboutIntegratedWork } = await import('./wake.js');
+const { startWake, aboutIntegratedWork, isBareHandIn } = await import('./wake.js');
 const { openLanding, submitResult } = await import('./task-landings.js');
 
 const PILOT = 'qr-pilot';
@@ -128,4 +128,20 @@ test('a held no-decision return past the hold is marked read, never forced into 
   assert.equal(dbApi.getMessage(id)?.status, 'picked', 'kept on record, marked read');
   assert.ok(lines.some((l) => /held for 11 min need no decision — marked read, not delivered/.test(l)), lines.join('\n'));
   assert.equal(lines.some((l) => /forcing delivery|delivered into mission|\[wake\] wake /.test(l)), false);
+});
+
+test('T-5: a bare hand-in is recognised so the digest leaves it out; a killed worker without hand-in is not', () => {
+  const code = task('code', 'IN_PROGRESS');
+  const mission = finishedMission(code);
+  assert.ok(openLanding({ task_id: code, mission_id: mission, slot: 'w2', base_branch: 'main', base_sha: 'b'.repeat(40) }));
+  assert.ok(submitResult(code, 'd'.repeat(40), mission)?.result_sha);
+  const payload = (taskId: string) => JSON.stringify({ kind: 'mission_complete', mission_id: mission, status: 'terminated', end_reason: 'killed',
+    task_id: taskId, task_title: 'code step', task_type: 'code', task_status: 'IN_PROGRESS' });
+  const bare = dbApi.enqueueMessage({ id: randomUUID(), fromMission: mission, fromAgent: WORKER, toAgent: PILOT, kind: 'notification', payload: payload(code) });
+  assert.equal(isBareHandIn(bare), true);
+  const lost = task('code', 'IN_PROGRESS');
+  const crashed = dbApi.enqueueMessage({ id: randomUUID(), fromMission: finishedMission(lost), fromAgent: WORKER, toAgent: PILOT, kind: 'notification', payload: payload(lost) });
+  assert.equal(isBareHandIn(crashed), false, 'no result handed in: the General must hear the kill');
+  dbApi.pickMessage(bare.id);
+  dbApi.pickMessage(crashed.id);
 });

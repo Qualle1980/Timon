@@ -1018,7 +1018,8 @@ function askGeneral(p: Pending, target: GeneralTarget, reminder = false): void {
       title: `${GENERAL_PERMISSION_WAKE_WORD}${reminder ? ' (still waiting)' : ''}: ${p.agent} asks for ${p.tool_name}`,
       body: `${GENERAL_PERMISSION_WAKE_WORD} id ${p.id}\n`
         + `Worker ${p.agent}${where} asks to use ${p.tool_name}:\n${requestSummary(p.tool_name, p.input)}\n${place}\n`
-        + `Decide now, as its lead; the worker waits. ${how}`,
+        // T-4 (Testlauf 09/12/2026): six decisions were told in the chat, four in English.
+        + `Decide now, as its lead; the worker waits. ${how} Nothing about it in the chat; a reason in German.`,
       task_id: task?.id ?? null,
     }),
   });
