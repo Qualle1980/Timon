@@ -27,6 +27,8 @@ test('claude passes the module’s list, plus the ask-form tools, to --allowedTo
   assert.equal(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_propose'), false, 'a vault proposal stays behind a decision');
   assert.equal(PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_remember'), false, 'immediate vault write is not for a worker mission');
   assert.ok(GENERAL_PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__vault_remember'), 'the General remembers without a card');
+  assert.ok(GENERAL_PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__review_decide'), 'the General settles a review without a card');
+  assert.ok(!PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__review_decide'), 'a worker never settles a review without a card');
   // The setup conversation calls them: a card in front of them stalls the first minutes of a fresh install.
   for (const name of ['setup_set_soul', 'setup_recruit_team', 'setup_create_tim', 'setup_finish', 'onboarding_profile_get', 'onboarding_profile_set']) {
     assert.ok(PRE_APPROVED_MCP_TOOLS.includes(`mcp__timon__${name}`), name);

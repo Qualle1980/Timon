@@ -129,6 +129,10 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   // would put the very decision the General exists to take back in front of the person.
   // The authority is the daemon's (`decideAsGeneral`: main agent only, never person-only).
   'mcp__timon__permission_decide',
+  // The General settling a review (accept with its reason, or send back with instructions): the
+  // review is advice and this is the General's own judgement, a card would hand it back to the
+  // person. The route refuses anyone but the General or a person (`general/guard.ts`, kanban routes).
+  'mcp__timon__review_decide',
 ]);
 
 /**

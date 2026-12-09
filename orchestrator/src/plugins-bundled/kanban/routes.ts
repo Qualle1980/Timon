@@ -1853,9 +1853,12 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         task: scopedDb(viewerFromRequest(req)).getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch, ...publication,
         ...(routine ? {
           routine: true,
-          message: 'Integrated into the plan\'s branch without a card: its review passed with checks on this commit. '
-            + 'Merging the plan\'s pull request stays the person\'s.'
-            + (result.published === false ? ' It is NOT on the pull request yet; Timon publishes it again on its own.' : ''),
+          message: visible.integration_mode === 'pr'
+            ? 'Integrated into the plan\'s branch without a card: its review passed with checks on this commit. '
+              + 'Merging the plan\'s pull request stays the person\'s.'
+              + (result.published === false ? ' It is NOT on the pull request yet; Timon publishes it again on its own.' : '')
+            // A local project (no forge): nothing was pushed and there is no pull request to wait for.
+            : `Integrated into ${result.base} locally without a card: its review passed or you accepted it. Nothing was pushed.`,
         } : {}),
       });
     } catch (err) {
