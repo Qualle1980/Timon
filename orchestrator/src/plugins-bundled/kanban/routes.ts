@@ -1911,7 +1911,12 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
     try {
       const result = await settleReviewAsGeneral(visible.id, { ...body.data, by });
-      if (!result.ok) { res.status(result.status).json(apiError(result.code, result.message)); return; }
+      if (!result.ok) {
+        // One literal code for the screen; the reason travels as `detail`, the precise code in the log.
+        console.warn(`[kanban] review decision on ${visible.id} refused: ${result.code}`);
+        res.status(result.status).json(apiError('review_decision_refused', result.message, { detail: result.message }));
+        return;
+      }
       auditRequest(req, 'task.review_decision', `${visible.id} ${result.decision}`);
       res.json({
         ...result,
