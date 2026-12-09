@@ -192,6 +192,37 @@ test('the Google refusal rule of the browser MCP is the one the browser panel ap
   assert.match(shim, /url\.protocol === 'https:' && url\.hostname === GOOGLE_ACCOUNTS_HOST && GOOGLE_SIGNIN_REJECTED_PATH\.test\(url\.pathname\)/);
 });
 
+test('fill, press_key, click and hover answer with a one-line ok, not the page status', async (t) => {
+  const fatStatus = {
+    running: true,
+    activeTabId: 'b',
+    tabs: Array.from({ length: 8 }, (_, i) => ({
+      id: `t${i}`, url: `https://example.com/page-${i}`, title: `Page ${i} ${'x'.repeat(80)}`,
+    })),
+  };
+  const { client } = await harness(t, (body) => {
+    if (body.action === 'evaluate') return { result: { result: { x: 10, y: 20 } } };
+    if (body.action === 'input') return { result: fatStatus };
+    return { result: fatStatus };
+  });
+  const rpc = client('mission-compact');
+  for (const [name, args] of [
+    ['fill', { uid: '1', value: 'Ada' }],
+    ['press_key', { key: 'Enter' }],
+    ['click', { uid: '2' }],
+    ['hover', { uid: '3' }],
+  ] as const) {
+    const reply = await rpc('tools/call', { name, arguments: args });
+    assert.ok(!reply.result.isError, name);
+    const text = reply.result.content[0].text as string;
+    assert.ok(text.length < 120, `${name} was ${text.length} chars`);
+    assert.deepEqual(JSON.parse(text), { ok: true });
+  }
+  // take_snapshot stays a full page payload (not compacted to { ok: true }).
+  const snap = await rpc('tools/call', { name: 'take_snapshot', arguments: {} });
+  assert.notDeepEqual(JSON.parse(snap.result.content[0].text), { ok: true });
+});
+
 test('navigate_page and take_snapshot tell the agent to hand a Google refusal to the user', async (t) => {
   let shown = 'https://accounts.google.com/v3/signin/rejected?continue=https://mail.google.com/';
   const { requests, client } = await harness(t, (body) => {
