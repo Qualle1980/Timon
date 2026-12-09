@@ -1205,11 +1205,22 @@ export function reviewCandidateUsable(task: TaskRow, candidate: string): boolean
   return capabilityRefusal(task, candidate, taskAttachmentsWithInherited(task).length) === null;
 }
 
+/**
+ * The model a review runs on `backend` when nobody named one: the first model its provider
+ * declares as `mid` tier, else the backend's default. The default is often the flagship, and
+ * every review on it was slow, costly and pedantic (live test 9: all on gpt-6.2-sol). Only a
+ * DECLARED tier counts: an undeclared one is not guessed, and the default stays.
+ */
+export function reviewDefaultModel(backend: string): string | null {
+  const catalogued = catalogBackend(backend);
+  return catalogued?.models.find((m) => m.tier === 'mid' && !m.hidden)?.slug ?? catalogued?.defaultModel ?? null;
+}
+
 /** The model the launch of a review will run on `planned`, the backend it resolved to. */
 export function reviewLaunchModel(planned: string, model: string | null | undefined, agentModel: string | null): string | null {
   // As the launch resolves it: the override's model, else the agent's (a backend override keeps
-  // it, `spawnTurn` reads `cfg.model`), else what the backend runs by default.
-  return model ?? agentModel ?? catalogBackend(planned)?.defaultModel ?? null;
+  // it, `spawnTurn` reads `cfg.model`), else the review default of the backend.
+  return model ?? agentModel ?? reviewDefaultModel(planned);
 }
 
 /**
@@ -1224,7 +1235,7 @@ export function routeReviewIndependently(task: TaskRow, backend: string, model: 
     builders: () => chainBuilders(task),
     family: providerFamily,
     candidates: () => installedProfiles().map((profile) => profile.id),
-    candidateModel: (candidate) => catalogBackend(candidate)?.defaultModel ?? null,
+    candidateModel: reviewDefaultModel,
     usable: (candidate) => reviewCandidateUsable(task, candidate),
     preferred: () => {
       // A review task pinned to a provider by hand keeps it.
@@ -1977,6 +1988,10 @@ async function dispatch(): Promise<void> {
           backend = route.backend as BackendName;
           // Named explicitly (never null for a replacement): a null override lets the launch fall
           // back on the agent's own model, which belongs to the provider the review just left.
+          model = route.model;
+        } else if (model === null && !agentCfg.model && route.model) {
+          // Nothing named a model: the review runs on its backend's review default (medium
+          // tier when declared), not on the flagship the launch would fall back on.
           model = route.model;
         }
       }

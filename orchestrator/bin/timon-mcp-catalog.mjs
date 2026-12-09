@@ -1030,7 +1030,9 @@ const TOOLS = [
     description:
       'Notes a rule for memory. Inside a mission the call PROPOSES only '
       + '(`proposed, waiting for a person`): it is never injected and never returned '
-      + 'as knowledge until a person accepts it on the Memory page. A signed-in person '
+      + 'as knowledge until a person accepts it on the Memory page. Exception: the main agent '
+      + '(General) adding a rule for its own agent scope gets it active at once (`status: active`); '
+      + 'the person can still delete it. A signed-in person '
       + '(or the operator daemon token) may create an active rule. Global and core '
       + 'rules need a signed-in person. By default the rule targets the calling agent '
       + '(scope=agent, kind=pitfall). The same words on the same scope, case and spacing aside, are refused.',
