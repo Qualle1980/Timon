@@ -244,12 +244,15 @@ function gitLocal(args: readonly string[]): boolean {
   const sub = args[0];
   // `git -c ...` and `git -C ...` change config or the repository: not judged here.
   if (sub === undefined || sub.startsWith('-')) return false;
-  // The fence directive's clone: from the slot's own bundle (`in/base.bundle`), never a URL.
+  // The fence directive's clone: from the slot's own bundle, never a URL. A work mission
+  // clones `in/base.bundle`; a review clones the `base.bundle` next to it in its review
+  // folder (`fencedReviewDirective`), exactly as the daemon writes it.
   if (sub === 'clone') {
-    const sources = args.slice(1).filter((a) => !a.startsWith('-'));
-    return args.some((a) => a === 'in/base.bundle' || a === 'in\\base.bundle')
-      && !args.some((a) => /:\/\/|^[\w.-]+@|^[a-z]:[\\/]|^\\\\/i.test(a))
-      && sources.length >= 2;
+    const bundle = args.findIndex((a) => a === 'in/base.bundle' || a === 'in\\base.bundle' || a === 'base.bundle');
+    const target = bundle > 0 ? args[bundle + 1] : undefined;
+    // The clone lands in a folder named right after the bundle, never in the current one.
+    return target !== undefined && !/^[-/\\]|\.\./.test(target)
+      &&!args.some((a) => /:\/\/|^[\w.-]+@|^[a-z]:[\\/]|^\\\\/i.test(a));
   }
   if (sub === 'branch') {
     // Listing and showing only: `--show-current`, `-a`, `--list`, nothing that creates,

@@ -97,6 +97,15 @@ test('the brief names the commit, its own folder and cannot_review, and no path 
   assert.doesNotMatch(text, new RegExp(r.repo.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')));
 });
 
+test('the clone the review brief prescribes passes the fence envelope without a card (Wrong: every fenced review asked the General once, Fable 09/12 #4a)', async () => {
+  const { envelopeAllows } = await import('./general/task-envelope.js');
+  const text = fencedReviewDirective('timon/task/x', 'a'.repeat(40));
+  const clone = /`(git clone [^`]+)`/.exec(text)?.[1];
+  assert.ok(clone, 'the brief names its clone');
+  assert.equal(envelopeAllows('Bash', { command: clone }), 'local-command');
+  assert.equal(envelopeAllows('PowerShell', { command: clone }), 'local-command');
+});
+
 test('a base carried under a ref that is no branch is fetched from `..\\base.bundle`, written as such (wrong: `\\b` in the template made a backspace of it)', () => {
   const text = fencedReviewDirective('timon/task/x', 'a'.repeat(40), { sha: 'b'.repeat(40), ref: 'refs/remotes/origin/main' });
   assert.ok(text.includes('git fetch ..\\base.bundle refs/remotes/origin/main'), text);
