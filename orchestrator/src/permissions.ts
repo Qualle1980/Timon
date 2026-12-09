@@ -980,25 +980,22 @@ function askGeneral(p: Pending, target: GeneralTarget, reminder = false): void {
   const task = dbApi.getTaskByMission(p.mission_id);
   const where = task ? ` on task "${task.title}" (${task.id})` : '';
   const question = p.tool_name === 'ask_user';
+  // Fable analysis 09/12/2026: six requests in one run, each paid in full by the
+  // General's context. Kept to what the decision needs (about 700 characters).
   const how = question
-    ? 'The worker asks the person a question. Answer it yourself if you can: check the task, the code and what '
-      + 'you know, and look the answer up (online too) before anyone is asked. Call permission_decide with decision '
-      + 'answer and your answer as the reason. Only what a person alone can answer goes on: decision ask_person, '
-      + 'with the question put clearly and what you already checked.'
+    ? 'The worker asks the person. Answer it yourself if you can (task, code, look it up, online too): '
+      + 'permission_decide answer, your answer as reason. Only what a person alone can answer: ask_person, '
+      + 'with the question and what you checked.'
     : isPersonOnlyRequest(p.tool_name, p.input)
-      ? 'This one is the person\'s to decide (deleting, publishing, rights and the like): you cannot allow it. '
-        + 'First check it: does the worker really need it for its task, or is there a way without it? If it is '
-        + 'needed, call permission_decide with decision ask_person and a clear one-line reason the person reads; '
-        + 'if not, decision deny and tell the worker the other way.'
-      : 'Check it: does the worker need this for its task? Call permission_decide with decision allow if yes, deny '
-        + 'if not, with a one-line reason. Use ask_person only if a person must decide it, after you checked it.';
+      ? 'Person-only action (delete, publish, rights…): you cannot allow it. If the task really needs it, '
+        + 'permission_decide ask_person with a one-line reason the person reads; else deny and name the other way.'
+      : 'Needed for its task? permission_decide allow or deny, one-line reason; ask_person only if a person must decide.';
   // Kreislauf test 3b (F-4): the General refused `cd /w/w2/repo` as "a foreign path", yet it
   // is the worker's own fenced copy. Name the worker's place so it can judge a path.
   const slot = workerSlotOf(p.mission_id);
   const place = slot
-    ? `\nThe worker runs fenced in its own slot ${slot}: its own copy of the repository is the folder `
-      + `${slot}\\repo on the worker drive (for example /w/${slot}/repo in bash, W:\\${slot}\\repo in PowerShell), on its `
-      + 'own task branch. Paths inside its slot are its own and harmless; only paths outside it need a closer look.'
+    ? `\nFenced in slot ${slot}: its repository copy is ${slot}\\repo on the worker drive (/w/${slot}/repo in bash, `
+      + `W:\\${slot}\\repo in PowerShell), its own task branch. Paths inside the slot are harmless.`
     : '';
   dbApi.enqueueMessage({
     id: randomUUID(),
@@ -1012,8 +1009,7 @@ function askGeneral(p: Pending, target: GeneralTarget, reminder = false): void {
       title: `${GENERAL_PERMISSION_WAKE_WORD}${reminder ? ' (still waiting)' : ''}: ${p.agent} asks for ${p.tool_name}`,
       body: `${GENERAL_PERMISSION_WAKE_WORD} id ${p.id}\n`
         + `Worker ${p.agent}${where} asks to use ${p.tool_name}:\n${requestSummary(p.tool_name, p.input)}\n${place}\n`
-        + `Decide now, as its lead. ${how} `
-        + 'The worker waits; nothing of a worker reaches the person except through you.',
+        + `Decide now, as its lead; the worker waits. ${how}`,
       task_id: task?.id ?? null,
     }),
   });

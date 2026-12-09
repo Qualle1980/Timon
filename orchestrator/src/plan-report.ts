@@ -1,9 +1,10 @@
 /**
  * The end of a work plan (phase 3): once every package is done or struck, or
  * the rest hangs (stuck), the daemon asks the General ONCE for its closing
- * report, `PLAN-REPORT <id>`, with a table of every package. `plan_report`
- * (route `POST /api/plans/:id/report`) stores the report only when it names
- * every package, then closes the plan.
+ * report, `PLAN-REPORT <id>`, naming every package. `plan_report` (route
+ * `POST /api/plans/:id/report`) stores the report only when it names every
+ * package, with the plan's record (review, merge, times, builders) below it,
+ * then closes the plan.
  *
  * Once, durably: `plans.report_requested_at` is set BEFORE the General is
  * woken, so neither a restart nor the next closure asks twice.
@@ -132,33 +133,56 @@ function whoRow(item: PlanItemView): string {
   return `| #${item.id} | ${planned} | ${ran.size > 0 ? [...ran].join(', ') : 'no code run'} |`;
 }
 
-/** The request the General reads: what to write, and the table to start from. */
-export function planReportRequest(plan: PlanRow, items: readonly PlanItemView[]): string {
+/**
+ * The plan's record: every package with its review and merge, the measured
+ * times, and who built it. Stored with the General's report (`withPlanRecord`),
+ * so the board keeps the full data; never sent into the General's chat (Ahmad,
+ * 09/12/2026: no detail tables in the General chat, the data stays on record).
+ */
+export function planReportRecord(items: readonly PlanItemView[]): string {
   return [
-    `PLAN-REPORT ${plan.id}`,
-    ``,
-    `Your work plan "${plan.title}" (project \`${plan.project}\`) has settled: nothing in it moves on its own any more.`,
-    `Write the closing report with plan_report: name EVERY package below by its number, say what was delivered`,
-    `and with which evidence, and for each package not done why it stopped. The plan closes with the report.`,
-    `Then tell the person in the chat, in two or three plain sentences, what was delivered and what stays open`,
-    `(their board shows the full report): this is the end of the plan, not a question.`,
-    ``,
     `| Package | Title | Stage | Review @ commit | Merge commit | Why open |`,
     `|---|---|---|---|---|---|`,
     ...items.map(packageRow),
     ``,
-    `Measured times, read from TIMON's own task and run stamps (minutes:seconds). Use these measured times`,
-    `for every duration in the report, never an estimate; where a cell says "not measured", say so and do not extrapolate.`,
+    `Measured times, read from TIMON's own task and run stamps (minutes:seconds); "not measured" is not estimated.`,
     ``,
     `| Package | Build (code runs) | Review (review runs) | Rounds | Total (first run to merge or last run) |`,
     `|---|---|---|---|---|`,
     ...items.map(timesRow),
     ``,
-    `Who built each package: what the plan said, and the code runs on record. Name a difference and why it happened.`,
+    `Who built each package: what the plan said, and the code runs on record.`,
     ``,
     `| Package | Planned | Ran |`,
     `|---|---|---|`,
     ...items.map(whoRow),
+  ].join('\n');
+}
+
+/** The General's report with the plan's record below it, as the plan stores it. */
+export function withPlanRecord(report: string, items: readonly PlanItemView[]): string {
+  return `${report.trimEnd()}\n\n## Record (written by TIMON)\n\n${planReportRecord(items)}`;
+}
+
+/** One line per package for the request: number, title, and a stage that is not done. */
+function packageLine(item: PlanItemView): string {
+  const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const why = item.stage === 'done' ? '' : flat(item.drop_reason ?? item.reason ?? '');
+  const open = item.stage === 'done' ? '' : ` (${item.stage}${why ? `: ${why.length > 120 ? `${why.slice(0, 119)}…` : why}` : ''})`;
+  return `- #${item.id} ${flat(item.text)}${open}`;
+}
+
+/** The request the General reads: what to write, and the packages to name. */
+export function planReportRequest(plan: PlanRow, items: readonly PlanItemView[]): string {
+  return [
+    `PLAN-REPORT ${plan.id}`,
+    ``,
+    `Your work plan "${plan.title}" (project \`${plan.project}\`) has settled. Write the closing report with plan_report:`,
+    `one sentence per package below, named by its number: what was delivered, or why it stopped. No tables:`,
+    `TIMON stores the reviews, commits, measured times and builders with the report itself. The plan closes with it.`,
+    `Then tell the person in the chat, in two or three plain sentences, what was delivered and what stays open.`,
+    ``,
+    ...items.map(packageLine),
   ].join('\n');
 }
 

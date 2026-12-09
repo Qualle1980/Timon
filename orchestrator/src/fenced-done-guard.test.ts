@@ -234,6 +234,8 @@ test('the directive names kanban_mark_as_done with merged_sha, not the missing C
   assert.match(d, /this mission's own folder/);
   assert.match(d, /already here, it is this mission's from an earlier turn: work in it/);
   assert.match(d, /git clone --branch timon\/task\/abc in\\base\.bundle repo/);
+  // Fable 09/12 #4b: heredoc and script writes each became a permission request.
+  assert.match(d, /Write and edit files only with the Write\/Edit tools, never via shell heredocs, python or node scripts\./);
   // A6 (App-Test 8): the brief once told the worker to delete the slot's shared `repo`.
   assert.equal(/\bdelete\b|rm -rf|Remove-Item|rmdir/i.test(d), false, 'no instruction to delete a folder');
   assert.match(d, /Remove no folder/);

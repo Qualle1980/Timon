@@ -27,7 +27,13 @@ const dbModule = await import('./db.js');
 const { dbApi } = dbModule;
 const { upsertAgent } = await import('./agent.js');
 const { setMainAgentName } = await import('./main-agent.js');
-const { requestPlanReportIfSettled, watchPlanSettling } = await import('./plan-report.js');
+const { requestPlanReportIfSettled, watchPlanSettling, planReportRecord } = await import('./plan-report.js');
+const { planView } = await import('./plan-service.js');
+
+/** The record the plan stores with the General's report. */
+function recordOf(planId: string): string {
+  return planReportRecord(planView(dbApi.getPlan(planId)!, dbApi.listPlanItems(planId)).items);
+}
 const { registerPlanRoutes } = await import('./plugins-bundled/kanban/plan-routes.js');
 
 // The wake this request schedules must never start a real CLI.
@@ -81,7 +87,7 @@ test('a plan with a package left to do is not asked for its report', () => {
   assert.equal(reportRequests(plan.id).length, 0);
 });
 
-test('a settled plan asks the General once, with a table that names every package', () => {
+test('a settled plan asks the General once, naming every package without a table (Ahmad 09/12: no detail tables in the chat)', () => {
   const { plan, items } = newPlan('Settles');
   dbApi.dropPlanItem(items[0]!.id, 'not needed after all');
   dbApi.dropPlanItem(items[1]!.id, 'answered by the person');
@@ -91,8 +97,10 @@ test('a settled plan asks the General once, with a table that names every packag
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.to_mission, generalMission, 'the General mission that wrote the plan reads it');
   const body = (JSON.parse(sent[0]!.payload) as { body: string }).body;
-  for (const item of items) assert.match(body, new RegExp(`\\| #${item.id} \\|`));
+  for (const item of items) assert.match(body, new RegExp(`^- #${item.id} ${item.text}`, 'm'));
   assert.match(body, /answered by the person/);
+  assert.doesNotMatch(body, /\|---/, 'no table in the request');
+  assert.match(body, /one sentence per package/);
   assert.match(body, /plan_report/);
   // Plan 6.7: the closing report reaches the person, not only the database.
   assert.match(body, /Then tell the person in the chat, in two or three plain sentences/);
@@ -137,9 +145,15 @@ test('the report must name every package, then the plan closes', async () => {
   const full = await post(`#${items[0]!.id} struck, not needed. #${items[1]!.id} struck, answered by the person.`);
   assert.equal(full.status, 200, await full.text());
   assert.equal(dbApi.getPlan(plan.id)?.state, 'closed');
+  // The detail tables are kept with the report on record, below the General's words.
+  const stored = dbApi.getPlan(plan.id)?.report ?? '';
+  assert.ok(stored.startsWith(`#${items[0]!.id} struck, not needed.`), stored);
+  assert.match(stored, /## Record \(written by TIMON\)/);
+  assert.match(stored, /\| Package \| Title \| Stage \| Review @ commit \| Merge commit \| Why open \|/);
+  assert.match(stored, /\| Package \| Planned \| Ran \|/);
 });
 
-test('G4: the report request shows who the plan said builds each package next to who ran it', () => {
+test('G4: the plan record shows who the plan said builds each package next to who ran it', () => {
   const { plan, items } = dbApi.createPlanWithItems({
     project: 'shop', title: 'Who built it', createdByMission: generalMission,
     items: [
@@ -151,13 +165,14 @@ test('G4: the report request shows who the plan said builds each package next to
   dbApi.dropPlanItem(items[0]!.id, 'not needed after all');
   dbApi.dropPlanItem(items[1]!.id, 'answered by the person');
   assert.equal(requestPlanReportIfSettled(plan.id), true);
-  const body = (JSON.parse(reportRequests(plan.id)[0]!.payload) as { body: string }).body;
+  const body = recordOf(plan.id);
   assert.match(body, /\| Package \| Planned \| Ran \|/);
+  assert.doesNotMatch((JSON.parse(reportRequests(plan.id)[0]!.payload) as { body: string }).body, /Planned/, 'not in the chat');
   assert.match(body, new RegExp(`\\| #${items[0]!.id} \\| shop\\.coder \\(claude-sonnet-5-5\\) \\| no code run \\|`));
   assert.match(body, new RegExp(`\\| #${items[1]!.id} \\| not planned \\| no code run \\|`));
 });
 
-test('the report request carries measured times per package, never estimates', () => {
+test('the plan record carries measured times per package, never estimates', () => {
   const { db } = dbModule;
   const { plan, items } = newPlan('Measured');
   const t0 = 1_800_000_000_000;
@@ -188,10 +203,10 @@ test('the report request carries measured times per package, never estimates', (
   dbApi.updateProjectTodo(items[0]!.id, { status: 'done', progress: 'done' });
   dbApi.dropPlanItem(items[1]!.id, 'answered by the person');
   assert.equal(requestPlanReportIfSettled(plan.id), true);
-  const body = (JSON.parse(reportRequests(plan.id)[0]!.payload) as { body: string }).body;
+  const body = recordOf(plan.id);
   // Build 73 + 61 s, review 61 + 40 s, two rounds, first run to merge 464 s.
   assert.match(body, new RegExp(`\| #${items[0]!.id} \| 2:14 \| 1:41 \| 2 \| 7:44 to merge \|`));
   // A package that never ran has no times: it says so instead of guessing.
   assert.match(body, new RegExp(`\| #${items[1]!.id} \| not measured \| not measured \| not measured \| not measured \|`));
-  assert.match(body, /use these measured times/i);
+  assert.match(body, /"not measured" is not estimated/);
 });
