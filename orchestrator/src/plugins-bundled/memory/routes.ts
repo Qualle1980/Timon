@@ -29,7 +29,8 @@ import { promptRewriteRefusal, rejectOverride } from '../../users/privileged-ove
 import { scopedDb } from '../../users/scoped-db.js';
 import { runBackfill } from '../../memory-backfill.js';
 import { MemoryRuleError, addMemoryRule, datedEventNote, RULE_KINDS, RULE_SCOPES } from '../../memory-rule-add.js';
-import { addMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, ruleReadableBy, searchMemoryHits, type MemoryReader } from '../../memory-queries.js';
+import { addMemoryProposal, adoptOwnMemoryProposal, editMemoryRule, memoryOverview, removeMemoryRule, ruleReadableBy, searchMemoryHits, type MemoryReader } from '../../memory-queries.js';
+import { mainAgentName } from '../../main-agent.js';
 import { acceptMemoryProposal } from '../../memory-session-fence.js';
 import { closeMemoryProposalCard } from '../../memory-proposal-notice.js';
 import { runSynthesisNow } from '../../memory-synthesize.js';
@@ -425,7 +426,7 @@ export function registerRoutes(app: Router): void {
         const target = { scope, project: scope === 'project' ? project : null, agent: scope === 'agent' ? mission.agent_name : null };
         const same = dbApi.findActiveRuleByText({ ...target, text });
         if (same) throw new MemoryRuleError(`rule already present (id ${same.id}) on this scope — nothing proposed`, 409, same);
-        const proposal = addMemoryProposal({
+        const input = {
           ...target,
           kind,
           text,
@@ -433,7 +434,26 @@ export function registerRoutes(app: Router): void {
           source: 'mission',
           missionId,
           ownerUserId: mission.owner_user_id,
-        });
+        };
+        // The General's rule for itself is active at once (live test 09/12/2026); the person can still delete it.
+        const general = mainAgentName();
+        if (scope === 'agent' && general && mission.agent_name.toLowerCase() === general.toLowerCase()) {
+          const own = adoptOwnMemoryProposal(input, actor.id);
+          if (own.rule) {
+            res.status(201).json({
+              ok: true,
+              proposed: false,
+              status: 'active',
+              message: 'your own rule is active now; the person can still delete it',
+              proposal: own.proposal,
+              rule: own.rule,
+            });
+            return;
+          }
+          res.status(201).json({ ok: true, proposed: true, status: 'proposed', message: 'proposed, waiting for a person', proposal: own.proposal });
+          return;
+        }
+        const proposal = addMemoryProposal(input);
         res.status(201).json({
           ok: true,
           proposed: true,
