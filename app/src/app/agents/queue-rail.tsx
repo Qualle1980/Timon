@@ -10,6 +10,7 @@ import { ALL_FILTER } from '@/lib/kanban-filters';
 import { resolveBoardProject, useBoardScope } from '@/lib/board-project';
 import { filterQueueByProject, readQueueRailProject, writeQueueRailProject } from '@/lib/queue-rail-filter';
 import { sharedGet } from '@/lib/shared-read';
+import { useAgentProjects } from '@/lib/agent-projects';
 import { useEffect, useMemo, useState } from 'react';
 import { sseOn } from '@/lib/sse-stream';
 import { missionActivity } from '@/lib/mission-activity';
@@ -61,7 +62,6 @@ function firstLine(s: string | undefined | null, max = 64): string {
 export function QueueRail({ handle, className }: WidgetProps) {
   const [running, setRunning] = useState<Mission[]>([]);
   const [queued, setQueued] = useState<Task[]>([]);
-  const [agentProjects, setAgentProjects] = useState<ReadonlyMap<string, string | null>>(new Map());
   const [projects, setProjects] = useState<Projet[]>([]);
   const [choice, setChoice] = useState<string>(ALL_FILTER);
   const catalog = useBackendCatalog();
@@ -81,14 +81,7 @@ export function QueueRail({ handle, className }: WidgetProps) {
     let alive = true;
     void (async () => {
       try {
-        const [ar, pr] = await Promise.all([
-          sharedGet('/api/ui/agents'),
-          decided ? Promise.resolve(null) : sharedGet('/api/ui/projects'),
-        ]);
-        if (ar.ok) {
-          const aj = (await ar.json()) as { agents?: { name: string; project?: string | null }[] };
-          if (alive) setAgentProjects(new Map((aj.agents ?? []).map((a) => [a.name, a.project ?? null])));
-        }
+        const pr = decided ? null : await sharedGet('/api/ui/projects');
         if (pr?.ok) {
           const pj = (await pr.json()) as { projects?: Projet[] };
           if (alive) setProjects(pj.projects ?? []);
@@ -138,6 +131,11 @@ export function QueueRail({ handle, className }: WidgetProps) {
   // task has just been picked without a state flip).
   // Capped after the project filter, so a busy project is not hidden behind
   // the first rows of the others.
+  // Read again when a worker the map does not know shows up: the General creates them on the fly.
+  const agentProjects = useAgentProjects(true, [
+    ...running.map((m) => m.agent_name),
+    ...queued.map((task) => taskRunAgent(task)),
+  ]);
   const shown = useMemo(() => {
     const f = filterQueueByProject(running, queued, slug, agentProjects);
     return { missions: f.missions.slice(0, 12), tasks: f.tasks.slice(0, 20) };

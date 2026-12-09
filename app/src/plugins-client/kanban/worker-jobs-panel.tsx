@@ -20,6 +20,7 @@ import { formatElapsed } from '@/lib/elapsed';
 import { formatTime } from '@/lib/intl';
 import { t } from '@/lib/i18n';
 import { ALL_FILTER } from '@/lib/kanban-filters';
+import { useAgentProjects } from '@/lib/agent-projects';
 import {
   prWorkingByMission,
   type PrWorkingLink,
@@ -50,25 +51,10 @@ const projectPullsPath = (slug: string) => `/api/ui/projects/${encodeURIComponen
 
 export function WorkerJobsPanel() {
   const [missions, setMissions] = useState<WorkerJobMission[]>([]);
-  const [agentProjects, setAgentProjects] = useState<ReadonlyMap<string, string | null>>(new Map());
   const [prByMission, setPrByMission] = useState<ReadonlyMap<string, PrWorkingLink>>(() => new Map());
   const [now, setNow] = useState(() => Date.now());
   const catalog = useBackendCatalog();
   const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
-
-  useEffect(() => {
-    if (!slug) return;
-    let alive = true;
-    void (async () => {
-      try {
-        const res = await sharedGet('/api/ui/agents');
-        if (!res.ok) return;
-        const body = (await res.json()) as { agents?: { name: string; project?: string | null }[] };
-        if (alive) setAgentProjects(new Map((body.agents ?? []).map((a) => [a.name, a.project ?? null])));
-      } catch { /* no mapping: a chosen project shows nothing until the next read */ }
-    })();
-    return () => { alive = false; };
-  }, [slug]);
 
   useEffect(() => {
     let alive = true;
@@ -154,6 +140,8 @@ export function WorkerJobsPanel() {
     };
   }, [missions, slug]);
 
+  // Read again when a worker the map does not know shows up: the General creates them on the fly.
+  const agentProjects = useAgentProjects(!!slug, missions.map((m) => m.agent_name));
   const cards = useMemo(
     () => workerJobCards(missions, agentProjects, slug),
     [missions, agentProjects, slug],
