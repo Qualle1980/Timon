@@ -1233,9 +1233,32 @@ export function routeReviewIndependently(task: TaskRow, backend: string, model: 
       return name && isBackendName(name) ? name : null;
     },
   });
-  if (route.ok) return route;
+  if (route.ok) {
+    if (route.switched) noteReviewerMoved(task, backend, route.backend);
+    return route;
+  }
   blockTask(task, route.reason, daemonMessage('review_not_independent', { cause: route.cause, builders: route.builders }));
   return null;
+}
+
+/** Reviews whose move was already told, with the backend they moved to: one notice per move. */
+const reviewMovesTold = new Map<string, string>();
+
+/**
+ * P15 moved a review off the vendor of the code it judges. Only the daemon log said so, and the
+ * General read the review on another backend than it planned as a mistake (LT8 L8-10): the pilot
+ * of the task (the General otherwise) gets a short notice, which does not wake it.
+ */
+function noteReviewerMoved(task: TaskRow, from: string, to: string): void {
+  if (reviewMovesTold.get(task.id) === to) return;
+  reviewMovesTold.set(task.id, to);
+  const pilot = task.creator_mission_id ? dbApi.getMission(task.creator_mission_id)?.agent_name ?? null : null;
+  notifyUser(
+    `Reviewer moved from ${from} to ${to}: ${task.title}`,
+    `Review \`${task.id}\` moved from ${from} to ${to}: same vendor as the code it judges (rule P15). `
+      + 'This is intended, not a fault: a review runs on another provider than the builder.',
+    { taskId: task.id, type: 'report', toAgent: pilot },
+  );
 }
 
 /** BLOCKED with the reason when this host has no git for a code/review/merge task (TODO #275). */

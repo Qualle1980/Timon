@@ -80,6 +80,17 @@ upsertAgent({
   config: { backend: QUICK, cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' },
 });
 
+// The General never falls back on its own (LT8 2026-12-08): the witness must not hold its seat by role.
+{
+  const { chooseMainAgent } = await import('./main-agent.js');
+  upsertAgent({
+    name: 'test-general',
+    system_prompt: 'x',
+    config: { role: 'orchestrator', backend: QUICK, cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' },
+  });
+  if (!chooseMainAgent('test-general').ok) throw new Error('test-general could not take the main seat');
+}
+
 const published: BusEvent[] = [];
 const onBus = (ev: BusEvent): void => { published.push(ev); };
 bus.on('event', onBus);

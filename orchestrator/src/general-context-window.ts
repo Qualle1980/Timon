@@ -69,6 +69,15 @@ export function isClaudeBackend(backend: string): boolean {
   return baseBackendId(backend) === 'claude';
 }
 
+/**
+ * Output ceilings of the General's tools (LT8 L8-6): one shell command or MCP answer once filled
+ * the context with 10k characters nobody read. Claude Code's own defaults are 30000 characters
+ * (`BASH_MAX_OUTPUT_LENGTH`) and 25000 tokens (`MAX_MCP_OUTPUT_TOKENS`); the General works through
+ * short answers and asks again when it needs more.
+ */
+export const GENERAL_BASH_MAX_OUTPUT_LENGTH = 12_000;
+export const GENERAL_MAX_MCP_OUTPUT_TOKENS = 6_000;
+
 /** What the launch of a General turn on the Claude CLI adds to its environment; nothing otherwise. */
 export function generalContextWindowEnv(input: {
   readonly backend: string;
@@ -80,7 +89,11 @@ export function generalContextWindowEnv(input: {
     const limit = generalContextWindowTokens();
     return generalEmergencyWindowTokens(limit, generalHandoffThresholdTokens(limit));
   })();
-  return { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) };
+  return {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window),
+    BASH_MAX_OUTPUT_LENGTH: String(GENERAL_BASH_MAX_OUTPUT_LENGTH),
+    MAX_MCP_OUTPUT_TOKENS: String(GENERAL_MAX_MCP_OUTPUT_TOKENS),
+  };
 }
 
 /**
@@ -220,7 +233,11 @@ export function compactBoundaryOf(type: string, payload: unknown): CompactBounda
  */
 export function generalCompactInstruction(handoffPath: string): string {
   const path = handoffPath.replace(/[\r\n]+/g, ' ').trim();
-  return `Summarize ONLY: the path of the handoff file ${path}, the current job in one sentence, the very next step. No tool output, no finished items, no history.`;
+  // The handoff request asked for a closing `HANDOFF: <path>` line; kept in the summary, it read
+  // as a standing rule and the General wrote it under every later answer (LT8 L8-9). Claude Code's
+  // `/compact [instructions]` takes these as focus instructions for the summary.
+  return `Summarize ONLY: the path of the handoff file ${path}, the current job in one sentence, the very next step. No tool output, no finished items, no history. `
+    + 'The handoff is done. Do not write a HANDOFF line again unless Timon asks for a new handoff.';
 }
 
 /**

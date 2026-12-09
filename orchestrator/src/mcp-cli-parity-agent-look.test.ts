@@ -89,7 +89,7 @@ test('the daemon refusal reaches the caller unchanged', async () => {
 
 test('agent_list returns the look, null when the agent has none', async () => {
   await withDaemon(async (base) => {
-    const [reply] = await session(base, [{ method: 'tools/call', params: { name: 'agent_list', arguments: {} } }]);
+    const [reply] = await session(base, [{ method: 'tools/call', params: { name: 'agent_list', arguments: { verbose: true } } }]);
     const listed = JSON.parse(reply!.result!.content![0]!.text) as { agents: { name: string; look: unknown }[] };
     assert.deepEqual(listed.agents, [
       { name: 'a.b', role: 'coder', reports_to: null, orchestrator: false, icon_url: null, look: LOOK },

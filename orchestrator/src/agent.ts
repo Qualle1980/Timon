@@ -29,6 +29,7 @@ import { db, dbApi, generalStore, type MissionRow, type RenamedAgentTrigger, typ
 import { GeneralNoDirectWorkError } from './general/store.js';
 import { GENERAL_MODE_CEILING, WORK_CHANNELS, generalPermissionMode, mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
+import { generalKeepsBackend } from './general-fallback.js';
 import { workerPlaces } from './worker-places.js';
 import { GENERAL_REMEMBER_BLOCK } from './general/remember.js';
 import { coreCardBlock } from './core-card.js';
@@ -4545,9 +4546,11 @@ async function supersedeGeneralConversations(newId: string): Promise<{ release: 
  * 2026-12-08): the ones its missions used that day, `TaskStop` included (it stopped a command that
  * had gone to the background). Skills and the todo list stay out: it used neither, and both are
  * prompt weight on every request. Timon's own tools come through MCP, behind tool search.
+ * `Agent` (LT8 L8-6): research and broad searches go to a sub-agent, as in Claude Code, which
+ * reads in its own context and hands back a short answer instead of filling the General's.
  */
 export const GENERAL_BUILTIN_TOOLS: readonly string[] = Object.freeze([
-  'Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'ToolSearch', 'TaskStop',
+  'Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'ToolSearch', 'TaskStop', 'Agent',
 ]);
 
 /** How long Timon waits for the General's in-place compaction turn before it gives up on it. */
@@ -8988,6 +8991,8 @@ function fallbackRejectedChat(agent: RunningAgent): void {
   // Task and workflow runners own their retries and terminal transitions.
   if (!mission || mission.status !== 'running' || mission.task_id || mission.workflow_run_id
       || dbApi.getTaskByMission(agent.missionId)) return;
+  // The General never changes provider on its own: the person is told instead.
+  if (generalKeepsBackend(agent.agentName, agent.backend.name)) return;
   const target = fallbackFor(agent.backend.name, {
     seriesId: dbApi.seriesIdForMission(agent.missionId) ?? agent.missionId,
     scope: 'orchestrator',

@@ -132,8 +132,24 @@ export function quotaAnswerKind(payload: unknown): RateLimitHit['kind'] | null {
   const spent = [usage.input_tokens, usage.reasoning_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens, p.total_cost_usd]
     .some((n) => typeof n === 'number' && n > 0);
   if (spent) return null;
-  const kinds = [p.result, p.error, ...(Array.isArray(p.errors) ? p.errors : [])].map(textKind);
+  const kinds = [answerTextKind(p.result), ...[p.error, ...(Array.isArray(p.errors) ? p.errors : [])].map(textKind)];
   return kinds.includes('exhausted') ? 'exhausted' : kinds.includes('rate_limit') ? 'rate_limit' : null;
+}
+
+/**
+ * The family of the answer text of a turn that consumed nothing, read STRICTLY.
+ * A local CLI command (`/context`, `/cost`) also ends with no usage at all, and
+ * its report is long and full of words like "usage", "quota" or MCP tool names
+ * with "rate_limit" in them (LT8 2026-12-08: `/context` sidelined the General's
+ * backend for five hours). Only a short notice that says the limit IS reached
+ * (or a short credit notice) counts; `error`/`errors` stay broad.
+ */
+function answerTextKind(text: unknown): RateLimitHit['kind'] | null {
+  if (typeof text !== 'string') return null;
+  const t = text.trim();
+  if (!t || t.length > QUOTA_NOTICE_MAX_CHARS) return null;
+  if (isExhaustedText(t)) return 'exhausted';
+  return QUOTA_REACHED.test(t) ? 'rate_limit' : null;
 }
 
 /** The turn's own usage says a model produced output or was paid for. No usage at all says nothing. */

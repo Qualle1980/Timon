@@ -278,9 +278,13 @@ export const tools = [
     name: 'backends_list',
     title: 'List backends and models',
     description:
-      'Backends and models actually available on this install (CLI `timon backends`). ' +
-      'Use it to pick `backend`/`model` values: never list models from memory.',
-    inputSchema: { type: 'object', properties: {} },
+      'Backends and models actually available on this install (CLI `timon backends`), one short line per backend: ' +
+      'id, vendor, signed in or not, default model, model slugs. ' +
+      'Use it to pick `backend`/`model` values: never list models from memory. `verbose: true` returns the whole catalogue as JSON.',
+    inputSchema: {
+      type: 'object',
+      properties: { verbose: { type: 'boolean', description: 'The whole catalogue (capabilities, permissions, accounts) as JSON.' } },
+    },
   },
   {
     name: 'skill_list',
@@ -434,6 +438,32 @@ export const tools = [
 
 const enc = encodeURIComponent;
 
+/** Model slugs shown per backend in the short answer; the rest is counted. */
+const COMPACT_MODELS_PER_BACKEND = 8;
+
+/**
+ * One line per backend (LT8 L8-6): the whole catalogue was 10k characters in the General's
+ * context for a backend/model pick. `verbose: true` keeps the whole answer.
+ */
+export function compactBackendCatalog(catalog) {
+  const backends = Array.isArray(catalog?.backends) ? catalog.backends : [];
+  const lines = backends.map((b) => {
+    const parts = [b.id];
+    if (b.vendor) parts.push(b.vendor);
+    parts.push(b.signedIn === true ? 'signed in' : b.signedIn === false ? 'signed out' : 'sign-in unknown');
+    if (b.defaultModel) parts.push(`default ${b.defaultModel}`);
+    const slugs = (Array.isArray(b.models) ? b.models : []).map((m) => m?.slug).filter(Boolean);
+    if (slugs.length > 0) {
+      const shown = slugs.slice(0, COMPACT_MODELS_PER_BACKEND).join(', ');
+      const more = slugs.length - COMPACT_MODELS_PER_BACKEND;
+      parts.push(`models: ${shown}${more > 0 ? ` (+${more} more, verbose: true)` : ''}`);
+    }
+    return `- ${parts.join(' | ')}`;
+  });
+  const head = `${backends.length} backend(s), default ${catalog?.defaultBackend ?? 'none'}: id | vendor | sign-in | default model | models. verbose: true for the whole catalogue.`;
+  return [head, ...lines].join('\n');
+}
+
 export const handlers = {
   async agent_update(args, { call }) {
     const patch = pickAgentConfig(args);
@@ -514,8 +544,10 @@ export const handlers = {
     if (args.restart !== undefined) body.restart = args.restart === true;
     return await call(action === 'add' ? 'POST' : 'DELETE', route, body);
   },
-  async backends_list(_args, { call }) {
-    return await call('GET', '/api/backends/catalog');
+  async backends_list(args, { call, TextResult }) {
+    const catalog = await call('GET', '/api/backends/catalog');
+    if (args?.verbose === true) return catalog;
+    return new TextResult(compactBackendCatalog(catalog));
   },
   async skill_list(_args, { call }) {
     return (await call('GET', '/api/skills')).skills ?? [];

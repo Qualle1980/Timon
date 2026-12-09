@@ -125,11 +125,13 @@ export type SlotReach = {
  * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is the General's context limit (`general-context-window.ts`), a
  * number the daemon sets on the General's launch only: left out, the fenced General never compacted
  * at its limit and ran on to its whole model window (app test 8, 05/12/2026).
+ * `BASH_MAX_OUTPUT_LENGTH` and `MAX_MCP_OUTPUT_TOKENS` are the General's output ceilings, set
+ * the same way (LT8 L8-6).
  */
 export const WINDOWS_ACCOUNT_MISSION_ENV: readonly string[] = Object.freeze([
   'TIMON_API_TOKEN', 'TIMON_MISSION_ID', 'TIMON_AGENT', 'TIMON_API', 'TIMON_ORCH_URL', 'TIMON_PROJECT',
   'TIMON_TRACE_ID', 'TIMON_WORKFLOW_RUN_ID', 'TIMON_WORKFLOW_NODE_ID', 'DISABLE_AUTOUPDATER',
-  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS',
 ]);
 
 /**

@@ -93,7 +93,7 @@ async function cliSpawn(args: string[], caller = main): Promise<{ code: number; 
   });
 }
 test('MCP discovers exact names and sends to librarian without a CLI', async () => {
-  const listing = await tool('agent_list', {}); assert.equal(listing.error, undefined);
+  const listing = await tool('agent_list', { verbose: true }); assert.equal(listing.error, undefined);
   const roster = JSON.parse(listing.result!.content[0]!.text).agents as Array<{name: string; cwd?: string}>;
   const librarian = roster.find((a) => a.name === 'TIMON.librarian'); assert.ok(librarian); assert.equal(librarian.cwd, undefined);
   const sent = await tool('agent_send_message', { to_agent: librarian.name, kind: 'request', payload: 'What is planned?' });

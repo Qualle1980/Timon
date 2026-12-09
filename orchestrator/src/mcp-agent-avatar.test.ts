@@ -96,7 +96,7 @@ function runCli(url: string, args: string[]): Promise<{ code: number | null; std
 
 test('agent_list relays icon_url and nothing else beyond the documented fields', async () => {
   await withDaemon(200, async (url) => {
-    const r = await mcpCall(url, 'agent_list', {});
+    const r = await mcpCall(url, 'agent_list', { verbose: true });
     const agents = JSON.parse(r.text).agents as Array<Record<string, unknown>>;
     assert.equal(agents[0]!.icon_url, '/api/uploads/agents/x.png');
     assert.equal(agents[1]!.icon_url, null);

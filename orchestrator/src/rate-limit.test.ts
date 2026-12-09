@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { bestRateLimit, rateLimitFromEvent, isRateLimitText, isExhaustedText } from './rate-limit.js';
+import { bestRateLimit, rateLimitFromEvent, isRateLimitText, isExhaustedText, isQuotaAnswer } from './rate-limit.js';
 
 const QUOTA_MSG =
   'You’ve reached your free Grok Build usage limit for now. '
@@ -65,6 +65,39 @@ test('an ordinary error does not pass itself off as a quota', () => {
   // A result WITHOUT an error is only a limit when it reports having consumed nothing.
   assert.equal(rateLimitFromEvent('result', { is_error: false, result: 'usage limit reached', usage: { output_tokens: 0 } })?.kind, 'rate_limit');
   assert.equal(rateLimitFromEvent('result', { is_error: false, errors: [QUOTA_MSG] }), null);
+});
+
+test('a /context report without usage is not a quota notice (LT8 L8-1)', () => {
+  // A local command ends with no usage at all; its report names tokens,
+  // "usage" and MCP tools whose names carry "quota" or "rate_limit".
+  const report = [
+    '## Context Usage',
+    '**Model:** claude-opus-4-7  ',
+    '**Tokens:** 41.2k / 1000k (4%)',
+    '',
+    '| Category | Tokens | Percentage |',
+    '|----------|--------|------------|',
+    '| System prompt | 3.1k | 0.3% |',
+    '| System tools | 14.9k | 1.5% |',
+    '| MCP tools | 9.8k | 1.0% |',
+    '| Memory files | 6.2k | 0.6% |',
+    '| Messages | 7.2k | 0.7% |',
+    '| Free space | 958.8k | 95.9% |',
+    '',
+    '### MCP Tools',
+    '| Tool | Server | Tokens |',
+    '| mcp__timon__usage_status | timon | 412 |',
+    '| mcp__timon__quota_reached_check | timon | 388 |',
+    '| mcp__timon__backend_rate_limit | timon | 377 |',
+    '| mcp__timon__backends_list | timon | 350 |',
+  ].join('\n');
+  assert.ok(report.length > 300);
+  const free = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const payload = { type: 'result', subtype: 'success', is_error: false, result: report, usage: free, total_cost_usd: 0 };
+  assert.equal(rateLimitFromEvent('result', payload), null);
+  assert.equal(isQuotaAnswer(payload), false);
+  // The error side stays broad.
+  assert.equal(rateLimitFromEvent('result', { ...payload, errors: ['rate limit exceeded'] })?.kind, 'rate_limit');
 });
 
 test('the usual wordings of the three CLIs are covered', () => {
