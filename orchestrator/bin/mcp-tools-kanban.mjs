@@ -497,6 +497,17 @@ function compactKanbanTask(task) {
   put('sha', task.merged_commit_sha ?? task.reviewed_commit_sha ?? task.sha);
   if (task.iteration != null) out.iteration = task.iteration;
   put('project', task.project);
+  // The honest stage of a chain (routes.ts chainStageFields): the General decides on it.
+  put('chain_stage', task.chain_stage);
+  if (task.round != null) out.round = task.round;
+  if (task.max_rounds != null) out.max_rounds = task.max_rounds;
+  put('plan', task.plan);
+  put('landing_state', task.landing_state);
+  if (typeof task.blocked_reason === 'string' && task.blocked_reason) {
+    out.blocked_reason = task.blocked_reason.length > DONE_COMMENT_MAX
+      ? `${task.blocked_reason.slice(0, DONE_COMMENT_MAX).trimEnd()}${DONE_COMMENT_MARKER}`
+      : task.blocked_reason;
+  }
   // Operational: a waiting Allow/Deny card — callers act on it without full: true.
   if (task.pending_permission) out.pending_permission = task.pending_permission;
   return out;

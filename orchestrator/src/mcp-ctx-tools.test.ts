@@ -46,6 +46,10 @@ const FAT_TASK = {
   effective_backend: 'claude',
   attachments: [{ id: 'a1', name: 'f.txt', size: 12, type: 'text/plain' }],
   pending_permission: null,
+  chain_stage: 'review',
+  round: 1,
+  max_rounds: 2,
+  landing_state: 'handed_in',
 };
 
 test('kanban_get schema declares full; compact drops description and truncates done_comment', async () => {
@@ -64,6 +68,11 @@ test('kanban_get schema declares full; compact drops description and truncates d
   assert.equal(brief.sha, 'abc1234');
   assert.equal(brief.iteration, 2);
   assert.equal(brief.project, 'shop');
+  assert.equal(brief.blocked_reason, 'waits for the General', 'the General decides on the block');
+  assert.equal(brief.chain_stage, 'review');
+  assert.equal(brief.round, 1);
+  assert.equal(brief.max_rounds, 2);
+  assert.equal(brief.landing_state, 'handed_in');
   assert.equal('description' in brief, false);
   assert.equal('review_brief' in brief, false);
   assert.equal('attachments' in brief, false);
