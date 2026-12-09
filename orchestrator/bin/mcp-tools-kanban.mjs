@@ -573,7 +573,9 @@ export const handlers = {
     if (args.priority !== undefined) body.priority = args.priority;
     const started = await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/start`, body);
     const got = await call('GET', `/api/plans/${enc(args.plan_id)}`);
-    return compactPlanChange(got.plan, started.item);
+    const change = compactPlanChange(got.plan, started.item);
+    // Another agent than the one named runs it (a pinned role): say who, so the report is true.
+    return started.runs_as ? { ...change, runs_as: started.runs_as } : change;
   },
   async plan_item_drop(args, { call }) {
     const dropped = await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/drop`, { reason: args.reason });

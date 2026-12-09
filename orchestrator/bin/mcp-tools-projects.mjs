@@ -32,7 +32,9 @@ export const tools = [
     description:
       'Assigns the agent (and optionally backend, model, permission mode) that runs a role on a project ' +
       '(CLI `timon project set-role`). An empty `agent` clears the role. Run it BEFORE dispatching tasks of that type: ' +
-      'a project with no role holder makes every dispatch fail.',
+      'a project with no role holder makes every dispatch fail. A pinned agent takes EVERY task of that role, even one you ' +
+      'start with another agent_name: with several workers on one role (e.g. two coders on different backends), do not pin ' +
+      'that role, name the worker per package instead.',
     inputSchema: {
       type: 'object',
       properties: {
