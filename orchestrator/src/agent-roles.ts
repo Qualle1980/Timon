@@ -184,6 +184,25 @@ const STALE_CLOSE_FLAG_SENTENCES: ReadonlyArray<readonly [string, string]> = [
   ],
 ];
 
+/**
+ * What the General says in the chat (Ahmad, 09/12/2026): only the result. The
+ * live run's chat held 9.2k characters of overviews, part reports and a line
+ * after each permission; the details are on the board and in the plan report.
+ */
+export const GENERAL_CHAT_RULE = 'Tell the user only the result in 2-4 plain sentences; no tables, no timing/package/commit lists, no messages about permissions or worker status.';
+const REGULAR_SUMMARIES = ' Regular summaries to the user.';
+
+/**
+ * A role's directives as an agent reads them. The General shares the
+ * orchestrator role with other pilots, so its chat rule replaces the role's
+ * "regular summaries" for it alone.
+ */
+export function roleDirectivesFor(directives: string, general: boolean): string {
+  const text = withCurrentCloseFlags(directives);
+  if (!general) return text;
+  return `${text.split(REGULAR_SUMMARIES).join('')}\n${GENERAL_CHAT_RULE}`;
+}
+
 export function withCurrentCloseFlags(text: string): string {
   let out = text;
   for (const [stale, current] of STALE_CLOSE_FLAG_SENTENCES) out = out.split(stale).join(current);

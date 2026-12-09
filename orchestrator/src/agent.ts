@@ -82,7 +82,7 @@ import {
   type PermissionModel,
   type SpanState,
 } from './backends/index.js';
-import { ROLE_REGISTRY, getRole, withCurrentCloseFlags, type AgentRoleId } from './agent-roles.js';
+import { ROLE_REGISTRY, getRole, roleDirectivesFor, withCurrentCloseFlags, type AgentRoleId } from './agent-roles.js';
 import type { InterruptionReason } from './interruption.js';
 import { assertUsableCwd, CwdUnusableError } from './cwd-check.js';
 import { catalogKeeping, mascotPartCatalog, parseAgentAvatar, parseAgentLook, readAgentAvatar, readAgentLook, type AgentAvatarMode, type AgentLook } from './agent-look.js';
@@ -2124,7 +2124,7 @@ export function buildPromptSegments(
       push('docs', `${soul ? '\n' : ''}# Identity docs\n${docs.map((d) => `\n## ${d.name}\n\n${d.content}${d.truncated ? '\n… [truncated]' : ''}\n`).join('')}`, { docs });
     }
     if (role) {
-      push('role', `${soul || docs.length > 0 ? '\n' : ''}# Role: ${role.label}\n\n${withCurrentCloseFlags(role.default_directives)}\n`, {
+      push('role', `${soul || docs.length > 0 ? '\n' : ''}# Role: ${role.label}\n\n${roleDirectivesFor(role.default_directives, isMainAgent(agentName))}\n`, {
         role: { id: role.id, label: role.label, builtin: role.builtin === true },
       });
     }

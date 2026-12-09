@@ -29,7 +29,7 @@ import { isPlausibleGitRef } from '../../task-git.js';
 import { createTaskFromBody } from './routes.js';
 import { promoteTodoItem } from './todo-promote.js';
 import { planItemView, planView, publishPlanChanged } from '../../plan-service.js';
-import { requestPlanReportIfSettled } from '../../plan-report.js';
+import { requestPlanReportIfSettled, withPlanRecord } from '../../plan-report.js';
 import { planBranchFor } from '../../plan-pr.js';
 import { integrationOfTask } from '../../chain-landing.js';
 
@@ -354,7 +354,8 @@ export function registerPlanRoutes(app: Router): void {
       res.status(409).json(apiError('plan_report_incomplete', `the report does not name every package: ${ids}`, { missing: ids }));
       return;
     }
-    const closed = dbApi.setPlanReport(plan.id, report) ?? plan;
+    // The detail tables stay on record with the report, out of the General's chat.
+    const closed = dbApi.setPlanReport(plan.id, withPlanRecord(report, view.items)) ?? plan;
     publishPlanChanged(closed);
     res.json({ plan: planView(closed, scope.listPlanItems(plan.id)) });
   });
