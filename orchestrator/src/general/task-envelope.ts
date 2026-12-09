@@ -194,10 +194,26 @@ function reachesOutside(text: string): boolean {
 const SERVE_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
 
 export function localServeCommand(command: string): boolean {
-  let rest = command.trim();
-  if (/[\r\n;|$`(){}<]/.test(rest)) return false;
+  // The same guards as `localCommand`: nothing this module cannot read.
+  if (/\$\(|\$\{|`|<\(|>\(|%[A-Za-z_]|\/dev\/(tcp|udp)|[$<]/.test(command)) return false;
+  if (/\\["']/.test(command)) return false;
+  if (/[(){}]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return false;
+  // The reviewer of the Testlauf sent the start, a pause and a probe as one command.
+  const segments = splitCommandSegments(command);
+  if (segments.length === 0) return false;
+  let served = false;
+  for (const segment of segments) {
+    if (serveSegment(segment)) { served = true; continue; }
+    if (/^sleep\s+\d{1,3}(\.\d+)?s?$/i.test(segment) || localCurl(segment)) continue;
+    if (/&\s*$/.test(segment) || !localSegment(segment)) return false;
+  }
+  return served || segments.some(localCurl);
+}
+
+function serveSegment(segment: string): boolean {
+  let rest = segment.trim();
   // A bare `node x.js` stays a question (any script); only one started as a background server.
-  const background = /&\s*$/.test(rest) && !/&&\s*$/.test(rest);
+  const background = /(^|[^&])&\s*$/.test(rest);
   rest = rest.replace(/\s*&\s*$/, '').replace(/\s+2>&1\s*$/, '').replace(/\s+>\s*(\/dev\/null|nul)\s*$/i, '');
   rest = rest.replace(/\s+2>&1\s*$/, '').trim();
   rest = rest.replace(/^PORT=\d{1,5}\s+/, '').replace(/^timeout\s+\d{1,5}s?\s+/, '');
@@ -212,6 +228,26 @@ export function localServeCommand(command: string): boolean {
     return a1 === 'run' && SERVE_SCRIPTS.has(a2 ?? '') && more.length === 0;
   }
   return false;
+}
+
+/** `curl` that only reads a page on this machine: a few output flags, nothing sent, nothing written. */
+const CURL_FLAGS = new Set(['-s', '-S', '-sS', '-f', '-fsS', '-sf', '-I', '-i', '-L', '--silent', '--show-error', '--fail', '--head', '--include']);
+
+function localCurl(segment: string): boolean {
+  const tokens = tokenize(segment.replace(/\s+2>&1\s*$/, ''));
+  if ((tokens[0] ?? '').toLowerCase() !== 'curl') return false;
+  let url = false;
+  for (let i = 1; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (CURL_FLAGS.has(t)) continue;
+    if (t === '-o' || t === '--output') { if (!/^(\/dev\/null|nul)$/i.test(tokens[++i] ?? '')) return false; continue; }
+    if (t === '-w' || t === '--write-out') { i++; continue; }
+    if (t === '-m' || t === '--max-time') { if (!/^\d{1,3}$/.test(tokens[++i] ?? '')) return false; continue; }
+    const target = /^https?:\/\//i.test(t) ? t : `http://${t}`;
+    if (!LOCAL_URL.test(target)) return false;
+    url = true;
+  }
+  return url;
 }
 
 function commandOf(input: unknown): string | null {

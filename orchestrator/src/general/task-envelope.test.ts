@@ -231,6 +231,8 @@ test('T-1: the reviewer starts its own test server without asking', () => {
     'npm run dev &',
     'npm start',
     'timeout 120 npm run preview > /dev/null 2>&1 &',
+    'PORT=8123 timeout 300 node scripts/serve.mjs > /dev/null 2>&1 &\nsleep 1; curl -s -o /dev/null -w "%{http_code}\\n" localhost:8123/',
+    'curl -s http://127.0.0.1:5173/',
   ]) {
     assert.equal(bash(command), 'local-server', command);
   }
@@ -245,6 +247,11 @@ test('T-1: the reviewer starts its own test server without asking', () => {
     'HOME=/x node a.js',
     'python -m http.server 8000',
     'node a.js > out.txt &',
+    'node a.js &\ncurl -d x http://localhost:1/',
+    'node a.js &\ncurl https://example.com',
+    'node a.js &\ncurl -o out.html localhost:1/',
+    'node a.js &\nrm -rf src',
+    'npm test &',
   ]) {
     assert.equal(localServeCommand(command), false, command);
     assert.equal(bash(command), null, command);
