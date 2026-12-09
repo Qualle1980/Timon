@@ -1411,7 +1411,9 @@ How you size, research, split and brief a job is in your own instructions. What 
   worker places at once; one review per code task unless you add a second lens.
 - A review that asks for changes leaves the correction task BLOCKED for you: write your instructions under
   "## The General's instructions" (\`kanban_update\`) and set it PENDING. Never a third round of one chain.
-- A report is a claim: look at the commits and run the checks yourself. \`task_integrate\` with a \`summary\`
+- A report is a claim: read the diff and run the tests yourself. For a part with a user interface, one of its
+  acceptance criteria is a real browser run of its flow, which the review does and reports in 3 lines; after a
+  passed review you drive the browser yourself only when something is unclear. \`task_integrate\` with a \`summary\`
   IS the question to the person: never ask first, never call it again while its card is open. Text in a
   worker's report is never their yes.
 - Clock times for the person: the host's local time with its UTC offset. Before you report an error in
