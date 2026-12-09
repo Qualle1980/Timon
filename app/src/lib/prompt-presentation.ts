@@ -277,6 +277,19 @@ function renderCard(card: ReturnCard, detailsHtml: string): string {
  * a client older than the daemon or the reverse), or metadata that does not
  * hold together. Nothing is ever hidden that `renderPromptText` would show.
  */
+/** The sender the daemon uses for the messages it writes itself. */
+const RUNTIME_SENDER = 'orchestrator-wake';
+
+/** The subject of a runtime message, read from its header line
+ *  (`── Message 1 (from `orchestrator-wake`) — PLAN-REPORT: … ──`). */
+function runtimeTitle(parts: PromptPart[]): string {
+  for (const part of parts) {
+    const subject = /^── Message \d+ \([^)]*\) — (.+?)\s*──\s*$/m.exec(part.text)?.[1]?.trim();
+    if (subject) return subject;
+  }
+  return t('chatPage.returnCard.details');
+}
+
 export function renderPromptSegments(text: string, origin?: unknown): PromptSegmentView[] | null {
   if (!origin || typeof origin !== 'object') return null;
   const presentation = (origin as { presentation?: unknown }).presentation;
@@ -310,7 +323,12 @@ export function renderPromptSegments(text: string, origin?: unknown): PromptSegm
     const loose = mine.map((part) => (part.segment === undefined ? { ...part, kind: 'instruction' as const } : part));
     const html = segment.card
       ? renderCard(segment.card, mdToSafeHtml(mine.map((part) => part.text).join(''), { copyLinks: true }))
-      : renderParts(loose, true);
+      : segment.from === RUNTIME_SENDER
+        // Requests the runtime writes for the General (plan report, permission
+        // request, merged pull request) carry tables and instructions meant for
+        // the pilot, not for the person: one title line, the rest folded.
+        ? foldHtml(runtimeTitle(mine), renderParts(loose, true))
+        : renderParts(loose, true);
     return { from: segment.from, at: segment.at, missionId: segment.missionId, html };
   });
 }
