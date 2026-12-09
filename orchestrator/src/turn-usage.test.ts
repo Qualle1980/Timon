@@ -214,6 +214,15 @@ test('requested and used model, backend and account, are kept apart', () => {
   assert.equal(two!.used_model, null);
 });
 
+test('several models in a turn: the one that wrote clearly the most answered (L9-5)', () => {
+  const id = mission();
+  turn(id, result(0.1, TURN, { modelUsage: { 'small-side': { outputTokens: 40 }, 'big-answer': { outputTokens: 900 } } }));
+  turn(id, result(0.1, TURN, { modelUsage: { a: { outputTokens: 50 }, b: { outputTokens: 50 } } }));
+  const [one, two] = dbApi.listTurnUsage(id);
+  assert.equal(one!.used_model, 'big-answer');
+  assert.equal(two!.used_model, null);
+});
+
 test('month: sums of the known, count of the unknown, only what the viewer sees', () => {
   const id = mission();
   const other = mission();
