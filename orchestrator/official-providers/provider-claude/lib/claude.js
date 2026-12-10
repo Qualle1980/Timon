@@ -140,10 +140,17 @@ async function buildArgs(opts, thinkingArgs) {
  // ListAgents and SendMessage reach every Claude Code session of the machine, whatever the account
  // folder: an agent would see and write into sessions that are not Timon's, past its teams and permissions.
  // RemoteTrigger (cloud agents) and PushNotification (the account's phones) leave Timon the same way:
- // Timon has its own missions, routines and notifications.
+ // Timon has its own missions, routines and notifications. Task and advisor stay off for everyone
+ // (Task is Claude Code's team spawn; advisor forwards a transcript into the parent). Agent stays
+ // off for workers and lean/read-only launches; the General's own conversation (opts.generalTools,
+ // same gate as --tools=) may use Agent so research and checks run in a sub-agent's context.
+ const allowNativeAgent = Boolean(
+   opts.generalTools?.includes('Agent') && !opts.readOnlyTools && !opts.leanLaunch,
+ );
  const disallowed = new Set([
    ...(cfg.disallowed_tools ?? []),
-   'AskUserQuestion', 'Task', 'Agent', 'advisor',
+   'AskUserQuestion', 'Task', 'advisor',
+   ...(allowNativeAgent ? [] : ['Agent']),
    'ListAgents', 'SendMessage', 'RemoteTrigger', 'PushNotification',
    ...extraDirArgs(opts.extraDirs, platform).denied,
  ]);

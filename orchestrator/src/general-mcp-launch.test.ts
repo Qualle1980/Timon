@@ -643,17 +643,26 @@ test("the person's conversation with the main agent on claude offers a fixed set
     // LT8 L8-6: Agent lets the General hand research to a sub-agent, as in Claude Code.
     const tools = run.args.filter((arg) => arg.startsWith('--tools'));
     assert.deepEqual(tools, ['--tools=Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,ToolSearch,TaskStop,Agent']);
+    // The General may call Agent (research / checks in a sub-agent's context); Task and advisor stay off.
+    const generalDenied = (valueOf(run.args, '--disallowedTools') ?? '').split(',');
+    assert.equal(generalDenied.includes('Agent'), false, 'General keeps Agent');
+    assert.ok(generalDenied.includes('Task'), 'Task stays disallowed for the General');
+    assert.ok(generalDenied.includes('advisor'), 'advisor stays disallowed for the General');
     // Tool search for every MCP tool, through a settings source that wins over the General's own
     // project settings (W:\wg\.claude\settings.json says auto:5; a launch variable loses to it).
     const settings = valueOf(run.args, '--settings');
     assert.ok(settings, 'a --settings file');
     assert.deepEqual(JSON.parse(readFileSync(settings!, 'utf8')), { env: { ENABLE_TOOL_SEARCH: 'true' } });
     assert.equal(run.env.ENABLE_TOOL_SEARCH, 'true');
-    // A worker of a claude agent keeps the CLI's whole set.
+    // A worker of a claude agent keeps the CLI's whole set, and Agent stays disallowed.
     const worker = await launch('claude.general', false);
     assert.equal(worker.args.some((arg) => arg.startsWith('--tools')), false);
     assert.equal(worker.args.includes('--settings'), false);
     assert.equal(worker.env.ENABLE_TOOL_SEARCH, undefined);
+    const workerDenied = (valueOf(worker.args, '--disallowedTools') ?? '').split(',');
+    assert.ok(workerDenied.includes('Agent'), 'workers keep Agent disallowed');
+    assert.ok(workerDenied.includes('Task'), 'Task stays disallowed for workers');
+    assert.ok(workerDenied.includes('advisor'), 'advisor stays disallowed for workers');
   } finally {
     setMainAgentName(previous ?? '');
   }
