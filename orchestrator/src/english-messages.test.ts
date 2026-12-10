@@ -67,7 +67,7 @@ function withoutLoanwords(text: string): string {
 const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: string }> = [
   {
     file: 'agent.ts',
-    fragment: 'recherche, pruefer or leser',
+    fragment: 'leser, helfer, recherche, pruefer',
     why: 'Claude Code sub-agent type ids the General is told to pass to the native Agent tool',
   },
   {
