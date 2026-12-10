@@ -66,6 +66,7 @@ import { isGeneralConversation } from '../../general-conversation.js';
 import { requestIntegrateApproval, routineRefusal } from '../../general-integrate-approval.js';
 import { mainAgentName } from '../../main-agent.js';
 import { planItemRefusal } from '../../plan-duty.js';
+import { settleReviewAsGeneral } from '../../verification-loop.js';
 import { planItemOfTask, rootStage } from '../../plan-service.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
@@ -1852,15 +1853,83 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         task: scopedDb(viewerFromRequest(req)).getTask(visible.id), sha: result.sha, base: result.base, branch: result.branch, ...publication,
         ...(routine ? {
           routine: true,
-          message: 'Integrated into the plan\'s branch without a card: its review passed with checks on this commit. '
-            + 'Merging the plan\'s pull request stays the person\'s.'
-            + (result.published === false ? ' It is NOT on the pull request yet; Timon publishes it again on its own.' : ''),
+          message: visible.integration_mode === 'pr'
+            ? 'Integrated into the plan\'s branch without a card: its review passed with checks on this commit. '
+              + 'Merging the plan\'s pull request stays the person\'s.'
+              + (result.published === false ? ' It is NOT on the pull request yet; Timon publishes it again on its own.' : '')
+            // A local project (no forge): nothing was pushed and there is no pull request to wait for.
+            : `Integrated into ${result.base} locally without a card: its review passed or you accepted it. Nothing was pushed.`,
         } : {}),
       });
     } catch (err) {
       // Not echoed: an unexpected failure may quote a path of this machine.
       console.error(`[kanban] integrating ${visible.id} failed: ${(err as Error).message}`);
       if (!res.headersSent) res.status(500).json(apiError('integrate_failed', 'The task branch could not be integrated.'));
+    }
+  });
+
+  /**
+   * The General settles a review (`review_decide`, `verification-loop.ts`
+   * settleReviewAsGeneral): a review is advice, the General has the final word
+   * with its reason on record. `accept` sends the reviewed commit to merge as a
+   * pass would; `send_back` starts the next round with the General's
+   * instructions, past the round cap too. Who may: the main agent's own mission
+   * (the General), a signed-in person with `kanban:write`, or the operator's
+   * daemon token (CLI). A worker's mission is refused: it never judges a review.
+   */
+  app.post('/api/tasks/:id/review-decision', async (req, res) => {
+    const auth = requireAuth(req, res);
+    if (!auth) return;
+    let by: string;
+    if (isMissionAuth(auth)) {
+      const mission = scopedDb(viewerFromRequest(req)).getMission(auth.missionId!);
+      const general = mainAgentName();
+      if (!mission || !general || mission.agent_name.toLowerCase() !== general.toLowerCase()) {
+        forbidden(req, res, {
+          kind: 'denied',
+          reason: 'only the General decides a review',
+          hint: 'A worker closes its own task; the General weighs the review and decides.',
+        });
+        return;
+      }
+      by = mission.agent_name;
+    } else if (rejectIfDenied(req, res, 'kanban:write')) {
+      return;
+    } else {
+      by = isPersonAuth(auth) ? 'the person' : 'the operator';
+    }
+    const params = z.object({ id: z.string().min(1).max(255).regex(/^[A-Za-z0-9_-]+$/) }).safeParse(req.params);
+    if (!params.success) { res.status(400).json(apiError('task_invalid', 'Invalid task identifier.')); return; }
+    const body = z.object({
+      decision: z.enum(['accept', 'send_back']),
+      reason: z.string().trim().min(10).max(2000),
+      instructions: z.string().trim().min(1).max(8000).optional(),
+    }).strict().safeParse(req.body ?? {});
+    if (!body.success) {
+      const detail = 'The body takes "decision" (accept or send_back), "reason" (10 to 2000 characters) and, for send_back, "instructions".';
+      res.status(400).json(apiError('review_decision_invalid', detail, { detail }));
+      return;
+    }
+    const visible = scopedDb(viewerFromRequest(req)).getTask(params.data.id);
+    if (!visible) { res.status(404).json(apiError('task_not_found', 'Task not found.')); return; }
+    try {
+      const result = await settleReviewAsGeneral(visible.id, { ...body.data, by });
+      if (!result.ok) {
+        // One literal code for the screen; the reason travels as `detail`, the precise code in the log.
+        console.warn(`[kanban] review decision on ${visible.id} refused: ${result.code}`);
+        res.status(result.status).json(apiError('review_decision_refused', result.message, { detail: result.message }));
+        return;
+      }
+      auditRequest(req, 'task.review_decision', `${visible.id} ${result.decision}`);
+      res.json({
+        ...result,
+        message: result.decision === 'accept'
+          ? (result.mergeId ? `Accepted: merge task ${result.mergeId} takes the reviewed commit.` : 'Accepted: the chain moves on as for a pass.')
+          : (result.codeId ? `Sent back: task ${result.codeId} runs the next round with your instructions.` : 'Sent back: the next round runs with your instructions.'),
+      });
+    } catch (err) {
+      console.error(`[kanban] review decision on ${visible.id} failed: ${(err as Error).message}`);
+      if (!res.headersSent) res.status(500).json(apiError('review_decision_failed', 'The review decision could not be applied.'));
     }
   });
 

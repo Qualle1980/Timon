@@ -317,6 +317,14 @@ test('routine (C6/C12): a plan package with a passed, checked review needs no ca
   // Outside a plan the merge goes towards the target: the person's card, always.
   dbApi.setTaskTodoId(c.codeId, null);
   assert.match(routineRefusal(dbApi.getTask(c.mergeId)!) ?? '', /not a package of a work plan/);
+
+  // A locally integrated project (no mode, as salon-termine in Livetest 9) never reaches a forge
+  // by this merge: the General integrates its reviewed package himself, the review rules still hold.
+  dbApi.setTaskIntegration(c.mergeId, null, null);
+  assert.equal(routineRefusal(dbApi.getTask(c.mergeId)!), null, 'local project, review passed with a check');
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: failed });
+  assert.match(routineRefusal(dbApi.getTask(c.mergeId)!) ?? '', /no check that passed, or one that failed/);
+  dbApi.updateTaskStatus(reviewId, 'DONE', { doneComment: PASS_COMMENT });
 });
 
 test('a job on a pull request branch outside a plan is still refused', async () => {

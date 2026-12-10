@@ -279,7 +279,7 @@ export const tools = [
     title: 'List backends and models',
     description:
       'Backends and models actually available on this install (CLI `timon backends`), one short line per backend: ' +
-      'id, vendor, signed in or not, default model, model slugs. ' +
+      'id, vendor, signed in or not, default model, model slugs grouped by tier (small, medium, large; cost and speed follow the tier). ' +
       'Use it to pick `backend`/`model` values: never list models from memory. `verbose: true` returns the whole catalogue as JSON.',
     inputSchema: {
       type: 'object',
@@ -442,8 +442,30 @@ const enc = encodeURIComponent;
 const COMPACT_MODELS_PER_BACKEND = 8;
 
 /**
+ * The profile of a DECLARED provider tier (`models[].tier`, C3), in the words the General picks by.
+ * Cost and speed follow the tier inside a provider's own range; no pricing is read, and a model
+ * without a declared tier is shown as `tier ?`, never guessed.
+ */
+const TIER_PROFILES = [
+  ['small', 'small (low cost, fast)'],
+  ['mid', 'medium (mid cost, normal)'],
+  ['flagship', 'large (high cost, slow)'],
+];
+
+/** `small (...): a, b; medium (...): c; tier ?: d`, the catalogue order kept inside a group. */
+function modelsByTier(models) {
+  const groups = [...TIER_PROFILES.map(([tier, profile]) => ({ tier, profile, slugs: [] })), { tier: null, profile: 'tier ?', slugs: [] }];
+  for (const m of models) {
+    (groups.find((g) => g.tier === m.tier) ?? groups[groups.length - 1]).slugs.push(m.slug);
+  }
+  return groups.filter((g) => g.slugs.length > 0).map((g) => `${g.profile}: ${g.slugs.join(', ')}`).join('; ');
+}
+
+/**
  * One line per backend (LT8 L8-6): the whole catalogue was 10k characters in the General's
- * context for a backend/model pick. `verbose: true` keeps the whole answer.
+ * context for a backend/model pick. `verbose: true` keeps the whole answer. The models are
+ * grouped by tier: with names only, the General took the default, the flagship, for every
+ * package and review (live test 9).
  */
 export function compactBackendCatalog(catalog) {
   const backends = Array.isArray(catalog?.backends) ? catalog.backends : [];
@@ -452,15 +474,16 @@ export function compactBackendCatalog(catalog) {
     if (b.vendor) parts.push(b.vendor);
     parts.push(b.signedIn === true ? 'signed in' : b.signedIn === false ? 'signed out' : 'sign-in unknown');
     if (b.defaultModel) parts.push(`default ${b.defaultModel}`);
-    const slugs = (Array.isArray(b.models) ? b.models : []).map((m) => m?.slug).filter(Boolean);
-    if (slugs.length > 0) {
-      const shown = slugs.slice(0, COMPACT_MODELS_PER_BACKEND).join(', ');
-      const more = slugs.length - COMPACT_MODELS_PER_BACKEND;
-      parts.push(`models: ${shown}${more > 0 ? ` (+${more} more, verbose: true)` : ''}`);
+    const models = (Array.isArray(b.models) ? b.models : []).filter((m) => m?.slug);
+    if (models.length > 0) {
+      const more = models.length - COMPACT_MODELS_PER_BACKEND;
+      parts.push(`models: ${modelsByTier(models.slice(0, COMPACT_MODELS_PER_BACKEND))}${more > 0 ? ` (+${more} more, verbose: true)` : ''}`);
     }
     return `- ${parts.join(' | ')}`;
   });
-  const head = `${backends.length} backend(s), default ${catalog?.defaultBackend ?? 'none'}: id | vendor | sign-in | default model | models. verbose: true for the whole catalogue.`;
+  const head = `${backends.length} backend(s), default ${catalog?.defaultBackend ?? 'none'}: id | vendor | sign-in | default model | models by tier. `
+    + 'Pick the smallest tier that does the job safely: medium for normal packages and reviews, large only for hard logic or security, with a reason in the plan. '
+    + 'verbose: true for the whole catalogue.';
   return [head, ...lines].join('\n');
 }
 

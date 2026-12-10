@@ -56,7 +56,7 @@ import { inheritedLlm, resolveRoleAgent } from './agent-seed.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
-import { parseReviewVerdict, reviewRanChecks } from './review-verdict.js';
+import { effectiveReviewVerdict, parseReviewDecision, parseReviewVerdict, reviewRanChecks, type ParsedReview, type ReviewDecision } from './review-verdict.js';
 import { windowsFenceOn } from './fenced-landing.js';
 import { LENS_BRIEF, REVIEW_ROLES, correctionRoundRoles, fanIn, filesOfDiffStat, isReviewRole, parseReviewRoles, requiredReviewRoles, type ReviewRole } from './review-roles.js';
 import { execFileHost } from './host/index.js';
@@ -390,7 +390,7 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
       .filter((t) => t.type === 'review' && t.iteration === iteration - 1)
       .map((t) => ({
         role: (isReviewRole(t.review_role) ? t.review_role : 'code') as ReviewRole,
-        verdict: parseReviewVerdict(t.done_comment).verdict,
+        verdict: effectiveReviewVerdict(t).verdict,
       })))
     : asked;
   const have = new Set(ownReviews.map((t) => t.review_role ?? 'code'));
@@ -438,9 +438,15 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     ...reviewCriteriaSection(root),
     `## How to judge (read this before you look at the code)`,
     `Judge ONLY against the mission above and the General's instructions: they are the acceptance criteria.`,
-    `\`changes_requested\` only for: a requirement of the mission that is not met, a reproducible bug in the changed code`,
-    `within the mission's scope, a regression, or a security defect. Edge cases the mission does not ask for, style and`,
-    `nice-to-haves are findings with severity \`low\`: list them, and still answer \`pass\`. No findings is a valid result.`,
+    `When the project has a \`docs/DECISIONS.md\`, read it: the decisions the General recorded there (scope limits,`,
+    `chosen trade-offs) are part of the mission, and code that follows them is right.`,
+    `The code is built for real users today. A finding blocks (\`changes_requested\`) only when a real user can hit it in`,
+    `realistic use: realistic dates and amounts, inputs a user can actually type, the environments the project runs in.`,
+    `So \`changes_requested\` only for: a requirement of the mission that is not met, a reproducible bug a user can reach in`,
+    `the changed code, a regression, or a security defect. Theoretical edge cases (dates far in the past or future, inputs`,
+    `no user can produce), style, nice-to-haves and deviations from a template or example that do not change behaviour are`,
+    `notes: list them with severity \`low\`, and they never block. If every acceptance criterion is met and the checks ran`,
+    `green, the verdict is \`pass\` and the remaining wishes go into the notes. No findings is a valid result.`,
     `For every finding give the exact fix (the code or the steps), and the source when you looked something up`,
     `(documentation, a GitHub issue or repository, a forum thread). Do not invent a fix you have not checked.`,
     ``,
@@ -463,7 +469,7 @@ async function handleCodeDoneUnlocked(task: TaskRow): Promise<void> {
     // Fable analysis 09/12/2026: the `--comment-file` hint here sent fenced reviewers (no
     // `timon` CLI) to write the verdict with a heredoc, a permission request each time.
     `Put the whole comment directly into that field; write no file for it first.`,
-    `If \`changes_requested\`, the General checks every finding against the mission and gives the coder exact instructions — be precise and actionable.`,
+    `Your review is advice: the General weighs every finding against the mission and decides (accept, send back, or ask the person) — be precise and actionable.`,
   ].join('\n');
 
   const lensDescription = roles.length > 1 ? `${description}\n\n## Your lens\n${LENS_BRIEF[role]}` : description;
@@ -573,7 +579,7 @@ async function spawnMergeTask(review: TaskRow, reviewIds: readonly string[] = [r
     `   to merge: close with the full sha of \`git rev-parse ${branch}\`.`,
     ``,
     `Merge commits carry an explicit English message (\`-m\`) with no task or mission id, and no mention of Claude/Anthropic/Co-Authored-By: git's default message names the task branch, which a public repository's commit-msg hook refuses.`,
-  ].filter(Boolean).join('\n');
+  ].filter(Boolean).join('\n') + reviewNotesSection(reviewIds);
 
   try {
     dbApi.createTask(mergeId, `merge — ${root.title}`, merger, {
@@ -613,6 +619,27 @@ async function spawnMergeTask(review: TaskRow, reviewIds: readonly string[] = [r
 }
 
 /**
+ * What a merge carries from reviews that passed over their reviewer's word: the General's
+ * decision with its reason, and the findings that became notes. Empty for a plain pass.
+ */
+function reviewNotesSection(reviewIds: readonly string[]): string {
+  const out: string[] = [];
+  for (const id of reviewIds) {
+    const review = dbApi.getTask(id);
+    if (!review) continue;
+    const parsed: ParsedReview = effectiveReviewVerdict(review);
+    if (!parsed.settledBy) continue;
+    const decision = parseReviewDecision(review.review_decision);
+    out.push('', `## Review ${review.id} (${review.review_role ?? 'code'}): passed over its findings`);
+    out.push(decision
+      ? `The General accepted it (${decision.by}): ${decision.reason}`
+      : 'Every acceptance criterion is met, its checks passed and no finding blocks: the findings are notes.');
+    if (parsed.notes) out.push('Notes (not blocking):', parsed.notes);
+  }
+  return out.length ? `\n${out.join('\n')}` : '';
+}
+
+/**
  * The round of lenses a review belongs to: its siblings (reviews of the same code task at the
  * same iteration) and the lenses they stand for. Null for a round of one `code` review, which
  * keeps the chain exactly as it was before lenses existed.
@@ -639,7 +666,15 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
     console.log(`[verification] review ${task.id} DONE outside a verification chain (no verification_root_id) — skipped`);
     return;
   }
-  const parsed = parseReviewVerdict(task.done_comment);
+  const parsed = effectiveReviewVerdict(task);
+  const decision = parseReviewDecision(task.review_decision);
+  if (decision?.decision === 'send_back') {
+    await sendBackByGeneral(task, decision);
+    return;
+  }
+  if (parsed.settledBy === 'criteria_met') {
+    console.log(`[verification] review ${task.id} asked for changes, but every acceptance criterion is met, a check passed and no finding blocks → pass; its findings travel as notes`);
+  }
   if (parsed.verdict === 'cannot_review') {
     // The reviewer could not reach the commit or run the checks: that says nothing about the
     // code (cycle test 3c, 04/12/2026: a review asked for changes because the commit was not in
@@ -656,7 +691,8 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
   }
   // With the General integrating, a pass must name a check that ran: a reviewer that could
   // not run anything and still wrote `pass` would let unproven code reach the merge card.
-  if (parsed.verdict === 'pass' && generalIntegrates() && !reviewRanChecks(task.done_comment)) {
+  // The General's acceptance carries its own reason on record: it is the proof here.
+  if (parsed.verdict === 'pass' && parsed.settledBy !== 'general' && generalIntegrates() && !reviewRanChecks(task.done_comment)) {
     console.warn(`[verification] review ${task.id} passed without a check that ran → BLOCKED`);
     dbApi.updateTaskStatus(task.id, 'BLOCKED', {
       blockedReason: 'The review passed without naming a check it ran and its result (a line "checks: <check> -> pass"). Run the review again.',
@@ -678,7 +714,7 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
     const state = fanIn(round.required, round.siblings.map((r) => ({
       role: (isReviewRole(r.review_role) ? r.review_role : 'code') as ReviewRole,
       status: r.status,
-      verdict: parseReviewVerdict(r.done_comment).verdict,
+      verdict: effectiveReviewVerdict(r).verdict,
       sha: r.reviewed_commit_sha,
     })), task.reviewed_commit_sha);
     if (state === 'wait' || state === 'blocked') {
@@ -690,7 +726,7 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
       return;
     }
     feedback = round.siblings
-      .map((r) => ({ role: r.review_role ?? 'code', parsed: parseReviewVerdict(r.done_comment) }))
+      .map((r) => ({ role: r.review_role ?? 'code', parsed: effectiveReviewVerdict(r) }))
       .filter((r) => r.parsed.verdict === 'changes_requested')
       .map((r) => `### ${r.role}\n${r.parsed.feedback ?? '(no suggested_fixes, read the review)'}`)
       .join('\n\n');
@@ -751,8 +787,8 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
       `Last feedback:`,
       feedback ?? '(none)',
       ``,
-      `General: analyse why two rounds did not pass (findings, the coder's output, your brief) before anything else runs.`,
-      `Then decide: a new task with a corrected brief, or a question to Ahmad. Unblocking this review only re-reviews the same commit.`,
+      ...generalChoices(task.id, 'cap'),
+      `Unblocking this review by hand only re-reviews the same commit.`,
     ].join('\n');
     // The review is blocked, not the root: the root is DONE and landed, and unblocking it ran it
     // again as round 1 (Fable 05/12/2026, way 7 around the cap). Re-running this review is bounded:
@@ -789,6 +825,22 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
     return;
   }
 
+  createRepairIteration(task, root, feedback, iterationDeps, null);
+}
+
+/**
+ * The code task of round `review.iteration + 1`, on the root's branch and worktree. Without
+ * `instructions` it waits BLOCKED for the General to weigh the findings; with the General's
+ * instructions (`review_decide` send_back) it is ready to run at once.
+ */
+function createRepairIteration(
+  task: TaskRow,
+  root: TaskRow,
+  feedback: string | null,
+  iterationDeps: string[],
+  instructions: string | null,
+): string {
+  const nextIter = task.iteration + 1;
   // The code iteration this review judged, not the root: a pilot that re-routed
   // iter:N by hand (kanban_update) means iter:N+1 to keep that choice.
   let reviewDeps: string[] = [];
@@ -809,7 +861,7 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
     `You are working on the same branch \`${root.branch_name ?? '?'}\` and the same worktree as the previous version. Amend or extend the existing commits to answer the points raised.`,
     ``,
     GENERAL_INSTRUCTIONS_HEADING,
-    `(The General checks the findings above and writes the exact instructions here before this task runs.)`,
+    instructions ?? GENERAL_INSTRUCTIONS_PLACEHOLDER,
   ].join('\n');
 
   dbApi.createTask(codeId, `${root.title} [iter:${nextIter}]`, root.agent_name, {
@@ -841,12 +893,16 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
     integrationMode: root.integration_mode ?? null,
     baseRef: root.base_ref ?? null,
   });
-  dbApi.setTaskVerificationMeta(codeId, nextIter, rootId);
+  dbApi.setTaskVerificationMeta(codeId, nextIter, root.id);
   // Pre-fills the worktree → the dispatcher sees the columns are already set
   // and reuses them as is (see the idempotent branch of resolveWorktree),
   // instead of creating a new branch for this task.
   if (root.worktree_path && root.branch_name && root.base_branch) {
     dbApi.setTaskWorktree(codeId, root.worktree_path, root.branch_name, root.base_branch);
+  }
+  if (instructions !== null) {
+    console.log(`[verification] review ${task.id} sent back by the General → code ${codeId} (iter ${nextIter}, ready with the General's instructions)`);
+    return codeId;
   }
   // The correction does not start on its own (Ahmad 05/12/2026): the General first checks every
   // finding against the mission, writes exact instructions into the task and unblocks it. Same
@@ -855,9 +911,7 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
   dbApi.updateTaskStatus(codeId, 'BLOCKED', {
     blockedReason: [
       `Review ${task.id} asked for changes (iteration ${nextIter}/${MAX_ITERATIONS}). This correction waits for the General.`,
-      `General: check each finding against the mission (is it in scope, is it right, is the fix sound; look it up if unsure).`,
-      `Then write exact instructions for the coder under "${GENERAL_INSTRUCTIONS_HEADING}" in this task's description`,
-      `(kanban_update) and set it back to PENDING. A finding you judge out of scope: say so there, so the next review judges against it.`,
+      ...generalChoices(task.id, 'changes', codeId),
     ].join('\n'),
     blockedReasonCode: daemonMessage('review_findings_for_general', {
       reviewId: task.id, iteration: nextIter, max: MAX_ITERATIONS,
@@ -866,6 +920,131 @@ async function handleReviewDoneUnlocked(task: TaskRow): Promise<void> {
   console.log(
     `[verification] review ${task.id} changes_requested → code ${codeId} (iter ${nextIter}, BLOCKED until the General checked the findings)`,
   );
+  return codeId;
+}
+
+/** The text under the General's heading until the General writes there. */
+const GENERAL_INSTRUCTIONS_PLACEHOLDER = '(The General checks the findings above and writes the exact instructions here before this task runs.)';
+
+/**
+ * The three ways the General has once a review asked for changes, named alike and with none
+ * preferred (live test 09/12/2026: told only "a new task or a question", the General could not
+ * overrule a review that refused correct code three times for impossible dates).
+ */
+function generalChoices(reviewId: string, why: 'changes' | 'cap', correctionId?: string): string[] {
+  return [
+    `General: the review is advice, your judgement decides. Weigh each finding against the mission and real use`,
+    `(can a real user hit it? is it in scope? is the fix sound? look it up if unsure), then choose one of three ways:`,
+    `- accept: review_decide ${reviewId} with decision "accept" and your reason; the reviewed commit goes to merge as on a pass`
+      + (why === 'changes' ? ' and this correction is dropped;' : ';'),
+    why === 'changes' && correctionId
+      ? `- send back: exact instructions for the coder, either review_decide ${reviewId} with decision "send_back", or kanban_update`
+        + ` of ${correctionId} with \`instructions\` (written under "${GENERAL_INSTRUCTIONS_HEADING}"); a finding you judge out of scope: say so there;`
+      : `- send back: review_decide ${reviewId} with decision "send_back" and exact instructions for the coder; a new round starts, the round cap limits only automatic rounds;`,
+    `- ask the person: a question when the decision is theirs.`,
+  ];
+}
+
+/**
+ * The General sent a review back (`review_decide` send_back): the next round runs with the
+ * General's instructions, past the round cap too. A correction already waiting for the General
+ * gets the instructions and is released; otherwise the round is created ready to run.
+ */
+async function sendBackByGeneral(review: TaskRow, decision: ReviewDecision): Promise<void> {
+  const rootId = review.verification_root_id as string;
+  const root = dbApi.getTask(rootId);
+  if (!root) throw new Error(`review ${review.id} was sent back but its chain root ${rootId} no longer exists`);
+  const instructions = decision.instructions ?? decision.reason;
+  const existing = findIterationChild(review, rootId);
+  if (existing) {
+    if (existing.status !== 'BLOCKED' && existing.status !== 'PENDING') return;
+    const description = existing.description ?? '';
+    const at = description.indexOf(GENERAL_INSTRUCTIONS_HEADING);
+    const head = at < 0 ? `${description}\n\n` : description.slice(0, at);
+    dbApi.updateTask(existing.id, { description: `${head}${GENERAL_INSTRUCTIONS_HEADING}\n${instructions}` });
+    if (existing.status === 'BLOCKED') dbApi.updateTaskStatus(existing.id, 'PENDING');
+    console.log(`[verification] review ${review.id} sent back by the General → code ${existing.id} released with the General's instructions`);
+    return;
+  }
+  const round = lensRoundOf(review);
+  const deps = round ? round.siblings.map((r) => r.id) : [review.id];
+  const feedback = round
+    ? round.siblings.map((r) => `### ${r.review_role ?? 'code'}\n${parseReviewVerdict(r.done_comment).feedback ?? '(no findings written)'}`).join('\n\n')
+    : parseReviewVerdict(review.done_comment).feedback ?? parseReviewVerdict(review.done_comment).notes ?? null;
+  createRepairIteration(review, root, feedback, deps, instructions);
+}
+
+/** What `settleReviewAsGeneral` did, or why it refused. */
+export type ReviewSettlement =
+  | { ok: true; decision: ReviewDecision['decision']; reviewIds: string[]; mergeId: string | null; codeId: string | null }
+  | { ok: false; status: number; code: string; message: string };
+
+/**
+ * The General settles a review (`review_decide`): its decision and reason go on record on
+ * every review of the round, then the chain moves exactly as for that verdict. `accept` sends
+ * the reviewed commit to merge as a pass would (no re-review, no checks gate: the General's
+ * reason is the proof) and drops a correction that never ran; `send_back` starts the next
+ * round with the General's instructions, past the round cap too.
+ */
+export async function settleReviewAsGeneral(
+  reviewId: string,
+  input: { decision: ReviewDecision['decision']; reason: string; instructions?: string; by: string },
+): Promise<ReviewSettlement> {
+  const refuse = (status: number, code: string, message: string): ReviewSettlement => ({ ok: false, status, code, message });
+  const review = dbApi.getTask(reviewId);
+  if (!review || review.type !== 'review') return refuse(404, 'review_not_found', 'No review task with this id.');
+  if (!review.verification_root_id) return refuse(409, 'review_outside_chain', 'This review belongs to no verification chain: there is no merge or round to start.');
+  if (review.status !== 'DONE' && review.status !== 'BLOCKED') {
+    return refuse(409, 'review_not_settled', `The review is ${review.status}: decide once it has closed.`);
+  }
+  if (input.decision === 'send_back' && !input.instructions?.trim()) {
+    return refuse(400, 'review_instructions_missing', 'A send-back needs exact instructions for the coder.');
+  }
+  const rootId = review.verification_root_id;
+  return withChainLock(rootId, async (): Promise<ReviewSettlement> => {
+    const round = lensRoundOf(review)?.siblings ?? [review];
+    const ids = round.map((r) => r.id);
+    const merged = ids.some((id) => hasChildTask(id, 'merge'));
+    const next = findIterationChild(review, rootId);
+    if (input.decision === 'send_back' && merged) {
+      return refuse(409, 'review_already_merging', 'A merge of this review exists already: send it back by blocking that merge first.');
+    }
+    if (next && next.status !== 'BLOCKED' && next.status !== 'PENDING') {
+      return refuse(409, 'review_round_running', `The next round (${next.id}) is ${next.status} already: judge its review instead.`);
+    }
+    const record: ReviewDecision = {
+      decision: input.decision,
+      reason: input.reason.trim(),
+      ...(input.instructions?.trim() ? { instructions: input.instructions.trim() } : {}),
+      by: input.by,
+      at: Date.now(),
+    };
+    // The overruled correction goes first: when it started meanwhile, nothing is recorded.
+    if (input.decision === 'accept' && next && !dbApi.discardUnstartedRepair(next.id)) {
+      return refuse(409, 'review_round_running', `The next round (${next.id}) started meanwhile: judge its review instead.`);
+    }
+    for (const id of ids) dbApi.setTaskReviewDecision(id, JSON.stringify(record));
+    // A held review (round cap, a pass without checks) closes: the decision settles it.
+    for (const id of ids) {
+      const t = dbApi.getTask(id);
+      if (t?.status === 'BLOCKED') dbApi.updateTaskStatus(id, 'DONE', { doneComment: t.done_comment });
+    }
+    console.log(`[verification] review ${review.id}: the General decided "${record.decision}" (${record.by}): ${record.reason.slice(0, 200)}`);
+    const fresh = dbApi.getTask(review.id) as TaskRow;
+    await handleReviewDoneUnlocked(fresh);
+    const chain = dbApi.listTasksByVerificationRoot(rootId);
+    const merge = dbApi.listTasks().find((t) => t.type === 'merge' && ids.some((id) => {
+      try { return (JSON.parse(t.deps) as string[]).includes(id); } catch { return false; }
+    }));
+    const code = chain.find((t) => t.type === 'code' && t.iteration === review.iteration + 1);
+    return {
+      ok: true,
+      decision: record.decision,
+      reviewIds: ids,
+      mergeId: input.decision === 'accept' ? merge?.id ?? null : null,
+      codeId: input.decision === 'send_back' ? code?.id ?? null : null,
+    };
+  });
 }
 
 /**
@@ -938,7 +1117,7 @@ export async function reconcileMissingMerges(): Promise<void> {
     if (task.updated_at < cutoff) continue;
     if (!task.verification_root_id) continue;
     if (isCodeOnlyPipeline(task.pipeline)) continue;
-    if (parseReviewVerdict(task.done_comment).verdict !== 'pass') continue;
+    if (effectiveReviewVerdict(task).verdict !== 'pass') continue;
     if (hasChildTask(task.id, 'merge')) continue;
     // We do not start a further iteration here: if the root has already moved
     // on (code iter N+1), the chain is living its life and this review is a
@@ -1030,7 +1209,7 @@ export async function reconcileMissingChangesRequested(): Promise<void> {
     if (task.updated_at < cutoff) continue;
     if (!task.verification_root_id) continue;
     if (isCodeOnlyPipeline(task.pipeline)) continue;
-    if (parseReviewVerdict(task.done_comment).verdict !== 'changes_requested') continue;
+    if (effectiveReviewVerdict(task).verdict !== 'changes_requested') continue;
     if (task.iteration + 1 > MAX_ITERATIONS) continue;
     const root = dbApi.getTask(task.verification_root_id);
     if (!root || root.status === 'BLOCKED') continue;

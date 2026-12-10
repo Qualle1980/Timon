@@ -83,6 +83,23 @@ export const tools = [
       required: ['id', 'summary'],
     },
   },
+  {
+    name: 'review_decide',
+    title: 'Decide a review',
+    description:
+      'General only: a review is advice, you decide. `accept` sends the reviewed commit to merge as on a pass (drops a waiting correction); '
+      + '`send_back` starts the next round with your `instructions`, past the round cap too. The reason goes on record and into the plan report.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: id('Review task'),
+        decision: { type: 'string', enum: ['accept', 'send_back'] },
+        reason: { type: 'string', minLength: 10, maxLength: 2000, description: 'Why, in one or two sentences: what real use the findings do or do not touch.' },
+        instructions: { type: 'string', maxLength: 8000, description: 'For send_back: exact instructions for the coder.' },
+      },
+      required: ['id', 'decision', 'reason'],
+    },
+  },
   // The clockwork's work plan (phase 3): only the General plans; ordinary missions never see these.
   {
     name: 'plan_submit',
@@ -546,6 +563,17 @@ export const handlers = {
     const raw = await call('POST', `/api/tasks/${enc(args.id)}/integrate`, { summary: String(args.summary ?? '').slice(0, 1200) });
     if (args.full === true) return raw;
     return compactIntegrate(raw);
+  },
+  async review_decide(args, { call }) {
+    const body = { decision: args.decision, reason: String(args.reason ?? '') };
+    if (args.instructions !== undefined) body.instructions = String(args.instructions);
+    const raw = await call('POST', `/api/tasks/${enc(args.id)}/review-decision`, body);
+    if (!raw || typeof raw !== 'object') return raw;
+    const out = {};
+    for (const key of ['decision', 'mergeId', 'codeId', 'message', 'error', 'code']) {
+      if (raw[key] !== undefined && raw[key] !== null) out[key] = raw[key];
+    }
+    return out;
   },
   async plan_submit(args, { call }) {
     let raw;

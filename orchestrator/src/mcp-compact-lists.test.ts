@@ -50,12 +50,33 @@ test('backends_list: one line per backend by default, the whole catalogue with v
   const lines = text.split('\n');
   assert.equal(lines.length, 11, 'a heading and one line per backend');
   assert.match(lines[0]!, /^10 backend\(s\), default claude: /);
-  assert.equal(lines[1], '- claude | anthropic | signed in | default anthropic-large | models: anthropic-m0, anthropic-m1, anthropic-m2, anthropic-m3');
-  assert.match(lines[2]!, /^- openai-cli \| openai \| signed out \| default openai-large \| models: openai-m0, .*openai-m7 \(\+6 more, verbose: true\)$/);
+  assert.match(lines[0]!, /Pick the smallest tier that does the job safely: medium for normal packages and reviews, large only for hard logic or security, with a reason in the plan\./);
+  assert.equal(lines[1], '- claude | anthropic | signed in | default anthropic-large | models: medium (mid cost, normal): anthropic-m0, anthropic-m1, anthropic-m2, anthropic-m3');
+  assert.match(lines[2]!, /^- openai-cli \| openai \| signed out \| default openai-large \| models: medium \(mid cost, normal\): openai-m0, .*openai-m7 \(\+6 more, verbose: true\)$/);
   assert.match(lines[3]!, /\| sign-in unknown \|/);
   assert.ok(text.length < 2000, `${text.length} characters`);
   assert.ok(JSON.stringify(full).length > 2 * text.length, 'much shorter than the catalogue');
   assert.deepEqual(await runTool('backends_list', { verbose: true }, { call, env: {}, hostFiles: true }), full);
+});
+
+test('backends_list: models grouped by their declared tier, an undeclared tier never guessed', async () => {
+  const { runTool } = await loadMcpCatalog();
+  const call = async () => ({
+    defaultBackend: 'codex',
+    backends: [{
+      id: 'codex', vendor: 'OpenAI', signedIn: true, defaultModel: 'big',
+      models: [
+        { slug: 'big', tier: 'flagship' }, { slug: 'tiny', tier: 'small' }, { slug: 'plain', tier: 'mid' },
+        { slug: 'big-2', tier: 'flagship' }, { slug: 'new-one' },
+      ],
+    }],
+  });
+  const text = (await runTool('backends_list', {}, { call, env: {}, hostFiles: true }) as { text: string }).text;
+  assert.equal(
+    text.split('\n')[1],
+    '- codex | OpenAI | signed in | default big | models: small (low cost, fast): tiny; medium (mid cost, normal): plain; '
+      + 'large (high cost, slow): big, big-2; tier ?: new-one',
+  );
 });
 
 test('agent_list: one line per agent by default, every field with verbose', async () => {

@@ -55,7 +55,10 @@ test('backend override without a model: the review is judged on the agent model 
 });
 
 test('backend override, no model anywhere: the backend default model is the one judged', () => {
+  // grok declares no medium-tier model: its default stays.
   assert.equal(reviewLaunchModel('grok', null, null), 'grok-4.6');
+  // claude declares sonnet as `mid`: a review nobody named a model for runs there, not on the flagship.
+  assert.equal(reviewLaunchModel('claude', null, null), 'sonnet');
   assert.equal(reviewLaunchModel('claude', null, 'opus'), 'opus');
   assert.equal(reviewLaunchModel('claude', 'haiku', 'opus'), 'haiku');
 });

@@ -95,8 +95,19 @@ function tokenDelta(total: number | null, base: number | null | undefined): numb
 
 function usedModel(p: Record<string, unknown> | null): string | null {
   if (typeof p?.model === 'string' && p.model) return p.model;
-  const models = Object.keys(record(p?.modelUsage) ?? {});
-  return models.length === 1 ? models[0] || null : null;
+  const usage = Object.entries(record(p?.modelUsage) ?? {}).filter(([model]) => model);
+  if (usage.length === 1) return usage[0]![0];
+  // Claude lists every model a turn touched: the answer's model next to a small one for side
+  // work, and two entries left an Opus answer marked "unknown model" (live test 9, L9-5). The
+  // one that wrote clearly the most output answered; a tie or no figures stays unknown.
+  const written = usage
+    .map(([model, entry]) => {
+      const out = record(entry)?.outputTokens;
+      return { model, out: typeof out === 'number' && Number.isFinite(out) ? out : 0 };
+    })
+    .sort((a, b) => b.out - a.out);
+  const [first, second] = written;
+  return first && first.out > 0 && first.out > (second?.out ?? 0) ? first.model : null;
 }
 
 /**

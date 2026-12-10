@@ -270,8 +270,12 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(boss, /`plan_submit`/);
   assert.match(boss, /`plan_item_drop` and a reason/);
   assert.match(boss, /Timon opens the plan's draft pull request: never open one/);
-  assert.match(boss, /the correction task BLOCKED for you/);
-  assert.match(boss, /Never a third round of one chain/);
+  assert.match(boss, /correction task BLOCKED for you/);
+  // Live test 09/12/2026: a review is advice, the General decides (accept, send back, ask).
+  assert.match(boss, /A review is advice; your judgement decides/);
+  assert.match(boss, /`review_decide` accept/);
+  assert.match(boss, /also past\s+the round cap\), or ask the person/);
+  assert.match(boss, /no automatic third round of one chain/);
   assert.match(boss, /A report is a claim: read the diff and run the tests yourself/);
   // Fable 09/12 #2: the browser check of a UI part belongs to the review, not to the General's context.
   assert.match(boss, /acceptance criteria is a real browser run of its flow, which the review does and reports in 3 lines/);

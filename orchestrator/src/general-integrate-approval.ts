@@ -13,7 +13,7 @@ import { dbApi, type TaskRow } from './db.js';
 import { listPending, requestPermission, type PermissionDecision } from './permissions.js';
 import { integrateTaskBranch, type IntegrateResult } from './general-integrate.js';
 import { planOfPlanBranch } from './plan-pr.js';
-import { hasSevereFinding, reviewRanChecks } from './review-verdict.js';
+import { hasSevereFinding, parseReviewDecision, reviewRanChecks } from './review-verdict.js';
 import { messageDateTime } from './message-dates.js';
 import { WAKE_SENDER } from './user-origin.js';
 
@@ -119,15 +119,23 @@ export function staleApproval(approved: string | null, now: string | null): stri
  * `integrateTaskBranch`), and a conflict still blocks the task with its files.
  */
 export function routineRefusal(task: TaskRow): string | null {
+  // A project that integrates locally ('branch' mode) never reaches a forge by this merge: pushing
+  // stays a separate step behind the person's yes. Ahmad, 09/12/2026: the General integrates such
+  // reviewed packages himself; a card per package only made the person click through (Livetest 9).
+  // Local projects carry no mode at all (salon-termine: integration_mode null) or 'branch'.
+  const local = task.integration_mode !== 'pr' && task.landing !== 'pr';
   const plan = task.integration_mode === 'pr' && task.landing !== 'pr' && task.base_branch
     ? planOfPlanBranch(task, task.base_branch) : null;
-  if (!plan) return 'it is not a package of a work plan going into the plan\'s branch';
+  if (!plan && !local) return 'it is not a package of a work plan going into the plan\'s branch, nor a locally integrated project';
   if (approvedSha(task) === null) return 'its reviews do not stand for one commit';
   let deps: string[] = [];
   try { deps = JSON.parse(task.deps) as string[]; } catch { /* none */ }
   const reviews = deps.map((id) => dbApi.getTask(id)).filter((t): t is TaskRow => t?.type === 'review');
   for (const review of reviews) {
     if (review.status !== 'DONE') return `review ${review.id.slice(0, 8)} is ${review.status}`;
+    // The General accepted it (`review_decide`): its reason on record stands for the checks and
+    // the findings, as it does at the review gate (`verification-loop.ts`).
+    if (parseReviewDecision(review.review_decision)?.decision === 'accept') continue;
     if (!reviewRanChecks(review.done_comment)) return `review ${review.id.slice(0, 8)} names no check that passed, or one that failed`;
     if (hasSevereFinding(review.done_comment)) return `review ${review.id.slice(0, 8)} found something critical or high`;
   }

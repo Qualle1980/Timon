@@ -5,7 +5,7 @@
  */
 import { dbApi, type DbViewer, type MemoryProposalRow, type MemoryRuleChange, type MemoryRuleRow, type MemoryRuleTrust } from './db.js';
 import { emitMemoryRuleEvent, type PluginMemoryActor } from './memory-rule-events.js';
-import { agentsOfProject, deleteMemoryRuleAndFence, reviseMemoryRule } from './memory-session-fence.js';
+import { acceptMemoryProposal, agentsOfProject, deleteMemoryRuleAndFence, reviseMemoryRule } from './memory-session-fence.js';
 import { announceMemoryProposal } from './memory-proposal-notice.js';
 import { listProjects } from './projects.js';
 import { settingNum } from './settings.js';
@@ -131,15 +131,39 @@ export function editMemoryRule(
   return reviseMemoryRule(id, reworded ? { ...patch, ...author, mission_id: null } : patch);
 }
 
-/** Stores a proposal and returns it to the caller that made it: the waiting one when the same was sent before. */
-export function addMemoryProposal(input: Parameters<typeof dbApi.insertProposal>[0]): MemoryProposalRow {
-  const waiting = dbApi.listPendingProposals().find((p) => p.action === 'new' && (input.action ?? 'new') === 'new'
+/** The proposal waiting with the same words for the same target, if one was sent before. */
+function waitingProposal(input: Parameters<typeof dbApi.insertProposal>[0]): MemoryProposalRow | undefined {
+  return dbApi.listPendingProposals().find((p) => p.action === 'new' && (input.action ?? 'new') === 'new'
     && p.text === input.text && p.kind === input.kind && p.source === (input.source ?? 'synthesis') && p.scope === (input.scope ?? 'project')
     && p.project === (input.project ?? null) && p.agent === (input.agent ?? null) && p.role === (input.role ?? null)
     && (p.tier ?? 'normal') === (input.tier ?? 'normal') && p.owner_user_id === (input.ownerUserId ?? null));
+}
+
+/** Stores a proposal and returns it to the caller that made it: the waiting one when the same was sent before. */
+export function addMemoryProposal(input: Parameters<typeof dbApi.insertProposal>[0]): MemoryProposalRow {
+  const waiting = waitingProposal(input);
   if (waiting) return waiting;
   const proposal = dbApi.getProposal(dbApi.insertProposal(input))!;
   // A new card only: the one sent again already has its "Need you" card.
   announceMemoryProposal(proposal);
   return proposal;
+}
+
+/**
+ * A rule the General proposes for its OWN agent scope (live test 09/12/2026): it is active at
+ * once, through the same acceptance as a person's yes (trust `proposal_accepted`), instead of
+ * waiting on the person. It reaches only the General itself, and the person can still delete it
+ * on the Memory page. When the acceptance refuses it, the proposal waits for a person as usual.
+ */
+export function adoptOwnMemoryProposal(
+  input: Parameters<typeof dbApi.insertProposal>[0],
+  actor: string | null,
+): { proposal: MemoryProposalRow; rule: MemoryRuleRow | undefined } {
+  const proposal = waitingProposal(input) ?? dbApi.getProposal(dbApi.insertProposal(input))!;
+  const rule = acceptMemoryProposal(proposal, 'accepted', actor);
+  if (!rule) {
+    announceMemoryProposal(proposal);
+    return { proposal, rule: undefined };
+  }
+  return { proposal: dbApi.getProposal(proposal.id) ?? proposal, rule };
 }
