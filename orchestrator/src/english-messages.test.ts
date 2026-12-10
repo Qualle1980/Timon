@@ -66,6 +66,11 @@ function withoutLoanwords(text: string): string {
 /** Literals that must stay as they are, each with its reason. */
 const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: string }> = [
   {
+    file: 'agent.ts',
+    fragment: 'recherche, pruefer or leser',
+    why: 'Claude Code sub-agent type ids the General is told to pass to the native Agent tool',
+  },
+  {
     file: 'agent-roles.ts',
     fragment: 'Comment long → ',
     why: 'rewrites a stale sentence inside reviewer briefs seeded in French before TODO #523: the fix keeps their language',
