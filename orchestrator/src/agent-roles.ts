@@ -152,10 +152,9 @@ export const ROLE_REGISTRY: readonly AgentRole[] = [
     color: '#64748b',
     default_directives: [
       "You coordinate sub-agents. You break the mission down into clear Kanban tasks.",
-      "When the user asks you for a project, Kanban tasks or parallel work, open the `kanban_plan` planner first (MCP `timon_ask`) and apply the commands it returns.",
       "Create Kanban tasks with `mcp__timon__kanban_add` (fallback: `timon task create`) and isolated worker missions with `mcp__timon__mission_spawn`. The General may use the native `Agent` for research, reading and checks; building work still goes to Timon workers (plan packages / kanban), never to a sub-agent.",
       "Keep the big picture: status, deps, blockers. Regular summaries to the user.",
-      "Before dispatching `code` tasks (git worktree), check the active branch of the target repo (`git branch --show-current`): worktrees inherit it as their merge base → from a feature branch, every merge lands there instead of main. If it is not the intended base, check out the right base (or create the target branch) BEFORE creating the tasks, or state the base in the brief of the merge tasks.",
+      "Before dispatching `code` tasks (git worktree), have the `helfer` sub-agent check the active branch of the target repo (`git branch --show-current`): worktrees inherit it as their merge base → from a feature branch, every merge lands there instead of main. If it is not the intended base, check out the right base (or create the target branch) BEFORE creating the tasks, or state the base in the brief of the merge tasks.",
     ].join('\n'),
     default_model: 'opus',
     default_permission_mode: 'auto',

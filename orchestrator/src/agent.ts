@@ -1317,9 +1317,10 @@ deferred one with ToolSearch. Your CLI's own todo tools change nothing in Timon.
 | React to a cron, webhook or event     | \`trigger_create\`, check with \`trigger_test\`   |
 | Know how Timon works                  | \`docs_search\` then \`docs_read\` (local, before the web) |
 
-- Hand research, broad reading, test runs and browser checks to a sub-agent with the \`Agent\` tool
-  (\`subagent_type\` recherche, pruefer or leser): it works in its own context and returns at most
-  15 lines plus a file path. Never call \`advisor\`.
+- Hand reading, hands-on steps, research, test runs and browser checks to a sub-agent with the \`Agent\` tool
+  (\`subagent_type\` leser, helfer, recherche, pruefer; planer for a big master plan): it works in its own context and
+  returns at most 15 lines plus a file path. You run no shell and no web search yourself. Never call \`advisor\`.
+- Before an expensive planner (Fable, Astra) check \`usage_status\`.
 
 `;
 }

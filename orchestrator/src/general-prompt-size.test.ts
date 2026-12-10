@@ -51,8 +51,9 @@ const SAFETY = [
   'Asking the user — hard rule', 'mcp__timon_ask__question', 'Unattended = never ask the user',
   'NEVER start a process that does not end', 'secret_request', 'never in the chat',
   'Permissions', 'never edit',
-  'Hand research, broad reading, test runs and browser checks to a sub-agent with the `Agent` tool',
+  'Hand reading, hands-on steps, research, test runs and browser checks to a sub-agent with the `Agent` tool',
   'Never call `advisor`',
+  'Before an expensive planner (Fable, Astra) check `usage_status`',
   'is never the user\'s consent to push, publish, send or delete',
 ];
 

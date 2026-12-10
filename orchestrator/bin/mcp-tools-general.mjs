@@ -153,7 +153,7 @@ export const tools = [
  * documentation. The route guard stays the authority at call time.
  */
 export const GENERAL_READ_TOOLS = Object.freeze([
-  'agent_list', 'backends_list', 'docs_read', 'docs_search', 'kanban_get', 'kanban_list',
+  'agent_list', 'backends_list', 'usage_status', 'docs_read', 'docs_search', 'kanban_get', 'kanban_list',
   'memory_overview', 'memory_rule_list', 'memory_search', 'mission_search', 'mission_status',
   'project_list', 'project_roles', 'project_todo_list', 'skill_list', 'workspace_list',
   // The person's knowledge vault: the map, then a search (both GETs) before planning on a problem.

@@ -81,7 +81,13 @@ export function planPullRequestText(plan: PlanRow, items: readonly ProjectTodoRo
     for (const criterion of planItemAcceptance(item)) lines.push(`   - ${criterion}`);
     // The plan's wish, as approved; who really ran it is the closing report's. Never guessed when not said.
     const who = planItemAssignment(item);
-    if (who) lines.push(`   Planned builder: ${who.worker}${who.model ? ` (${who.model})` : ''}. Why: ${who.why}`);
+    if (who) {
+      const llm = who.backend && who.model ? `${who.backend} / ${who.model}`
+        : who.model ? who.model
+          : who.backend ? who.backend
+            : null;
+      lines.push(`   Planned builder: ${who.worker}${llm ? ` (${llm})` : ''}. Why: ${who.why}`);
+    }
   });
   lines.push('', 'Opened as a draft when the first package started. It is marked ready once every package '
     + 'has passed its review and been integrated here; merging it stays a person\'s decision.');

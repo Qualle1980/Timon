@@ -284,7 +284,10 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(boss, /`task_integrate` with a `summary`\s+IS the question to the person: never ask first/);
   assert.match(boss, /Before you report an error in\s+Timon, re-check/);
   // The General may hand research/checks to Claude Code Agent sub-agents; workers may not.
-  assert.match(boss, /Hand research, broad reading, test runs and browser checks to a sub-agent with the `Agent` tool/);
+  assert.match(boss, /Hand reading, hands-on steps, research, test runs and browser checks to a sub-agent with the `Agent` tool/);
+  assert.match(boss, /`subagent_type` leser, helfer, recherche, pruefer; planer for a big master plan/);
+  assert.match(boss, /You run no shell and no web search yourself/);
+  assert.match(boss, /Before an expensive planner \(Fable, Astra\) check `usage_status`/);
   assert.doesNotMatch(boss, /Never\*\* call the `Task` \/ `Agent`/);
   assert.match(of('inj-coder'), /\*\*Never\*\* call the `Task` \/ `Agent` \/ `advisor` tools/);
   assert.match(of('inj-coder'), /sub-agents are reserved for the General/);

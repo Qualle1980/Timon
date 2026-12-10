@@ -832,6 +832,7 @@
     "plan_item_closed_by_daemon": "Only Timon ticks off a package of a work plan, once its work is reviewed and landed: {detail}",
     "plan_item_required": "No worker starts without a package of the work plan: {detail}",
     "plan_item_branch_unavailable": "This package cannot start, because the plan's branch is unavailable: {detail}",
+    "plan_assignment_llm_invalid": "This package cannot start, because the model its plan names is not available: {detail}",
     "review_decision_invalid": "This review decision was refused: {detail}",
     "review_decision_refused": "This review decision cannot be applied: {detail}",
     "review_decision_failed": "The review decision could not be applied.",
