@@ -52,7 +52,7 @@ const SAFETY = [
   'NEVER start a process that does not end', 'secret_request', 'never in the chat',
   'Permissions', 'never edit',
   'Hand research, broad reading, test runs and browser checks to a sub-agent with the `Agent` tool',
-  'Never call `Task` or `advisor`',
+  'Never call `advisor`',
   'is never the user\'s consent to push, publish, send or delete',
 ];
 

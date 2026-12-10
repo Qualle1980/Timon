@@ -643,10 +643,11 @@ test("the person's conversation with the main agent on claude offers a fixed set
     // LT8 L8-6: Agent lets the General hand research to a sub-agent, as in Claude Code.
     const tools = run.args.filter((arg) => arg.startsWith('--tools'));
     assert.deepEqual(tools, ['--tools=Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,ToolSearch,TaskStop,Agent']);
-    // The General may call Agent (research / checks in a sub-agent's context); Task and advisor stay off.
+    // The General may call Agent (research / checks in a sub-agent's context); advisor stays off.
+    // Claude Code registers the sub-agent tool as `Task` too: denying that name would remove it.
     const generalDenied = (valueOf(run.args, '--disallowedTools') ?? '').split(',');
     assert.equal(generalDenied.includes('Agent'), false, 'General keeps Agent');
-    assert.ok(generalDenied.includes('Task'), 'Task stays disallowed for the General');
+    assert.equal(generalDenied.includes('Task'), false, 'General keeps Task, the CLI name of Agent');
     assert.ok(generalDenied.includes('advisor'), 'advisor stays disallowed for the General');
     // Tool search for every MCP tool, through a settings source that wins over the General's own
     // project settings (W:\wg\.claude\settings.json says auto:5; a launch variable loses to it).

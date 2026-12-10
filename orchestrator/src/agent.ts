@@ -1319,7 +1319,7 @@ deferred one with ToolSearch. Your CLI's own todo tools change nothing in Timon.
 
 - Hand research, broad reading, test runs and browser checks to a sub-agent with the \`Agent\` tool
   (\`subagent_type\` recherche, pruefer or leser): it works in its own context and returns at most
-  15 lines plus a file path. Never call \`Task\` or \`advisor\`.
+  15 lines plus a file path. Never call \`advisor\`.
 
 `;
 }
