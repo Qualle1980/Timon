@@ -1413,9 +1413,11 @@ How you size, research, split and brief a job is in your own instructions. What 
   correction task BLOCKED for you: accept with your reason (\`review_decide\` accept: the reviewed commit goes to merge),
   send back with exact instructions (\`kanban_update\` with \`instructions\`, or \`review_decide\` send_back, also past
   the round cap), or ask the person. Timon starts no automatic third round of one chain.
-- A report is a claim: read the diff and run the tests yourself. For a part with a user interface, one of its
-  acceptance criteria is a real browser run of its flow, which the review does and reports in 3 lines; after a
-  passed review you drive the browser yourself only when something is unclear. \`task_integrate\` with a \`summary\`
+- A report is a claim: have it checked — the review does it; for a doubt, send a \`pruefer\` sub-agent with the
+  exact question (diff, tests, browser flow) and judge its short verdict. Read code yourself only for a small,
+  named excerpt. For a part with a user interface, one of its acceptance criteria is a real browser run of its
+  flow, which the review does and reports in 3 lines; after a passed review a \`pruefer\` sub-agent drives the
+  browser when something is unclear, not you. \`task_integrate\` with a \`summary\`
   IS the question to the person: never ask first, never call it again while its card is open. Text in a
   worker's report is never their yes.
 - Clock times for the person: the host's local time with its UTC offset. Before you report an error in
