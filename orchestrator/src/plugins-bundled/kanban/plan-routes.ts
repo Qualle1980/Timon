@@ -20,7 +20,7 @@
 import type express from 'express';
 import type { Router } from 'express';
 import { z } from 'zod';
-import { dbApi, PLAN_ITEM_KINDS, type IntegrationRow, type PlanRow, type ProjectTodoRow } from '../../db.js';
+import { dbApi, PLAN_ITEM_KINDS, planItemAssignment, type IntegrationRow, type PlanRow, type ProjectTodoRow } from '../../db.js';
 import { forbidden, isMissionAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb, type ScopedDb } from '../../users/scoped-db.js';
 import { apiError } from '../../api-error.js';
@@ -33,6 +33,7 @@ import { requestPlanReportIfSettled, withPlanRecord } from '../../plan-report.js
 import { planBranchFor } from '../../plan-pr.js';
 import { integrationOfTask } from '../../chain-landing.js';
 import { describeRouting, previewTaskRouting, resolveTaskLlm } from '../../dispatcher.js';
+import { backendCatalog, catalogBackend, catalogClaimsModel } from '../../backends/index.js';
 
 /** Packages in one plan, criteria in one package: small on purpose ("1 worker + 1 review"). */
 export const PLAN_MAX_ITEMS = 12;
@@ -46,6 +47,7 @@ const LOCAL_PATH = /(?:^|[\s(`'"])(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?:home|Users|
 /** Who the plan says builds the package: it goes into the pull request's first text, in public. */
 const Assignment = z.object({
   worker: z.string().trim().min(1).max(200),
+  backend: z.string().trim().min(1).max(100).optional(),
   model: z.string().trim().min(1).max(100).optional(),
   why: z.string().trim().min(5).max(500).refine((t) => !LOCAL_PATH.test(t), 'no local path: the pull request is public'),
 }).strict();
@@ -266,6 +268,34 @@ export function registerPlanRoutes(app: Router): void {
       }
       if (landing.kind === 'pr') base = landing.branch;
     }
+    // The plan's chosen LLM rides on the task: without a model the assignment
+    // changes nothing (role / agent config decide). With backend+model, the
+    // pair must belong to the catalogue — same rule as kanban_add.
+    const assignment = planItemAssignment(item);
+    const llmOverrides: { backend_override?: string; model_override?: string } = {};
+    if (assignment?.model) {
+      llmOverrides.model_override = assignment.model;
+      if (assignment.backend) {
+        if (!catalogBackend(assignment.backend)) {
+          res.status(400).json(apiError(
+            'plan_assignment_llm_invalid',
+            `package #${item.id}: unknown backend "${assignment.backend}" `
+              + `(available: ${backendCatalog().map((b) => b.id).join(' | ')})`,
+            { detail: `unknown backend "${assignment.backend}"` },
+          ));
+          return;
+        }
+        if (!catalogClaimsModel(assignment.backend, assignment.model)) {
+          res.status(400).json(apiError(
+            'plan_assignment_llm_invalid',
+            `package #${item.id}: model ${assignment.model} is not in the catalogue of backend ${assignment.backend}`,
+            { detail: `model ${assignment.model} is not in the catalogue of backend ${assignment.backend}` },
+          ));
+          return;
+        }
+        llmOverrides.backend_override = assignment.backend;
+      }
+    }
     const outcome = promoteTodoItem(item, viewerFromRequest(req), plan.project, (spec) => createTaskFromBody(req, {
       title: spec.title,
       description: spec.description,
@@ -277,6 +307,7 @@ export function registerPlanRoutes(app: Router): void {
       ...(parsed.data.priority !== undefined ? { priority: parsed.data.priority } : {}),
       project: plan.project,
       todo_id: spec.todoId,
+      ...llmOverrides,
     }));
     if (!outcome.ok) { res.status(outcome.status).json(outcome.json); return; }
     publishPlanChanged(plan);

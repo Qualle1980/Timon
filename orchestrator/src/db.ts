@@ -5371,8 +5371,13 @@ export type PlanItemInput = {
   assignment?: PlanAssignment | null;
 };
 
-/** Who the plan says builds a package: the worker, its model when named, and why. */
-export type PlanAssignment = { worker: string; model?: string | null; why: string };
+/** Who the plan says builds a package: the worker, its backend/model when named, and why. */
+export type PlanAssignment = {
+  worker: string;
+  backend?: string | null;
+  model?: string | null;
+  why: string;
+};
 
 /** The assignment stored on a package; an unreadable value reads as none. */
 export function planItemAssignment(row: Pick<ProjectTodoRow, 'assignment'>): PlanAssignment | null {
@@ -5380,7 +5385,12 @@ export function planItemAssignment(row: Pick<ProjectTodoRow, 'assignment'>): Pla
   try {
     const p = JSON.parse(row.assignment) as Partial<PlanAssignment> | null;
     if (!p || typeof p.worker !== 'string' || typeof p.why !== 'string') return null;
-    return { worker: p.worker, model: typeof p.model === 'string' ? p.model : null, why: p.why };
+    return {
+      worker: p.worker,
+      backend: typeof p.backend === 'string' ? p.backend : null,
+      model: typeof p.model === 'string' ? p.model : null,
+      why: p.why,
+    };
   } catch {
     return null;
   }

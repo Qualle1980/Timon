@@ -4,6 +4,7 @@
  *
  * `npm test -- src/plugins-bundled/kanban/plan-routes.test.ts`
  */
+import '../../../tests/helpers/all-backends.js';
 import '../../test-home.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +16,11 @@ import { dbApi } from '../../db.js';
 import { registerPlanRoutes } from './plan-routes.js';
 import { registerRoutes } from './routes.js';
 import { updateProjectIntegration } from '../../project-integration.js';
+
+{
+  const { mountOfficialProviders } = await import('../../../tests/helpers/official-providers.js');
+  await mountOfficialProviders();
+}
 
 const OWNER = randomUUID();
 const STRANGER = randomUUID();
@@ -102,7 +108,10 @@ test('G4: a package keeps who the plan says builds it, and the pull request text
   const r = await call('POST', '/api/plans', 'writer', p);
   assert.equal(r.status, 201, JSON.stringify(r.json));
   const items = (r.json.plan as { items: Array<{ assignment: unknown }> }).items;
-  assert.deepEqual(items[0]!.assignment, { worker: 'shop.coder', model: 'claude-sonnet-5-5', why: 'a small change to one module with its tests' });
+  assert.deepEqual(items[0]!.assignment, {
+    worker: 'shop.coder', backend: null, model: 'claude-sonnet-5-5',
+    why: 'a small change to one module with its tests',
+  });
   assert.equal(items[1]!.assignment, null, 'not said, not guessed');
 
   const { planPullRequestText } = await import('../../plan-pr.js');
@@ -163,6 +172,56 @@ test('starting a package creates its task once; a second start is refused', asyn
   assert.equal((started.json.item as ItemView).stage, 'in_progress');
   const again = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
   assert.equal(again.status, 409);
+});
+
+test('starting a package with backend+model puts both overrides on the task', async () => {
+  const p = goodPlan();
+  (p.items[0] as Record<string, unknown>).assignment = {
+    worker: 'shop.coder', backend: 'claude', model: 'claude-sonnet-5-5',
+    why: 'a medium package that stays on Claude Sonnet',
+  };
+  const submitted = await call('POST', '/api/plans', 'writer', p);
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.json));
+  const plan = submitted.json.plan as PlanJson;
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const task = dbApi.getTask((started.json.task as { id: string }).id)!;
+  assert.equal(task.backend_override, 'claude');
+  assert.equal(task.model_override, 'claude-sonnet-5-5');
+});
+
+test('starting a package with an invalid backend/model pair is refused', async () => {
+  const p = goodPlan();
+  (p.items[0] as Record<string, unknown>).assignment = {
+    worker: 'shop.coder', backend: 'claude', model: 'gpt-6.2-astra',
+    why: 'Astra belongs on Codex, not on Claude',
+  };
+  const submitted = await call('POST', '/api/plans', 'writer', p);
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.json));
+  const plan = submitted.json.plan as PlanJson;
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 400, JSON.stringify(started.json));
+  assert.equal(started.json.code, 'plan_assignment_llm_invalid');
+  assert.match(String(started.json.error ?? started.json.message ?? ''), /not in the catalogue of backend claude/);
+  assert.equal(dbApi.listTasksByTodo(item.id).length, 0);
+});
+
+test('starting a package without a model in the assignment leaves overrides unset', async () => {
+  const p = goodPlan();
+  (p.items[0] as Record<string, unknown>).assignment = {
+    worker: 'shop.coder', why: 'the project role picks the LLM for this package',
+  };
+  const submitted = await call('POST', '/api/plans', 'writer', p);
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.json));
+  const plan = submitted.json.plan as PlanJson;
+  const item = plan.items[0]!;
+  const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+  const task = dbApi.getTask((started.json.task as { id: string }).id)!;
+  assert.equal(task.backend_override, null);
+  assert.equal(task.model_override, null);
 });
 
 test('a started package whose code card is still PENDING is struck and the card closes', async () => {

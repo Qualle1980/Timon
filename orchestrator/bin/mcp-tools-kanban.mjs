@@ -129,10 +129,12 @@ export const tools = [
               base: { type: 'string', description: 'Git base branch; required for `code`.' },
               assignment: {
                 type: 'object',
-                description: 'Who you plan to build it: worker, model, and why. Written into the plan\'s pull request (public: no local paths).',
+                description: 'Who you plan to build it: worker, backend, model, and why. Written into the plan\'s pull request (public: no local paths). '
+                  + 'When you name a model (and its backend), plan_item_start puts them on the task as backend_override/model_override.',
                 properties: {
                   worker: { type: 'string', description: 'The agent you will start it with (plan_item_start agent_name).' },
-                  model: { type: 'string', description: 'Its model, when you chose one.' },
+                  backend: { type: 'string', description: 'LLM backend id from backends_list (e.g. "codex"); with model, becomes the task\'s backend_override.' },
+                  model: { type: 'string', description: 'Model slug from backends_list (e.g. "gpt-6.2-astra"); becomes the task\'s model_override.' },
                   why: { type: 'string', minLength: 5, description: 'Why this worker and model fit the package.' },
                 },
                 required: ['worker', 'why'],
