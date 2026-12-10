@@ -287,6 +287,21 @@ export const tools = [
     },
   },
   {
+    name: 'usage_status',
+    title: 'Read backend quota usage',
+    description:
+      'Quota usage for LLM backends that expose a usage probe: five-hour and week windows as used percent and reset time ' +
+      '(host local time with UTC offset). Pass `backend` for one id from backends_list; omit it to read every backend that ' +
+      'has a usage collector. An unavailable probe returns `unavailable` with its reason. No tokens or account ids.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        backend: { type: 'string', description: 'Backend id (see backends_list). Omit to read every backend that reports usage.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'skill_list',
     title: 'List skills',
     description: 'Lists the installed skills (CLI `timon skill list`).',
@@ -487,6 +502,79 @@ export function compactBackendCatalog(catalog) {
   return [head, ...lines].join('\n');
 }
 
+/** Host UTC offset at `at`, as `UTC+1` or `UTC+5:30` (same shape as `message-dates.ts`). */
+function hostUtcOffsetLabel(at) {
+  const d = at instanceof Date ? at : new Date(at);
+  const minutes = -d.getTimezoneOffset();
+  const sign = minutes >= 0 ? '+' : '-';
+  const abs = Math.abs(minutes);
+  const hh = Math.floor(abs / 60);
+  const mm = abs % 60;
+  return mm === 0 ? `UTC${sign}${hh}` : `UTC${sign}${hh}:${String(mm).padStart(2, '0')}`;
+}
+
+/** Reset instant as host local time with UTC offset; never a bare UTC clock. */
+function usageResetsAtLocal(iso) {
+  if (typeof iso !== 'string' || !iso) return null;
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return null;
+  const stamp = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  }).format(at);
+  return `${stamp} (${hostUtcOffsetLabel(at)})`;
+}
+
+function usageWindowFields(windows, fiveKey, weekKeys, out) {
+  const five = windows?.[fiveKey];
+  if (five && typeof five.utilization === 'number') {
+    out.five_hour_used_pct = five.utilization;
+    const resets = usageResetsAtLocal(five.resets_at);
+    if (resets) out.five_hour_resets_at = resets;
+  }
+  let week = null;
+  for (const key of weekKeys) {
+    if (windows?.[key] && typeof windows[key].utilization === 'number') { week = windows[key]; break; }
+  }
+  if (week) {
+    out.week_used_pct = week.utilization;
+    const resets = usageResetsAtLocal(week.resets_at);
+    if (resets) out.week_resets_at = resets;
+  }
+}
+
+/** One backend's short usage row for `usage_status` (no tokens, no account ids). */
+async function usageStatusFor(call, backend) {
+  const row = { backend };
+  let report;
+  try {
+    report = await call('GET', `/api/usage?backend=${enc(backend)}`);
+  } catch (error) {
+    row.unavailable = error instanceof Error ? error.message : String(error);
+    return row;
+  }
+  if (!report || typeof report !== 'object') {
+    row.unavailable = 'usage probe returned nothing';
+    return row;
+  }
+  if (report.supported === false) {
+    row.unavailable = typeof report.reason === 'string' ? report.reason : 'unsupported';
+    return row;
+  }
+  if (report.connected === false) {
+    row.unavailable = typeof report.reason === 'string' ? report.reason : 'not_signed_in';
+    return row;
+  }
+  if (typeof report.error === 'string' && report.error) {
+    row.unavailable = report.error;
+    return row;
+  }
+  usageWindowFields(report.windows, 'five_hour', ['seven_day', 'weekly', 'week'], row);
+  if (row.five_hour_used_pct === undefined && row.week_used_pct === undefined) {
+    row.unavailable = 'no five-hour or week window in the probe answer';
+  }
+  return row;
+}
+
 export const handlers = {
   async agent_update(args, { call }) {
     const patch = pickAgentConfig(args);
@@ -571,6 +659,18 @@ export const handlers = {
     const catalog = await call('GET', '/api/backends/catalog');
     if (args?.verbose === true) return catalog;
     return new TextResult(compactBackendCatalog(catalog));
+  },
+  async usage_status(args, { call }) {
+    const wanted = typeof args?.backend === 'string' ? args.backend.trim() : '';
+    if (wanted) return { backends: [await usageStatusFor(call, wanted)] };
+    const catalog = await call('GET', '/api/backends/catalog');
+    const ids = (Array.isArray(catalog?.backends) ? catalog.backends : [])
+      .filter((b) => b && (b.accountUsage === true || b.usageFrom))
+      .map((b) => b.id)
+      .filter((id) => typeof id === 'string' && id);
+    const backends = [];
+    for (const id of ids) backends.push(await usageStatusFor(call, id));
+    return { backends };
   },
   async skill_list(_args, { call }) {
     return (await call('GET', '/api/skills')).skills ?? [];
