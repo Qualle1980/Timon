@@ -144,7 +144,6 @@ async function buildArgs(opts, thinkingArgs) {
  // (Task is Claude Code's team spawn; advisor forwards a transcript into the parent). Agent stays
  // off for workers and lean/read-only launches; the General's own conversation (opts.generalTools,
  // same gate as --tools=) may use Agent so research and checks run in a sub-agent's context.
- // Same gate as --tools= below: only the General's own conversation may keep Agent.
  const allowNativeAgent = Boolean(
    opts.generalTools?.includes('Agent') && !opts.readOnlyTools && !opts.leanLaunch,
  );
