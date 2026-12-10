@@ -276,12 +276,18 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(boss, /`review_decide` accept/);
   assert.match(boss, /also past\s+the round cap\), or ask the person/);
   assert.match(boss, /no automatic third round of one chain/);
-  assert.match(boss, /A report is a claim: read the diff and run the tests yourself/);
+  assert.match(boss, /A report is a claim: have it checked/);
+  assert.doesNotMatch(boss, /read the diff and run the tests yourself/);
   // Fable 09/12 #2: the browser check of a UI part belongs to the review, not to the General's context.
-  assert.match(boss, /acceptance criteria is a real browser run of its flow, which the review does and reports in 3 lines/);
-  assert.match(boss, /you drive the browser yourself only when something is unclear/);
+  assert.match(boss, /acceptance criteria is a real browser run of its\s+flow, which the review does and reports in 3 lines/);
+  assert.match(boss, /a `pruefer` sub-agent drives the\s+browser when something is unclear, not you/);
   assert.match(boss, /`task_integrate` with a `summary`\s+IS the question to the person: never ask first/);
   assert.match(boss, /Before you report an error in\s+Timon, re-check/);
+  // The General may hand research/checks to Claude Code Agent sub-agents; workers may not.
+  assert.match(boss, /Hand research, broad reading, test runs and browser checks to a sub-agent with the `Agent` tool/);
+  assert.doesNotMatch(boss, /Never\*\* call the `Task` \/ `Agent`/);
+  assert.match(of('inj-coder'), /\*\*Never\*\* call the `Task` \/ `Agent` \/ `advisor` tools/);
+  assert.match(of('inj-coder'), /sub-agents are reserved for the General/);
   assert.doesNotMatch(boss, /--milestone/);
   // What every agent needs to reach the planner stays in the table they all read.
   assert.match(of('inj-coder'), /`kanban_plan` \(MCP `timon_ask`\) \*\*first\*\*/);

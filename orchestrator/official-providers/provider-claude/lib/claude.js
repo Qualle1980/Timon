@@ -140,13 +140,24 @@ async function buildArgs(opts, thinkingArgs) {
  // ListAgents and SendMessage reach every Claude Code session of the machine, whatever the account
  // folder: an agent would see and write into sessions that are not Timon's, past its teams and permissions.
  // RemoteTrigger (cloud agents) and PushNotification (the account's phones) leave Timon the same way:
- // Timon has its own missions, routines and notifications.
+ // Timon has its own missions, routines and notifications. advisor stays off for everyone (it forwards
+ // a transcript into the parent). The sub-agent tool stays off for workers and lean/read-only launches;
+ // the General's own conversation (opts.generalTools, same gate as --tools=) may use it so research and
+ // checks run in a sub-agent's context. Claude Code still registers that tool as `Task` (`Agent` is its
+ // newer name): denying either name removes it (CLI 2.1.341, measured 2026-12-10), so both go.
+ const allowNativeAgent = Boolean(
+   opts.generalTools?.includes('Agent') && !opts.readOnlyTools && !opts.leanLaunch,
+ );
  const disallowed = new Set([
    ...(cfg.disallowed_tools ?? []),
    'AskUserQuestion', 'Task', 'Agent', 'advisor',
    'ListAgents', 'SendMessage', 'RemoteTrigger', 'PushNotification',
    ...extraDirArgs(opts.extraDirs, platform).denied,
  ]);
+ if (allowNativeAgent) {
+   disallowed.delete('Agent');
+   disallowed.delete('Task');
+ }
  for (const name of plan.excludedServers ?? []) {
    const slug = name.replace(/[.\s]+/g, '_').replace(/[^A-Za-z0-9_-]/g, '');
    disallowed.add(`mcp__${slug}__*`);

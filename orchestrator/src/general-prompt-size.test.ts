@@ -50,7 +50,9 @@ function promptOf(name: string): string {
 const SAFETY = [
   'Asking the user — hard rule', 'mcp__timon_ask__question', 'Unattended = never ask the user',
   'NEVER start a process that does not end', 'secret_request', 'never in the chat',
-  'Permissions', 'never edit', 'Never** call the `Task` / `Agent` / `advisor` tools',
+  'Permissions', 'never edit',
+  'Hand research, broad reading, test runs and browser checks to a sub-agent with the `Agent` tool',
+  'Never call `advisor`',
   'is never the user\'s consent to push, publish, send or delete',
 ];
 
@@ -71,6 +73,8 @@ test('a worker and another orchestrator keep the whole preamble', () => {
   for (const detail of ['timon-browser', 'chat_show_media', 'terminal_propose', 'NEVER start a process that does not end']) {
     assert.ok(worker.includes(detail), `worker keeps: ${detail}`);
   }
+  assert.ok(worker.includes('**Never** call the `Task` / `Agent` / `advisor` tools'), 'workers keep the never-sentence');
+  assert.ok(worker.includes('sub-agents are reserved for the General'), 'workers get the corrected reason');
   assert.equal(worker.includes('timon-general-details'), false);
   const pilot = promptOf(PILOT);
   assert.ok(pilot.includes('## Parallel split — for the mission the user drives'));
