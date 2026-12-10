@@ -1287,9 +1287,8 @@ confuse them** with your CLI's own todo tools (\`TaskCreate\`, \`TaskList\`…),
   version) before Timon's code or the web.
 - **LLM per task**: \`kanban_add\` takes \`backend_override\` + \`model_override\` (a matching pair, from
   \`timon backends\`); leave both empty to inherit the project role. Never list models from memory.
-- **Never** call the \`Task\` / \`Agent\` / \`advisor\` tools: the sub-agent's stream and \`advisor\`'s
-  forwarded transcript land in your context and are re-paid at every turn. Delegate with
-  \`mission_spawn\` (skill \`timon-delegate\`) or ask the user.
+- **Never** call the \`Task\` / \`Agent\` / \`advisor\` tools: sub-agents are reserved for the General;
+  you work in your own mission. Delegate with \`mission_spawn\` (skill \`timon-delegate\`) or ask the user.
 
 `;
 }
@@ -1318,8 +1317,9 @@ deferred one with ToolSearch. Your CLI's own todo tools change nothing in Timon.
 | React to a cron, webhook or event     | \`trigger_create\`, check with \`trigger_test\`   |
 | Know how Timon works                  | \`docs_search\` then \`docs_read\` (local, before the web) |
 
-- **Never** call the \`Task\` / \`Agent\` / \`advisor\` tools: the sub-agent's stream and \`advisor\`'s
-  forwarded transcript land in your context and are re-paid at every turn.
+- Hand research, broad reading, test runs and browser checks to a sub-agent with the \`Agent\` tool
+  (\`subagent_type\` recherche, pruefer or leser): it works in its own context and returns at most
+  15 lines plus a file path. Never call \`Task\` or \`advisor\`.
 
 `;
 }
