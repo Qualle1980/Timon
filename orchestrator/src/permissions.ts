@@ -831,12 +831,18 @@ export function userQuestionRefusal(input: RequestInput): string | null {
  * card would only wait for the auto-deny. The message tells the worker what to do instead.
  */
 export function unreachableApproverRefusal(input: Pick<RequestInput, 'mission_id' | 'tool_name' | 'input'>): string | null {
-  // Forms and questions have their own rules and delays (`userQuestionRefusal`, `cardTimeoutMs`);
-  // a person-only action (deploy_rebuild, publish, delete…) is exactly what a person answers.
-  if (input.tool_name === 'ask_user' || isPersonOnlyRequest(input.tool_name, input.input)) return null;
+  // Forms and questions have their own rules and delays (`userQuestionRefusal`, `cardTimeoutMs`).
+  if (input.tool_name === 'ask_user') return null;
   const m = dbApi.getMission(input.mission_id);
   if (!m || !isAutonomousMission(m)) return null;
   if (generalDeciderFor(input)) return null;
+  // A person-only action (deploy_rebuild, publish, delete…) is no exception: with no General
+  // to forward it and no one in front of an unattended mission, its card could only expire.
+  if (isPersonOnlyRequest(input.tool_name, input.input)) {
+    return `${input.tool_name} needs the owner's approval, and this mission runs unattended with no one to ask. `
+      + 'Do not run it: report it to whoever gave you this task in your report '
+      + '(`agent_send_message`, or close the task with `timon task block`).';
+  }
   return `No approval is possible for ${input.tool_name}: this mission runs unattended and no one can approve it. `
     + 'Carry on without this tool, or report the need to whoever gave you this task '
     + '(`agent_send_message`, or close the task with `timon task block` if you cannot proceed).';

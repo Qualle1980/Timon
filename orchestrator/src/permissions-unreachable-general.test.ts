@@ -83,7 +83,22 @@ test('an attended chat mission still shows its card (Wrong: every mission refuse
   await pending;
 });
 
-test('a person-only action keeps its card: the person is who answers it (Wrong: deploy approvals refused)', async () => {
+test('a person-only action of an unattended mission with no General is refused at once, no card (Wrong: waits 5 minutes)', async () => {
+  // A routine that is no task and has no parent: no General has a seat above it.
+  const routine = randomUUID();
+  dbApi.createMission(routine, 'p.coder', 'nightly', { channel: 'routine' });
+  for (const [tool_name, input] of [['deploy_rebuild', { project: 'x' }], ['Bash', { command: 'rm -rf build' }]] as const) {
+    const decision = await requestPermission({ mission_id: routine, agent: 'p.coder', tool_name, input, tool_use_id: randomUUID() });
+    assert.equal(decision.behavior, 'deny', tool_name);
+    const message = decision.behavior === 'deny' ? decision.message : '';
+    assert.match(message, /unattended/, tool_name);
+    assert.match(message, /owner's approval|no one can approve/i, tool_name);
+    assert.equal(listPending(routine).length, 0, `${tool_name}: no card`);
+  }
+  assert.equal(dbApi.listEvents(routine).some((e) => e.type === 'permission_request'), false, 'no request event');
+});
+
+test('a person-only action with a General still goes through it and keeps its card (Wrong: deploy approvals refused)', async () => {
   const worker = taskWorker();
   const pending = requestPermission({
     mission_id: worker, agent: 'p.coder', tool_name: 'deploy_rebuild', input: { project: 'x' }, tool_use_id: randomUUID(),
