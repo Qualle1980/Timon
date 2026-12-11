@@ -22,7 +22,7 @@ import { GENERAL_DETAILS_SKILL_ID, generalDetailsSkill } from './preamble-detail
 export const PRODUCT_SKILLS: ReadonlyArray<{ id: string; content: string; version?: number }> = [
   {
     id: 'timon-task',
-    version: 3,
+    version: 4,
     content: `---
 allowed_tools: ["Bash(timon:*)"]
 ---
@@ -450,6 +450,17 @@ BLOCKED with a misleading reason although the work was done.
 
 The flags are \`--comment-file\` / \`--comment-stdin\`. There is **no** \`--file\`
 flag on \`timon task done\`.
+
+## Closing a \`doc\` task (librarian)
+A \`doc\` task closes with an **outcome**, the same as in your brief: the MCP
+tool \`kanban_mark_as_done\` and its \`doc_outcome\` field, or with the CLI
+\`timon task mark-as-done --doc-outcome <value> --comment "…"\`.
+
+- \`written\`: you wrote or proposed a note.
+- \`nothing_new\`: nothing deserves recording (no comment needed; the General is
+  not woken for it).
+
+A close without \`doc_outcome\` counts as \`written\`. Any other value is refused.
 
 ## Closing your task as BLOCKED
 \`\`\`bash

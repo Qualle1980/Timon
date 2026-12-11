@@ -138,3 +138,15 @@ test('every merge the task and worktree skills prescribe carries the explicit me
     assert.ok(text.includes(refreshMergeMessage('<base>')), id);
   }
 });
+
+test('timon-task tells a doc task to close with doc_outcome (written | nothing_new), same as the librarian', async () => {
+  const { PRODUCT_SKILLS } = await import('./skills-product.js');
+  const skill = PRODUCT_SKILLS.find((s) => s.id === 'timon-task')!;
+  const section = skill.content.match(/## Closing a `doc` task[\s\S]*?(?=\n## )/);
+  assert.ok(section, 'a doc-task closing section exists');
+  assert.match(section![0], /kanban_mark_as_done/);
+  assert.match(section![0], /doc_outcome/);
+  assert.match(section![0], /written/);
+  assert.match(section![0], /nothing_new/);
+  assert.match(section![0], /mark-as-done --doc-outcome/);
+});
