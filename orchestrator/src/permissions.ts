@@ -836,9 +836,14 @@ export function unreachableApproverRefusal(input: Pick<RequestInput, 'mission_id
   const m = dbApi.getMission(input.mission_id);
   if (!m || !isAutonomousMission(m)) return null;
   if (generalDeciderFor(input)) return null;
+  const personOnly = isPersonOnlyRequest(input.tool_name, input.input);
+  // The General's own mission (wake / agent channel) is autonomous too, but its person-only
+  // card (the merge approval of `task_integrate`) is the one a person is there to answer.
+  const general = mainAgentName();
+  if (personOnly && general && m.agent_name.toLowerCase() === general.toLowerCase()) return null;
   // A person-only action (deploy_rebuild, publish, delete…) is no exception: with no General
   // to forward it and no one in front of an unattended mission, its card could only expire.
-  if (isPersonOnlyRequest(input.tool_name, input.input)) {
+  if (personOnly) {
     return `${input.tool_name} needs the owner's approval, and this mission runs unattended with no one to ask. `
       + 'Do not run it: report it to whoever gave you this task in your report '
       + '(`agent_send_message`, or close the task with `timon task block`).';
