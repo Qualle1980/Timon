@@ -67,10 +67,13 @@ test('an autonomous mission arms the form delay on a form and the short one on a
   assert.equal(form.payload.expires_at, form.card.created_at + 30 * MIN);
   await form.pending;
 
-  const tool = openCard('nightly', 'Bash', { command: 'rm -rf build' });
-  assert.equal(tool.card.timeout_ms, 5 * MIN);
-  assert.equal(tool.payload.expires_at, tool.card.created_at + 5 * MIN);
-  await tool.pending;
+  // A routine has no General above it and no person: a tool card could only expire, so it
+  // is refused at once instead of arming the short delay (ticket 66).
+  const decision = await requestPermission({
+    mission_id: 'nightly', agent: 'acme.ops', tool_name: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'tu-nightly-tool',
+  });
+  assert.equal(decision.behavior, 'deny');
+  assert.equal(listPending('nightly').length, 0);
 });
 
 test('a chat mission never expires, form or not, and its card carries no deadline', async () => {

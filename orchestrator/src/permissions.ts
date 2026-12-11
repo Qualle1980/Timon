@@ -825,6 +825,24 @@ export function userQuestionRefusal(input: RequestInput): string | null {
 }
 
 /**
+ * Why a permission request of this mission can get no answer at all, or null. An
+ * autonomous mission has no person in front of it; when no General can answer for it
+ * either (`generalFor` is null: none exists, or the mission is the General's own), its
+ * card would only wait for the auto-deny. The message tells the worker what to do instead.
+ */
+export function unreachableApproverRefusal(input: Pick<RequestInput, 'mission_id' | 'tool_name' | 'input'>): string | null {
+  // Forms and questions have their own rules and delays (`userQuestionRefusal`, `cardTimeoutMs`);
+  // a person-only action (deploy_rebuild, publish, delete…) is exactly what a person answers.
+  if (input.tool_name === 'ask_user' || isPersonOnlyRequest(input.tool_name, input.input)) return null;
+  const m = dbApi.getMission(input.mission_id);
+  if (!m || !isAutonomousMission(m)) return null;
+  if (generalDeciderFor(input)) return null;
+  return `No approval is possible for ${input.tool_name}: this mission runs unattended and no one can approve it. `
+    + 'Carry on without this tool, or report the need to whoever gave you this task '
+    + '(`agent_send_message`, or close the task with `timon task block` if you cannot proceed).';
+}
+
+/**
  * The local files a shell command of this mission would run, read from the
  * mission's folder (`script-preview.ts`), null when it runs none, or `failed`
  * when they could not be read. A preview that cannot be built never keeps the
@@ -1319,6 +1337,17 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
     dbApi.insertEvent(input.mission_id, 'permission_auto_allowed', {
       tool_name: input.tool_name, tool_use_id: input.tool_use_id, rule_id: null, scope: 'task_envelope', reason: envelope,
     });
+    return Promise.resolve(decision);
+  }
+
+  // 3 quater. Nobody can answer: an unattended mission with no General above it. A card
+  //    here would sit until the auto-deny (5 minutes) while no person is watching and no
+  //    General is asked. Refused at once, after the envelope (what a task may do alone
+  //    still runs) and before any card or event. The way through the General is unchanged.
+  const unreachable = unreachableApproverRefusal(input);
+  if (unreachable) {
+    const decision: PermissionDecision = { behavior: 'deny', message: unreachable };
+    RESOLVED.set(key, decision);
     return Promise.resolve(decision);
   }
 
