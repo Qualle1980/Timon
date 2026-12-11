@@ -115,10 +115,6 @@ test('an unreadable manifest, unknown volumes or an unclear fence warn instead o
   assert.equal(short.warnings.length, 1);
 });
 
-test('the Timon home stays refused even when the manifest cannot be read', () => {
-  assert.ok(judge('C:\\timon-home\\x', { manifest: () => null }).refusal);
-});
-
 test('no verdict without an active fence, off Windows, or without a drive path', () => {
   const none = { refusal: null, warnings: [] };
   assert.deepEqual(judge('D:\\wt\\x', { fence: () => 'off' as const }), none);
@@ -126,4 +122,23 @@ test('no verdict without an active fence, off Windows, or without a drive path',
   assert.deepEqual(judge('/home/me/x'), none);
   assert.deepEqual(judgeAgentCwd('a', undefined, on as never), none);
   assert.deepEqual(judge('\\\\server\\share'), none);
+});
+
+test('an unreadable manifest warns on every drive, the system drive and the Timon home included', () => {
+  for (const cwd of ['C:\\Secrets\\x', 'C:\\timon-home\\x', 'D:\\wt\\x', 'C:\\Users\\other\\x']) {
+    const v = judge(cwd, { manifest: () => null });
+    assert.equal(v.refusal, null, cwd);
+    assert.equal(v.warnings.length, 1, cwd);
+    assert.match(v.warnings[0]!, /manifest/i, cwd);
+  }
+});
+
+test('an unknown volume label warns, a known label that is not TimonWorkers still refuses', () => {
+  const unknown = judge('D:\\wt\\x', { drives: () => [{ id: 'D:', type: 3, label: undefined, fs: 'NTFS' }] });
+  assert.equal(unknown.refusal, null);
+  assert.equal(unknown.warnings.length, 1);
+  assert.match(unknown.warnings[0]!, /label/i);
+  // a known empty label is a known label
+  assert.ok(judge('D:\\wt\\x', { drives: () => [{ id: 'D:', type: 3, label: '', fs: 'NTFS' }] }).refusal);
+  assert.ok(judge('D:\\wt\\x').refusal);
 });

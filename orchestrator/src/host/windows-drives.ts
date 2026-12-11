@@ -11,7 +11,8 @@ export type WindowsDrive = {
   readonly id: string;
   /** Win32_LogicalDisk DriveType: 3 is a fixed disk. */
   readonly type: number;
-  readonly label: string;
+  /** The volume label; '' for a ready volume that has none, undefined when the query did not tell. */
+  readonly label: string | undefined;
   readonly fs: string;
 };
 
@@ -34,7 +35,8 @@ export function readWindowsDrives(now: number = Date.now()): WindowsDrive[] | nu
       if (!e || typeof e['DeviceID'] !== 'string' || typeof e['DriveType'] !== 'number') return [];
       return [{
         id: e['DeviceID'].toUpperCase(), type: e['DriveType'],
-        label: typeof e['VolumeName'] === 'string' ? e['VolumeName'] : '',
+        // A ready volume without a label reports a null VolumeName but has a FileSystem; neither means the query failed.
+        label: typeof e['VolumeName'] === 'string' ? e['VolumeName'] : typeof e['FileSystem'] === 'string' ? '' : undefined,
         fs: typeof e['FileSystem'] === 'string' ? e['FileSystem'] : '',
       }];
     });

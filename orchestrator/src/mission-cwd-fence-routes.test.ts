@@ -30,6 +30,7 @@ const owner = createTestAccount(dbApi, { email: 'cwdf-owner@example.test', name:
 for (const [name, cwd] of [
   ['cwdf-fenced', 'D:\\wt\\timon-locks'], ['cwdf-open', 'C:\\work\\proj'], ['cwdf-parent', 'C:\\work\\parent'],
   ['cwdf-grant', 'D:\\shared\\lib'], ['cwdf-volume', 'E:\\repos\\x'], ['cwdf-protected', 'C:\\Secrets\\a'],
+  ['cwdf-home', 'C:\\timon-home\\x'],
 ] as const) {
   upsertAgent({ name, system_prompt: 'Test agent.', config: { cwd, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
 }
@@ -126,6 +127,28 @@ test('allowed with a warning: an unreadable manifest never refuses, on both rout
     assert.equal(r.status, 201, path);
     const json = (await r.json()) as { warnings?: string[] };
     assert.match(json.warnings?.[0] ?? '', /manifest/i, path);
+  }
+});
+
+test('allowed with a warning: an unreadable manifest warns on the system drive too, on both routes', async () => {
+  pin({ manifest: () => null });
+  for (const [path, body] of routes) {
+    for (const agent of ['cwdf-protected', 'cwdf-home']) {
+      const r = await post(path, body(agent));
+      assert.equal(r.status, 201, `${path} ${agent}`);
+      const json = (await r.json()) as { warnings?: string[] };
+      assert.match(json.warnings?.[0] ?? '', /manifest/i, `${path} ${agent}`);
+    }
+  }
+});
+
+test('allowed with a warning: an unknown volume label never refuses, on both routes', async () => {
+  pin({ drives: () => [{ id: 'C:', type: 3, label: 'Windows', fs: 'NTFS' }, { id: 'D:', type: 3, label: undefined, fs: 'NTFS' }] });
+  for (const [path, body] of routes) {
+    const r = await post(path, body('cwdf-fenced'));
+    assert.equal(r.status, 201, path);
+    const json = (await r.json()) as { warnings?: string[] };
+    assert.match(json.warnings?.[0] ?? '', /label/i, path);
   }
 });
 

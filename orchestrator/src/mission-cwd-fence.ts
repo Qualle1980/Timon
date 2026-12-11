@@ -143,20 +143,24 @@ export function judgeAgentCwd(agent: string, cwd: string | null | undefined, dep
   const system = (deps.systemDrive ?? process.env['SystemDrive'] ?? 'C:').slice(0, 2).toUpperCase();
   const drive = `${cwd[0]!.toUpperCase()}:`;
   const facts = (deps.manifest ?? defaultManifest)();
+  // Without the manifest the protected paths and the worker drives are unknown, on every drive: never a verdict.
+  if (!facts) return doubt('the fence manifest cannot be read, so the protected paths and the worker drive are not known');
   const closed = [deps.timonHome ?? TIMON_HOME, ...(deps.userProfile !== undefined ? [deps.userProfile] : process.env['USERPROFILE'] ? [process.env['USERPROFILE']] : []), ...(facts?.protectedPaths ?? [])];
   const rule = { open: facts?.slotFolders ?? [], systemDrive: system, closed };
 
   let openDrives: string[] = [];
   if (drive !== system) {
-    if (!facts) return doubt('the fence manifest cannot be read, so the worker drive is not known');
     const list = (deps.drives ?? readWindowsDrives)();
     if (!list) return doubt('the volumes of this machine cannot be read, so the type and label of the drive are not known');
     const info = list.find((d) => d.id.toUpperCase() === drive);
     if (!info) return doubt(`the drive ${drive} is not among the volumes this machine reports`);
     // Get-FenceDenyDrives: only fixed disks are denied; the worker drive and the TimonWorkers NTFS volume are spared.
+    const workerRoot = facts.slotRoots.some((root) => WHOLE_DRIVE.test(root) && root.slice(0, 2).toUpperCase() === drive);
+    // An unknown label (the query did not tell) is not an empty one: it could be TimonWorkers.
+    if (info.type === 3 && !workerRoot && info.label === undefined) return doubt(`the volume label of drive ${drive} is not known, so it cannot be told whether it is the TimonWorkers volume`);
     const spared = info.type !== 3
-      || (info.label.toLowerCase() === WORKER_VOLUME_LABEL && info.fs.toUpperCase() === 'NTFS')
-      || facts.slotRoots.some((root) => WHOLE_DRIVE.test(root) && root.slice(0, 2).toUpperCase() === drive);
+      || ((info.label ?? '').toLowerCase() === WORKER_VOLUME_LABEL && info.fs.toUpperCase() === 'NTFS')
+      || workerRoot;
     if (spared) openDrives = [drive];
   }
   if (pathReachable(cwd, { ...rule, openDrives })) return none;
