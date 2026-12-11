@@ -2431,7 +2431,7 @@ async function cmdTaskBlock(argv) {
 
 async function cmdTaskUpdate(argv) {
   const id = argv[0];
-  if (!id) { process.stderr.write('usage: timon task update <id> [--status ...] [--priority N] [--title ...] [--scheduled ISO | --clear-scheduled]\n'); process.exit(64); }
+  if (!id) { process.stderr.write('usage: timon task update <id> [--status ...] [--priority N] [--title ...] [--scheduled ISO | --clear-scheduled] [--doc-outcome written|nothing_new]\n'); process.exit(64); }
   const fields = {};
   const status = takeFlag(argv, 'status');
   const priority = takeFlag(argv, 'priority');
@@ -2454,7 +2454,11 @@ async function cmdTaskUpdate(argv) {
   const fallbackBackend = takeFlag(argv, 'fallback-backend');
   const fallbackModel = takeFlag(argv, 'fallback-model');
   const permission = takeFlag(argv, 'permission-mode');
+  // Same as `task done` / `mark-as-done`: forwarded as is, the daemon validates
+  // (written|nothing_new, else 400) and stores it for a DONE doc task only.
+  const docOutcome = takeFlag(argv, 'doc-outcome');
   await assertBackend('task update', backend);
+  if (docOutcome) fields.doc_outcome = docOutcome;
   if (status) fields.status = status;
   if (priority) fields.priority = Number(priority);
   if (title) fields.title = title;

@@ -244,3 +244,47 @@ test('the MCP kanban_update schema and the CLI done command accept doc_outcome',
   assert.match(fn, /takeFlag\(argv, 'doc-outcome'\)/);
   assert.match(fn, /doc_outcome/);
 });
+
+/** Runs the real `timon task update` process against the kanban routes. */
+async function cliTaskUpdate(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const { spawn } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const timon = fileURLToPath(new URL('../bin/timon', import.meta.url));
+  return withApi((base) => new Promise((resolve, reject) => {
+    const env = { ...process.env, TIMON_API: base, TIMON_RESOURCE_GUARD_ENABLED: '0' };
+    delete env.TIMON_API_TOKEN;
+    const child = spawn(process.execPath, [timon, 'task', 'update', ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = ''; let stderr = '';
+    child.stdout.on('data', (c: Buffer | string) => { stdout += String(c); });
+    child.stderr.on('data', (c: Buffer | string) => { stderr += String(c); });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  }));
+}
+
+test('CLI task update --status DONE --doc-outcome nothing_new stores it and enqueues nothing for the General', async () => {
+  const { taskId, missionId } = setup('doc');
+  const r = await cliTaskUpdate([taskId, '--status', 'DONE', '--done-comment', 'Nothing to add.', '--doc-outcome', 'nothing_new']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(dbApi.getTask(taskId)?.doc_outcome, 'nothing_new');
+  handleTaskDone(taskId);
+  assert.equal(mentions('_main', taskId), 0);
+  assert.equal(enqueueMissionReturn(missionId, 'completed'), false);
+});
+
+test('CLI task update --status DONE without --doc-outcome, or with written, is delivered', async () => {
+  for (const extra of [[], ['--doc-outcome', 'written']]) {
+    const { taskId } = setup('doc');
+    const r = await cliTaskUpdate([taskId, '--status', 'DONE', '--done-comment', 'Proposed a note.', ...extra]);
+    assert.equal(r.code, 0, r.stderr);
+    handleTaskDone(taskId);
+    assert.equal(mentions('_main', taskId), 1);
+  }
+});
+
+test('CLI task update rejects an invalid --doc-outcome and leaves the task open', async () => {
+  const { taskId } = setup('doc');
+  const r = await cliTaskUpdate([taskId, '--status', 'DONE', '--done-comment', 'x', '--doc-outcome', 'maybe']);
+  assert.notEqual(r.code, 0);
+  assert.notEqual(dbApi.getTask(taskId)?.status, 'DONE');
+});
