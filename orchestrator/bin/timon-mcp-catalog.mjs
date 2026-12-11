@@ -442,6 +442,14 @@ const TOOLS = [
             'cannot_review → the review is held for the pilot: you could not ' +
             'reach the commit or run a check, which says nothing about the code).',
         },
+        doc_outcome: {
+          type: 'string',
+          enum: ['written', 'nothing_new'],
+          description:
+            'For a `doc` task only: `written` when you wrote or proposed a note, ' +
+            '`nothing_new` when nothing deserves recording (then `comment` is optional and ' +
+            'the General is not woken). Unset counts as written.',
+        },
         merged_sha: {
           type: 'string',
           description:
@@ -458,7 +466,8 @@ const TOOLS = [
             'resolved from your mission.',
         },
       },
-      required: ['comment'],
+      // `comment` is enforced by the daemon: a doc task closed nothing_new may omit it.
+      required: [],
     },
   },
   {
@@ -1685,6 +1694,7 @@ async function runTool(rawName, args, ctx) {
     case 'kanban_mark_as_done': {
       const body = { outcome: 'done', comment: args.comment };
       if (args.verdict !== undefined) body.verdict = args.verdict;
+      if (args.doc_outcome !== undefined) body.doc_outcome = args.doc_outcome;
       if (args.merged_sha !== undefined) body.merged_sha = args.merged_sha;
       if (args.summary !== undefined) body.summary = args.summary;
       if (args.id !== undefined) body.id = args.id;

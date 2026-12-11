@@ -27,6 +27,8 @@ export const parseTaskCloseBody = strictParser({
   reason: z.string().optional(),
   blocked_reason: z.string().optional(),
   verdict: z.unknown().optional(),
+  /** Enum checked by the route (a `doc` task: written | nothing_new). */
+  doc_outcome: z.unknown().optional(),
   /** Hex shape and base checked by the route. */
   merged_sha: z.unknown().optional(),
   /** Clamped or ignored by `parseSummary`: a closing never fails on its summary. */

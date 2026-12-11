@@ -906,7 +906,7 @@ Tasks (Kanban backlog):
                    [--allow "Bash(timon:*),Read(/tmp/*)"]
   timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT]
   timon task block <id> --reason TEXT
-  timon task mark-as-done [id] --comment TEXT|--comment-file PATH|--comment-stdin [--verdict pass|changes_requested|cannot_review] [--merged-sha SHA] [--summary TEXT]
+  timon task mark-as-done [id] --comment TEXT|--comment-file PATH|--comment-stdin [--verdict pass|changes_requested|cannot_review] [--doc-outcome written|nothing_new] [--merged-sha SHA] [--summary TEXT]
                                                closes THE current mission's task (no id to copy)
   timon task mark-merged <id> --sha SHA [--comment TEXT]
                                                branch merged outside Timon: records its merge commit
@@ -2388,16 +2388,19 @@ async function cmdTaskMarkAsDone(argv) {
   const id = argv[0] && !argv[0].startsWith('--') ? argv.shift() : undefined;
   const comment = await readClosingComment(argv);
   const verdict = takeFlag(argv, 'verdict');
+  const docOutcome = takeFlag(argv, 'doc-outcome');
   const mergedSha = takeFlag(argv, 'merged-sha');
   const summary = takeFlag(argv, 'summary');
-  if (!comment) {
+  if (!comment && docOutcome !== 'nothing_new') {
     process.stderr.write('usage: timon task mark-as-done [id] --comment TEXT | --comment-file PATH | --comment-stdin\n' +
-      '       [--verdict pass|changes_requested|cannot_review] [--merged-sha SHA] [--summary TEXT]\n');
+      '       [--verdict pass|changes_requested|cannot_review] [--doc-outcome written|nothing_new] [--merged-sha SHA] [--summary TEXT]\n');
     process.exit(64);
   }
-  const body = { outcome: 'done', comment };
+  const body = { outcome: 'done' };
+  if (comment) body.comment = comment;
   if (id) body.id = id;
   if (verdict) body.verdict = verdict;
+  if (docOutcome) body.doc_outcome = docOutcome;
   if (mergedSha) body.merged_sha = mergedSha;
   if (summary) body.summary = summary;
   const j = await http('POST', '/api/tasks/close', body);
