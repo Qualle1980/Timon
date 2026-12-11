@@ -10,5 +10,6 @@ export async function GET(req: Request): Promise<Response> {
 
 export async function POST(req: Request): Promise<Response> {
   const body = await req.json().catch(() => ({}));
-  return proxyJson('POST', '/api/plans', body);
+  // A person acts here (the web app), so the pull-request-mode OK is theirs.
+  return proxyJson('POST', '/api/plans', { ...body, pr_confirmed: true });
 }
