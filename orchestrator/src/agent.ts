@@ -263,6 +263,38 @@ export function missionEnv(opts: {
    * provider plugin) hands the same value here instead of asking for a second one.
    */
   token?: string;
+  /** Platform the environment is built for; defaults to the running one (a test argument). */
+  platform?: NodeJS.Platform;
+}): NodeJS.ProcessEnv {
+  const env = missionEnvBase(opts);
+  return withPowerShellPolicy(env, opts.platform ?? process.platform);
+}
+
+/**
+ * A worker's PowerShell on Windows cannot start npm.ps1 under the default
+ * (Restricted) execution policy. `PSExecutionPolicyPreference` is read by
+ * PowerShell as the process-scope policy; `RemoteSigned` runs local scripts and
+ * still refuses unsigned downloaded ones. Never Bypass/Unrestricted. A value the
+ * user set (spec env, or the daemon's own environment, which the allowlist
+ * would otherwise drop) wins. Applied last, so the allowlist cannot filter it.
+ */
+function withPowerShellPolicy(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  if (platform !== 'win32') return env;
+  const name = 'psexecutionpolicypreference';
+  if (Object.keys(env).some((k) => k.toLowerCase() === name && env[k] !== undefined)) return env;
+  const daemon = Object.entries(process.env).find(([k, v]) => k.toLowerCase() === name && v);
+  return { ...env, PSExecutionPolicyPreference: daemon ? daemon[1] : 'RemoteSigned' };
+}
+
+function missionEnvBase(opts: {
+  missionId: string;
+  agentName: string;
+  specEnv?: NodeJS.ProcessEnv;
+  cwd?: string;
+  project?: string;
+  secretsEnv?: Record<string, string>;
+  untrusted?: boolean;
+  token?: string;
 }): NodeJS.ProcessEnv {
   const project = opts.project ?? projectFromCwd(opts.cwd) ?? '';
   if (opts.untrusted) return untrustedMissionEnv(opts, project);
