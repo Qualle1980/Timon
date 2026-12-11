@@ -2028,7 +2028,10 @@ async function runTool(rawName, args, ctx) {
       return { name: r?.agent?.name ?? args.name, created: true };
     }
     case 'project_create': {
-      const body = { slug: args.slug, workspace_policy: args.create_workspace === true ? 'create' : 'existing' };
+      // `integration: null` keeps the local merge. Left out, the daemon turns pull-request
+      // mode on by itself for a git folder with a GitHub remote, and an agent then lands
+      // in a mode nobody chose; the owner switches it on deliberately (project_integration_set).
+      const body = { slug: args.slug, workspace_policy: args.create_workspace === true ? 'create' : 'existing', integration: null };
       for (const key of ['name', 'cwd', 'color', 'icon', 'kind', 'status', 'workspace', 'speech']) {
         if (args[key] !== undefined) body[key] = args[key];
       }

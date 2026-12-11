@@ -108,6 +108,22 @@ test('each plan tool calls its route', async () => {
   assert.deepEqual(sent[4]!.body, { agent_name: 'shop.coder' });
 });
 
+test('ticket 64: pr_confirmed is passed through by plan_submit and plan_item_start, and only when given', async () => {
+  const { runTool } = await loadMcpCatalog();
+  const { sent, ctx } = recorder((method: string, path: string) => {
+    if (method === 'GET') return { plan: { id: 'p1', title: 'T', project: 'shop', state: 'open', items: [], summary: {} } };
+    if (path.endsWith('/start')) return { task: { id: 't1' }, item: { id: 7 } };
+    return { plan: { id: 'p1', title: 'T', project: 'shop', state: 'open', items: [], summary: {} } };
+  });
+  await runTool('plan_submit', { title: 'T', project: 'shop', items: [item], pr_confirmed: true }, ctx);
+  await runTool('plan_item_start', { plan_id: 'p1', item_id: 7, agent_name: 'shop.coder', pr_confirmed: true }, ctx);
+  await runTool('plan_item_start', { plan_id: 'p1', item_id: 7, agent_name: 'shop.coder' }, ctx);
+  const posts = sent.filter((s) => s.method === 'POST');
+  assert.equal((posts[0]!.body as Record<string, unknown>).pr_confirmed, true);
+  assert.equal((posts[1]!.body as Record<string, unknown>).pr_confirmed, true);
+  assert.ok(!('pr_confirmed' in (posts[2]!.body as Record<string, unknown>)));
+});
+
 test('the plan tools are General-only, shown in the main conversation', () => {
   for (const name of general.PLAN_TOOLS) {
     assert.ok(general.GENERAL_ONLY_TOOLS.includes(name), `${name} hidden from ordinary missions`);

@@ -386,8 +386,11 @@ test('project create/update and workspace list: the MCP tools and the CLI take t
     const viaMcp = seen.find((x) => x.method === 'POST' && x.url === '/api/projects');
     seen.length = 0;
     assert.equal((await cli(base, ['project', 'create', 'acme', ...flags])).code, 0);
-    assert.deepEqual(seen.find((x) => x.method === 'POST' && x.url === '/api/projects')?.body, viaMcp?.body);
-    assert.deepEqual(viaMcp?.body, { slug: 'acme', workspace_policy: 'existing', ...fields });
+    // Ticket 64: only the MCP tool (an agent) pins the local merge; the CLI is a person's.
+    const { integration, ...mcpBody } = viaMcp?.body ?? {};
+    assert.equal(integration, null);
+    assert.deepEqual(seen.find((x) => x.method === 'POST' && x.url === '/api/projects')?.body, mcpBody);
+    assert.deepEqual(mcpBody, { slug: 'acme', workspace_policy: 'existing', ...fields });
     seen.length = 0;
     assert.equal((await cli(base, ['project', 'create', 'acme', '--workspace', 'New', '--create-workspace'])).code, 0);
     assert.deepEqual(seen.find((x) => x.url === '/api/projects')?.body, { slug: 'acme', workspace_policy: 'create', workspace: 'New' });
