@@ -17,7 +17,7 @@ process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-doc-quiet-return-test
 
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
-const { handleTaskDone } = await import('./wake.js');
+const { handleTaskDone, handleTaskBlocked } = await import('./wake.js');
 const { enqueueMissionReturn } = await import('./mission-return.js');
 const { registerRoutes } = await import('./plugins-bundled/kanban/routes.js');
 const { buildDocDescription, buildVaultToolDocDescription } = await import('./doc-task.js');
@@ -129,3 +129,46 @@ test('both librarian descriptions mention doc_outcome', () => {
   assert.match(buildDocDescription(task, null, vaultLayout(null)), /nothing_new/);
   assert.match(buildVaultToolDocDescription(task, null), /nothing_new/);
 });
+
+/** Messages in the General's inbox that mention the task, whatever their shape. */
+function mentions(agent: string, taskId: string): number {
+  return dbApi.listInbox(agent, { limit: 200 }).filter((m) => m.payload.includes(taskId)).length;
+}
+
+/** A doc task DONE with an outcome, closed straight in the database: no handleTaskDone ran. */
+function doneDoc(outcome: 'written' | 'nothing_new'): { taskId: string; missionId: string } {
+  const s = setup('doc');
+  dbApi.setTaskDocOutcome(s.taskId, outcome);
+  dbApi.updateTaskStatus(s.taskId, 'DONE', { comment: 'closed' });
+  assert.equal(dbApi.isTaskReturnNotified(s.taskId), false);
+  return s;
+}
+
+test('mission-return alone: doc DONE nothing_new enqueues nothing and is marked handled', () => {
+  const { taskId, missionId } = doneDoc('nothing_new');
+  assert.equal(enqueueMissionReturn(missionId, 'completed'), false);
+  assert.equal(mentions('_main', taskId), 0);
+  assert.equal(dbApi.isTaskReturnNotified(taskId), true);
+});
+
+test('mission-return alone: doc DONE written is delivered', () => {
+  const { taskId, missionId } = doneDoc('written');
+  assert.equal(enqueueMissionReturn(missionId, 'completed'), true);
+  assert.equal(mentions('_main', taskId), 1);
+});
+
+for (const outcome of [null, 'nothing_new'] as const) {
+  test(`doc BLOCKED (doc_outcome ${outcome}) is delivered by wake and by mission-return`, () => {
+    const a = setup('doc');
+    dbApi.setTaskDocOutcome(a.taskId, outcome);
+    dbApi.updateTaskStatus(a.taskId, 'BLOCKED', { blockedReason: 'no vault' });
+    handleTaskBlocked(a.taskId, 'no vault');
+    assert.ok(mentions('_main', a.taskId) >= 1);
+
+    const b = setup('doc');
+    dbApi.setTaskDocOutcome(b.taskId, outcome);
+    dbApi.updateTaskStatus(b.taskId, 'BLOCKED', { blockedReason: 'no vault' });
+    assert.equal(enqueueMissionReturn(b.missionId, 'completed'), true);
+    assert.equal(mentions('_main', b.taskId), 1);
+  });
+}
