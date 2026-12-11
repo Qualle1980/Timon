@@ -17,6 +17,8 @@ removeHomeOnExit(TMP_HOME);
 const { requestPermission, listPending, resolvePermission, cardTimeoutMs } = await import('./permissions.js');
 const { resolve: resolveSetting, setSetting, invalidateSettingsCache } = await import('./settings.js');
 const { dbApi } = await import('./db.js');
+const { upsertAgent } = await import('./agent.js');
+const { setMainAgentName } = await import('./main-agent.js');
 
 const MIN = 60_000;
 const plan = { form: { kind: 'series_plan', chantier: 'Nightly chantier', volets: [{ title: 'Front' }] } };
@@ -60,7 +62,13 @@ test('the delay depends on the tool: a form waits longer than an Allow / Deny ca
 });
 
 test('an autonomous mission arms the form delay on a form and the short one on a tool card', async () => {
+  // A worker of a task, with a General above it: its tool card waits (a worker no General can
+  // answer is refused at once instead, ticket 66, see the test below).
+  upsertAgent({ name: 'acme.general', system_prompt: 'the General', config: { backend: 'claude', model: 'opus', role: 'orchestrator', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  setMainAgentName('acme.general');
   dbApi.createMission('nightly', 'acme.ops', 'nightly', { channel: 'routine' });
+  dbApi.createTask('nightly-task', 'nightly job', 'acme.ops', { type: 'code' });
+  dbApi.assignTaskMission('nightly-task', 'nightly');
 
   const form = openCard('nightly', 'ask_user', plan);
   assert.equal(form.card.timeout_ms, 30 * MIN);
@@ -71,6 +79,16 @@ test('an autonomous mission arms the form delay on a form and the short one on a
   assert.equal(tool.card.timeout_ms, 5 * MIN);
   assert.equal(tool.payload.expires_at, tool.card.created_at + 5 * MIN);
   await tool.pending;
+});
+
+test('a routine with no General above it is refused at once, no card and no delay (ticket 66)', async () => {
+  dbApi.createMission('orphan', 'acme.ops', 'nightly', { channel: 'routine' });
+  // Not a task and no parent mission: the General has no seat above it.
+  const decision = await requestPermission({
+    mission_id: 'orphan', agent: 'acme.ops', tool_name: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'tu-orphan-tool',
+  });
+  assert.equal(decision.behavior, 'deny');
+  assert.equal(listPending('orphan').length, 0);
 });
 
 test('a chat mission never expires, form or not, and its card carries no deadline', async () => {

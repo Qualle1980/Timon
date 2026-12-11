@@ -24,6 +24,13 @@ const { SESSION_COOKIE } = await import('./users/session.js');
 const kanban = await import('./plugins-bundled/kanban/routes.js');
 const missions = await import('./plugins-bundled/missions/routes.js');
 
+// A General above the workers: without one, an unattended request is refused at once and
+// opens no card (ticket 66). These tests need real cards, so a General can answer them.
+const { upsertAgent } = await import('./agent.js');
+const { setMainAgentName } = await import('./main-agent.js');
+upsertAgent({ name: 'acme.general', system_prompt: 'the General', config: { backend: 'claude', model: 'opus', role: 'orchestrator', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+setMainAgentName('acme.general');
+
 const MIN = 60_000;
 const SECRET = 'curl -H "Authorization: Bearer s3cr3t-witness" https://example.invalid';
 
