@@ -29,6 +29,7 @@ import { loadConfig } from './agent-config.js';
 import { agentCommunicationAllowed, isDeveloperAccount } from './users/agent-permissions.js';
 import { overrideAuthority, rejectOverride, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
+import { cwdFenceBody } from './mission-cwd-fence.js';
 import { hookRefusal, observe, runFieldsOf } from './supervision/hooks.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { evictIdleMission } from './agent.js';
@@ -169,6 +170,12 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
       ?? spawnOverrideRefusal(overrides, targetConfig, overrideAuthority(req));
     if (overrideRefusal) {
       rejectOverride(req, res, 'spawn.override_denied', `agent:${target.name}`, overrideRefusal);
+      return;
+    }
+    // The worker fence denies the drive of this agent's cwd: refuse now, not at its first file access.
+    const fenced = cwdFenceBody(targetConfig?.cwd);
+    if (fenced) {
+      res.status(409).json(fenced);
       return;
     }
     // A malformed reporting cycle must not create recursive missions.

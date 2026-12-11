@@ -36,6 +36,7 @@ import type { LaunchProvenance } from './launch-boundary.js';
 import { runAttendedByPerson } from './mission-autonomy.js';
 import { isPrivilegedCaller, overrideAuthority, rejectOverride, type SpawnOverrides, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
+import { cwdFenceBody } from './mission-cwd-fence.js';
 import { notePersonTurn } from './general-conversation.js';
 import {
   IdempotencyReservationLostError,
@@ -171,6 +172,15 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
         rejectOverride(req, res, 'spawn.override_denied', `agent:${agent}`, refusal);
         return;
       }
+    }
+    // The worker fence denies the drive of this agent's cwd: refuse now, not at its first file
+    // access. A task's mission works in a clone inside its slot (`fenced-landing.ts`), not here.
+    const taskMeta = body.source_meta && typeof body.source_meta === 'object'
+      ? (body.source_meta as Record<string, unknown>).task_id : null;
+    const fenced = typeof taskMeta === 'string' && taskMeta !== '' ? null : cwdFenceBody(agentConfig?.cwd);
+    if (fenced) {
+      res.status(409).json(fenced);
+      return;
     }
     // Chat slash command: `/<skill> …` at the head of the message → rewritten as an
     // imperative instruction wrapping the request in the skill. No-op if it
