@@ -47,7 +47,7 @@ import {
 } from './windows-fence-manifest.js';
 import { windowsJobRun } from './windows-job.js';
 import {
-  clearSlotMirrors, nodeSlotFs, prepareSlotLaunch, slotCanRead, SlotLaunchRefusal, type SlotFs, type SlotReach,
+  clearSlotMirrors, nodeSlotFs, prepareSlotLaunch, slotCanRead, slotPowerShellPolicy, SlotLaunchRefusal, type SlotFs, type SlotReach,
 } from './windows-slot-files.js';
 import {
   exposeSlotSignIn, foreignFolderCount, listSlotMissionHomes, openSlotMissionHome, slotMissionHomeDir, slotMissionHomeRoot, slotsByMissionPrefix, slotsHoldingMission,
@@ -972,7 +972,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         const cwd = told?.cwd ?? root;
         gitIdentity = told?.gitIdentity;
         fallbackGitIdentity = told?.fallbackGitIdentity;
-        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, WINDOWS_ACCOUNT_FIXED_ENV);
+        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, { ...slotPowerShellPolicy(env()), ...WINDOWS_ACCOUNT_FIXED_ENV });
         const reach = reachOf(manifest, slot);
         const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists, (path) => slotCanRead(path, reach));
         // A program on a data drive or in a place kept from the slot would only fail in the broker.

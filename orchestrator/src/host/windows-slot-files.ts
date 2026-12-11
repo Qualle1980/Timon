@@ -135,6 +135,18 @@ export const WINDOWS_ACCOUNT_MISSION_ENV: readonly string[] = Object.freeze([
 ]);
 
 /**
+ * The PowerShell process policy of a slot child. The worker's PowerShell cannot start the local `npm.ps1`
+ * under the default policy; `PSExecutionPolicyPreference` is read as the process-scope policy and
+ * `RemoteSigned` runs local scripts while still refusing unsigned downloaded ones. A value the operator chose
+ * (the mission's or the daemon's own environment, any case) stays; a provider's never counts, and the default
+ * is never Bypass or Unrestricted. The names are not on any allowlist, so this is the one way they cross.
+ */
+export function slotPowerShellPolicy(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const chosen = Object.entries(env).find(([name, value]) => name.toUpperCase() === 'PSEXECUTIONPOLICYPREFERENCE' && value !== undefined && value !== '');
+  return { PSExecutionPolicyPreference: chosen?.[1] ?? 'RemoteSigned' };
+}
+
+/**
  * Provider variables the slot answers itself: it runs its own copy of the CLI
  * with its own sign-in in its own profile (`slotProgram`), so the operator's
  * sign-in folder and long-lived token stay with the operator.
@@ -485,7 +497,8 @@ export function prepareSlotLaunch(
     };
   }
   // The contract's NEVER names (a private HOME's USERPROFILE, APPDATA) are dropped here, never sent.
-  const merged = { ...gitIdentity, ...provider, ...mission };
+  for (const name of Object.keys(provider)) if (name.toUpperCase() === 'PSEXECUTIONPOLICYPREFERENCE') delete provider[name];
+  const merged = { ...gitIdentity, ...provider, ...mission, ...slotPowerShellPolicy(input.env) };
   const { env } = winfenceEnv(merged, { names: Object.keys(merged), prefixes: [] }, {});
   return { args, env, inDir };
 }
