@@ -1519,11 +1519,10 @@ function grepaiSection(): string {
  * follow a "canonical" instruction that returns 404, and let it believe it has
  * memorised something.
  */
-function preambleMemory(): string {
+function preambleMemory(general = false): string {
   return `## Timon memory
 
-Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
-session). To note a pitfall, decision or preference: \`timon memory rule add "<one actionable
+${memoryOwnership(general)} To note a pitfall, decision or preference: \`timon memory rule add "<one actionable
 sentence>"\` (or the \`memory_rule_add\` tool). A rule is a lasting instruction, never a dated event: what happened on a
 day is no rule. It is a proposal: the rule counts once a person accepts it, so never
 report it as active. It targets you by default; \`--scope project\` reaches everyone in your project. Wider scopes,
@@ -1658,14 +1657,28 @@ report, a comparison or a table to choose well, put it in the \`message\` field 
 }
 
 /**
+ * Whose memory files are whose. A worker mission runs under a CLI account that
+ * also serves an outer session, so its CLI memory belongs to that session. The
+ * General runs under an account of its own: its CLI memory (the MEMORY.md index
+ * and its notes) is its own long-term memory, and telling it to ignore those
+ * files contradicts the memory it was seeded with.
+ */
+function memoryOwnership(general: boolean): string {
+  return general
+    ? `Your CLI's memory folder (the MEMORY.md index and its notes) is your own: read the notes that fit the job and keep
+them current. Timon's memory (rules in the database) is what reaches other agents.`
+    : `Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
+session).`;
+}
+
+/**
  * Memory section for the lean General: read guidance only (no \`memory_rule_add\` —
  * that tool is not on the General profile).
  */
-function preambleMemoryLean(): string {
+function preambleMemoryLean(general = false): string {
   return `## Timon memory
 
-Use Timon's memory, not the memory files of the CLI that runs you (they belong to an outer
-session). Read it with the \`memory_rule_list\` and \`memory_search\` tools (you have no shell for the
+${memoryOwnership(general)} Read Timon's with the \`memory_rule_list\` and \`memory_search\` tools (you have no shell for the
 \`timon\` CLI). **Memory \`.md\` files inject NOTHING** (\`pieges.md\`
 is dead; a project's \`memory/instructions.md\` / \`decisions.md\` are references to \`Read\`): a rule that
 must reach an agent has to exist in the database. Your agent name is in the header of this preamble;
@@ -1682,13 +1695,13 @@ otherwise list \`${timonPath('agents')}\`.
 function timonPreamble(memoryOn: boolean, ctx: PreambleContext): string {
   if (ctx.leanGeneral) {
     return timonPreambleHeadLean(ctx)
-      + (memoryOn && ctx.timonMcp ? preambleMemoryLean() : '')
+      + (memoryOn && ctx.timonMcp ? preambleMemoryLean(ctx.general === true) : '')
       + timonAskingAsLeanGeneral();
   }
   // Memory rules are written with `memory_rule_add` / the `timon` CLI: an agent
   // without Timon's MCP servers has no gesture to follow.
   return timonPreambleHead(ctx)
-    + (memoryOn && ctx.timonMcp ? preambleMemory() : '')
+    + (memoryOn && ctx.timonMcp ? preambleMemory(ctx.general === true) : '')
     + timonPreambleTail(ctx);
 }
 

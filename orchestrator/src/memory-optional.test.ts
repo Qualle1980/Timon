@@ -90,6 +90,25 @@ test('module off: the spawn preamble is well formed, without its memory section'
   assert.ok(on.length > off.length);
 });
 
+test('memory section: the General keeps its own CLI memory, a worker is sent to Timon\'s', async () => {
+  const { setMainAgentName } = await import('./main-agent.js');
+  const backend = getBackend('claude');
+  upsertAgent({ name: 'memoire-general', system_prompt: '# temoin\n', config: { cwd: process.cwd() } });
+  upsertAgent({ name: 'memoire-worker', system_prompt: '# temoin\n', config: { cwd: process.cwd() } });
+  setMainAgentName('memoire-general');
+  try {
+    const general = withMemory(true, () => buildEffectivePrompt('memoire-general', loadConfig('memoire-general'), backend, 'une mission'));
+    assert.match(general, /memory folder \(the MEMORY\.md index and its notes\) is your own/);
+    assert.doesNotMatch(general, /not the memory files of the CLI/, 'no contradiction with the General\'s own memory');
+
+    const worker = withMemory(true, () => buildEffectivePrompt('memoire-worker', loadConfig('memoire-worker'), backend, 'une mission'));
+    assert.match(worker, /not the memory files of the CLI that runs you/);
+    assert.doesNotMatch(worker, /is your own: read the notes/);
+  } finally {
+    setMainAgentName('');
+  }
+});
+
 test('outside a booted kernel, everything counts as active: the CLI and the tests do not change behaviour', () => {
   resetActiveModules();
   assert.equal(moduleActive(MEMORY), true, 'no kernel spoke: nothing is cut');
