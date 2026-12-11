@@ -643,8 +643,11 @@ export function closeTask(
   // from the stored row. Rewritten on every close so a reopened task never
   // shows the summary of an earlier attempt.
   dbApi.setTaskDoneSummary(taskId, status === 'DONE' ? opts.summary ?? null : null);
-  // Same rule: only a `doc` task carries it, rewritten on every close.
-  dbApi.setTaskDocOutcome(taskId, status === 'DONE' && task.type === 'doc' ? opts.docOutcome ?? null : null);
+  // Same rule: only a `doc` task carries it. A caller that passes no value (the landing
+  // pump closing a worker-slot doc task) must not wipe one already stored, or a quiet
+  // nothing_new would turn into a delivered return. BLOCKED always clears it.
+  if (status !== 'DONE') dbApi.setTaskDocOutcome(taskId, null);
+  else if (task.type === 'doc' && opts.docOutcome !== undefined) dbApi.setTaskDocOutcome(taskId, opts.docOutcome);
   // Prefix the report so missing work or merge evidence stays visible in review.
   if (status === 'DONE' && task.type === 'code' && task.branch_name) {
     const git = inspectGitBranch(task.worktree_path, task.branch_name, task.base_branch, task.pipeline, task.merged_commit_sha);

@@ -19,7 +19,7 @@ const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { handleTaskDone, handleTaskBlocked } = await import('./wake.js');
 const { enqueueMissionReturn } = await import('./mission-return.js');
-const { registerRoutes } = await import('./plugins-bundled/kanban/routes.js');
+const { registerRoutes, closeTask } = await import('./plugins-bundled/kanban/routes.js');
 const { buildDocDescription, buildVaultToolDocDescription } = await import('./doc-task.js');
 const { vaultLayout } = await import('./vault-layout.js');
 
@@ -287,4 +287,26 @@ test('CLI task update rejects an invalid --doc-outcome and leaves the task open'
   const r = await cliTaskUpdate([taskId, '--status', 'DONE', '--done-comment', 'x', '--doc-outcome', 'maybe']);
   assert.notEqual(r.code, 0);
   assert.notEqual(dbApi.getTask(taskId)?.status, 'DONE');
+});
+
+test('landing path: closeTask without docOutcome keeps a stored nothing_new and enqueues nothing', async () => {
+  const { taskId, missionId } = setup('doc');
+  dbApi.setTaskDocOutcome(taskId, 'nothing_new');
+  // What landing-pump closeLanded does: no docOutcome in the options.
+  closeTask(taskId, dbApi.getTask(taskId)!, 'DONE', { doneComment: 'Taken over as abc' });
+  assert.equal(dbApi.getTask(taskId)?.doc_outcome, 'nothing_new');
+  handleTaskDone(taskId);
+  assert.equal(mentions('_main', taskId), 0);
+  assert.equal(enqueueMissionReturn(missionId, 'completed'), false);
+});
+
+test('closeTask BLOCKED clears a stored doc_outcome; an explicit value replaces it', () => {
+  const a = setup('doc');
+  dbApi.setTaskDocOutcome(a.taskId, 'nothing_new');
+  closeTask(a.taskId, dbApi.getTask(a.taskId)!, 'BLOCKED', { blockedReason: 'no vault' });
+  assert.equal(dbApi.getTask(a.taskId)?.doc_outcome, null);
+  const b = setup('doc');
+  dbApi.setTaskDocOutcome(b.taskId, 'nothing_new');
+  closeTask(b.taskId, dbApi.getTask(b.taskId)!, 'DONE', { doneComment: 'x', docOutcome: 'written' });
+  assert.equal(dbApi.getTask(b.taskId)?.doc_outcome, 'written');
 });
