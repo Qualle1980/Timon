@@ -27,7 +27,10 @@ const { setCwdFenceDepsForTest } = await import('./mission-cwd-fence.js');
 const { createTestAccount } = await import('../tests/helpers/accounts.js');
 
 const owner = createTestAccount(dbApi, { email: 'cwdf-owner@example.test', name: 'Owner', passwordHash: 'x', isSuperadmin: true });
-for (const [name, cwd] of [['cwdf-fenced', 'D:\\wt\\timon-locks'], ['cwdf-open', 'C:\\work\\proj'], ['cwdf-parent', 'C:\\work\\parent']] as const) {
+for (const [name, cwd] of [
+  ['cwdf-fenced', 'D:\\wt\\timon-locks'], ['cwdf-open', 'C:\\work\\proj'], ['cwdf-parent', 'C:\\work\\parent'],
+  ['cwdf-grant', 'D:\\shared\\lib'], ['cwdf-volume', 'E:\\repos\\x'], ['cwdf-protected', 'C:\\Secrets\\a'],
+] as const) {
   upsertAgent({ name, system_prompt: 'Test agent.', config: { cwd, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
 }
 const parent = randomUUID();
@@ -59,8 +62,20 @@ const routes: Array<[string, (agent: string) => unknown]> = [
   ['/api/missions/delegate', (agent) => ({ agent_name: agent, mission: 'build it' })],
 ];
 
-test('with the fence active, a fenced cwd is refused 409 on both routes and nothing launches', async () => {
-  setCwdFenceDepsForTest({ platform: 'win32', fenceActive: () => true, systemDrive: 'C:', workerRoots: () => ['W:\\'] });
+const facts = () => ({ slotFolders: ['W:\\w1', 'W:\\runtime'], slotRoots: ['W:\\w1'], protectedPaths: ['C:\\Secrets'] });
+const baseDeps = {
+  platform: 'win32' as const, fence: () => 'active' as const, systemDrive: 'C:', timonHome: 'C:\\timon-home', userProfile: 'C:\\Users\\op',
+  manifest: facts,
+  drives: () => [
+    { id: 'C:', type: 3, label: 'Windows', fs: 'NTFS' }, { id: 'D:', type: 3, label: 'Data', fs: 'NTFS' },
+    { id: 'E:', type: 3, label: 'TimonWorkers', fs: 'NTFS' }, { id: 'W:', type: 3, label: 'Slots', fs: 'NTFS' },
+  ],
+  grants: (agent: string) => (agent === 'cwdf-grant' ? ['D:\\shared'] : []),
+};
+const pin = (extra: Record<string, unknown> = {}): void => setCwdFenceDepsForTest({ ...baseDeps, ...extra } as never);
+
+test('denied: a fixed drive without grant (D:\\wt) is 409 on both routes and nothing launches', async () => {
+  pin();
   for (const [path, body] of routes) {
     const before = launches;
     const r = await post(path, body('cwdf-fenced'));
@@ -73,11 +88,54 @@ test('with the fence active, a fenced cwd is refused 409 on both routes and noth
   }
 });
 
-test('an allowed cwd, an inactive fence and another platform spawn as before', async () => {
-  setCwdFenceDepsForTest({ platform: 'win32', fenceActive: () => true, systemDrive: 'C:', workerRoots: () => ['W:\\'] });
-  for (const [path, body] of routes) assert.equal((await post(path, body('cwdf-open'))).status, 201, path);
-  for (const deps of [{ fenceActive: () => false }, { platform: 'linux' as const }]) {
-    setCwdFenceDepsForTest({ platform: 'win32', fenceActive: () => true, systemDrive: 'C:', workerRoots: () => ['W:\\'], ...deps });
-    for (const [path, body] of routes) assert.equal((await post(path, body('cwdf-fenced'))).status, 201, path);
+test('denied: a protected path on the system drive is 409 on both routes', async () => {
+  pin();
+  for (const [path, body] of routes) {
+    const r = await post(path, body('cwdf-protected'));
+    assert.equal(r.status, 409, path);
+    assert.equal(((await r.json()) as { code: string }).code, 'mission_cwd_fenced', path);
+  }
+});
+
+test('allowed: the system drive and the TimonWorkers volume spawn without warnings on both routes', async () => {
+  pin();
+  for (const [path, body] of routes) {
+    for (const agent of ['cwdf-open', 'cwdf-volume']) {
+      const r = await post(path, body(agent));
+      assert.equal(r.status, 201, `${path} ${agent}`);
+      assert.equal(((await r.json()) as { warnings?: string[] }).warnings, undefined, `${path} ${agent}`);
+    }
+  }
+});
+
+test('allowed with a warning: a granted folder spawns on both routes and names the grant', async () => {
+  pin();
+  for (const [path, body] of routes) {
+    const r = await post(path, body('cwdf-grant'));
+    assert.equal(r.status, 201, path);
+    const json = (await r.json()) as { mission_id: string; warnings?: string[] };
+    assert.equal(json.warnings?.length, 1, path);
+    assert.match(json.warnings![0]!, /D:\\shared/, path);
+  }
+});
+
+test('allowed with a warning: an unreadable manifest never refuses, on both routes', async () => {
+  pin({ manifest: () => null });
+  for (const [path, body] of routes) {
+    const r = await post(path, body('cwdf-fenced'));
+    assert.equal(r.status, 201, path);
+    const json = (await r.json()) as { warnings?: string[] };
+    assert.match(json.warnings?.[0] ?? '', /manifest/i, path);
+  }
+});
+
+test('an inactive fence and another platform spawn as before, without warnings', async () => {
+  for (const extra of [{ fence: () => 'off' as const }, { platform: 'linux' as const }]) {
+    pin(extra);
+    for (const [path, body] of routes) {
+      const r = await post(path, body('cwdf-fenced'));
+      assert.equal(r.status, 201, path);
+      assert.equal(((await r.json()) as { warnings?: string[] }).warnings, undefined, path);
+    }
   }
 });

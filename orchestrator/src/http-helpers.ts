@@ -36,7 +36,7 @@ import type { LaunchProvenance } from './launch-boundary.js';
 import { runAttendedByPerson } from './mission-autonomy.js';
 import { isPrivilegedCaller, overrideAuthority, rejectOverride, type SpawnOverrides, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
-import { cwdFenceBody } from './mission-cwd-fence.js';
+import { cwdFenceCheck, cwdWarningsField } from './mission-cwd-fence.js';
 import { notePersonTurn } from './general-conversation.js';
 import {
   IdempotencyReservationLostError,
@@ -177,9 +177,9 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
     // access. A task's mission works in a clone inside its slot (`fenced-landing.ts`), not here.
     const taskMeta = body.source_meta && typeof body.source_meta === 'object'
       ? (body.source_meta as Record<string, unknown>).task_id : null;
-    const fenced = typeof taskMeta === 'string' && taskMeta !== '' ? null : cwdFenceBody(agentConfig?.cwd);
-    if (fenced) {
-      res.status(409).json(fenced);
+    const fenced = typeof taskMeta === 'string' && taskMeta !== '' ? { body: null, warnings: [] } : cwdFenceCheck(agent, agentConfig?.cwd);
+    if (fenced.body) {
+      res.status(409).json(fenced.body);
       return;
     }
     // Chat slash command: `/<skill> …` at the head of the message → rewritten as an
@@ -378,7 +378,7 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
           console.error(`[spawn] current General conversation not noted for ${missionId}:`, (noteErr as Error).message);
         }
       }
-      res.status(201).json({ mission_id: missionId, ...skippedAttachmentsField(skipped) });
+      res.status(201).json({ mission_id: missionId, ...skippedAttachmentsField(skipped), ...cwdWarningsField(fenced.warnings) });
     } catch (err) {
       if (err instanceof IdempotencyReservationLostError) {
         res.status(409).json(apiError(
@@ -390,7 +390,7 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
       }
       if (completed) {
         // Spawn + complete already finished; surface the mission id.
-        res.status(201).json({ mission_id: missionId, ...skippedAttachmentsField(skipped) });
+        res.status(201).json({ mission_id: missionId, ...skippedAttachmentsField(skipped), ...cwdWarningsField(fenced.warnings) });
         return;
       }
       const effectBegan = missionRowExists(missionId);

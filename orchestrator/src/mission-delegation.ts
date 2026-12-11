@@ -29,7 +29,7 @@ import { loadConfig } from './agent-config.js';
 import { agentCommunicationAllowed, isDeveloperAccount } from './users/agent-permissions.js';
 import { overrideAuthority, rejectOverride, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
-import { cwdFenceBody } from './mission-cwd-fence.js';
+import { cwdFenceCheck, cwdWarningsField } from './mission-cwd-fence.js';
 import { hookRefusal, observe, runFieldsOf } from './supervision/hooks.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { evictIdleMission } from './agent.js';
@@ -173,9 +173,9 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
       return;
     }
     // The worker fence denies the drive of this agent's cwd: refuse now, not at its first file access.
-    const fenced = cwdFenceBody(targetConfig?.cwd);
-    if (fenced) {
-      res.status(409).json(fenced);
+    const fenced = cwdFenceCheck(target.name, targetConfig?.cwd);
+    if (fenced.body) {
+      res.status(409).json(fenced.body);
       return;
     }
     // A malformed reporting cycle must not create recursive missions.
@@ -273,7 +273,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
       } catch (lineageErr) {
         console.error(`[delegate] lineage after complete failed for ${missionId}:`, (lineageErr as Error).message);
       }
-      res.status(201).json({ mission_id: missionId });
+      res.status(201).json({ mission_id: missionId, ...cwdWarningsField(fenced.warnings) });
     } catch (err) {
       if (err instanceof IdempotencyReservationLostError) {
         res.status(409).json(apiError(
@@ -284,7 +284,7 @@ export function createDelegationHandler(launch: typeof spawnAgent = spawnAgent) 
         return;
       }
       if (completed) {
-        res.status(201).json({ mission_id: missionId });
+        res.status(201).json({ mission_id: missionId, ...cwdWarningsField(fenced.warnings) });
         return;
       }
       const effectBegan = missionRowExists(missionId);
