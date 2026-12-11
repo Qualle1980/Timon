@@ -117,6 +117,7 @@ export const tools = [
         title: { type: 'string', description: 'Short title of the plan (new plan only).' },
         project: { type: 'string', description: 'Project slug (new plan only).' },
         goal: { type: 'string', description: 'What the whole plan achieves (new plan only).' },
+        pr_confirmed: { type: 'boolean', description: 'Set true ONLY with the owner\'s explicit OK, when the project is on pull-request mode (new plan only). Without it the daemon refuses with plan_pr_mode_unconfirmed; the alternative is project_integration_set with reset: true.' },
         items: {
           type: 'array', minItems: 1, maxItems: 12,
           items: {
@@ -173,6 +174,7 @@ export const tools = [
         item_id: { type: 'integer', description: 'Package id (`id` of the item in plan_get).' },
         agent_name: { type: 'string', description: 'Agent that runs the task.' },
         priority: { type: 'integer', minimum: 0, maximum: 10 },
+        pr_confirmed: { type: 'boolean', description: 'Set true ONLY with the owner\'s explicit OK, when the project is on pull-request mode (the package would open a branch and a pull request). Without it the daemon refuses with plan_pr_mode_unconfirmed; the alternative is project_integration_set with reset: true.' },
       },
       required: ['plan_id', 'item_id', 'agent_name'],
     },
@@ -583,6 +585,7 @@ export const handlers = {
       raw = await call('POST', `/api/plans/${enc(args.plan_id)}/items`, { items: args.items, reason: args.reason });
     } else {
       const body = { title: args.title, project: args.project, items: args.items };
+      if (args.pr_confirmed !== undefined) body.pr_confirmed = args.pr_confirmed;
       if (args.goal !== undefined) body.goal = args.goal;
       raw = await call('POST', '/api/plans', body);
     }
@@ -601,6 +604,7 @@ export const handlers = {
   async plan_item_start(args, { call }) {
     const body = { agent_name: args.agent_name };
     if (args.priority !== undefined) body.priority = args.priority;
+    if (args.pr_confirmed !== undefined) body.pr_confirmed = args.pr_confirmed;
     const started = await call('POST', `/api/plans/${enc(args.plan_id)}/items/${enc(String(args.item_id))}/start`, body);
     const got = await call('GET', `/api/plans/${enc(args.plan_id)}`);
     const change = compactPlanChange(got.plan, started.item);
