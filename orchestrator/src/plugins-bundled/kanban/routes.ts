@@ -2093,6 +2093,15 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     // Before any write, like the delegation check: a refused link changes nothing.
     const todo = parseTodoLink(req, body.todo_id);
     if (!todo.ok) { res.status(400).json(todo.body); return; }
+    // Same enum as `POST /api/tasks/close`, checked before any write.
+    let docOutcome: 'written' | 'nothing_new' | null = null;
+    if (body.doc_outcome !== undefined && body.doc_outcome !== null) {
+      if (body.doc_outcome !== 'written' && body.doc_outcome !== 'nothing_new') {
+        res.status(400).json(apiError('task_doc_outcome_invalid', `invalid doc_outcome "${String(body.doc_outcome)}" (expected: written | nothing_new)`));
+        return;
+      }
+      docOutcome = body.doc_outcome;
+    }
     // The merge sha's shape and base, checked with the rest: every refusal
     // comes before the first write, so a 400 or 409 leaves the task untouched.
     const sha = typeof body.merged_commit_sha === 'string' ? body.merged_commit_sha : null;
@@ -2160,6 +2169,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
             doneComment: body.done_comment ?? undefined,
             blockedReason: body.blocked_reason ?? undefined,
             summary: parseSummary(body.done_summary),
+            docOutcome,
             // Only a browser session: an agent, the CLI or a plugin blocking a
             // task still hands it to the pilot.
             byPerson: isPersonAuth(req.auth),

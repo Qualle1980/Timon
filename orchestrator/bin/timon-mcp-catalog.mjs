@@ -379,6 +379,11 @@ const TOOLS = [
         },
         blocked_reason: { type: 'string' },
         done_comment: { type: 'string' },
+        doc_outcome: {
+          type: 'string',
+          enum: ['written', 'nothing_new'],
+          description: 'With status DONE on a `doc` task: `written` or `nothing_new` (the General is not woken). Unset counts as written. Prefer kanban_mark_as_done.',
+        },
         merged_commit_sha: {
           type: 'string',
           description: "Merge commit SHA (7-40 hex). Required to close a type='merge' task as DONE: the merge guard refuses DONE without this sha.",

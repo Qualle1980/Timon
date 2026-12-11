@@ -53,6 +53,8 @@ export const TASK_UPDATE_FIELDS = {
   todo_id: z.unknown(),
   /** Human summary, read only when this call closes the task as DONE. */
   done_summary: z.string().nullable(),
+  /** Enum checked by the route (a `doc` task closed DONE: written | nothing_new). */
+  doc_outcome: z.unknown(),
 } as const;
 
 export const TaskUpdateBodySchema = z.object(TASK_UPDATE_FIELDS).partial().strict();

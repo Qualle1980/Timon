@@ -172,3 +172,75 @@ for (const outcome of [null, 'nothing_new'] as const) {
     assert.equal(mentions('_main', b.taskId), 1);
   });
 }
+
+/** `PUT /api/tasks/:id` with status DONE: the path `timon task done <id>` and `kanban_update` take. */
+async function putDone(taskId: string, body: Record<string, unknown>): Promise<number> {
+  return withApi(async (base) => {
+    const r = await fetch(`${base}/api/tasks/${taskId}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'DONE', ...body }),
+    });
+    return r.status;
+  });
+}
+
+test('PUT status DONE with doc_outcome nothing_new stores it and enqueues nothing for the General', async () => {
+  const { taskId, missionId } = setup('doc');
+  assert.equal(await putDone(taskId, { doc_outcome: 'nothing_new', done_comment: 'Nothing to add.' }), 200);
+  assert.equal(dbApi.getTask(taskId)?.doc_outcome, 'nothing_new');
+  handleTaskDone(taskId);
+  assert.equal(mentions('_main', taskId), 0);
+  assert.equal(enqueueMissionReturn(missionId, 'completed'), false);
+  assert.equal(mentions('_main', taskId), 0);
+});
+
+test('PUT status DONE with doc_outcome written, or none, is delivered', async () => {
+  for (const extra of [{ doc_outcome: 'written' }, {}]) {
+    const { taskId } = setup('doc');
+    assert.equal(await putDone(taskId, { done_comment: 'Proposed a note.', ...extra }), 200);
+    handleTaskDone(taskId);
+    assert.equal(mentions('_main', taskId), 1);
+  }
+});
+
+test('PUT status DONE with an invalid doc_outcome is rejected and leaves the task open', async () => {
+  const { taskId } = setup('doc');
+  assert.equal(await putDone(taskId, { doc_outcome: 'maybe', done_comment: 'x' }), 400);
+  assert.notEqual(dbApi.getTask(taskId)?.status, 'DONE');
+});
+
+test('PUT status DONE nothing_new on a non-doc task is still delivered', async () => {
+  const { taskId } = setup('code');
+  assert.equal(await putDone(taskId, { doc_outcome: 'nothing_new', done_comment: 'work' }), 200);
+  handleTaskDone(taskId);
+  assert.equal(mentions('_main', taskId), 1);
+});
+
+test('the librarian system prompt closes with doc_outcome, like both doc task descriptions', async () => {
+  const { LIBRARIAN_SYSTEM_PROMPT } = await import('./librarian.js');
+  assert.match(LIBRARIAN_SYSTEM_PROMPT, /doc_outcome/);
+  assert.match(LIBRARIAN_SYSTEM_PROMPT, /nothing_new/);
+  assert.match(LIBRARIAN_SYSTEM_PROMPT, /kanban_mark_as_done/);
+  // The old instruction (no field) must be gone, and nobody names a flag the command lacks.
+  assert.doesNotMatch(LIBRARIAN_SYSTEM_PROMPT, /task done <TASK_ID> --comment "summary"/);
+  const task = dbApi.getTask(setup('code').taskId)!;
+  for (const text of [buildDocDescription(task, null, vaultLayout(null)), buildVaultToolDocDescription(task, null)]) {
+    assert.match(text, /kanban_mark_as_done/);
+    assert.match(text, /timon task mark-as-done[^`]*--doc-outcome/);
+  }
+});
+
+test('the MCP kanban_update schema and the CLI done command accept doc_outcome', async () => {
+  const catalog = await import('../bin/timon-mcp-catalog.mjs') as {
+    TOOLS: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }>;
+  };
+  const update = catalog.TOOLS.find((t) => t.name === 'kanban_update');
+  assert.ok(update?.inputSchema.properties.doc_outcome, 'kanban_update schema lacks doc_outcome');
+  const { readFileSync } = await import('node:fs');
+  const cli = readFileSync(new URL('../bin/timon', import.meta.url), 'utf8');
+  const start = cli.indexOf('async function cmdTaskDone(');
+  const fn = cli.slice(start, cli.indexOf('async function cmdTaskMarkMerged', start));
+  assert.match(fn, /takeFlag\(argv, 'doc-outcome'\)/);
+  assert.match(fn, /doc_outcome/);
+});
