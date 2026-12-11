@@ -2283,6 +2283,9 @@ db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_todo_id ON tasks(todo_id)`);
 // sentences). Shown on the return card in the chat; `done_comment` stays the
 // full report for the pilot. Rewritten on every close, NULL when absent.
 if (!taskCols.includes('done_summary')) db.exec(`ALTER TABLE tasks ADD COLUMN done_summary TEXT`);
+// How a librarian closed a `doc` task: 'written' (a note or proposal) or 'nothing_new'.
+// The wake skips the return to the General for the latter. NULL = not stated.
+if (!taskCols.includes('doc_outcome')) db.exec(`ALTER TABLE tasks ADD COLUMN doc_outcome TEXT`);
 // First dispatch of the task (TODO #424): set once, never cleared, so a requeue
 // or a restart of the same task does not announce it a second time. Tasks that
 // already ran when this column appeared are stamped with their last move, or a
@@ -2955,6 +2958,8 @@ export type TaskRow = {
   todo_id: number | null;
   /** Human-facing summary given at close (see migration). NULL = none. */
   done_summary: string | null;
+  /** How a librarian closed a `doc` task; null = not stated (see migration). */
+  doc_outcome: 'written' | 'nothing_new' | null;
   /** First dispatch (see migration). NULL = never started. */
   started_at: number | null;
   /** Task this one follows, when the orchestrator created it (see migration). */
@@ -3749,6 +3754,9 @@ const setTaskMergedShaStmt = db.prepare(
 const appendTaskDoneCommentStmt = db.prepare(
   `UPDATE tasks SET done_comment = CASE WHEN done_comment IS NULL OR done_comment = '' THEN @text
      ELSE done_comment || char(10) || char(10) || @text END, updated_at = @now WHERE id = @id`,
+);
+const setTaskDocOutcomeStmt = db.prepare(
+  `UPDATE tasks SET doc_outcome = ? WHERE id = ?`,
 );
 const setTaskDoneSummaryStmt = db.prepare(
   `UPDATE tasks SET done_summary = ? WHERE id = ?`,
@@ -6836,6 +6844,9 @@ export const dbApi = {
     const prev = getTaskStmt.get(id) as TaskRow | undefined;
     appendTaskDoneCommentStmt.run({ id, text, now: Date.now() });
     publishTaskDiff(prev);
+  },
+  setTaskDocOutcome(id: string, outcome: 'written' | 'nothing_new' | null): void {
+    setTaskDocOutcomeStmt.run(outcome, id);
   },
   setTaskDoneSummary(id: string, summary: string | null): void {
     setTaskDoneSummaryStmt.run(summary, id);

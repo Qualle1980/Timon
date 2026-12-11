@@ -31,6 +31,14 @@ import { missionStepProgress } from './mission-progress.js';
 
 export type MissionReturnStatus = 'completed' | 'failed' | 'terminated';
 
+/**
+ * A `doc` task its librarian closed DONE with `doc_outcome: nothing_new`: its return
+ * would only wake the General for an empty report. The `task_done` event is untouched.
+ */
+export function isQuietDocReturn(task: { type: string; status: string; doc_outcome?: string | null }): boolean {
+  return task.type === 'doc' && task.status === 'DONE' && task.doc_outcome === 'nothing_new';
+}
+
 /** The mission's step list when steps are left on it, else null. */
 function unfinishedProgress(missionId: string): { done: number; total: number; step: string | null } | null {
   const p = missionStepProgress(missionId);
@@ -59,6 +67,12 @@ export function enqueueMissionReturn(
   if (m.parent_agent === m.agent_name) return false;
   const task = m.task_id ? dbApi.getTask(m.task_id) : null;
   if (task && dbApi.isTaskReturnNotified(task.id)) return false;
+  // Nothing new documented: handled, never delivered (and never retried).
+  if (task && isQuietDocReturn(task)) {
+    dbApi.markTaskReturnNotified(task.id);
+    dbApi.markMissionReturnNotified(missionId);
+    return false;
+  }
   if (dbApi.isMissionReturnNotified(missionId)) return false;
 
   const finalText = task ? null : dbApi.getMissionFinalText(missionId);

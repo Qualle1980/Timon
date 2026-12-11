@@ -112,7 +112,7 @@ import {
   steerMission,
 } from './agent.js';
 import { GENERAL_PERMISSION_WAKE_WORD } from './permissions.js';
-import { enqueueMissionReturn } from './mission-return.js';
+import { enqueueMissionReturn, isQuietDocReturn } from './mission-return.js';
 import { cooldownReason, isBackendCoolingDown, redirectIfStillDry } from './backend-fallback.js';
 import { agentDir } from './paths.js';
 import { canonicalAgentName } from './agent-config.js';
@@ -1939,6 +1939,11 @@ export function handleTaskDone(taskId: string): void {
   // a loop. `mission.agent_name` when the task ran in a mission, the assignee
   // otherwise.
   if (recipient === (mission?.agent_name ?? task.agent_name)) return;
+  // A librarian with nothing new to record: handled, not delivered. `task_done` already went out.
+  if (isQuietDocReturn(task)) {
+    dbApi.markTaskReturnNotified(taskId);
+    return;
+  }
 
   dbApi.enqueueMessage({
     id: randomUUID(),

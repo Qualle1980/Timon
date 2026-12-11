@@ -906,7 +906,7 @@ Tasks (Kanban backlog):
                    [--allow "Bash(timon:*),Read(/tmp/*)"]
   timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT]
   timon task block <id> --reason TEXT
-  timon task mark-as-done [id] --comment TEXT|--comment-file PATH|--comment-stdin [--verdict pass|changes_requested|cannot_review] [--merged-sha SHA] [--summary TEXT]
+  timon task mark-as-done [id] --comment TEXT|--comment-file PATH|--comment-stdin [--verdict pass|changes_requested|cannot_review] [--doc-outcome written|nothing_new] [--merged-sha SHA] [--summary TEXT]
                                                closes THE current mission's task (no id to copy)
   timon task mark-merged <id> --sha SHA [--comment TEXT]
                                                branch merged outside Timon: records its merge commit
@@ -2280,7 +2280,7 @@ async function cmdTaskCreate(argv) {
 
 async function cmdTaskDone(argv) {
   const id = argv[0];
-  if (!id) { process.stderr.write('usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT]\n'); process.exit(64); }
+  if (!id) { process.stderr.write('usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--doc-outcome written|nothing_new] [--merged-sha SHA] [--summary TEXT]\n'); process.exit(64); }
   // Comment: --comment TEXT (inline, short) OR --comment-file PATH OR
   // --comment-stdin (reads stdin). The last two avoid any shell-quoting
   // truncation when the agent produces a long done_comment (e.g. a verbose
@@ -2299,6 +2299,7 @@ async function cmdTaskDone(argv) {
   }
   const mergedSha = takeFlag(argv, 'merged-sha');
   const summary = takeFlag(argv, 'summary');
+  const docOutcome = takeFlag(argv, 'doc-outcome');
   // If the merger agent performed a merge → record the sha BEFORE marking
   // DONE. The orchestrator's merge guard refuses a type='merge' task's DONE
   // transition without merged_commit_sha: the reverse order would make the
@@ -2310,6 +2311,7 @@ async function cmdTaskDone(argv) {
   }
   const update = { status: 'DONE', done_comment: comment };
   if (summary) update.done_summary = summary;
+  if (docOutcome) update.doc_outcome = docOutcome;
   await http('PUT', `/api/tasks/${id}`, update);
   process.stdout.write(`task ${id} → DONE\n`);
   if (comment) process.stdout.write(`comment: ${comment}\n`);
@@ -2388,16 +2390,19 @@ async function cmdTaskMarkAsDone(argv) {
   const id = argv[0] && !argv[0].startsWith('--') ? argv.shift() : undefined;
   const comment = await readClosingComment(argv);
   const verdict = takeFlag(argv, 'verdict');
+  const docOutcome = takeFlag(argv, 'doc-outcome');
   const mergedSha = takeFlag(argv, 'merged-sha');
   const summary = takeFlag(argv, 'summary');
-  if (!comment) {
+  if (!comment && docOutcome !== 'nothing_new') {
     process.stderr.write('usage: timon task mark-as-done [id] --comment TEXT | --comment-file PATH | --comment-stdin\n' +
-      '       [--verdict pass|changes_requested|cannot_review] [--merged-sha SHA] [--summary TEXT]\n');
+      '       [--verdict pass|changes_requested|cannot_review] [--doc-outcome written|nothing_new] [--merged-sha SHA] [--summary TEXT]\n');
     process.exit(64);
   }
-  const body = { outcome: 'done', comment };
+  const body = { outcome: 'done' };
+  if (comment) body.comment = comment;
   if (id) body.id = id;
   if (verdict) body.verdict = verdict;
+  if (docOutcome) body.doc_outcome = docOutcome;
   if (mergedSha) body.merged_sha = mergedSha;
   if (summary) body.summary = summary;
   const j = await http('POST', '/api/tasks/close', body);
@@ -2426,7 +2431,7 @@ async function cmdTaskBlock(argv) {
 
 async function cmdTaskUpdate(argv) {
   const id = argv[0];
-  if (!id) { process.stderr.write('usage: timon task update <id> [--status ...] [--priority N] [--title ...] [--scheduled ISO | --clear-scheduled]\n'); process.exit(64); }
+  if (!id) { process.stderr.write('usage: timon task update <id> [--status ...] [--priority N] [--title ...] [--scheduled ISO | --clear-scheduled] [--doc-outcome written|nothing_new]\n'); process.exit(64); }
   const fields = {};
   const status = takeFlag(argv, 'status');
   const priority = takeFlag(argv, 'priority');
@@ -2449,7 +2454,11 @@ async function cmdTaskUpdate(argv) {
   const fallbackBackend = takeFlag(argv, 'fallback-backend');
   const fallbackModel = takeFlag(argv, 'fallback-model');
   const permission = takeFlag(argv, 'permission-mode');
+  // Same as `task done` / `mark-as-done`: forwarded as is, the daemon validates
+  // (written|nothing_new, else 400) and stores it for a DONE doc task only.
+  const docOutcome = takeFlag(argv, 'doc-outcome');
   await assertBackend('task update', backend);
+  if (docOutcome) fields.doc_outcome = docOutcome;
   if (status) fields.status = status;
   if (priority) fields.priority = Number(priority);
   if (title) fields.title = title;

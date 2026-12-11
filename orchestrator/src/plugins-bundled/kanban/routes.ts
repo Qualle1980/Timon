@@ -636,13 +636,18 @@ export function closeTask(
   taskId: string,
   task: TaskRow,
   status: 'DONE' | 'BLOCKED',
-  opts: { doneComment?: string; blockedReason?: string; summary?: string; byPerson?: boolean; byGeneral?: boolean },
+  opts: { doneComment?: string; blockedReason?: string; summary?: string; docOutcome?: 'written' | 'nothing_new' | null; byPerson?: boolean; byGeneral?: boolean },
 ): void {
   let doneComment = opts.doneComment;
   // Before the transition, like the merge sha: `task_done` builds the return
   // from the stored row. Rewritten on every close so a reopened task never
   // shows the summary of an earlier attempt.
   dbApi.setTaskDoneSummary(taskId, status === 'DONE' ? opts.summary ?? null : null);
+  // Same rule: only a `doc` task carries it. A caller that passes no value (the landing
+  // pump closing a worker-slot doc task) must not wipe one already stored, or a quiet
+  // nothing_new would turn into a delivered return. BLOCKED always clears it.
+  if (status !== 'DONE') dbApi.setTaskDocOutcome(taskId, null);
+  else if (task.type === 'doc' && opts.docOutcome !== undefined) dbApi.setTaskDocOutcome(taskId, opts.docOutcome);
   // Prefix the report so missing work or merge evidence stays visible in review.
   if (status === 'DONE' && task.type === 'code' && task.branch_name) {
     const git = inspectGitBranch(task.worktree_path, task.branch_name, task.base_branch, task.pipeline, task.merged_commit_sha);
@@ -1665,7 +1670,18 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       return;
     }
 
-    const comment = typeof body.comment === 'string' ? body.comment.trim() : '';
+    let docOutcome: 'written' | 'nothing_new' | null = null;
+    if (body.doc_outcome !== undefined && body.doc_outcome !== null) {
+      if (body.doc_outcome !== 'written' && body.doc_outcome !== 'nothing_new') {
+        res.status(400).json(apiError('task_doc_outcome_invalid', `invalid doc_outcome "${String(body.doc_outcome)}" (expected: written | nothing_new)`));
+        return;
+      }
+      docOutcome = body.doc_outcome;
+    }
+    // A librarian with nothing to record needs no report: the field says it all.
+    const comment = typeof body.comment === 'string' && body.comment.trim()
+      ? body.comment.trim()
+      : task.type === 'doc' && docOutcome === 'nothing_new' ? 'Nothing new to document.' : '';
     if (!comment) {
       res.status(400).json(apiError('task_comment_required', 'comment is required to mark a task as done'));
       return;
@@ -1704,7 +1720,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     const doneComment = verdict && !/^verdict\s*[:=]/i.test(comment)
       ? `verdict: ${verdict}\n\n${comment}`
       : comment;
-    closeTask(taskId, task, 'DONE', { doneComment, summary: parseSummary(body.summary) });
+    closeTask(taskId, task, 'DONE', { doneComment, summary: parseSummary(body.summary), docOutcome });
     res.json({ task: scope.getTask(taskId) });
   });
 
@@ -2080,6 +2096,15 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     // Before any write, like the delegation check: a refused link changes nothing.
     const todo = parseTodoLink(req, body.todo_id);
     if (!todo.ok) { res.status(400).json(todo.body); return; }
+    // Same enum as `POST /api/tasks/close`, checked before any write.
+    let docOutcome: 'written' | 'nothing_new' | null = null;
+    if (body.doc_outcome !== undefined && body.doc_outcome !== null) {
+      if (body.doc_outcome !== 'written' && body.doc_outcome !== 'nothing_new') {
+        res.status(400).json(apiError('task_doc_outcome_invalid', `invalid doc_outcome "${String(body.doc_outcome)}" (expected: written | nothing_new)`));
+        return;
+      }
+      docOutcome = body.doc_outcome;
+    }
     // The merge sha's shape and base, checked with the rest: every refusal
     // comes before the first write, so a 400 or 409 leaves the task untouched.
     const sha = typeof body.merged_commit_sha === 'string' ? body.merged_commit_sha : null;
@@ -2147,6 +2172,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
             doneComment: body.done_comment ?? undefined,
             blockedReason: body.blocked_reason ?? undefined,
             summary: parseSummary(body.done_summary),
+            docOutcome,
             // Only a browser session: an agent, the CLI or a plugin blocking a
             // task still hands it to the pilot.
             byPerson: isPersonAuth(req.auth),
