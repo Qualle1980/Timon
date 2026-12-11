@@ -110,3 +110,25 @@ test('a person-only action with a General still goes through it and keeps its ca
   resolvePermission(card.id, { behavior: 'deny', message: 'test' });
   await pending;
 });
+
+test('the General\'s own autonomous mission keeps the person\'s card for a person-only action (Wrong: refused at once, the person never sees it)', async () => {
+  upsertAgent({ name: GENERAL, system_prompt: 'the General', config: { ...agentConfig, role: 'orchestrator' } });
+  setMainAgentName(GENERAL);
+  const { resolvePermission } = await import('./permissions.js');
+  for (const channel of ['wake', 'agent'] as const) {
+    const mission = randomUUID();
+    dbApi.createMission(mission, GENERAL, 'merge turn', { channel });
+    const pending = requestPermission({
+      mission_id: mission, agent: GENERAL, tool_name: 'mcp__timon__task_integrate', input: { task_id: 't1' }, tool_use_id: randomUUID(),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const [card] = listPending(mission);
+    assert.ok(card, `${channel}: the person sees the merge card`);
+    resolvePermission(card.id, { behavior: 'deny', message: 'test' });
+    await pending;
+    // Counter-test: a non-person-only tool of the same mission is still refused at once.
+    const other = await requestPermission(bash(mission, GENERAL));
+    assert.equal(other.behavior, 'deny', `${channel}: Bash`);
+    assert.equal(listPending(mission).length, 0, `${channel}: Bash has no card`);
+  }
+});
