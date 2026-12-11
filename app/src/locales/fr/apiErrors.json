@@ -352,6 +352,7 @@
     "task_reason_required": "Indiquez une raison pour marquer la tâche en échec.",
     "task_comment_required": "Écrivez un commentaire pour marquer la tâche terminée.",
     "task_verdict_invalid": "Le verdict doit être pass ou changes_requested.",
+    "task_doc_outcome_invalid": "Le résultat de documentation doit être written ou nothing_new.",
     "task_dep_cycle": "Ces dépendances forment un cycle : la tâche s’attendrait elle-même.",
     "sha_not_in_base": "Le commit {sha} n'est pas dans {base} de ce dépôt. Vérifiez le sha du merge.",
     "task_already_merged": "Cette tâche est déjà mergée ({sha}).",

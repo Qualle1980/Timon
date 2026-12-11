@@ -357,6 +357,7 @@
     "task_reason_required": "Gib einen Grund an, um die Aufgabe als fehlgeschlagen zu markieren.",
     "task_comment_required": "Schreibe einen Kommentar, um die Aufgabe als erledigt zu markieren.",
     "task_verdict_invalid": "Das Urteil muss pass oder changes_requested sein.",
+    "task_doc_outcome_invalid": "Das Doku-Ergebnis muss written oder nothing_new sein.",
     "task_dep_cycle": "Diese Abhängigkeiten bilden einen Zyklus: Die Aufgabe würde auf sich selbst warten.",
     "sha_not_in_base": "Commit {sha} befindet sich nicht in {base} dieses Repositorys. Prüfe die sha des Merges.",
     "task_already_merged": "Diese Aufgabe wurde bereits gemergt ({sha}).",

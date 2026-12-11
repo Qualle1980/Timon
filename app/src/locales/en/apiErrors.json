@@ -359,6 +359,7 @@
     "task_reason_required": "Give a reason to mark the task as failed.",
     "task_comment_required": "Write a comment to mark the task as done.",
     "task_verdict_invalid": "The verdict must be pass or changes_requested.",
+    "task_doc_outcome_invalid": "The documentation outcome must be written or nothing_new.",
     "task_dep_cycle": "These dependencies form a cycle: the task would wait for itself.",
     "sha_not_in_base": "Commit {sha} is not in {base} of this repository. Check the sha of the merge.",
     "task_already_merged": "This task is already merged ({sha}).",
