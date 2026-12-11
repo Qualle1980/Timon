@@ -195,11 +195,36 @@ function under(child: string, parent: string): boolean {
  * cannot judge (a short name, `..`, a device) is treated as out of reach.
  */
 export function slotCanRead(path: string, reach: SlotReach): boolean {
+  return pathReachable(path, {
+    open: [reach.slot.root, reach.slot.profile, ...(reach.runtimeRoot !== null ? [reach.runtimeRoot] : [])],
+    systemDrive: reach.systemDrive,
+    closed: [reach.timonHome, ...reach.closed],
+  });
+}
+
+/** What the fence leaves open to a worker account: the folders of the rule, the system drive less `closed`, and `openDrives`. */
+export type PathReachRule = {
+  /** Folders the account owns or reads (its slot, profile, the runtime folder): reachable whatever the drive. */
+  readonly open: readonly string[];
+  readonly systemDrive: string;
+  /** Closed even on the system drive (and on an open drive): the Timon home, the operator's profile, protected paths. */
+  readonly closed: readonly string[];
+  /** Drives the deny group is not set on (a worker drive, a volume labelled TimonWorkers); default none. */
+  readonly openDrives?: readonly string[];
+};
+
+/**
+ * The one reachability rule of the worker fence, shared by the slot launch
+ * (`slotCanRead`) and the spawn guard (`mission-cwd-fence.ts`). Fails closed:
+ * a path the contract cannot judge counts as out of reach.
+ */
+export function pathReachable(path: string, rule: PathReachRule): boolean {
   if (!PATH_LIKE.test(path) || winfencePathProblem(path) !== null) return false;
-  if (under(path, reach.slot.root) || under(path, reach.slot.profile)) return true;
-  if (reach.runtimeRoot !== null && under(path, reach.runtimeRoot)) return true;
-  if (fold(path).slice(0, 2) !== fold(reach.systemDrive).slice(0, 2)) return false;
-  return ![reach.timonHome, ...reach.closed].some((closed) => under(path, closed));
+  if (rule.open.some((folder) => under(path, folder))) return true;
+  const drive = fold(path).slice(0, 2);
+  const spared = [rule.systemDrive, ...(rule.openDrives ?? [])].some((d) => fold(d).slice(0, 2) === drive);
+  if (!spared) return false;
+  return !rule.closed.some((closed) => under(path, closed));
 }
 
 /** `<slot>\missions\<mission>\in`. */

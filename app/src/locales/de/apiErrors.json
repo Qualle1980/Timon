@@ -460,6 +460,7 @@
     "delegation_not_allowed": "Nur eine laufende Mission eines aktiven Kontos darf delegieren, und diese darf es nicht.",
     "delegation_body_invalid": "Diese Delegationsanfrage ist ungültig: {detail}",
     "delegation_cycle": "Diese Delegation würde zu einem Agenten zurückführen, der bereits in der Kette ist.",
+    "mission_cwd_fenced": "Timon hat diese Mission nicht gestartet: Der Agent arbeitet in {path} auf Laufwerk {drive}, das der Windows-Worker-Zaun für Missionen sperrt. Gebaut wird über Plan-Pakete im eigenen Projekt.",
     "delegation_failed": "Die delegierte Mission konnte nicht gestartet werden: {detail}",
     "git_info_failed": "Der Git-Status konnte nicht gelesen werden: {detail}",
     "git_remote_status_failed": "Der Veröffentlichungsstatus konnte nicht gelesen werden: {detail}",

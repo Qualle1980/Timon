@@ -462,6 +462,7 @@
     "delegation_not_allowed": "Only a running mission of an active account may delegate, and this one may not.",
     "delegation_body_invalid": "This delegation request is invalid: {detail}",
     "delegation_cycle": "This delegation would loop back to an agent already in the chain.",
+    "mission_cwd_fenced": "Timon did not start this mission: the agent works in {path}, on drive {drive}, which the Windows worker fence denies to missions. Building goes through plan packages in the project itself.",
     "delegation_failed": "The delegated mission could not start: {detail}",
     "git_info_failed": "The Git state could not be read: {detail}",
     "git_remote_status_failed": "The publication state could not be read: {detail}",

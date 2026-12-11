@@ -455,6 +455,7 @@
     "delegation_not_allowed": "Seule une mission en cours d'un compte actif peut déléguer, et celle-ci ne le peut pas.",
     "delegation_body_invalid": "Cette requête de délégation est invalide : {detail}",
     "delegation_cycle": "Cette délégation reviendrait vers un agent déjà présent dans la chaîne.",
+    "mission_cwd_fenced": "Timon n'a pas démarré cette mission : l'agent travaille dans {path}, sur le lecteur {drive}, que la barrière des workers Windows interdit aux missions. La construction passe par des paquets de plan dans le projet lui-même.",
     "delegation_failed": "La mission déléguée n'a pas pu démarrer : {detail}",
     "git_info_failed": "L'état Git n'a pas pu être lu : {detail}",
     "git_remote_status_failed": "L'état de publication n'a pas pu être lu : {detail}",
