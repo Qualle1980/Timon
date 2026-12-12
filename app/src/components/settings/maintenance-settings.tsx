@@ -197,7 +197,7 @@ export function MaintenanceSettings(): ReactElement {
             disabled={busy}
             spellCheck={false}
             autoComplete="off"
-            placeholder="D:\wt\timon-…"
+            placeholder="D:\wt\timon-…" /* i18n-exempt: sample Windows path */
             className="mt-2 block h-9 w-full rounded-md border border-border bg-background px-3"
             data-testid="maintenance-worktree"
           />
