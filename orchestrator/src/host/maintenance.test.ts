@@ -4,7 +4,7 @@
  *
  * `npm test -- src/host/maintenance.test.ts`
  */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -111,7 +111,8 @@ test('only one maintenance job runs at a time', async () => {
   resetMaintenanceJobsForTest();
 });
 
-test('publish runs check then push then pr-create; a failing check stops before push', async () => {
+// The path check only accepts <drive>:\wt\timon-…, which needs Windows and a D: drive to create.
+test('publish runs check then push then pr-create; a failing check stops before push', { skip: (process.platform !== 'win32' || !existsSync('D:\\')) && 'needs Windows with a D: drive' }, async () => {
   resetMaintenanceJobsForTest();
   const worktree = makeWorktree();
   try {

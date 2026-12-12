@@ -5,7 +5,7 @@
  *
  * `npm test -- src/plugins-bundled/http/maintenance-routes.test.ts`
  */
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -334,8 +334,8 @@ test('publish and merge without settings are 409; with settings bad input is 400
   assert.equal(jobs.json.busy, false);
 });
 
-// The route only accepts a Windows worktree under <drive>:\wt\timon-…; on Linux and macOS no such folder can exist.
-test('configured publish runs check then push then pr-create through the route', { skip: process.platform !== 'win32' && 'maintenance worktrees are Windows paths' }, async () => {
+// The route only accepts <drive>:\wt\timon-…, which needs Windows and a D: drive to create.
+test('configured publish runs check then push then pr-create through the route', { skip: (process.platform !== 'win32' || !existsSync('D:\\')) && 'needs Windows with a D: drive' }, async () => {
   resetMaintenanceJobsForTest();
   const cookie = await personCookie();
   const worktree = join('D:\\wt', `timon-rt${randomUUID().replace(/-/g, '').slice(0, 10)}`);
