@@ -74,7 +74,11 @@ export function MaintenanceSettings(): ReactElement {
     setBusy(true);
     setAnswer(null);
     try {
-      const res = await fetch('/api/ui/maintenance/live-update', { method: 'POST' });
+      const res = await fetch('/api/ui/maintenance/live-update', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         toast.error(apiErrorMessage(body, t('maintenance.liveUpdate.failed')));

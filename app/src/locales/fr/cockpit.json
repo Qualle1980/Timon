@@ -22,6 +22,8 @@
       "unlockNoCause": "Aucune cause hors job n’a été enregistrée.",
       "unlockBrokerReady": "Le courtier accepte à nouveau les démarrages.",
       "unlockBrokerStill": "Le courtier refuse encore les démarrages ({reason}). Prochaine étape : {nextStep}",
+      "unlockBrokerResetOk": "Réinitialisation du courtier réussie.",
+      "unlockBrokerResetFailed": "Réinitialisation du courtier échouée : {detail}",
       "confirmUnlock": {
         "title": "Déverrouiller {place} ?",
         "body": "Levez le verrou du démon après avoir vérifié ce qui a tourné hors du job de l’emplacement. Si le courtier refuse encore les démarrages, Timon le réinitialise aussi."

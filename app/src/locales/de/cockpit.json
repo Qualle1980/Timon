@@ -22,6 +22,8 @@
       "unlockNoCause": "Keine Out-of-Job-Ursache erfasst.",
       "unlockBrokerReady": "Der Broker nimmt Starts wieder an.",
       "unlockBrokerStill": "Der Broker lehnt Starts weiterhin ab ({reason}). Nächster Schritt: {nextStep}",
+      "unlockBrokerResetOk": "Broker-Reset erfolgreich.",
+      "unlockBrokerResetFailed": "Broker-Reset fehlgeschlagen: {detail}",
       "confirmUnlock": {
         "title": "{place} entsperren?",
         "body": "Heben Sie die Sperre des Daemons auf, nachdem Sie geprüft haben, was außerhalb des Slot-Jobs lief. Wenn der Broker Starts weiterhin ablehnt, setzt Timon ihn auch zurück."

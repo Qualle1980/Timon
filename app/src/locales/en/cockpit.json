@@ -22,6 +22,8 @@
       "unlockNoCause": "No out-of-job cause was recorded.",
       "unlockBrokerReady": "The broker accepts launches again.",
       "unlockBrokerStill": "The broker still refuses launches ({reason}). Next step: {nextStep}",
+      "unlockBrokerResetOk": "Broker reset succeeded.",
+      "unlockBrokerResetFailed": "Broker reset failed: {detail}",
       "confirmUnlock": {
         "title": "Unlock {place}?",
         "body": "Lift the daemon's lock after you have checked what ran outside the slot's job. If the broker still refuses launches, Timon will also reset it."

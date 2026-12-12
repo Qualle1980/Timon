@@ -70,11 +70,20 @@ async function unlockPlace(place: Place): Promise<void> {
   });
   if (!ok) return;
   try {
-    const res = await fetch(`/api/ui/maintenance/slots/${encodeURIComponent(place.id)}/unlock`, { method: 'POST' });
+    const res = await fetch(`/api/ui/maintenance/slots/${encodeURIComponent(place.id)}/unlock`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
     const body = await res.json().catch(() => ({})) as {
       unlocked?: boolean;
       cause?: { since: string; line: string } | null;
-      broker?: { stillRefuses?: boolean; nextStep?: string | null; reason?: string | null };
+      broker?: {
+        stillRefuses?: boolean;
+        nextStep?: string | null;
+        reason?: string | null;
+        reset?: { ok?: boolean; detail?: string } | null;
+      };
     };
     if (!res.ok) {
       toast.error(apiErrorMessage(body, t('cockpit.places.unlockFailed')));
@@ -83,6 +92,11 @@ async function unlockPlace(place: Place): Promise<void> {
     const cause = body.cause
       ? t('cockpit.places.unlockCause', { since: body.cause.since, line: body.cause.line })
       : t('cockpit.places.unlockNoCause');
+    const reset = body.broker?.reset
+      ? (body.broker.reset.ok
+        ? t('cockpit.places.unlockBrokerResetOk')
+        : t('cockpit.places.unlockBrokerResetFailed', { detail: body.broker.reset.detail ?? '' }))
+      : '';
     const broker = body.broker?.stillRefuses
       ? t('cockpit.places.unlockBrokerStill', {
         reason: body.broker.reason ?? '',
@@ -91,7 +105,7 @@ async function unlockPlace(place: Place): Promise<void> {
       : t('cockpit.places.unlockBrokerReady');
     toast.success(
       body.unlocked ? t('cockpit.places.unlockDone') : t('cockpit.places.unlockWasFree'),
-      { description: `${cause} ${broker}` },
+      { description: [cause, reset, broker].filter(Boolean).join(' ') },
     );
   } finally {
     void refreshPlaces();
