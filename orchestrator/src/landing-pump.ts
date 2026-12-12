@@ -33,6 +33,7 @@ import { WindowsFenceManifestSchema, type WorkerSlotId } from './host/windows-fe
 import { landStaged, landStagedOnBranch } from './host/windows-landing.js';
 import { WORKTREES_ROOT } from './worktree.js';
 import { notifyUser } from './notify.js';
+import { sweepSlotMissionFolders } from './slot-mission-cleanup.js';
 import { landingsToResume, moveLanding, type LandingState, type TaskLanding } from './task-landings.js';
 
 /** Largest result bundle Timon copies out of a slot. */
@@ -90,6 +91,28 @@ function manifestSlotRoot(slot: WorkerSlotId): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * After a result is landed (imported out of the slot), the mission's folder in
+ * that slot is no longer needed: drop it when the mission is finished.
+ */
+function cleanupLandedSlotFolder(row: TaskLanding): void {
+  const root = deps.slotRoot(row.slot);
+  if (!root) return;
+  const mission = dbApi.getMission(row.mission_id);
+  if (!mission || mission.status === 'running' || mission.ended_at == null) return;
+  sweepSlotMissionFolders({
+    slotRoots: [root],
+    missionIds: [row.mission_id],
+    lifeOf: (id) => {
+      const m = dbApi.getMission(id);
+      if (!m) return null;
+      return { live: m.status === 'running' || m.ended_at == null, endedAt: m.ended_at };
+    },
+    landingHolds: () => false,
+    minAgeMs: 0,
+  });
 }
 
 async function closeLanded(task: TaskRow, sha: string, base: string): Promise<void> {
@@ -216,6 +239,7 @@ async function pumpOne(row: TaskLanding): Promise<void> {
     if (!onBranch.ok) return fail(row, state, onBranch.reason);
     if (!moveLanding(row.task_id, 'imported', 'landed', { landed_sha: onBranch.landedSha, reason: null })) return;
     failures.delete(row.task_id);
+    cleanupLandedSlotFolder(row);
     // The review reads `base...HEAD` in this worktree (`verification-loop.ts`): set before the close.
     dbApi.setTaskWorktree(task.id, worktreePath, branch, task.base_branch ?? row.base_branch);
     await deps.closeForReview(dbApi.getTask(task.id) ?? task, onBranch.landedSha, branch);
@@ -233,6 +257,7 @@ async function pumpOne(row: TaskLanding): Promise<void> {
   if (landed.ok) {
     if (!moveLanding(row.task_id, 'imported', 'landed', { landed_sha: landed.landedSha, reason: null })) return;
     failures.delete(row.task_id);
+    cleanupLandedSlotFolder(row);
     await deps.close(task, landed.landedSha, row.base_branch);
     return;
   }

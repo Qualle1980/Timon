@@ -186,6 +186,21 @@ export function landingHolds(taskId: string): boolean {
   return !!row && row.result_sha !== null && row.state !== 'landed';
 }
 
+/**
+ * Whether any landing row for `missionId` still needs its slot folder (a result
+ * submitted or imported, not yet landed). Used before deleting
+ * `<slot>\missions\<missionId>`.
+ */
+export function landingHoldsMission(missionId: string): boolean {
+  ensure();
+  if (!/^[0-9a-f-]{1,64}$/i.test(missionId)) return false;
+  const row = db.prepare(
+    `SELECT 1 AS ok FROM task_landings
+      WHERE mission_id = ? AND result_sha IS NOT NULL AND state <> 'landed' LIMIT 1`,
+  ).get(missionId) as { ok: number } | undefined;
+  return !!row;
+}
+
 /** Rows whose mission id starts with `prefix` (a launch unit names 8 characters of it). */
 export function landingsOfMissionPrefix(prefix: string): TaskLanding[] {
   ensure();

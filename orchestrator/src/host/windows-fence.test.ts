@@ -266,6 +266,21 @@ test('the child environment holds no forbidden name and no vault value (wrong: T
   assert.equal(run.env['PATH'], 'C:\\Windows\\System32', 'the system names the CLI needs do cross');
 });
 
+test('the child environment forces package / Playwright / pip caches under the slot root (wrong: npm writes into C:\\Users\\timon-w1\\AppData)', () => {
+  const fence = createWindowsAccountFence(deps());
+  const policyFile = fencePolicyFile(TH, 'unit-slot-cache');
+  fence.wrap({} as never, CLI, [], policyFile);
+  const run = decodeWinfenceRun(readFileSync(policyFile), PROTECTED);
+  const root = MANIFEST.slots[0]!.root;
+  assert.equal(run.env['npm_config_cache'], `${root}\\cache\\npm`);
+  assert.equal(run.env['npm_config_cache_dir'], `${root}\\cache\\pnpm\\cache`);
+  assert.equal(run.env['npm_config_store_dir'], `${root}\\cache\\pnpm\\store`);
+  assert.equal(run.env['UV_CACHE_DIR'], `${root}\\cache\\uv`);
+  assert.equal(run.env['PLAYWRIGHT_BROWSERS_PATH'], `${root}\\cache\\ms-playwright`);
+  assert.equal(run.env['PIP_CACHE_DIR'], `${root}\\cache\\pip`);
+  assert.equal(run.env['ENABLE_CLAUDEAI_MCP_SERVERS'], 'false');
+});
+
 test('an unattended launch the boundary refuses spawns nothing and writes no request (wrong: the hull is started before the decision)', () => {
   // Fence not ready (no binding) under TIMON_WINDOWS_UNATTENDED=block: refused before any wrap.
   binding = null;

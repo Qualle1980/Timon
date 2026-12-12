@@ -34,6 +34,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFil
 import { release as osRelease } from 'node:os';
 import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { z } from 'zod';
+import { slotPackageCacheEnv } from '../backends/package-cache-env.js';
 import { TIMON_HOME } from '../paths.js';
 import { runFenceWitness } from './fence.js';
 import type { FenceLaunchBinding, HostFence, HostFenceProbe, HostFenceWitness } from './types.js';
@@ -266,8 +267,18 @@ export const WINDOWS_ACCOUNT_ENV_ALLOW = Object.freeze({
  * `false` turns the fetching off; servers handed with `--mcp-config` are unaffected
  * (https://code.claude.com/docs/en/mcp, "Disable claude.ai connectors"). A CLI that does not know the
  * variable ignores it.
+ *
+ * Package / browser / pip caches are forced per slot root (`slotPackageCacheEnv`): they are not on
+ * `WINDOWS_ACCOUNT_ENV_ALLOW`, and `prepareSlotLaunch` only copies `WINDOWS_ACCOUNT_MISSION_ENV` from
+ * the mission environment, so without this the child would write npm / Playwright / pip into the
+ * slot account's C: profile (`AppData\Local\npm-cache`, `ms-playwright`, …).
  */
 export const WINDOWS_ACCOUNT_FIXED_ENV: Readonly<Record<string, string>> = Object.freeze({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
+
+/** Fixed env for a slot child: `WINDOWS_ACCOUNT_FIXED_ENV` plus caches under `<slotRoot>\cache`. */
+export function windowsAccountChildEnv(slotRoot: string, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
+  return { ...extra, ...WINDOWS_ACCOUNT_FIXED_ENV, ...slotPackageCacheEnv(slotRoot) };
+}
 
 /**
  * The slots that run when the config names none. A setup provisions w3 too, but it runs only when
@@ -1021,7 +1032,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         const cwd = told?.cwd ?? root;
         gitIdentity = told?.gitIdentity;
         fallbackGitIdentity = told?.fallbackGitIdentity;
-        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, { ...slotPowerShellPolicy(env()), ...WINDOWS_ACCOUNT_FIXED_ENV });
+        const { env: childEnv } = winfenceEnv(env(), WINDOWS_ACCOUNT_ENV_ALLOW, windowsAccountChildEnv(root, slotPowerShellPolicy(env())));
         const reach = reachOf(manifest, slot);
         const program = slotProgram(cmd, env()['USERPROFILE'], slot, fileExists, (path) => slotCanRead(path, reach));
         // A program on a data drive or in a place kept from the slot would only fail in the broker.
@@ -1137,8 +1148,13 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
           ...(launch.fallbackGitIdentity ? { fallbackGitIdentity: launch.fallbackGitIdentity } : {}),
         }, reach, slotFs, warn);
         launch.inDir = plan.inDir;
-        // The mission's names win over the daemon's own environment, whatever their case; the fence's own win over both.
-        const { env: childEnv } = winfenceEnv(launch.run.env, { names: Object.keys(launch.run.env), prefixes: [] }, { ...plan.env, ...WINDOWS_ACCOUNT_FIXED_ENV });
+        // The mission's names win over the daemon's own environment, whatever their case; the fence's own
+        // (incl. slot package caches under `<slot>\cache`) win over both.
+        const { env: childEnv } = winfenceEnv(
+          launch.run.env,
+          { names: Object.keys(launch.run.env), prefixes: [] },
+          windowsAccountChildEnv(normalizeWinPath(slot.root), plan.env),
+        );
         launch.run = { ...launch.run, args: plan.args, env: childEnv };
         // Holds the mission's token: under the Timon home like every request, removed when the launch is over.
         writeRequest(policyFile, launch.run, manifest);
