@@ -113,8 +113,11 @@ export function envelopeAllows(
       ? 'project-allow'
       : null;
   }
-  const command = commandOf(input);
-  if (command === null) return null;
+  const raw = commandOf(input);
+  if (raw === null) return null;
+  // Live test 12: `(npm install | tail -2; npm test | tail -15)` asked each time. In bash a
+  // group only runs what it holds; PowerShell's `( … )` is a value, so only the Bash tool.
+  const command = toolName === 'Bash' ? withoutBashGroups(raw) ?? raw : raw;
   if (localCommand(command, personOnly === 'delete')) return 'local-command';
   if (personOnly === null && localServeCommand(command)) return 'local-server';
   // The project's patterns: the same guards as the fixed list, each segment local or allowed.
@@ -256,6 +259,44 @@ function commandOf(input: unknown): string | null {
   return typeof command === 'string' && command.trim().length > 0 ? command : null;
 }
 
+/**
+ * The command with its bash subshell groups `( … )` taken out, or null when a parenthesis is
+ * anything else. A `(` must open a command (at the start or after `;`, `&&`, `||`, `|`, a newline
+ * or another `(`), a `)` must close one (before the end, a separator, a redirection or another
+ * `)`), and they must pair up. `$(`, `<(` and `>(` are never groups.
+ */
+export function withoutBashGroups(command: string): string | null {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  let depth = 0;
+  let found = false;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (quote !== null) {
+      out += c;
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; out += c; continue; }
+    if (c === '(') {
+      const before = out.replace(/[ \t]+$/, '');
+      if (!(before === '' || /(;|&&|\|\||\||\n|\()$/.test(before)) || /[$<>]$/.test(out)) return null;
+      depth++; found = true; out += ' ';
+      continue;
+    }
+    if (c === ')') {
+      if (depth === 0) return null;
+      const after = command.slice(i + 1).replace(/^[ \t]+/, '');
+      if (!(after === '' || /^(;|&&|\|\||\||\n|\r|\)|\d?>)/.test(after))) return null;
+      depth--; out += ' ';
+      continue;
+    }
+    out += c;
+  }
+  if (quote !== null || depth !== 0) return null;
+  return found ? out : command;
+}
+
 /** Every segment of the command is a known local one. */
 export function localCommand(command: string, slotRepoDeletes = false, projectAllow: readonly string[] = []): boolean {
   // Substitutions and expansions run text this module cannot see.
@@ -356,6 +397,7 @@ function localSegment(segment: string, slotRepoDeletes = false, projectAllow: re
   // `rg --pre` runs a command on every file it searches.
   if (word === 'rg') return !args.some((a) => a.startsWith('--pre'));
   if (LOCAL_WORDS.has(word)) return true;
+  if (word === 'sed') return sedPrintOnly(args);
   if (word === 'find') return !args.some((a) => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint'].includes(a));
   if (word === 'git') return gitLocal(args);
   if (word === 'npm' || word === 'npm.cmd' || word === 'pnpm' || word === 'yarn') {
@@ -372,6 +414,16 @@ function localSegment(segment: string, slotRepoDeletes = false, projectAllow: re
   if (word === 'cargo') return ['test', 'build', 'check', 'clippy', 'fmt'].includes(args[0] ?? '');
   if (word === 'go') return ['test', 'build', 'vet'].includes(args[0] ?? '');
   return false;
+}
+
+/**
+ * `sed -n '<from>,<to>p' <files>`: prints lines and nothing else (live test 12: workers read
+ * files this way). A script with `w`, `e`, `r` or `-i` writes or runs, so only line ranges pass.
+ */
+function sedPrintOnly(args: readonly string[]): boolean {
+  if (args[0] !== '-n' || args.length < 2) return false;
+  if (!/^(\d+|\$)(,(\d+|\$))?p$/.test(args[1]!)) return false;
+  return args.slice(2).every((a) => !a.startsWith('-'));
 }
 
 function gitLocal(args: readonly string[]): boolean {
@@ -415,9 +467,28 @@ function isWorkerResultBundlePath(path: string): boolean {
   return /^(?:\/w\/w\d+|w:\/w\d+)\/out\/result\.bundle$/.test(normalized);
 }
 
+/**
+ * Flags a dependency install may carry (Ahmad 12/12/2026, live test 12: `npm install` and `npm ci`
+ * of a project's own lock file run without asking, in every project). Only the project's own
+ * dependencies: no package names, nothing global, no other registry or folder.
+ */
+const INSTALL_FLAGS: ReadonlySet<string> = new Set([
+  '--no-audit', '--no-fund', '--silent', '--quiet', '-s', '-q', '--prefer-offline', '--no-progress',
+  '--loglevel=error', '--loglevel=warn', '--include=dev', '--frozen-lockfile', '--immutable', '--ignore-scripts',
+]);
+const INSTALL_WORDS: ReadonlySet<string> = new Set(['install', 'i', 'ci']);
+
+function packageInstall(manager: string, args: readonly string[]): boolean {
+  const first = args[0];
+  if (first === undefined) return false;
+  if (!INSTALL_WORDS.has(first) || (first === 'ci' && manager === 'yarn')) return false;
+  return args.slice(1).every((a) => INSTALL_FLAGS.has(a));
+}
+
 function packageCheck(manager: string, args: readonly string[]): boolean {
   const first = args[0];
   if (first === undefined) return false;
+  if (packageInstall(manager, args)) return true;
   if (first === 'test' || first === 't') return true;
   if (first === 'run' || first === 'run-script') return CHECK_SCRIPTS.has(args[1] ?? '');
   // `yarn lint` runs the script directly.

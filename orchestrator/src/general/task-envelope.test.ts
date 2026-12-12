@@ -75,11 +75,14 @@ test('file tools are inside the envelope', () => {
   }
 });
 
-test('the network, installs and publishing stay outside', () => {
+test('the network, other installs and publishing stay outside', () => {
   for (const command of [
     'curl https://example.com',
     'npm install left-pad',
-    'npm ci',
+    'npm install -g typescript',
+    'npm install --registry=https://evil.example',
+    'npm ci --prefix ../other',
+    'yarn ci',
     'npm publish',
     'npx some-random-package',
     'npx -p evil tsc',
@@ -255,5 +258,66 @@ test('T-1: the reviewer starts its own test server without asking', () => {
   ]) {
     assert.equal(localServeCommand(command), false, command);
     assert.equal(bash(command), null, command);
+  }
+});
+
+// Live test 12 (12/12/2026): 41 single approvals, most of them the project's own install and
+// checks; Ahmad decided that `npm install` and `npm ci` run without asking in every project.
+test('the project\'s own dependency install is inside (live test 12)', () => {
+  for (const command of [
+    'npm install',
+    'npm ci',
+    'npm.cmd install --no-audit --no-fund 2>&1 | tail -3',
+    'npm.cmd ci >/dev/null 2>&1; echo ci=$?; npm.cmd test 2>&1 | tail -5; npm.cmd run build 2>&1 | tail -3; git status --short',
+    'cd repo; npm.cmd ci 2>&1 | tail -4; echo EXIT $?; git status --short',
+    'pnpm install --frozen-lockfile',
+    'yarn install --immutable',
+  ]) {
+    assert.equal(bash(command), 'local-command', command);
+  }
+});
+
+test('bash groups of local commands are inside, anything else in parentheses is not (live test 12)', () => {
+  for (const command of [
+    '(npm.cmd install 2>&1 | tail -2; npm.cmd test 2>&1 | tail -15; npm.cmd run typecheck 2>&1 | tail -5)',
+    'cd repo && (npm.cmd install 2>&1 | tail -2; npm.cmd test 2>&1 | tail -15)',
+    'cd repo; (npm.cmd install 2>&1 | tail -2); npm.cmd test 2>&1 | tail -15',
+    'git commit -m "fix (cart): keep it"',
+  ]) {
+    assert.equal(bash(command), 'local-command', command);
+  }
+  for (const command of [
+    '(curl https://example.com)',
+    'echo $(whoami)',
+    'cat <(curl x)',
+    '(npm test) &',
+    'echo (x)',
+    '(npm test',
+    'npm test)',
+  ]) {
+    assert.equal(bash(command), null, command);
+  }
+  assert.equal(envelopeAllows('PowerShell', { command: '(npm test)' }), null);
+});
+
+test('sed that only prints a line range is inside, any other sed is not (live test 12)', () => {
+  assert.equal(bash('sed -n 138,150p src/styles.css'), 'local-command');
+  assert.equal(bash('sed -n 1,60p src/styles.css | head -5'), 'local-command');
+  for (const command of [
+    "sed -i 's/a/b/' src/x.ts",
+    "sed -n '1w out.txt' src/x.ts",
+    "sed -n '1e rm x' src/x.ts",
+    "sed 's/a/b/' src/x.ts",
+  ]) {
+    assert.equal(bash(command), null, command);
+  }
+});
+
+test('the commands the worker brief names run without asking (WORKER_COMMAND_RULE)', () => {
+  assert.equal(localServeCommand('timeout 900 npm run dev > /dev/null 2>&1 &'), true);
+  assert.equal(localServeCommand('timeout 900 npm run preview > /dev/null 2>&1 &'), true);
+  assert.equal(bash('curl -s localhost:5173'), 'local-server');
+  for (const command of ['npm install', 'npm ci', 'npm test', 'npm run build', 'sed -n 1,40p src/x.ts', 'git show HEAD']) {
+    assert.equal(bash(command), 'local-command', command);
   }
 });
