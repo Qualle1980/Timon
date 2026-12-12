@@ -17,6 +17,7 @@ const { upsertAgent } = await import('./agent.js');
 const { setMainAgentName } = await import('./main-agent.js');
 const {
   requestPermission, listPending, generalDeciderFor, decideAsGeneral, setGeneralDecideMsForTest, resolvePermission, noticeToGeneral,
+  setGeneralPermissionWake,
 } = await import('./permissions.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
 const { callsForTurn } = await import('./wake.js');
@@ -312,4 +313,20 @@ test('only the current General conversation decides; one it replaced does not (W
   assert.equal(listPending(worker).length, 1, 'still waiting');
   assert.deepEqual(decideAsGeneral(card!.id, current, 'deny', 'not needed'), { ok: true });
   await pending;
+});
+
+test('a worker request wakes the General at once, not at the next inbox sweep (live test 12: up to 30 s each)', async () => {
+  const woken: string[] = [];
+  setGeneralPermissionWake((agent) => woken.push(agent));
+  try {
+    const { worker } = delegated();
+    const pending = requestPermission(bash(worker, 'node scripts/wake.js'));
+    await tick();
+    assert.deepEqual(woken, [GENERAL], 'the wake loop is kicked for the General right away');
+    const [card] = listPending(worker);
+    resolvePermission(card!.id, { behavior: 'deny', message: 'test' });
+    await pending;
+  } finally {
+    setGeneralPermissionWake(null);
+  }
 });

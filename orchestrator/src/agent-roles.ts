@@ -48,7 +48,16 @@ const SVG = {
  * `node -e`, which the fence envelope cannot judge, so each write became a
  * permission request to the General. Write and Edit pass without one.
  */
-export const FILE_WRITE_RULE = 'Write and edit files only with the Write/Edit tools, never via shell heredocs, python or node scripts.';
+export const FILE_WRITE_RULE = 'Write and edit files only with the Write/Edit tools, never via `sed -i`, `cat >`, `echo >`, shell heredocs, python or node scripts: each of those waits for an approval, the tools do not.';
+
+/**
+ * Live test 12 (12/12/2026): 41 single approvals, each a wait of its own. What runs without asking
+ * in a fenced slot (`general/task-envelope.ts`), so a worker stays inside it.
+ */
+export const WORKER_COMMAND_RULE = 'Without asking run: `npm install`, `npm ci`, `npm test`, `npm run build|lint|typecheck`, '
+  + 'git status/diff/log/show/add/commit, and reading (`ls`, `cat`, `grep`, `head`, `sed -n 1,40p`). Run checks as plain commands, '
+  + 'no `node -e` or `python -c`. A dev server: `timeout 900 npm run dev > /dev/null 2>&1 &` (or `preview`), checked with '
+  + '`curl -s localhost:<port>`; it ends by itself, so never `pkill`, `taskkill` or `kill`. Deleting files (`rm`, `git rm`) waits for a person: only when the task needs it.';
 
 export const ROLE_REGISTRY: readonly AgentRole[] = [
   {

@@ -1014,6 +1014,17 @@ function requestSummary(toolName: string, input: unknown): string {
  * sender is informational and never wakes its recipient (`callsForTurn`), which left
  * every request of Kreislauf test 3 unread until it escalated to the person.
  */
+/**
+ * Wakes the General at once for a queued request. The request is sent as the wake loop's own
+ * recap (`WAKE_SENDER`), which the bus handler ignores, so without this kick it waited for the
+ * next inbox sweep (live test 12: 41 requests, each up to 30 s, 20–30 min of pure waiting).
+ * Set by the wake loop (`startWake`); a hook, because the wake loop imports this module.
+ */
+let wakeGeneralNow: ((agent: string) => void) | null = null;
+export function setGeneralPermissionWake(wake: ((agent: string) => void) | null): void {
+  wakeGeneralNow = wake;
+}
+
 function askGeneral(p: Pending, target: GeneralTarget, reminder = false): void {
   const task = dbApi.getTaskByMission(p.mission_id);
   const where = task ? ` on task "${task.title}" (${task.id})` : '';
@@ -1052,6 +1063,8 @@ function askGeneral(p: Pending, target: GeneralTarget, reminder = false): void {
       task_id: task?.id ?? null,
     }),
   });
+  try { wakeGeneralNow?.(target.agent); }
+  catch (err) { console.warn(`[permissions] waking the General for ${p.id} failed: ${(err as Error).message}`); }
 }
 
 /** The word a worker's notice to the General opens with: it was meant for the person. */
