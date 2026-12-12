@@ -6,6 +6,7 @@ import {
   formatWorkerJobUsd,
   workerJobCards,
   workerJobCost,
+  workerJobHelpers,
   workerJobOverdue,
   workerJobProgress,
   workerJobQuietMinutes,
@@ -183,4 +184,90 @@ test('stalled_since marks the card; absent keeps it normal', () => {
     null,
   );
   assert.equal(plain?.stalledSince, null);
+});
+
+test('helpers are mapped; missing helpers are none', () => {
+  assert.deepEqual(workerJobHelpers(mission({ id: 'm0', agent_name: 'coder', started_at: 1 })), []);
+  assert.deepEqual(workerJobHelpers(mission({ id: 'm0b', agent_name: 'coder', started_at: 1, helpers: null })), []);
+  assert.deepEqual(workerJobHelpers(mission({ id: 'm0c', agent_name: 'coder', started_at: 1, helpers: [] })), []);
+  const [card] = workerJobCards(
+    [mission({
+      id: 'm1',
+      agent_name: 'coder',
+      started_at: 1,
+      helpers: [
+        {
+          task_id: 'h2',
+          subagent_type: 'helfer',
+          description: 'Fix tests',
+          started_at: 200,
+          step: 'Running npm test',
+          tokens: 900,
+        },
+        {
+          task_id: 'h1',
+          subagent_type: 'leser',
+          description: 'Read the board',
+          started_at: 100,
+          step: null,
+          tokens: null,
+        },
+        { task_id: '', subagent_type: 'x', description: 'bad', started_at: 50 },
+      ],
+    })],
+    projects,
+    null,
+  );
+  assert.ok(card);
+  assert.equal(card.generalHelpers, false);
+  assert.deepEqual(card.helpers, [
+    {
+      taskId: 'h1',
+      role: 'leser',
+      description: 'Read the board',
+      startedAt: 100,
+      step: null,
+      tokens: null,
+    },
+    {
+      taskId: 'h2',
+      role: 'helfer',
+      description: 'Fix tests',
+      startedAt: 200,
+      step: 'Running npm test',
+      tokens: 900,
+    },
+  ]);
+});
+
+test('a wake mission with helpers becomes a General card; without helpers it stays hidden', () => {
+  const bare = workerJobCards(
+    [mission({ id: 'wake', agent_name: 'coder', started_at: 50, source_channel: 'wake', title: 'Wake' })],
+    projects,
+    'alpha',
+  );
+  assert.deepEqual(bare, []);
+  const [card] = workerJobCards(
+    [mission({
+      id: 'wake2',
+      agent_name: 'coder',
+      started_at: 50,
+      source_channel: 'wake',
+      title: 'Wake',
+      helpers: [{
+        task_id: 'h1',
+        subagent_type: 'frontend-pruefer',
+        description: 'Check the UI',
+        started_at: 60,
+        step: 'Clicking',
+      }],
+    })],
+    projects,
+    'gamma',
+  );
+  assert.ok(card);
+  assert.equal(card.generalHelpers, true);
+  assert.equal(card.title, 'General');
+  assert.equal(card.helpers.length, 1);
+  assert.equal(card.helpers[0]?.role, 'frontend-pruefer');
 });

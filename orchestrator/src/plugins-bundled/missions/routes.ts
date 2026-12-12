@@ -12,6 +12,7 @@ import express, { type Request, type Response } from 'express';
 import { z } from 'zod';
 import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js';
 import { missionProgressFields } from '../../mission-progress.js';
+import { missionHelperFields } from '../../mission-helpers.js';
 import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, missionStalledSince, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
@@ -921,6 +922,8 @@ export function registerRoutes(
         // `progress_total`, and the step in progress. Null without a list, or once
         // the process is gone: the Jobs card shows live work only.
         ...missionProgressFields(m.id, alive),
+        // Active Claude Code helpers (mission-helpers.ts) for the Jobs panel.
+        ...missionHelperFields(m.id, alive),
         liveness: fine.liveness,
         interrupted_reason: fine.interrupted_reason,
         ...dbApi.missionPendingWork(m.id, m.agent_name, m.status),
@@ -1266,6 +1269,8 @@ export function registerRoutes(
       stalled_since: missionStalledSince(m.id),
       // Same step list progress as the list above, for a live mission.
       ...missionProgressFields(m.id, isRunning(m.id)),
+      // Same helper list as the list above, for a live mission.
+      ...missionHelperFields(m.id, isRunning(m.id)),
       pending_action_at: pa?.created_at ?? null,
       pending_action_id: pa?.id ?? null,
       // Tool and clock only (TODO #1094): the CLI and MCP readers learn the

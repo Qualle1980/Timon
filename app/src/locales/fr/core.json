@@ -3137,6 +3137,8 @@
     "listLabel": "Workers en cours",
     "empty": "Aucun worker n’est en cours.",
     "open": "Ouvrir la conversation du worker",
+    "openGeneral": "Ouvrir la conversation du Général",
+    "general": "Général",
     "unknownModel": "Modèle inconnu",
     "startedAt": "Démarré à {time}",
     "runningFor": "En cours depuis",
@@ -3153,7 +3155,10 @@
     "tokensOnly": "{tokens} Tokens",
     "prLink": "PR #{number}",
     "prLinkLabel": "Ouvrir la pull request #{number}",
-    "quietFor": "silencieux depuis {minutes} min"
+    "quietFor": "silencieux depuis {minutes} min",
+    "helpersLabel": "Aides",
+    "helperRunningFor": "En cours depuis",
+    "helperSince": "depuis {time}"
   },
   "missionStop": {
     "byGeneral": "arrêtée (par le Général)",

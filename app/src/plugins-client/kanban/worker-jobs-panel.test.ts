@@ -23,6 +23,8 @@ function card(extra: Partial<WorkerJobCard> = {}): WorkerJobCard {
     estimateSource: null,
     cost: null,
     stalledSince: null,
+    helpers: [],
+    generalHelpers: false,
     ...extra,
   };
 }
