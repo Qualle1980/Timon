@@ -10,6 +10,7 @@ import { registerRoutes as registerLicenseRoutes } from '../../kernel/routes/lic
 import { registerRoutes } from './routes.js';
 import { registerRemoteMcpRoutes } from '../../remote-mcp/routes.js';
 import { registerRoutes as registerAppRearmRoute } from '../web-app/routes.js';
+import { registerMaintenanceRoutes } from './maintenance-routes.js';
 import { registerShutdownRoute } from './shutdown-route.js';
 
 export const manifest: ModuleManifest = {
@@ -36,4 +37,7 @@ export function apply(ctx: Context): void {
   // The common stop over the loopback, for the Windows stop paths that have
   // no signal to send (`shutdown-route.ts`).
   registerShutdownRoute(ctx.http.router());
+  // Person-only maintenance for the Windows live install (slot unlock, live
+  // update, publish/merge). Empty settings leave every route off or 409.
+  registerMaintenanceRoutes(ctx.http.router());
 }

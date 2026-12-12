@@ -55,7 +55,7 @@ import {
 } from './windows-slot-home.js';
 import { generalMissionHook, missionPrefixOfUnit, slotChoiceHook, slotLaunchHook, type SlotChoice, type SlotGitIdentity } from './windows-slot-launch.js';
 import { createSlotRuntime, type RuntimeAcl } from './windows-slot-runtime.js';
-import { createOutsideJournal, OUTSIDE_FAILED_LINE, OUTSIDE_LINE } from './windows-outside-journal.js';
+import { createOutsideJournal, OUTSIDE_FAILED_LINE, OUTSIDE_LINE, type OutsideLock } from './windows-outside-journal.js';
 import type { JobEmptiness, SlotPhase, WindowsSlots } from './windows-slots.js';
 
 export { LaunchOutcomeUnknownError } from './windows-fence-contract.js';
@@ -192,6 +192,23 @@ export interface WindowsAccountFence extends HostFence {
    * (S4, `windows-outside-journal.ts`); whether it was locked.
    */
   unlockSlot(slot: WorkerSlotId): boolean;
+  /**
+   * The daemon's out-of-job journal entry for `slot` (pid/time line), or null.
+   * What the person-only unlock route reports as the recorded cause.
+   */
+  outsideLock(slot: WorkerSlotId): OutsideLock | null;
+  /**
+   * Asks the slot's broker to reset through the same hull client the daemon
+   * already uses for probe/launch (named pipe; no elevation). Returns the
+   * command that was run (or would be shown) and whether the hull exited 0.
+   * Null when the fence is off or not provisioned.
+   */
+  resetBroker(slot: WorkerSlotId): { command: string; ok: boolean; detail: string } | null;
+  /**
+   * The reset command string `lockedSlotRefusal` would show for `slot`, or null
+   * when the fence is off or not provisioned.
+   */
+  resetCommand(slot: WorkerSlotId): string | null;
   /**
    * Every slot as the slot bar shows it (`places.ts`): whether the daemon uses it, the
    * allocator's phase, and why its broker refuses launches. Null while the fence is off or
@@ -801,6 +818,37 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
     staleBinding: () => lastStale,
 
     unlockSlot: (slot) => journal.unlock(slot),
+
+    outsideLock: (slot) => journal.locked(slot),
+
+    resetCommand(slot) {
+      if (deps.settings().enabled !== true) return null;
+      const where = located();
+      if (typeof where === 'string') return null;
+      const entry = where.manifest.slots.find((s) => s.id === slot);
+      if (!entry) return null;
+      return [where.manifest.launcher.path, ...hullArgs(where.manifest, entry, ['reset'])]
+        .map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
+    },
+
+    resetBroker(slot) {
+      if (deps.settings().enabled !== true) return null;
+      const where = located();
+      if (typeof where === 'string') return null;
+      const entry = where.manifest.slots.find((s) => s.id === slot);
+      if (!entry) return null;
+      const args = hullArgs(where.manifest, entry, ['reset']);
+      const command = [where.manifest.launcher.path, ...args]
+        .map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
+      // Same hull path as probe/launch: named pipe to the broker, no elevation
+      // (windows-fence.ts hullArgs / defaultRunHull). The owner account already
+      // runs probe this way under the daemon.
+      const run = runHull(where.manifest.launcher.path, args);
+      probeCache = null;
+      refreshProbe(true);
+      if (run.status === 0) return { command, ok: true, detail: 'broker reset' };
+      return { command, ok: false, detail: hullLine(run) };
+    },
 
     lockedReason(slot) {
       if (deps.settings().enabled !== true) return null;
