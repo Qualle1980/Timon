@@ -5,7 +5,13 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { oauthReturnPath } from './oauth.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// oauth.js reaches paths.ts, which refuses the real home under the test runner.
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-oauth-return-test-'));
+const { oauthReturnPath } = await import('./oauth.js');
 
 test('only the MCP tab and the Apps page are accepted', () => {
   assert.equal(oauthReturnPath('/apps'), '/apps');
