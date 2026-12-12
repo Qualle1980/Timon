@@ -3,14 +3,23 @@
  * scheduled live-update task, parse argv settings, and run one publish/merge
  * job at a time. Never a shell string; never logs tokens.
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { constants as osConstants, setPriority } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { getHost } from './index.js';
+import { killProcessTree } from './kill-tree.js';
 
 const MAX_LINES = 200;
+
+/** Per-step limit for the publish check script. */
+export const MAINTENANCE_CHECK_TIMEOUT_MS = 20 * 60 * 1000;
+/** Per-step limit for push, pr-create, merge dry-run and merge. */
+export const MAINTENANCE_STEP_TIMEOUT_MS = 5 * 60 * 1000;
+
+let checkTimeoutMs = MAINTENANCE_CHECK_TIMEOUT_MS;
+let stepTimeoutMs = MAINTENANCE_STEP_TIMEOUT_MS;
 
 /** Absolute Windows worktree under `D:\wt\timon-…` (or any drive). */
 export const TIMON_WORKTREE_PATH = /^[A-Za-z]:[\\/]wt[\\/]timon-[a-z0-9-]+$/;
@@ -109,40 +118,98 @@ function pushLine(job: MutableJob, line: string): void {
   if (job.lines.length > MAX_LINES) job.lines.splice(0, job.lines.length - MAX_LINES);
 }
 
+/** Drop every variable whose name contains TOKEN or SECRET (case-insensitive). */
+export function scrubMaintenanceEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (/TOKEN|SECRET/i.test(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+type RunArgvResult = { code: number | null; timedOut: boolean };
+
+function attachLineBuffer(
+  child: ChildProcess,
+  job: MutableJob,
+): void {
+  let outBuf = '';
+  let errBuf = '';
+  const flush = (held: string, stream: 'out' | 'err', final: boolean): string => {
+    const parts = held.split(/\r?\n/);
+    const rest = final ? '' : (parts.pop() ?? '');
+    for (const line of parts) {
+      if (!line && !final) continue;
+      pushLine(job, stream === 'err' ? `[err] ${line}` : line);
+    }
+    return rest;
+  };
+  child.stdout?.on('data', (chunk: Buffer) => {
+    if (latest !== job || job.state !== 'running') return;
+    outBuf = flush(outBuf + chunk.toString('utf8'), 'out', false);
+  });
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (latest !== job || job.state !== 'running') return;
+    errBuf = flush(errBuf + chunk.toString('utf8'), 'err', false);
+  });
+  const endBuffers = () => {
+    if (latest !== job || job.state !== 'running') return;
+    if (outBuf) outBuf = flush(outBuf, 'out', true);
+    if (errBuf) errBuf = flush(errBuf, 'err', true);
+  };
+  child.on('close', endBuffers);
+  child.on('error', endBuffers);
+}
+
 function runArgv(
   argv: readonly string[],
-  opts: { cwd?: string; lowPriority?: boolean },
-): Promise<{ code: number | null }> {
+  opts: { cwd?: string; lowPriority?: boolean; timeoutMs: number },
+): Promise<RunArgvResult> {
   return new Promise((resolve) => {
     const [file, ...args] = argv;
     if (!file) {
-      resolve({ code: 1 });
+      resolve({ code: 1, timedOut: false });
       return;
     }
+    const job = latest;
     const child = spawn(file, args, {
       cwd: opts.cwd,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
+      env: scrubMaintenanceEnv(process.env),
     });
     if (opts.lowPriority && child.pid != null) {
       try {
         setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
       } catch { /* Best effort: the job still runs. */ }
     }
-    const onChunk = (chunk: Buffer, stream: 'out' | 'err'): void => {
-      if (!latest || latest.state !== 'running') return;
-      for (const line of chunk.toString('utf8').split(/\r?\n/)) {
-        pushLine(latest, stream === 'err' ? `[err] ${line}` : line);
-      }
+    if (job && job.state === 'running') attachLineBuffer(child, job);
+
+    let settled = false;
+    let timedOut = false;
+    const settle = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, timedOut });
     };
-    child.stdout?.on('data', (c: Buffer) => onChunk(c, 'out'));
-    child.stderr?.on('data', (c: Buffer) => onChunk(c, 'err'));
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (job && job.state === 'running') {
+        pushLine(job, `step timed out after ${opts.timeoutMs} ms`);
+      }
+      // Windows: taskkill /T /F /PID through the host layer (argument array).
+      killProcessTree(child);
+    }, opts.timeoutMs);
+    timer.unref?.();
+
     child.on('error', (err) => {
-      if (latest && latest.state === 'running') pushLine(latest, `failed to start: ${err.message}`);
-      resolve({ code: 1 });
+      if (job && job.state === 'running') pushLine(job, `failed to start: ${err.message}`);
+      settle(1);
     });
-    child.on('close', (code) => resolve({ code }));
+    child.on('close', (code) => settle(timedOut ? 1 : code));
   });
 }
 
@@ -186,27 +253,30 @@ export function startPublishJob(opts: {
   void (async () => {
     if (opts.checkArgv) {
       pushLine(job, `check: ${opts.checkArgv.join(' ')} ${opts.worktree}`);
-      const check = await runArgv([...opts.checkArgv, opts.worktree], { cwd: opts.worktree, lowPriority: true });
-      if (check.code !== 0) {
-        pushLine(job, `check exited ${check.code}`);
-        await finish(job, check.code);
+      const check = await runArgv([...opts.checkArgv, opts.worktree], {
+        cwd: opts.worktree, lowPriority: true, timeoutMs: checkTimeoutMs,
+      });
+      if (check.timedOut || check.code !== 0) {
+        pushLine(job, check.timedOut ? 'check timed out' : `check exited ${check.code}`);
+        await finish(job, check.code ?? 1);
         return;
       }
       pushLine(job, 'check ok');
     }
     pushLine(job, `push: ${opts.publishArgv.join(' ')} push`);
-    const push = await runArgv([...opts.publishArgv, 'push'], { cwd: opts.worktree });
-    if (push.code !== 0) {
-      pushLine(job, `push exited ${push.code}`);
-      await finish(job, push.code);
+    const push = await runArgv([...opts.publishArgv, 'push'], { cwd: opts.worktree, timeoutMs: stepTimeoutMs });
+    if (push.timedOut || push.code !== 0) {
+      pushLine(job, push.timedOut ? 'push timed out' : `push exited ${push.code}`);
+      await finish(job, push.code ?? 1);
       return;
     }
     pushLine(job, 'push ok');
     pushLine(job, `pr-create: ${opts.publishArgv.join(' ')} pr-create`);
-    const pr = await runArgv([...opts.publishArgv, 'pr-create'], { cwd: opts.worktree });
-    if (pr.code !== 0) pushLine(job, `pr-create exited ${pr.code}`);
+    const pr = await runArgv([...opts.publishArgv, 'pr-create'], { cwd: opts.worktree, timeoutMs: stepTimeoutMs });
+    if (pr.timedOut) pushLine(job, 'pr-create timed out');
+    else if (pr.code !== 0) pushLine(job, `pr-create exited ${pr.code}`);
     else pushLine(job, 'pr-create ok');
-    await finish(job, pr.code);
+    await finish(job, pr.code ?? 1);
   })();
 
   return true;
@@ -237,18 +307,19 @@ export function startMergeJob(opts: {
 
   void (async () => {
     pushLine(job, `dry-run: ${opts.mergeArgv.join(' ')} ${pr} --dry-run`);
-    const dry = await runArgv([...opts.mergeArgv, pr, '--dry-run'], {});
-    if (dry.code !== 0) {
-      pushLine(job, `dry-run exited ${dry.code}`);
-      await finish(job, dry.code);
+    const dry = await runArgv([...opts.mergeArgv, pr, '--dry-run'], { timeoutMs: stepTimeoutMs });
+    if (dry.timedOut || dry.code !== 0) {
+      pushLine(job, dry.timedOut ? 'dry-run timed out' : `dry-run exited ${dry.code}`);
+      await finish(job, dry.code ?? 1);
       return;
     }
     pushLine(job, 'dry-run ok');
     pushLine(job, `merge: ${opts.mergeArgv.join(' ')} ${pr}`);
-    const real = await runArgv([...opts.mergeArgv, pr], {});
-    if (real.code !== 0) pushLine(job, `merge exited ${real.code}`);
+    const real = await runArgv([...opts.mergeArgv, pr], { timeoutMs: stepTimeoutMs });
+    if (real.timedOut) pushLine(job, 'merge timed out');
+    else if (real.code !== 0) pushLine(job, `merge exited ${real.code}`);
     else pushLine(job, 'merge ok');
-    await finish(job, real.code);
+    await finish(job, real.code ?? 1);
   })();
 
   return true;
@@ -258,4 +329,16 @@ export function startMergeJob(opts: {
 export function resetMaintenanceJobsForTest(): void {
   latest = null;
   running = false;
+}
+
+/** Test-only: shorten per-step timeouts so a hung child fails quickly. */
+export function setMaintenanceTimeoutsForTest(checkMs: number, stepMs: number): void {
+  checkTimeoutMs = checkMs;
+  stepTimeoutMs = stepMs;
+}
+
+/** Test-only: restore the production timeout constants. */
+export function resetMaintenanceTimeoutsForTest(): void {
+  checkTimeoutMs = MAINTENANCE_CHECK_TIMEOUT_MS;
+  stepTimeoutMs = MAINTENANCE_STEP_TIMEOUT_MS;
 }

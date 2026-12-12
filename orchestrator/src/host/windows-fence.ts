@@ -199,11 +199,12 @@ export interface WindowsAccountFence extends HostFence {
   outsideLock(slot: WorkerSlotId): OutsideLock | null;
   /**
    * Asks the slot's broker to reset through the same hull client the daemon
-   * already uses for probe/launch (named pipe; no elevation). Returns the
+   * already uses for probe/launch (named pipe; no elevation), on the async
+   * hull path so the HTTP route does not block the event loop. Returns the
    * command that was run (or would be shown) and whether the hull exited 0.
    * Null when the fence is off or not provisioned.
    */
-  resetBroker(slot: WorkerSlotId): { command: string; ok: boolean; detail: string } | null;
+  resetBroker(slot: WorkerSlotId): Promise<{ command: string; ok: boolean; detail: string } | null>;
   /**
    * The reset command string `lockedSlotRefusal` would show for `slot`, or null
    * when the fence is off or not provisioned.
@@ -831,7 +832,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
         .map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
     },
 
-    resetBroker(slot) {
+    async resetBroker(slot) {
       if (deps.settings().enabled !== true) return null;
       const where = located();
       if (typeof where === 'string') return null;
@@ -840,10 +841,10 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       const args = hullArgs(where.manifest, entry, ['reset']);
       const command = [where.manifest.launcher.path, ...args]
         .map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
-      // Same hull path as probe/launch: named pipe to the broker, no elevation
-      // (windows-fence.ts hullArgs / defaultRunHull). The owner account already
-      // runs probe this way under the daemon.
-      const run = runHull(where.manifest.launcher.path, args);
+      // Same async hull path as probe: named pipe to the broker, no elevation
+      // (windows-fence.ts hullArgs / defaultRunHullAsync). The owner account
+      // already runs probe this way under the daemon.
+      const run = await runHullAsync(where.manifest.launcher.path, args);
       probeCache = null;
       refreshProbe(true);
       if (run.status === 0) return { command, ok: true, detail: 'broker reset' };

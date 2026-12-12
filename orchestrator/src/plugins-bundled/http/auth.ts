@@ -237,6 +237,30 @@ export function isCrossSiteMutation(req: Request): boolean {
   }
 }
 
+/**
+ * Stricter origin check for maintenance mutations only. SameSite=Lax treats
+ * another localhost port as same-site, so `isCrossSiteMutation` alone is not
+ * enough: require `Sec-Fetch-Site: same-origin`, or without that header an
+ * `Origin` whose host:port matches the request host. Other routes keep the
+ * looser `isCrossSiteMutation` rule.
+ */
+export function isNonSameOriginMutation(req: Request): boolean {
+  if (SAFE_METHODS.has(req.method.toUpperCase())) return false;
+  const site = req.headers['sec-fetch-site'];
+  if (typeof site === 'string') return site !== 'same-origin';
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string') return false;
+  if (origin === 'null') return true;
+  const host = typeof req.headers['x-forwarded-host'] === 'string'
+    ? req.headers['x-forwarded-host'].split(',')[0]!.trim()
+    : req.headers.host;
+  try {
+    return new URL(origin).host !== host;
+  } catch {
+    return true;
+  }
+}
+
 export function createDaemonAuthMiddleware(opts: {
   token: string;
   required: boolean;

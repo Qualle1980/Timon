@@ -2,10 +2,12 @@
  * Person-only maintenance routes for the Windows live install: unlock a fenced
  * worker slot, start the live-update scheduled task, and publish/merge a TIMON
  * branch. Authentication declared here: every mutating route and every read of
- * job/live-update state requires a signed-in person (`rejectUnlessAskedByPerson`);
- * the daemon token and agents are refused with 403. Anonymous → 401.
+ * job/live-update state requires a signed-in superadmin session
+ * (`isSessionAuth` + `isSuperadmin`, as `forge:publish` does); the daemon token,
+ * mission tokens, paired devices and other users are refused with 403.
+ * Anonymous → 401. POST mutations also refuse non-same-origin browsers.
  */
-import type { IRouter } from 'express';
+import type { IRouter, Request, Response } from 'express';
 import { z } from 'zod';
 import { apiError } from '../../api-error.js';
 import { config } from '../../config/load.js';
@@ -23,7 +25,9 @@ import { getHost } from '../../host/index.js';
 import { lockedSlotRefusal, type WindowsAccountFence } from '../../host/windows-fence.js';
 import { FENCE_SLOT_IDS, type WorkerSlotId } from '../../host/windows-fence-manifest.js';
 import { settingStr } from '../../settings.js';
-import { rejectUnlessAskedByPerson } from '../../users/identity.js';
+import { auditRequest } from '../../users/audit-actor.js';
+import { forbidden, isSessionAuth, rejectUnlessAskedByPerson } from '../../users/identity.js';
+import { isNonSameOriginMutation } from './auth.js';
 
 function windowsFence(): WindowsAccountFence | null {
   const fence = getHost().fence;
@@ -35,6 +39,31 @@ function fenceEnabled(): boolean {
   return config().host.isolation.windows.enabled === true;
 }
 
+/**
+ * Superadmin session only (not a paired device, not another user). Returns true
+ * when the response has already been sent.
+ */
+function rejectUnlessSessionSuperadmin(req: Request, res: Response): boolean {
+  if (rejectUnlessAskedByPerson(req, res)) return true;
+  if (!isSessionAuth(req.auth) || !req.auth.isSuperadmin) {
+    return forbidden(req, res, {
+      kind: 'operator',
+      reason: 'only a superadmin signed in to this app may run maintenance actions',
+      hint: 'Sign in as the owner in the TIMON interface and try again.',
+    });
+  }
+  return false;
+}
+
+/** Maintenance POSTs must be same-origin; same-site (other localhost port) is refused. */
+function rejectUnlessSameOriginMutation(req: Request, res: Response): boolean {
+  if (isNonSameOriginMutation(req)) {
+    res.status(403).json(apiError('cross_site_refused', 'cross-site request refused'));
+    return true;
+  }
+  return false;
+}
+
 const SlotParam = z.enum(FENCE_SLOT_IDS);
 const PublishBody = z.object({ worktree: z.string().min(1) });
 const MergeBody = z.object({ pr: z.number().int().positive() });
@@ -42,11 +71,13 @@ const MergeBody = z.object({ pr: z.number().int().positive() });
 export function registerMaintenanceRoutes(app: IRouter): void {
   /**
    * Lift the daemon's out-of-job lock of a worker slot. When the broker itself
-   * still refuses launches, run its reset through the host hull (no elevation:
-   * same client path as probe/launch) and report what lockedSlotRefusal would say.
+   * still refuses launches, run its reset through the async host hull (no
+   * elevation: same client path as probe/launch) and report what
+   * lockedSlotRefusal would say.
    */
-  app.post('/api/maintenance/slots/:slot/unlock', (req, res) => {
-    if (rejectUnlessAskedByPerson(req, res)) return;
+  app.post('/api/maintenance/slots/:slot/unlock', async (req, res) => {
+    if (rejectUnlessSessionSuperadmin(req, res)) return;
+    if (rejectUnlessSameOriginMutation(req, res)) return;
     const parsed = SlotParam.safeParse(req.params.slot);
     if (!parsed.success) {
       res.status(400).json(apiError('maintenance_slot_invalid', 'expected a worker slot id (w1, w2, w3, or wg)', {
@@ -76,8 +107,9 @@ export function registerMaintenanceRoutes(app: IRouter): void {
         available: false, answered: true, wire: 1, outerJob: false, reason: brokerReason,
       }, resetCmd);
       brokerNextStep = refusal.nextStep;
-      brokerReset = fence.resetBroker(slot);
+      brokerReset = await fence.resetBroker(slot);
     }
+    auditRequest(req, 'maintenance.unlock', slot);
     res.json({
       slot,
       unlocked,
@@ -85,7 +117,7 @@ export function registerMaintenanceRoutes(app: IRouter): void {
       cause: cause ? { since: cause.since, line: cause.line } : null,
       broker: brokerReason
         ? {
-          stillRefuses: true,
+          stillRefuses: brokerReset ? !brokerReset.ok : true,
           reason: brokerReason,
           nextStep: brokerNextStep,
           reset: brokerReset,
@@ -95,7 +127,7 @@ export function registerMaintenanceRoutes(app: IRouter): void {
   });
 
   app.get('/api/maintenance/live-update', (req, res) => {
-    if (rejectUnlessAskedByPerson(req, res)) return;
+    if (rejectUnlessSessionSuperadmin(req, res)) return;
     const task = settingStr('TIMON_LIVE_UPDATE_TASK').trim();
     const resultPath = settingStr('TIMON_LIVE_UPDATE_RESULT').trim();
     res.json({
@@ -108,7 +140,12 @@ export function registerMaintenanceRoutes(app: IRouter): void {
   });
 
   app.post('/api/maintenance/live-update', async (req, res) => {
-    if (rejectUnlessAskedByPerson(req, res)) return;
+    if (rejectUnlessSessionSuperadmin(req, res)) return;
+    if (rejectUnlessSameOriginMutation(req, res)) return;
+    if (maintenanceJobBusy()) {
+      res.status(409).json(apiError('maintenance_job_busy', 'a maintenance job is already running'));
+      return;
+    }
     if (process.platform !== 'win32') {
       res.status(409).json(apiError('maintenance_live_update_not_windows', 'live update runs only on Windows'));
       return;
@@ -124,20 +161,26 @@ export function registerMaintenanceRoutes(app: IRouter): void {
     // Fire and forget: the task stops and restarts this daemon.
     const started = await runLiveUpdateTask(task);
     if (!started.ok) {
-      res.status(500).json(apiError('maintenance_live_update_failed', started.detail));
+      res.status(500).json(apiError(
+        'maintenance_live_update_failed',
+        'the live-update task could not be started',
+        { detail: started.detail },
+      ));
       return;
     }
+    auditRequest(req, 'maintenance.live_update', task);
     res.status(202).json({ accepted: true, task, detail: started.detail });
   });
 
   app.get('/api/maintenance/jobs/latest', (req, res) => {
-    if (rejectUnlessAskedByPerson(req, res)) return;
+    if (rejectUnlessSessionSuperadmin(req, res)) return;
     const job = latestMaintenanceJob();
     res.json({ job, busy: maintenanceJobBusy() });
   });
 
   app.post('/api/maintenance/publish', (req, res) => {
-    if (rejectUnlessAskedByPerson(req, res)) return;
+    if (rejectUnlessSessionSuperadmin(req, res)) return;
+    if (rejectUnlessSameOriginMutation(req, res)) return;
     const publishArgv = parseArgvSetting(settingStr('TIMON_PUBLISH_COMMAND'));
     if (!publishArgv) {
       res.status(409).json(apiError(
@@ -174,11 +217,13 @@ export function registerMaintenanceRoutes(app: IRouter): void {
       ));
       return;
     }
+    auditRequest(req, 'maintenance.publish', worktree.slice(0, 200));
     res.status(202).json({ accepted: true, kind: 'publish', job: latestMaintenanceJob() });
   });
 
   app.post('/api/maintenance/merge', (req, res) => {
-    if (rejectUnlessAskedByPerson(req, res)) return;
+    if (rejectUnlessSessionSuperadmin(req, res)) return;
+    if (rejectUnlessSameOriginMutation(req, res)) return;
     const mergeArgv = parseArgvSetting(settingStr('TIMON_MERGE_COMMAND'));
     if (!mergeArgv) {
       res.status(409).json(apiError(
@@ -201,6 +246,7 @@ export function registerMaintenanceRoutes(app: IRouter): void {
       res.status(409).json(apiError('maintenance_job_busy', 'a maintenance job is already running'));
       return;
     }
+    auditRequest(req, 'maintenance.merge', String(body.data.pr));
     res.status(202).json({ accepted: true, kind: 'merge', job: latestMaintenanceJob() });
   });
 }
