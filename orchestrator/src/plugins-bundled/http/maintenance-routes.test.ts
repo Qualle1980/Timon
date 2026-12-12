@@ -334,7 +334,8 @@ test('publish and merge without settings are 409; with settings bad input is 400
   assert.equal(jobs.json.busy, false);
 });
 
-test('configured publish runs check then push then pr-create through the route', async () => {
+// The route only accepts a Windows worktree under <drive>:\wt\timon-…; on Linux and macOS no such folder can exist.
+test('configured publish runs check then push then pr-create through the route', { skip: process.platform !== 'win32' && 'maintenance worktrees are Windows paths' }, async () => {
   resetMaintenanceJobsForTest();
   const cookie = await personCookie();
   const worktree = join('D:\\wt', `timon-rt${randomUUID().replace(/-/g, '').slice(0, 10)}`);
