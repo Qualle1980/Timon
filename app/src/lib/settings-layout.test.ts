@@ -252,9 +252,9 @@ test('developer mode tab only for the superadmin, first under Plugins', () => {
   assert.equal(buildSettingsLayout(input({ rows: [], plugins: [] })).some((c) => c.id === 'plugins'), false);
 });
 
-test('installation and security tabs only for the superadmin, first under System', () => {
-  assert.deepEqual(tabIds(buildSettingsLayout(input({ superadmin: true })), 'system'), ['installation', 'security', 'diagnostics']);
-  for (const tab of ['installation', 'security']) {
+test('installation, maintenance and security tabs only for the superadmin, first under System', () => {
+  assert.deepEqual(tabIds(buildSettingsLayout(input({ superadmin: true })), 'system'), ['installation', 'maintenance', 'security', 'diagnostics']);
+  for (const tab of ['installation', 'maintenance', 'security']) {
     assert.equal(tabIds(buildSettingsLayout(input()), 'system').includes(tab), false, tab);
     assert.equal(tabIds(buildSettingsLayout(input({ superadmin: false })), 'system').includes(tab), false, tab);
   }
@@ -305,7 +305,7 @@ test('the Updates pane sits under System, after Installation, for every account'
   assert.deepEqual(placeSetting(row), { category: 'system', tab: 'updates' });
   assert.deepEqual(placeSetting(notices), { category: 'system', tab: 'updates' });
   const admin = buildSettingsLayout(input({ superadmin: true, rows: [row, notices], plugins }));
-  assert.deepEqual(tabIds(admin, 'system'), ['installation', 'updates', 'security']);
+  assert.deepEqual(tabIds(admin, 'system'), ['installation', 'maintenance', 'updates', 'security']);
   const member = buildSettingsLayout(input({ rows: [row, notices], plugins }));
   assert.deepEqual(tabIds(member, 'system'), ['updates']);
   // Both switches are in the pane's menu: no tab of their own under Plugins.

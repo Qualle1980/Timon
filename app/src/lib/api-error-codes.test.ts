@@ -22,7 +22,11 @@ const ORCHESTRATOR_SRC = join(process.cwd(), '..', 'orchestrator', 'src');
 const english = readLocaleDictionary(join(DEFAULT_PATHS.sourceDir, 'en'));
 
 /** Codes the webview itself produces or falls back on: no daemon call names them. */
-const WEBVIEW_CODES = new Set(['unknown', 'http_status', 'module_unavailable', 'daemon_html_response']);
+const WEBVIEW_CODES = new Set([
+  'unknown', 'http_status', 'module_unavailable', 'daemon_html_response',
+  // App proxy gate for maintenance POSTs before the body is read.
+  'unsupported_media_type',
+]);
 
 /** Where the helpers are defined: their code is a parameter, not a code. */
 const HELPERS = new Set(['api-error.ts', 'plugins/contract/api-error.ts']);

@@ -732,6 +732,26 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_LOG_SYSTEM_PROMPT', type: 'bool', default: false, group: 'Misc',
     label: 'Log the full system prompt',
     description: "Debug: very verbose. Written to prompts-<day>.log in the tmp folder of the Timon home, not to the daemon log.", advanced: true },
+
+  // ── Maintenance (person-only routes; empty = feature off) ─────────────
+  // Env or timon.config.json only: these start a scheduled task that restarts
+  // the daemon, or run the owner's publish/merge helpers. Never a Settings toggle.
+  { key: 'TIMON_LIVE_UPDATE_TASK', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'Live update scheduled task',
+    description: "Windows scheduled task name the person-only live-update route runs (`schtasks /Run /TN`). Empty = feature off." },
+  { key: 'TIMON_LIVE_UPDATE_RESULT', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'Live update result file',
+    description: "Absolute path of the JSON file the live-update task writes ({state, detail, from, to, at}). Empty = no last result." },
+  { key: 'TIMON_PUBLISH_COMMAND', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'Publish command argv',
+    description: "JSON array of argv for the controlled publish helper (e.g. [\"python\",\"-I\",\"C:/Users/…/controlled_publish.py\"]). Empty = feature off." },
+  { key: 'TIMON_PUBLISH_CHECK_COMMAND', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'Publish check command argv',
+    description: "JSON array of argv run before publishing, with the worktree as last argument. Empty = no pre-check." },
+  { key: 'TIMON_MERGE_COMMAND', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'Merge command argv',
+    description: "JSON array of argv for the controlled merge helper. Empty = feature off." },
+
   // ── Infra ─────────────────────────────────────────────────────────────
   // These keys were read as `process.env.*` directly, outside the registry:
   // invisible from the UI and impossible to take along in an export. They

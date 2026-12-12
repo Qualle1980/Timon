@@ -48,7 +48,7 @@ export const SETTINGS_NAV_GROUPS: readonly { id: SettingsNavGroupId; titled: boo
 export const SETTINGS_CATEGORY_IDS: readonly SettingsCategoryId[] = SETTINGS_NAV_GROUPS.flatMap((group) => group.categories);
 
 /** Device-local panes: no row in the settings table. */
-export type NativePaneId = 'language' | 'push' | 'voice' | 'webui' | 'desktop' | 'installation' | 'instructions' | 'preamble' | 'fallback' | 'secrets' | 'connections' | 'devices' | 'developer' | 'isolation' | 'privacy';
+export type NativePaneId = 'language' | 'push' | 'voice' | 'webui' | 'desktop' | 'installation' | 'maintenance' | 'instructions' | 'preamble' | 'fallback' | 'secrets' | 'connections' | 'devices' | 'developer' | 'isolation' | 'privacy';
 
 type Placement = { category: SettingsCategoryId; tab: string };
 
@@ -116,6 +116,8 @@ export const STATIC_TABS: Readonly<Record<SettingsCategoryId, readonly StaticTab
   system: [
     // How Timon runs on the machine (TODO #333): superadmin only.
     { id: 'installation', kind: 'native', pane: 'installation' },
+    // Person-only live update, publish and merge for the Windows live install.
+    { id: 'maintenance', kind: 'native', pane: 'maintenance' },
     // The version and its update: every signed-in account sees it, only
     // `settings:write` checks or switches the check (the pane of `@timon/updates`).
     { id: 'updates', kind: 'plugin', pluginId: '@timon/updates' },
@@ -342,7 +344,7 @@ export function buildSettingsLayout(input: SettingsLayoutInput): SettingsCategor
       } else if (tab.kind === 'native') {
         if (tab.pane === 'desktop' && !input.desktop) continue;
         if (tab.pane === 'secrets' && !input.secrets) continue;
-        if ((tab.pane === 'installation' || tab.pane === 'developer' || tab.pane === 'isolation') && !input.superadmin) continue;
+        if ((tab.pane === 'installation' || tab.pane === 'maintenance' || tab.pane === 'developer' || tab.pane === 'isolation') && !input.superadmin) continue;
         if (tab.hosts) {
           const plugin = pluginById.get(tab.hosts);
           if (plugin) placedPlugins.add(plugin.id);

@@ -1647,6 +1647,7 @@
       },
       "system": {
         "installation": "Installation",
+        "maintenance": "Wartung",
         "updates": "Updates",
         "security": "Sicherheit",
         "backup": "Backups & Papierkorb",
@@ -1715,6 +1716,7 @@
       },
       "system": {
         "installation": "version über installation dienst daemon aufgabe launchagent systemd pfad daten ordner log port export import backup update",
+        "maintenance": "wartung entsperren slot live aktualisieren veröffentlichen mergen pull request worktree schtasks neustart",
         "updates": "update aktualisierung neue version prüfen herunterladen installationsprogramm versionshinweise automatisch",
         "security": "sicherheit isolation begrenzung sandbox einschränkung landlock seatbelt mission unix sockets docker ssh agent ausnahme erzwingen",
         "backup": "backup sicherung archiv nachts wiederherstellen aufbewahren tage papierkorb gelöschter agent zurückholen rückgängig endgültig",

@@ -67,7 +67,7 @@ export const API_AREAS = [
   'background-model-calls', 'backup', 'bots', 'briefing', 'browser', 'capabilities', 'chat', 'company', 'computer', 'devices', 'docker', 'doctor', 'dreams', 'events',
   'files', 'general', 'gemini-live', 'git', 'git-remote', 'global-instructions', 'gpt-live', 'graph', 'grepai', 'groups',
   'health', 'host', 'human', 'integrations', 'invitations', 'islands', 'kanban', 'layout', 'lessons', 'license', 'machines',
-  'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'notifications',
+  'maintenance', 'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'notifications',
   'onboarding', 'orchestrator', 'partners', 'permissions', 'pipelines', 'places', 'plans', 'plugin-connections', 'plugins', 'prefs', 'project-todo',
   'projects', 'push', 'roles', 'routines', 'secrets', 'series', 'settings', 'setup', 'skill-attachments',
   'skill-weights', 'skills', 'stats', 'stop', 'stream', 'tasks', 'teams', 'telemetry', 'terminal', 'todo-outcomes',
