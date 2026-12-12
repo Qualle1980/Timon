@@ -1386,6 +1386,7 @@
       },
       "system": {
         "installation": "Installation",
+        "maintenance": "Maintenance",
         "updates": "Updates",
         "security": "Security",
         "backup": "Backups & trash",
@@ -1452,6 +1453,7 @@
       },
       "system": {
         "installation": "version about installation service daemon task launchagent systemd path data folder log port export import backup update",
+        "maintenance": "maintenance unlock slot live update publish merge pull request worktree schtasks restart",
         "updates": "update upgrade new version release check download installer changelog notes automatic",
         "security": "security isolation fence sandbox confinement landlock seatbelt mission unix sockets docker ssh agent exception enforce",
         "backup": "backup backups archive nightly restore keep retention days trash deleted agent recover undo purge",

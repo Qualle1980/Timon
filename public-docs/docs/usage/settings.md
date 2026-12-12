@@ -226,6 +226,17 @@ Subscription accounts live in the **Connection** section of each provider's page
 
 How sign-in works, who may use which account, instance accounts, assigning an account to a user, and how it interacts with quotas and Auto switch are in [Subscription accounts](subscription-accounts.md).
 
+## Maintenance (System)
+
+**System › Maintenance** holds operator actions for a Windows live install. Only the superadmin sees this tab, and only a signed-in person can run them: an agent cannot. Each action asks for confirmation. Empty settings leave the action off.
+
+- **Update TIMON**: starts the Windows scheduled task named in `TIMON_LIVE_UPDATE_TASK`. Timon restarts; expect a few minutes before the app answers again. The tab shows the last result when one exists.
+- **Check and upload**: runs the pre-check, then push and open a pull request for a TIMON worktree under `D:\wt\timon-…`. Set `TIMON_PUBLISH_COMMAND` to a JSON argv array; the worktree path is appended.
+- **Merge**: dry-runs the merge helper for a pull request number, then merges for real only if the dry run succeeds. Set `TIMON_MERGE_COMMAND` to a JSON argv array; the pull request number is appended.
+- **Latest job**: while a publish or merge job runs, or after it finishes, the tab shows its kind, state, exit code and output.
+
+A locked worker place is unlocked from the **Places** card, not from this tab: see [Mission isolation in the worker slots](missions.md#mission-isolation-in-the-worker-slots).
+
 ## Installation (System)
 
 **System › Installation** shows how Timon runs on this computer. Only the superadmin sees this tab.

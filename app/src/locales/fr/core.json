@@ -1386,6 +1386,7 @@
       },
       "system": {
         "installation": "Installation",
+        "maintenance": "Maintenance",
         "updates": "Mises à jour",
         "security": "Sécurité",
         "backup": "Sauvegardes et corbeille",
@@ -1452,6 +1453,7 @@
       },
       "system": {
         "installation": "version à propos installation service daemon tâche launchagent systemd chemin données dossier journal log port export import sauvegarde mise à jour",
+        "maintenance": "maintenance déverrouiller emplacement mise à jour live publier fusionner pull request worktree schtasks redémarrer",
         "updates": "mise à jour mettre à jour nouvelle version vérifier télécharger installeur notes changelog automatique",
         "security": "sécurité isolation clôture bac à sable confinement landlock seatbelt mission sockets unix docker ssh agent exception imposer",
         "backup": "sauvegarde sauvegardes archive nuit restaurer garder rétention jours corbeille agent supprimé récupérer annuler purger backup trash",

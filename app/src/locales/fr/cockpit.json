@@ -14,6 +14,18 @@
       "minutesAgo": "il y a {minutes} min",
       "open": "Ouvrir",
       "end": "Arrêter",
+      "unlock": "Déverrouiller",
+      "unlockDone": "Emplacement déverrouillé",
+      "unlockWasFree": "L’emplacement n’était pas verrouillé",
+      "unlockFailed": "L’emplacement n’a pas pu être déverrouillé.",
+      "unlockCause": "Cause enregistrée depuis {since} : {line}",
+      "unlockNoCause": "Aucune cause hors job n’a été enregistrée.",
+      "unlockBrokerReady": "Le courtier accepte à nouveau les démarrages.",
+      "unlockBrokerStill": "Le courtier refuse encore les démarrages ({reason}). Prochaine étape : {nextStep}",
+      "confirmUnlock": {
+        "title": "Déverrouiller {place} ?",
+        "body": "Levez le verrou du démon après avoir vérifié ce qui a tourné hors du job de l’emplacement. Si le courtier refuse encore les démarrages, Timon le réinitialise aussi."
+      },
       "hidden": "Occupée par une mission que vous ne pouvez pas voir.",
       "countMode": "Pas de barrière de workers sur cette machine : les places de worker sont comptées d'après le travail en cours.",
       "dockerWindow": "Docker Desktop est lancé : un seul worker à la fois jusqu'à sa fermeture.",

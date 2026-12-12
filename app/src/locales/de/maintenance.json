@@ -1,0 +1,43 @@
+{
+  "maintenance": {
+    "title": "Wartung",
+    "description": "Bedienhandlungen für diese Windows-Live-Installation. Nur eine angemeldete Person kann sie ausführen; Agenten nicht. Leere Einstellungen lassen jede Aktion aus.",
+    "liveUpdate": {
+      "title": "TIMON aktualisieren",
+      "description": "Startet die konfigurierte Windows-Aufgabenplanung. TIMON startet neu; rechnen Sie mit etwa 3–5 Minuten.",
+      "action": "TIMON aktualisieren",
+      "confirmTitle": "TIMON jetzt aktualisieren?",
+      "confirmBody": "TIMON startet neu. Rechnen Sie mit etwa 3–5 Minuten, bis die App wieder antwortet.",
+      "accepted": "Aktualisierung gestartet. TIMON startet neu.",
+      "failed": "Die Live-Aktualisierung konnte nicht gestartet werden.",
+      "notConfigured": "Live-Aktualisierung ist auf diesem Rechner nicht eingerichtet (TIMON_LIVE_UPDATE_TASK ist leer).",
+      "noResult": "Noch kein vorheriges Aktualisierungsergebnis.",
+      "lastResult": "Letztes Ergebnis: {state} von {from} nach {to} um {at}. {detail}"
+    },
+    "publish": {
+      "title": "Prüfen und hochladen",
+      "description": "Führt die Vorprüfung aus, danach Push und Öffnen eines Pull Requests für ein TIMON-Worktree unter D:\\wt\\timon-…",
+      "worktree": "Worktree-Pfad",
+      "action": "Prüfen und hochladen",
+      "confirmTitle": "Dieses Worktree prüfen und hochladen?",
+      "confirmBody": "Zuerst läuft die Vorprüfung. Nur wenn sie gelingt, pusht Timon und öffnet den Pull Request.",
+      "accepted": "Veröffentlichungsauftrag gestartet.",
+      "failed": "Der Veröffentlichungsauftrag konnte nicht gestartet werden."
+    },
+    "merge": {
+      "title": "Pull Request mergen",
+      "description": "Führt den Merge-Helfer zuerst als Dry-Run aus und merged erst bei Erfolg wirklich.",
+      "pr": "Pull-Request-Nummer",
+      "action": "Mergen",
+      "confirmTitle": "Pull Request #{pr} mergen?",
+      "confirmBody": "Zuerst läuft ein Dry-Run. Der echte Merge startet nur, wenn dieser Dry-Run erfolgreich endet.",
+      "accepted": "Merge-Auftrag gestartet.",
+      "failed": "Der Merge-Auftrag konnte nicht gestartet werden."
+    },
+    "job": {
+      "title": "Letzter Auftrag",
+      "status": "{kind}: {state} (Exit {code})",
+      "empty": "Noch keine Ausgabe."
+    }
+  }
+}

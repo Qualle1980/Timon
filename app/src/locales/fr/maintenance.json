@@ -1,0 +1,43 @@
+{
+  "maintenance": {
+    "title": "Maintenance",
+    "description": "Actions d’opérateur pour cette installation Windows en direct. Seule une personne connectée peut les lancer ; pas les agents. Des réglages vides laissent chaque action inactive.",
+    "liveUpdate": {
+      "title": "Mettre à jour TIMON",
+      "description": "Lance la tâche planifiée Windows configurée. TIMON redémarre ; comptez environ 3 à 5 minutes.",
+      "action": "Mettre à jour TIMON",
+      "confirmTitle": "Mettre à jour TIMON maintenant ?",
+      "confirmBody": "TIMON redémarre. Comptez environ 3 à 5 minutes avant que l’application réponde à nouveau.",
+      "accepted": "Mise à jour démarrée. TIMON redémarre.",
+      "failed": "La mise à jour en direct n’a pas pu démarrer.",
+      "notConfigured": "La mise à jour en direct n’est pas configurée sur cette machine (TIMON_LIVE_UPDATE_TASK est vide).",
+      "noResult": "Aucun résultat de mise à jour précédent.",
+      "lastResult": "Dernier résultat : {state} de {from} vers {to} à {at}. {detail}"
+    },
+    "publish": {
+      "title": "Vérifier et envoyer",
+      "description": "Lance la pré-vérification, puis le push et l’ouverture d’une pull request pour un worktree TIMON sous D:\\wt\\timon-…",
+      "worktree": "Chemin du worktree",
+      "action": "Vérifier et envoyer",
+      "confirmTitle": "Vérifier et envoyer ce worktree ?",
+      "confirmBody": "La pré-vérification tourne d’abord. Ce n’est qu’en cas de succès que Timon pousse et ouvre la pull request.",
+      "accepted": "Tâche de publication démarrée.",
+      "failed": "La tâche de publication n’a pas pu démarrer."
+    },
+    "merge": {
+      "title": "Fusionner une pull request",
+      "description": "Lance d’abord l’assistant de fusion en dry-run, puis fusionne pour de bon seulement si le dry-run réussit.",
+      "pr": "Numéro de pull request",
+      "action": "Fusionner",
+      "confirmTitle": "Fusionner la pull request n°{pr} ?",
+      "confirmBody": "Un dry-run tourne d’abord. La vraie fusion ne démarre que si ce dry-run se termine avec succès.",
+      "accepted": "Tâche de fusion démarrée.",
+      "failed": "La tâche de fusion n’a pas pu démarrer."
+    },
+    "job": {
+      "title": "Dernière tâche",
+      "status": "{kind} : {state} (sortie {code})",
+      "empty": "Pas encore de sortie."
+    }
+  }
+}

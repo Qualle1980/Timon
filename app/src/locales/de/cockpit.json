@@ -14,6 +14,18 @@
       "minutesAgo": "vor {minutes} Min.",
       "open": "Öffnen",
       "end": "Beenden",
+      "unlock": "Entsperren",
+      "unlockDone": "Slot entsperrt",
+      "unlockWasFree": "Slot war nicht gesperrt",
+      "unlockFailed": "Der Slot konnte nicht entsperrt werden.",
+      "unlockCause": "Erfasste Ursache seit {since}: {line}",
+      "unlockNoCause": "Keine Out-of-Job-Ursache erfasst.",
+      "unlockBrokerReady": "Der Broker nimmt Starts wieder an.",
+      "unlockBrokerStill": "Der Broker lehnt Starts weiterhin ab ({reason}). Nächster Schritt: {nextStep}",
+      "confirmUnlock": {
+        "title": "{place} entsperren?",
+        "body": "Heben Sie die Sperre des Daemons auf, nachdem Sie geprüft haben, was außerhalb des Slot-Jobs lief. Wenn der Broker Starts weiterhin ablehnt, setzt Timon ihn auch zurück."
+      },
       "hidden": "Belegt von einer Mission, die du nicht sehen kannst.",
       "countMode": "Auf diesem Rechner gibt es keinen Worker-Zaun: die Worker-Plätze werden aus der laufenden Arbeit gezählt.",
       "dockerWindow": "Docker Desktop läuft: nur ein Worker gleichzeitig, bis es geschlossen ist.",

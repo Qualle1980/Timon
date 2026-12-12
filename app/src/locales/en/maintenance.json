@@ -1,0 +1,43 @@
+{
+  "maintenance": {
+    "title": "Maintenance",
+    "description": "Operator actions for this Windows live install. Only a signed-in person can run them; agents cannot. Empty settings leave each action off.",
+    "liveUpdate": {
+      "title": "Update TIMON",
+      "description": "Starts the configured Windows scheduled task. TIMON restarts; expect about 3–5 minutes.",
+      "action": "Update TIMON",
+      "confirmTitle": "Update TIMON now?",
+      "confirmBody": "TIMON restarts. Expect about 3–5 minutes before the app answers again.",
+      "accepted": "Update started. TIMON is restarting.",
+      "failed": "The live update could not be started.",
+      "notConfigured": "Live update is not configured on this machine (TIMON_LIVE_UPDATE_TASK is empty).",
+      "noResult": "No previous update result yet.",
+      "lastResult": "Last result: {state} from {from} to {to} at {at}. {detail}"
+    },
+    "publish": {
+      "title": "Check and upload",
+      "description": "Runs the pre-check, then push and open a pull request for a TIMON worktree under D:\\wt\\timon-…",
+      "worktree": "Worktree path",
+      "action": "Check and upload",
+      "confirmTitle": "Check and upload this worktree?",
+      "confirmBody": "The pre-check runs first. Only if it succeeds does Timon push and open the pull request.",
+      "accepted": "Publish job started.",
+      "failed": "The publish job could not be started."
+    },
+    "merge": {
+      "title": "Merge a pull request",
+      "description": "Dry-runs the merge helper, then merges for real only if the dry run succeeds.",
+      "pr": "Pull request number",
+      "action": "Merge",
+      "confirmTitle": "Merge pull request #{pr}?",
+      "confirmBody": "A dry run runs first. The real merge starts only if that dry run exits successfully.",
+      "accepted": "Merge job started.",
+      "failed": "The merge job could not be started."
+    },
+    "job": {
+      "title": "Latest job",
+      "status": "{kind}: {state} (exit {code})",
+      "empty": "No output yet."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+import { proxyJson } from '@/lib/ui/proxy';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+/** Dry-run then merge a TIMON PR (background job). */
+export async function POST(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => ({}));
+  return proxyJson('POST', '/api/maintenance/merge', body);
+}

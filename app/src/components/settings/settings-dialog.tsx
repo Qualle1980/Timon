@@ -13,6 +13,7 @@ import {
 import { toast } from 'sonner';
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { DesktopUninstallSettings } from '@/components/desktop-uninstall-settings';
+import { MaintenanceSettings } from '@/components/settings/maintenance-settings';
 import { SystemInstallationSettings } from '@/components/settings/system-installation-settings';
 import { FallbackSettings, fallbackExtraRows } from '@/components/fallback-settings';
 import { GlobalInstructionsSettings } from '@/plugins-client/settings/global-instructions-settings';
@@ -575,6 +576,8 @@ function TabContent({
         return <DesktopUninstallSettings />;
       case 'installation':
         return <SystemInstallationSettings />;
+      case 'maintenance':
+        return <MaintenanceSettings />;
       case 'instructions':
         return <GlobalInstructionsSettings />;
       case 'preamble':

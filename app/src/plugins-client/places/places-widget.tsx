@@ -1,12 +1,14 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
 import { Tile } from '@/components/tile';
 import {
   DESTRUCTIVE_MENU_ITEM, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
+import { apiErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { chatHref } from '@/lib/chat-island-params';
 import {
@@ -53,6 +55,44 @@ async function endPlace(place: Place): Promise<void> {
   }
   try {
     await fetch(`/api/ui/missions/${encodeURIComponent(mission.id)}`, { method: 'DELETE' });
+  } finally {
+    void refreshPlaces();
+  }
+}
+
+/** Person-only unlock of a fenced worker slot the daemon locked (out-of-job journal). */
+async function unlockPlace(place: Place): Promise<void> {
+  if (place.state !== 'locked' || place.lock?.cause !== 'locked') return;
+  const ok = await confirmAction({
+    title: t('cockpit.places.confirmUnlock.title', { place: placeLabel(place.id) }),
+    description: t('cockpit.places.confirmUnlock.body'),
+    confirmLabel: t('cockpit.places.unlock'),
+  });
+  if (!ok) return;
+  try {
+    const res = await fetch(`/api/ui/maintenance/slots/${encodeURIComponent(place.id)}/unlock`, { method: 'POST' });
+    const body = await res.json().catch(() => ({})) as {
+      unlocked?: boolean;
+      cause?: { since: string; line: string } | null;
+      broker?: { stillRefuses?: boolean; nextStep?: string | null; reason?: string | null };
+    };
+    if (!res.ok) {
+      toast.error(apiErrorMessage(body, t('cockpit.places.unlockFailed')));
+      return;
+    }
+    const cause = body.cause
+      ? t('cockpit.places.unlockCause', { since: body.cause.since, line: body.cause.line })
+      : t('cockpit.places.unlockNoCause');
+    const broker = body.broker?.stillRefuses
+      ? t('cockpit.places.unlockBrokerStill', {
+        reason: body.broker.reason ?? '',
+        nextStep: body.broker.nextStep ?? '',
+      })
+      : t('cockpit.places.unlockBrokerReady');
+    toast.success(
+      body.unlocked ? t('cockpit.places.unlockDone') : t('cockpit.places.unlockWasFree'),
+      { description: `${cause} ${broker}` },
+    );
   } finally {
     void refreshPlaces();
   }
@@ -124,6 +164,11 @@ function PlaceMarker({ place, now, wide = false }: { place: Place; now: number; 
         {canEnd(place) && (
           <DropdownMenuItem className={DESTRUCTIVE_MENU_ITEM} onSelect={() => { void endPlace(place); }}>
             {t('cockpit.places.end')}
+          </DropdownMenuItem>
+        )}
+        {place.state === 'locked' && place.lock?.cause === 'locked' && (
+          <DropdownMenuItem onSelect={() => { void unlockPlace(place); }} data-testid={`places-unlock-${place.id}`}>
+            {t('cockpit.places.unlock')}
           </DropdownMenuItem>
         )}
       </DropdownMenuContent>
