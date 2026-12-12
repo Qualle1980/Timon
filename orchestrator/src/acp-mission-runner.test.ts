@@ -336,14 +336,16 @@ test('a form card is never auto-allowed for a developer, as on POST /api/permiss
   });
 });
 
-test('on an autonomous mission with nobody to answer, the card expires into a denial', async () => {
+test('on an autonomous mission with nobody to answer, the request is refused at once, no card (ticket 66)', async () => {
+  // No General is configured here: no person and no General can answer, so the
+  // request is denied before any card or event (`unreachableApproverRefusal`).
   agentEnv = {};
   const missionId = await spawnAgent(AGENT, 'perm', { channel: 'dispatcher' }, { explicitResume: null });
-  await until(() => listPending(missionId).length === 1, 'the permission card');
-  await until(() => results(missionId).length === 1, 'the result after the delay', 8000);
+  await until(() => results(missionId).length === 1, 'the result after the refusal');
   assert.match(assistantText(missionId), /selected:deny/);
   assert.equal(listPending(missionId).length, 0);
-  assert.ok(events(missionId).some((e) => e.type === 'permission_expired'));
+  assert.ok(!events(missionId).some((e) => e.type === 'permission_expired'));
+  assert.ok(!events(missionId).some((e) => e.type === 'permission_request'));
   killAgent(missionId, { source: 'test' });
 });
 
