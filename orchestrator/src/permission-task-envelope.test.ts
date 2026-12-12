@@ -80,6 +80,9 @@ test('a fenced code worker runs its tests without a card, and the decision is re
 });
 
 test('a command outside the envelope still opens a card (no blanket shell allow)', async () => {
+  // A General exists to answer it (without one, an unattended request is refused at once).
+  upsertAgent({ name: 'envelope-general-a', system_prompt: 'the General', config: { backend: 'claude', model: 'opus', role: 'orchestrator', cwd: tmpdir(), skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  setMainAgentName('envelope-general-a');
   const missionId = await codeMission({ slot: true, branch: 'timon/task/def' });
   const request = ask(missionId, 'curl https://example.com');
   const pending = requestPermission(request);

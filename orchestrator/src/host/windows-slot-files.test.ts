@@ -479,3 +479,35 @@ test('the project identity wins over the fallback: it is sent as GIT_AUTHOR_*, a
   assert.equal(env['GIT_AUTHOR_NAME'], 'Pat Example');
   assert.equal(env['GIT_CONFIG_GLOBAL'], undefined);
 });
+
+test('a worker slot child gets PSExecutionPolicyPreference=RemoteSigned unless the operator chose one, and never from a provider (wrong: the allowlist drops it and npm.ps1 cannot start)', () => {
+  const build = (daemon: Record<string, string>) => {
+    const fence = createWindowsAccountFence({
+      settings: () => SETTINGS, timonHome: () => HOME, readManifest: () => MANIFEST, readBinding: () => BINDING,
+      sha256File: () => 'a'.repeat(64), runHull: () => hull(),
+      env: () => ({ PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows', USERPROFILE: OPERATOR, ...daemon }),
+      protectedPaths: () => PROTECTED, windowsBuild: () => '26100', fileExists: (path) => path.startsWith(SLOT_PROFILE),
+      slotFs: machine(), binDir: () => BIN, warn: () => {},
+    });
+    const policyFile = request();
+    fence.wrap({} as never, CLAUDE, ['--verbose'], policyFile);
+    return { fence, policyFile };
+  };
+  const policyOf = (env: Record<string, string>): string[] =>
+    Object.entries(env).filter(([name]) => name.toUpperCase() === 'PSEXECUTIONPOLICYPREFERENCE').map(([, value]) => value);
+  // Before the bind (the witness launch) and after it, with nothing set anywhere.
+  const plain = build({});
+  assert.deepEqual(policyOf(sent(plain.policyFile).env), ['RemoteSigned']);
+  plain.fence.bind(plain.policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: CLAUDE_ENV });
+  assert.deepEqual(policyOf(sent(plain.policyFile).env), ['RemoteSigned']);
+  // The operator's own choice (mission env) is kept; a provider's value never wins over it nor over the default.
+  const chosen = build({});
+  chosen.fence.bind(chosen.policyFile, { missionId: MISSION, env: { ...launchEnv(), PSExecutionPolicyPreference: 'AllSigned' }, providerEnv: { psexecutionpolicypreference: 'Bypass' } });
+  assert.deepEqual(policyOf(sent(chosen.policyFile).env), ['AllSigned']);
+  const provider = build({});
+  provider.fence.bind(provider.policyFile, { missionId: MISSION, env: launchEnv(), providerEnv: { PSExecutionPolicyPreference: 'Bypass' } });
+  assert.deepEqual(policyOf(sent(provider.policyFile).env), ['RemoteSigned']);
+  // The daemon's own choice crosses before the bind.
+  const daemon = build({ PSExecutionPolicyPreference: 'AllSigned' });
+  assert.deepEqual(policyOf(sent(daemon.policyFile).env), ['AllSigned']);
+});

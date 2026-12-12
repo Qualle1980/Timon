@@ -135,6 +135,18 @@ export const WINDOWS_ACCOUNT_MISSION_ENV: readonly string[] = Object.freeze([
 ]);
 
 /**
+ * The PowerShell process policy of a slot child. The worker's PowerShell cannot start the local `npm.ps1`
+ * under the default policy; `PSExecutionPolicyPreference` is read as the process-scope policy and
+ * `RemoteSigned` runs local scripts while still refusing unsigned downloaded ones. A value the operator chose
+ * (the mission's or the daemon's own environment, any case) stays; a provider's never counts, and the default
+ * is never Bypass or Unrestricted. The names are not on any allowlist, so this is the one way they cross.
+ */
+export function slotPowerShellPolicy(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const chosen = Object.entries(env).find(([name, value]) => name.toUpperCase() === 'PSEXECUTIONPOLICYPREFERENCE' && value !== undefined && value !== '');
+  return { PSExecutionPolicyPreference: chosen?.[1] ?? 'RemoteSigned' };
+}
+
+/**
  * Provider variables the slot answers itself: it runs its own copy of the CLI
  * with its own sign-in in its own profile (`slotProgram`), so the operator's
  * sign-in folder and long-lived token stay with the operator.
@@ -183,11 +195,36 @@ function under(child: string, parent: string): boolean {
  * cannot judge (a short name, `..`, a device) is treated as out of reach.
  */
 export function slotCanRead(path: string, reach: SlotReach): boolean {
+  return pathReachable(path, {
+    open: [reach.slot.root, reach.slot.profile, ...(reach.runtimeRoot !== null ? [reach.runtimeRoot] : [])],
+    systemDrive: reach.systemDrive,
+    closed: [reach.timonHome, ...reach.closed],
+  });
+}
+
+/** What the fence leaves open to a worker account: the folders of the rule, the system drive less `closed`, and `openDrives`. */
+export type PathReachRule = {
+  /** Folders the account owns or reads (its slot, profile, the runtime folder): reachable whatever the drive. */
+  readonly open: readonly string[];
+  readonly systemDrive: string;
+  /** Closed even on the system drive (and on an open drive): the Timon home, the operator's profile, protected paths. */
+  readonly closed: readonly string[];
+  /** Drives the deny group is not set on (a worker drive, a volume labelled TimonWorkers); default none. */
+  readonly openDrives?: readonly string[];
+};
+
+/**
+ * The one reachability rule of the worker fence, shared by the slot launch
+ * (`slotCanRead`) and the spawn guard (`mission-cwd-fence.ts`). Fails closed:
+ * a path the contract cannot judge counts as out of reach.
+ */
+export function pathReachable(path: string, rule: PathReachRule): boolean {
   if (!PATH_LIKE.test(path) || winfencePathProblem(path) !== null) return false;
-  if (under(path, reach.slot.root) || under(path, reach.slot.profile)) return true;
-  if (reach.runtimeRoot !== null && under(path, reach.runtimeRoot)) return true;
-  if (fold(path).slice(0, 2) !== fold(reach.systemDrive).slice(0, 2)) return false;
-  return ![reach.timonHome, ...reach.closed].some((closed) => under(path, closed));
+  if (rule.open.some((folder) => under(path, folder))) return true;
+  const drive = fold(path).slice(0, 2);
+  const spared = [rule.systemDrive, ...(rule.openDrives ?? [])].some((d) => fold(d).slice(0, 2) === drive);
+  if (!spared) return false;
+  return !rule.closed.some((closed) => under(path, closed));
 }
 
 /** `<slot>\missions\<mission>\in`. */
@@ -485,7 +522,8 @@ export function prepareSlotLaunch(
     };
   }
   // The contract's NEVER names (a private HOME's USERPROFILE, APPDATA) are dropped here, never sent.
-  const merged = { ...gitIdentity, ...provider, ...mission };
+  for (const name of Object.keys(provider)) if (name.toUpperCase() === 'PSEXECUTIONPOLICYPREFERENCE') delete provider[name];
+  const merged = { ...gitIdentity, ...provider, ...mission, ...slotPowerShellPolicy(input.env) };
   const { env } = winfenceEnv(merged, { names: Object.keys(merged), prefixes: [] }, {});
   return { args, env, inDir };
 }

@@ -221,6 +221,8 @@ test('missionEnv: secrets.inheritEnv = true restores exactly the old behaviour',
         agentName: 'a',
         cwd: tmpdir(),
         specEnv: { SPEC_TEMOIN: 'du-profil' },
+        // The Windows-only PowerShell policy is not part of "the old behaviour".
+        platform: 'linux',
       });
       // The old behaviour, in full: process.env, then the
       // spec, then the mission variables. No vault layer in between.
@@ -258,4 +260,31 @@ test('missionEnv: secrets.inheritEnv = true restores exactly the old behaviour',
     missionId: 'm', agentName: 'a', cwd: tmpdir(), specEnv: { COLLISION_HERITAGE: 'du-profil' },
   });
   assert.equal(env.COLLISION_HERITAGE, 'du-profil');
+});
+
+test('missionEnv: win32 gets PSExecutionPolicyPreference=RemoteSigned so a local npm.ps1 runs', () => {
+  for (const untrusted of [false, true]) {
+    const env = missionEnv({ missionId: 'm', agentName: 'a', cwd: tmpdir(), untrusted, platform: 'win32' });
+    assert.equal(env.PSExecutionPolicyPreference, 'RemoteSigned', `untrusted=${untrusted}`);
+  }
+});
+
+test('missionEnv: PSExecutionPolicyPreference is untouched off Windows', () => {
+  for (const platform of ['linux', 'darwin'] as const) {
+    const env = missionEnv({ missionId: 'm', agentName: 'a', cwd: tmpdir(), platform });
+    assert.equal(env.PSExecutionPolicyPreference, undefined, platform);
+  }
+});
+
+test('missionEnv: a PSExecutionPolicyPreference the user set is kept (daemon env, spec env, any case)', () => {
+  withEnv({ PSExecutionPolicyPreference: 'AllSigned' }, () => {
+    const env = missionEnv({ missionId: 'm', agentName: 'a', cwd: tmpdir(), platform: 'win32' });
+    assert.equal(env.PSExecutionPolicyPreference, 'AllSigned');
+  });
+  const spec = missionEnv({
+    missionId: 'm', agentName: 'a', cwd: tmpdir(), platform: 'win32',
+    specEnv: { psexecutionpolicypreference: 'Restricted' },
+  });
+  assert.equal(spec.psexecutionpolicypreference, 'Restricted');
+  assert.equal(spec.PSExecutionPolicyPreference, undefined, 'no second, differently-cased copy');
 });

@@ -9,9 +9,10 @@ export async function POST(
 ): Promise<Response> {
   const params = await props.params;
   const body = await req.json().catch(() => ({}));
+  // A person acts here (the web app), so the pull-request-mode OK is theirs.
   return proxyJson(
     'POST',
     `/api/plans/${encodeURIComponent(params.id)}/items/${encodeURIComponent(params.todoId)}/start`,
-    body,
+    { ...body, pr_confirmed: true },
   );
 }

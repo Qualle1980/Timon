@@ -31,6 +31,7 @@ import { promoteTodoItem } from './todo-promote.js';
 import { planItemView, planView, publishPlanChanged } from '../../plan-service.js';
 import { requestPlanReportIfSettled, withPlanRecord } from '../../plan-report.js';
 import { planBranchFor } from '../../plan-pr.js';
+import { readProjectIntegration } from '../../project-integration.js';
 import { integrationOfTask } from '../../chain-landing.js';
 import { describeRouting, previewTaskRouting, resolveTaskLlm } from '../../dispatcher.js';
 import { backendCatalog, catalogBackend, catalogClaimsModel } from '../../backends/index.js';
@@ -65,6 +66,7 @@ const SubmitSchema = z.object({
   project: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
   goal: z.string().trim().max(2000).optional(),
   items: z.array(ItemSchema).min(1).max(PLAN_MAX_ITEMS),
+  pr_confirmed: z.boolean().optional(),
 }).strict();
 
 const AddSchema = z.object({
@@ -74,6 +76,7 @@ const AddSchema = z.object({
 const StartSchema = z.object({
   agent_name: z.string().trim().min(1).max(200),
   priority: z.number().int().min(0).max(10).optional(),
+  pr_confirmed: z.boolean().optional(),
 }).strict();
 const DropSchema = z.object({ reason: z.string().trim().min(5).max(1000) }).strict();
 const ReportSchema = z.object({ report: z.string().trim().min(20).max(20000) }).strict();
@@ -136,6 +139,27 @@ function planAndItem(req: express.Request, res: express.Response): { plan: PlanR
   return { plan, item };
 }
 
+/**
+ * A project on pull-request mode makes every plan open a branch and a pull
+ * request on the owner's remote. An agent can land there without noticing
+ * (a project it created used to turn pr mode on by itself), so a plan or a
+ * package start in such a project needs `pr_confirmed: true`, which only the
+ * owner's own OK may set (the app proxies, a person, set it themselves).
+ * Answered once, true when the request was refused.
+ */
+function refusePrModeUnconfirmed(project: string, confirmed: boolean | undefined, res: express.Response): boolean {
+  if (confirmed === true) return false;
+  let mode: string;
+  try { mode = readProjectIntegration(project).integration.mode; } catch { return false; }
+  if (mode !== 'pr') return false;
+  res.status(409).json(apiError(
+    'plan_pr_mode_unconfirmed',
+    `project ${project} is on pull-request mode: set pr_confirmed only with the owner's explicit OK, otherwise run project_integration_set with reset: true`,
+    { project },
+  ));
+  return true;
+}
+
 function refuseClosedPlan(plan: PlanRow, res: express.Response): boolean {
   if (plan.state === 'open') return false;
   res.status(409).json(apiError('plan_closed', 'The plan is closed: start a new plan for more work.'));
@@ -172,6 +196,7 @@ export function registerPlanRoutes(app: Router): void {
       res.status(400).json(apiError('plan_project_unknown', `project "${body.project}" does not exist`, { project: body.project }));
       return;
     }
+    if (refusePrModeUnconfirmed(body.project, body.pr_confirmed, res)) return;
     const auth = req.auth;
     const { plan, items } = scopedDb(viewerFromRequest(req)).createPlanWithItems({
       project: body.project,
@@ -240,6 +265,7 @@ export function registerPlanRoutes(app: Router): void {
     if (refuseClosedPlan(plan, res)) return;
     const parsed = StartSchema.safeParse(req.body ?? {});
     if (!parsed.success) { bodyInvalid(res, parsed.error); return; }
+    if (refusePrModeUnconfirmed(plan.project, parsed.data.pr_confirmed, res)) return;
     if (item.drop_reason) {
       res.status(409).json(apiError('plan_item_dropped', `package #${item.id} was struck: ${item.drop_reason}`, { id: String(item.id) }));
       return;

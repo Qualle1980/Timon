@@ -91,6 +91,15 @@ test('project_create relays every schema key, asks for an existing workspace by 
   });
 });
 
+test('ticket 64: project_create keeps the project on the local merge (integration: null), never the daemon\'s auto pull-request mode', async () => {
+  await withDaemon(async (base, seen) => {
+    await rpc(base, { method: 'tools/call', params: { name: 'project_create', arguments: { slug: 'p' } } });
+    assert.equal(seen.length, 1);
+    assert.ok('integration' in seen[0]!.body, 'the creation request says how the project lands');
+    assert.equal(seen[0]!.body.integration, null);
+  });
+});
+
 test('create_workspace: true turns into the "create" policy', async () => {
   await withDaemon(async (base, seen) => {
     await rpc(base, { method: 'tools/call', params: { name: 'project_create', arguments: { slug: 'p', workspace: 'New', create_workspace: true } } });

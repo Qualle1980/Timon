@@ -324,19 +324,48 @@ test('in a project that lands through pull requests, every code package goes to 
   updateProjectIntegration('shop-pr', { mode: 'pr', account: 'ai-bot', remote_url: 'git@github.com:acme/shop.git' });
   const body = goodPlan();
   const r = await call('POST', '/api/plans', 'writer', {
-    ...body, project: 'shop-pr', title: 'Keep the shopping list',
+    ...body, project: 'shop-pr', title: 'Keep the shopping list', pr_confirmed: true,
     items: [body.items[0], { ...body.items[0], text: 'Share the list' }],
   });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   const plan = r.json.plan as PlanJson;
   const bases: Array<string | null> = [];
   for (const item of plan.items) {
-    const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder' });
+    const started = await call('POST', `/api/plans/${plan.id}/items/${item.id}/start`, 'writer', { agent_name: 'shop.coder', pr_confirmed: true });
     assert.equal(started.status, 201, JSON.stringify(started.json));
     bases.push(dbApi.getTask((started.json.task as { id: string }).id)!.base_branch);
   }
   assert.deepEqual(bases, ['feat/keep-the-shopping-list', 'feat/keep-the-shopping-list']);
   assert.equal(dbApi.getPlan(plan.id)?.branch, 'feat/keep-the-shopping-list');
+});
+
+test('ticket 64: a plan or a package start in a pull-request project needs the owner\'s pr_confirmed', async () => {
+  dbApi.upsertProject('shop-pr-guard', { cwd: process.cwd() });
+  updateProjectIntegration('shop-pr-guard', { mode: 'pr', account: 'ai-bot', remote_url: 'git@github.com:acme/shop.git' });
+  const body = { ...goodPlan(), project: 'shop-pr-guard' };
+  const before = dbApi.listPlans('shop-pr-guard', null).length;
+  const refused = await call('POST', '/api/plans', 'writer', body);
+  assert.equal(refused.status, 409, JSON.stringify(refused.json));
+  assert.equal(refused.json.code, 'plan_pr_mode_unconfirmed');
+  assert.match(String(refused.json.error ?? refused.json.message), /project_integration_set/);
+  assert.equal(dbApi.listPlans('shop-pr-guard', null).length, before, 'a refused plan is not stored');
+  assert.equal((await call('POST', '/api/plans', 'writer', { ...body, pr_confirmed: false })).status, 409);
+
+  const ok = await call('POST', '/api/plans', 'writer', { ...body, pr_confirmed: true });
+  assert.equal(ok.status, 201, JSON.stringify(ok.json));
+  const plan = ok.json.plan as PlanJson;
+  const start = `/api/plans/${plan.id}/items/${plan.items[0]!.id}/start`;
+  const noOk = await call('POST', start, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(noOk.status, 409, JSON.stringify(noOk.json));
+  assert.equal(noOk.json.code, 'plan_pr_mode_unconfirmed');
+  const started = await call('POST', start, 'writer', { agent_name: 'shop.coder', pr_confirmed: true });
+  assert.equal(started.status, 201, JSON.stringify(started.json));
+});
+
+test('ticket 64: a local project needs no pr_confirmed, and adding packages is not guarded', async () => {
+  const plan = await submit();
+  const start = await call('POST', `/api/plans/${plan.id}/items/${plan.items[0]!.id}/start`, 'writer', { agent_name: 'shop.coder' });
+  assert.equal(start.status, 201, JSON.stringify(start.json));
 });
 
 test('K5: striking a stuck package closes its blocked and waiting cards, a done card stays done', async () => {

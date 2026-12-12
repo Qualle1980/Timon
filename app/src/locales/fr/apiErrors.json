@@ -455,6 +455,7 @@
     "delegation_not_allowed": "Seule une mission en cours d'un compte actif peut déléguer, et celle-ci ne le peut pas.",
     "delegation_body_invalid": "Cette requête de délégation est invalide : {detail}",
     "delegation_cycle": "Cette délégation reviendrait vers un agent déjà présent dans la chaîne.",
+    "mission_cwd_fenced": "Timon n'a pas démarré cette mission : l'agent travaille dans {path}, sur le lecteur {drive}, que la barrière des workers Windows interdit aux missions. La construction passe par des paquets de plan dans le projet lui-même.",
     "delegation_failed": "La mission déléguée n'a pas pu démarrer : {detail}",
     "git_info_failed": "L'état Git n'a pas pu être lu : {detail}",
     "git_remote_status_failed": "L'état de publication n'a pas pu être lu : {detail}",
@@ -770,6 +771,7 @@
     "review_decision_refused": "Cette décision de review ne peut pas être appliquée : {detail}",
     "review_decision_failed": "La décision de review n'a pas pu être appliquée.",
     "review_outside_chain": "Les revues sont créées par Timon lui-même pendant que le Général intègre : {detail}",
-    "draft_pr_failed": "La pull request brouillon n'a pas pu être ouverte avant le démarrage du worker. Corrigez la forge, puis relancez le paquet."
+    "draft_pr_failed": "La pull request brouillon n'a pas pu être ouverte avant le démarrage du worker. Corrigez la forge, puis relancez le paquet.",
+    "plan_pr_mode_unconfirmed": "Le projet {project} est en mode pull request : ce plan ou ce paquet ouvrirait une branche et une pull request. Seul l'accord explicite du propriétaire le permet (pr_confirmed) ; sinon, remettez l'intégration du projet sur la fusion locale."
   }
 }

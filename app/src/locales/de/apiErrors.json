@@ -460,6 +460,7 @@
     "delegation_not_allowed": "Nur eine laufende Mission eines aktiven Kontos darf delegieren, und diese darf es nicht.",
     "delegation_body_invalid": "Diese Delegationsanfrage ist ungültig: {detail}",
     "delegation_cycle": "Diese Delegation würde zu einem Agenten zurückführen, der bereits in der Kette ist.",
+    "mission_cwd_fenced": "Timon hat diese Mission nicht gestartet: Der Agent arbeitet in {path} auf Laufwerk {drive}, das der Windows-Worker-Zaun für Missionen sperrt. Gebaut wird über Plan-Pakete im eigenen Projekt.",
     "delegation_failed": "Die delegierte Mission konnte nicht gestartet werden: {detail}",
     "git_info_failed": "Der Git-Status konnte nicht gelesen werden: {detail}",
     "git_remote_status_failed": "Der Veröffentlichungsstatus konnte nicht gelesen werden: {detail}",
@@ -823,6 +824,7 @@
     "review_decision_refused": "Diese Review-Entscheidung lässt sich nicht anwenden: {detail}",
     "review_decision_failed": "Die Review-Entscheidung konnte nicht angewendet werden.",
     "review_outside_chain": "Reviews legt Timon selbst an, während der General zusammenführt: {detail}",
-    "draft_pr_failed": "Der Entwurfs-Pull-Request konnte vor dem Worker-Start nicht angelegt werden. Korrigiere die Forge-Einrichtung und starte das Paket erneut."
+    "draft_pr_failed": "Der Entwurfs-Pull-Request konnte vor dem Worker-Start nicht angelegt werden. Korrigiere die Forge-Einrichtung und starte das Paket erneut.",
+    "plan_pr_mode_unconfirmed": "Das Projekt {project} steht auf Pull-Request-Modus, dieser Plan oder dieses Paket würde also einen Branch und einen Pull Request anlegen. Nur mit dem ausdrücklichen OK des Eigentümers (pr_confirmed); sonst die Integration des Projekts auf den lokalen Merge zurücksetzen."
   }
 }

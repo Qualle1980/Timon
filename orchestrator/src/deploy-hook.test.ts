@@ -70,6 +70,14 @@ const OWNER = createTestAccount(dbApi, {
 });
 
 function seedAgent(cwd: string): void {
+  // A General above the merge worker: without one, an unattended deploy_rebuild request is
+  // refused at once (ticket 66) and opens no card, but these tests need the person's card.
+  const generalDir = join(TIMON_HOME, 'agents', 'deploy.general');
+  mkdirSync(generalDir, { recursive: true });
+  writeFileSync(join(generalDir, 'config.json'), JSON.stringify({
+    name: 'deploy.general', cwd, backend: 'claude', model: 'sonnet', role: 'orchestrator',
+  }));
+  dbApi.setSetting('orchestrator.main.agent', 'deploy.general');
   const dir = join(TIMON_HOME, 'agents', AGENT);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'config.json'), JSON.stringify({
