@@ -36,11 +36,13 @@ import { agentExtraDirs } from './agent-extra-dirs.js';
 import { apiError, type ApiErrorBody } from './api-error.js';
 import { config } from './config/load.js';
 import { winfenceGitDir, windowsFenceOn } from './fenced-landing.js';
+import { WORK_CHANNELS } from './general-permission-ceiling.js';
 import { getHost } from './host/index.js';
 import { WindowsFenceManifestSchema } from './host/windows-fence-manifest.js';
 import { normalizeWinPath, winfencePathProblem, winFold } from './host/windows-fence-contract.js';
 import { pathReachable } from './host/windows-slot-files.js';
 import { readWindowsDrives, type WindowsDrive } from './host/windows-drives.js';
+import { mainAgentName } from './main-agent.js';
 import { TIMON_HOME } from './paths.js';
 import { projectExtraDirs } from './project-extra-dirs.js';
 import { projectFromCwd } from './task-project.js';
@@ -168,6 +170,28 @@ export function judgeAgentCwd(agent: string, cwd: string | null | undefined, dep
   const grant = (deps.grants ?? defaultGrants)(agent, cwd).find((g) => DRIVE.test(g) && underFolder(cwd, g));
   if (grant) return doubt(`it lies under the folder ${grant}, which this agent or its project was granted, and the daemon cannot tell whether the worker account can enter it`);
   return { refusal: { path: cwd, drive }, warnings: [] };
+}
+
+/**
+ * A spawn that becomes the General's own conversation: with `host.isolation.windows.generalSlot`
+ * the main agent's conversation (no parent, task or routine, not a work channel) runs in the
+ * General's slot (`mainAgentConversation` in `fenced-landing.ts`), whose folder is open to its
+ * account. The agent's configured cwd is not where it works, so it is not judged (live test 12:
+ * the General was refused at start because the main agent's cwd lay on D:).
+ */
+export function spawnsGeneralSlotConversation(
+  agent: string,
+  input: { sourceChannel?: string | null; carriesLineage: boolean },
+  deps: { generalSlot?: string | null; mainAgent?: string | null; fenceOn?: boolean } = {},
+): boolean {
+  if (input.carriesLineage) return false;
+  if (input.sourceChannel && (WORK_CHANNELS as readonly string[]).includes(input.sourceChannel)) return false;
+  const fenceOn = deps.fenceOn ?? windowsFenceOn();
+  if (!fenceOn) return false;
+  const slot = deps.generalSlot !== undefined ? deps.generalSlot : (config().host.isolation.windows.generalSlot ?? null);
+  if (!slot) return false;
+  const main = deps.mainAgent !== undefined ? deps.mainAgent : mainAgentName();
+  return !!main && main.toLowerCase() === agent.toLowerCase();
 }
 
 /** The 409 body the spawn routes answer, or null to go on, with the warnings the 201 carries. */
