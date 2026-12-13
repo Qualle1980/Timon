@@ -288,12 +288,6 @@ function stopActor(auth: RequestAuth, viewer: DbViewer): string {
 }
 
 /**
- * Shows a media in a mission's chat: a typed request, checked, fetched or
- * copied, kept, then announced as a typed `media` event. The address never
- * reaches the browser. Who may ask is the caller's to decide (`mayShowMedia`
- * for a request, the owner check of the plugin facade).
- */
-/**
  * Folders `chat_show_media` may read for this mission: its working directory,
  * folders a provider opened (`ctx.provider.media.allowShow`), and — for the
  * General only — every registered project's root (screenshots its checkers
@@ -314,6 +308,12 @@ export function missionMediaRoots(mission: Pick<MissionRow, 'id' | 'agent_name' 
   return roots.filter((root): root is string => typeof root === 'string' && root.length > 0);
 }
 
+/**
+ * Shows a media in a mission's chat: a typed request, checked, fetched or
+ * copied, kept, then announced as a typed `media` event. The address never
+ * reaches the browser. Who may ask is the caller's to decide (`mayShowMedia`
+ * for a request, the owner check of the plugin facade).
+ */
 export async function showMissionMedia(
   mission: MissionRow, rawBody: unknown, opts: { explain?: boolean } = {},
 ): Promise<{ status: number; body: unknown }> {
