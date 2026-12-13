@@ -3158,7 +3158,11 @@
     "quietFor": "silencieux depuis {minutes} min",
     "helpersLabel": "Aides",
     "helperRunningFor": "En cours depuis",
-    "helperSince": "depuis {time}"
+    "helperSince": "depuis {time}",
+    "previewsLabel": "Aperçus",
+    "openPreview": "Ouvrir l'aperçu",
+    "previewAnnouncedAt": "Annoncé à {time}",
+    "previewSince": "annoncé il y a {time}"
   },
   "missionStop": {
     "byGeneral": "arrêtée (par le Général)",

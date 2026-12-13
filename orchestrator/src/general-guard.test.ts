@@ -101,6 +101,7 @@ test('a General mission token still reads and reaches its evidence and plan rout
     ['POST', '/api/general/plans/submit'],
     ['POST', '/api/vault/proposals'],          // vault_propose: a proposal, never a write
     ['POST', '/api/vault/remember'],           // vault_remember: one inbox note at once
+    ['POST', '/api/previews'],                 // preview_announce: Jobs panel localhost link
   ] as const) {
     const r = await call(generalToken, method, path, method === 'GET' || method === 'HEAD' ? undefined : {});
     assert.equal(r.status, 200, `${method} ${path}`);
@@ -138,6 +139,8 @@ test('pure list: closed by default, only exact spellings', () => {
   assert.equal(generalRouteAllowed('post', '/api/general/plans/submit'), false);
   assert.equal(generalRouteAllowed('POST', '/api/permissions/request'), true);
   assert.equal(generalRouteAllowed('POST', '/api/permissions/resolve'), false);
+  assert.equal(generalRouteAllowed('POST', '/api/previews'), true);
+  assert.equal(generalRouteAllowed('POST', '/api/previews/'), false);
   assert.equal(generalFormRefusal({ form: { kind: 'series_plan' } }) !== null, true);
   assert.equal(generalFormRefusal({ form: { kind: 'anything' } }) !== null, true);
   assert.equal(generalFormRefusal({ questions: [{ question: 'ok?' }] }), null);

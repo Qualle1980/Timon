@@ -3,6 +3,8 @@
     "general_off": "The General is switched off. Turn it on in the settings (TIMON_GENERAL) to use it.",
     "general_not_person": "Only the signed-in person can write to the General.",
     "briefing_not_person": "Only the signed-in person can read the briefing.",
+    "preview_mission_only": "Only a mission can announce a preview.",
+    "preview_project_denied": "This mission cannot announce a preview for project {project}.",
     "lessons_not_person": "Only the signed-in person can read what was learned.",
     "lessons_bad_pattern": "This pattern id is not valid.",
     "lessons_no_wording": "No wording is waiting on this pattern.",

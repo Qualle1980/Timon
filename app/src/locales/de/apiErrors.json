@@ -3,6 +3,8 @@
     "general_off": "Der General ist ausgeschaltet. Schalte ihn in den Einstellungen ein (TIMON_GENERAL), um ihn zu nutzen.",
     "general_not_person": "Nur die angemeldete Person kann dem General schreiben.",
     "briefing_not_person": "Nur die angemeldete Person kann das Briefing lesen.",
+    "preview_mission_only": "Nur eine Mission kann eine Vorschau ankündigen.",
+    "preview_project_denied": "Diese Mission kann keine Vorschau für das Projekt {project} ankündigen.",
     "lessons_not_person": "Nur die angemeldete Person kann lesen, was gelernt wurde.",
     "lessons_bad_pattern": "Diese Muster-Kennung ist ungültig.",
     "lessons_no_wording": "Für dieses Muster wartet kein Wortlaut.",

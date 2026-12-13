@@ -1209,6 +1209,26 @@ const TOOLS = [
     },
   },
   {
+    name: 'preview_announce',
+    title: 'Announce a preview URL',
+    description:
+      'Announces a localhost preview URL for the Jobs panel so the person can open the app you are '
+      + 'building or checking. Call once the app runs for a preview or a check. `url` must be '
+      + 'http:// or https:// on localhost, 127.0.0.1 or [::1] with an explicit port (no username or '
+      + 'password). `project` is the project slug; the General may announce for any project, a '
+      + 'worker only for its own. Optional `label` (short name shown next to the link).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project slug the preview belongs to.' },
+        url: { type: 'string', description: 'Loopback http(s) URL with an explicit port, e.g. http://localhost:5173/.' },
+        label: { type: 'string', description: 'Short label shown next to the Open preview link (max 120 characters).' },
+      },
+      required: ['project', 'url'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'chat_post_message',
     title: 'Post a message in the chat',
     description:
@@ -1925,6 +1945,14 @@ async function runTool(rawName, args, ctx) {
       const r = await call('POST', `/api/missions/${encodeURIComponent(mission)}/media`, body);
       const b = r.block ?? {};
       return { shown: true, kind: b.kind, mime: b.mime, source: b.source };
+    }
+    case 'preview_announce': {
+      if (!env.missionId) throw new Error('preview_announce only works inside a mission (TIMON_MISSION_ID is not set)');
+      const body = { project: args.project, url: args.url };
+      if (typeof args.label === 'string') body.label = args.label;
+      const r = await call('POST', '/api/previews', body);
+      const p = r.preview ?? {};
+      return { announced: true, project: p.project, url: p.url, label: p.label ?? null, updated_at: p.updatedAt };
     }
     case 'chat_post_message': {
       const mission = env.missionId;

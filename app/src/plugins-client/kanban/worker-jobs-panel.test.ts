@@ -106,6 +106,71 @@ test('without cost fields the card has no cost line', async () => {
   }
 });
 
+test('the preview row shows Open preview with label and time', async () => {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
+  const opened: string[] = [];
+  dom.window.open = ((url: string) => { opened.push(String(url)); return null; }) as typeof dom.window.open;
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  const install = (key: string, value: unknown) => {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+  install('window', dom.window);
+  install('self', dom.window);
+  for (const key of [
+    'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLAnchorElement', 'Element', 'Node',
+    'DocumentFragment', 'MutationObserver', 'NodeFilter', 'HTMLInputElement', 'SVGElement', 'Event',
+    'CustomEvent', 'FocusEvent', 'MouseEvent', 'PointerEvent', 'KeyboardEvent', 'getComputedStyle',
+  ]) {
+    install(key, (dom.window as unknown as Record<string, unknown>)[key]);
+  }
+  install('requestAnimationFrame', dom.window.requestAnimationFrame.bind(dom.window));
+  install('cancelAnimationFrame', dom.window.cancelAnimationFrame.bind(dom.window));
+  install('IS_REACT_ACT_ENVIRONMENT', true);
+
+  const React = await import('react');
+  install('React', React);
+  const { createRoot } = await import('react-dom/client');
+  const { setLocale, getLocale } = await import('@/lib/i18n');
+  const previousLocale = getLocale();
+  setLocale('en');
+  const { WorkerJobPreviewRow } = await import('./worker-jobs-panel');
+  const root = createRoot(document.getElementById('root')!);
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(WorkerJobPreviewRow, {
+        preview: {
+          project: 'web',
+          url: 'http://localhost:5173/',
+          label: 'Vite',
+          missionId: 'm-preview',
+          updatedAt: NOW - 120_000,
+        },
+        now: NOW,
+      }));
+    });
+    const open = document.querySelector('[data-worker-job-preview-open]');
+    assert.ok(open);
+    assert.match(open!.textContent ?? '', /Open preview/);
+    assert.match(document.querySelector('[data-worker-job-preview-label]')?.textContent ?? '', /Vite/);
+    assert.ok(document.querySelector('[data-worker-job-preview-time]'));
+    await React.act(async () => {
+      (open as HTMLButtonElement).click();
+    });
+    assert.deepEqual(opened, ['http://localhost:5173/']);
+  } finally {
+    await React.act(async () => { root.unmount(); });
+    setLocale(previousLocale);
+    const globals = globalThis as Record<string, unknown>;
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globals[key];
+    }
+    dom.window.close();
+  }
+});
+
 test('with cost_usd the card shows the cost line', async () => {
   const m = await mount(card({ cost: { costUsd: 0.42, tokens: 120_000 } }));
   try {
