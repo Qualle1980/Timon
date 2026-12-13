@@ -80,7 +80,13 @@
       "rightRail": "Right cockpit rail",
       "project": "Project",
       "allProjects": "All projects",
-      "projectPicker": "Project shown on this board"
+      "projectPicker": "Project shown on this board",
+      "activity": {
+        "idle": "Nothing is running right now",
+        "helper": "{agent} → {role}: {step} · {minutes} min",
+        "mission": "{agent}: {title} · {minutes} min",
+        "more": "+{count} more"
+      }
     },
     "pendingApprovals": {
       "title": "Waiting on you",

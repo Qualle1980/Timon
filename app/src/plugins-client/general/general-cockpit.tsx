@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { CockpitBoard } from '@/components/cockpit/cockpit-board';
 import { BOARD_VIEW, boardFocus } from '@/lib/board-project';
 import { BoardProjectPicker, useRestoreBoardFocus } from './board-project-picker';
+import { BoardActivityLine } from './board-activity-line';
 
 // The former P13 view, kept as it was and loaded only when asked for
 // (docs/BUNDLE-SIZE.md): the board is what `/general` shows now.
@@ -27,7 +28,10 @@ export function GeneralCockpit() {
   if (p13) return <GeneralPage />;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <BoardProjectPicker focus={focus} />
+      <div className="flex min-w-0 shrink-0 items-center">
+        <BoardProjectPicker focus={focus} />
+        <BoardActivityLine />
+      </div>
       <CockpitBoard />
     </div>
   );
