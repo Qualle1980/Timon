@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse, resolve } from 'node:path';
 import { config } from './config/load.js';
 import { resolveFence, systemWritableFolders, type FencePolicy } from './host/isolation.js';
 import {
@@ -219,6 +219,23 @@ test('the structured refusal: Timon home and credentials are never grantable, th
   assert.equal(cache.grantable, true);
   assert.match(fenceRefusalMessage(cache), /writable exceptions in Settings › System › Security/);
   assert.deepEqual(cache.setting, { category: 'system', tab: 'security' });
+});
+
+test('a whole disk or the whole home is too wide: no exception is suggested for it', () => {
+  const base = { stage: 'run' as const, policy: policy(), mechanism: 'windows-account' as const, missionId: MISSION, agent: 'a', backend: 'claude', timonHome: TH, home: HOME };
+  for (const path of [parse(resolve(PROJECT)).root, HOME]) {
+    const refusal = fenceRefusal({ ...base, path, access: 'read' });
+    assert.equal(refusal.tooWide, true, path);
+    assert.equal(refusal.grantable, false, path);
+    const message = fenceRefusalMessage(refusal);
+    assert.match(message, /never opened to a mission/);
+    assert.match(message, /nothing needs to change/);
+    assert.doesNotMatch(message, /exceptions/, 'a disk or home cannot be granted, so none is offered');
+  }
+  // A folder inside stays an ordinary refusal with its exception.
+  const inside = fenceRefusal({ ...base, path: join(HOME, '.cache', 'tool'), access: 'write' });
+  assert.equal(inside.tooWide, false);
+  assert.equal(inside.grantable, true);
 });
 
 test('a Windows slot broker folder (`<slot>\\in`) is kept on purpose: never a defect nor a grant', () => {
