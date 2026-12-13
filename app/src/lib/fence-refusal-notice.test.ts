@@ -61,6 +61,17 @@ test('a credential folder or a damaged payload: a readable sentence, never "unde
   assert.doesNotMatch(damaged, /undefined|chatPage\./);
 });
 
+test('a whole disk or home: no exception suggested, the agent works inside it', () => {
+  setLocale('en');
+  const notice = fenceRefusalNotice({ display: 'W:\\', access: 'read', mechanism: 'windows-account', backend: 'claude', stage: 'run', timonHome: false, tooWide: true, grantable: false });
+  assert.match(notice, /read W:\\, which its claude CLI needs/);
+  assert.match(notice, /never opened to a mission/);
+  assert.doesNotMatch(notice, /exceptions|credentials/);
+  setLocale('de');
+  assert.match(fenceRefusalNotice({ display: 'W:\\', tooWide: true, grantable: false }), /es muss nichts geändert werden/);
+  setLocale('en');
+});
+
 test('a refusal naming no path: the words of the CLI, the fence as the likely cause, and where it is set', () => {
   setLocale('en');
   const notice = fenceSuspicionNotice({ said: 'Operation not permitted (os error 1)', mechanism: 'seatbelt', backend: 'codex' });
