@@ -12,7 +12,7 @@ import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
 import { getAgent, loadConfig } from '../../agent.js';
 import { projectFromCwd } from '../../task-project.js';
-import { dbApi, generalStore } from '../../db.js';
+import { generalStore } from '../../db.js';
 import { tokenMission } from '../../delegation-guard.js';
 import {
   announcePreview,
@@ -96,9 +96,8 @@ export function registerPreviewRoutes(app: Router): void {
       res.status(400).json(apiError('invalid_url', message));
       return;
     }
-    const missionId = req.auth!.missionId!;
-    // Touch the mission row so a deleted mission cannot announce after the fact.
-    if (!dbApi.getMission(missionId)) {
+    const mission = tokenMission(req);
+    if (!mission) {
       res.status(404).json(apiError('mission_not_found', 'mission not found'));
       return;
     }
@@ -106,7 +105,7 @@ export function registerPreviewRoutes(app: Router): void {
       project: parsed.data.project,
       url,
       label: parsed.data.label ?? null,
-      missionId,
+      missionId: mission.id,
     });
     res.status(200).json({ preview: entry });
   });
