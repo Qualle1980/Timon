@@ -46,6 +46,13 @@ test('the handoff named in the answer is found, whatever the language around it,
   assert.equal(handoffPathOf(null), null);
 });
 
+test('a new_project fresh session names the new project and still points at the handoff', () => {
+  const kickoff = freshSessionKickoff('/h.md', { reason: 'new_project' });
+  assert.match(kickoff, /new project/i);
+  assert.match(kickoff, /Read your handoff first: \/h\.md/);
+  assert.match(kickoff, /mission_list/);
+});
+
 test('the first message of the fresh session points to the handoff before anything else', () => {
   const named = freshSessionKickoff('W:\\wg\\handoff\\a.md');
   assert.match(named, /fresh session/);

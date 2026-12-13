@@ -10,15 +10,29 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { getHost } from './index.js';
 import { killProcessTree } from './kill-tree.js';
+import { settingInt } from '../settings.js';
 
 const MAX_LINES = 200;
 
-/** Per-step limit for the publish check script. */
-export const MAINTENANCE_CHECK_TIMEOUT_MS = 20 * 60 * 1000;
+/** Fallback when the setting cannot be read (same as the setting's default). */
+export const MAINTENANCE_CHECK_TIMEOUT_MS = 45 * 60 * 1000;
 /** Per-step limit for push, pr-create, merge dry-run and merge. */
 export const MAINTENANCE_STEP_TIMEOUT_MS = 5 * 60 * 1000;
 
-let checkTimeoutMs = MAINTENANCE_CHECK_TIMEOUT_MS;
+const PUBLISH_CHECK_TIMEOUT_SETTING = 'TIMON_PUBLISH_CHECK_TIMEOUT_MS';
+const PUBLISH_CHECK_TIMEOUT_MIN_MS = 5 * 60 * 1000;
+const PUBLISH_CHECK_TIMEOUT_MAX_MS = 120 * 60 * 1000;
+
+/** Effective publish-check timeout: setting, clamped to 5–120 min, or a test override. */
+export function publishCheckTimeoutMs(): number {
+  if (checkTimeoutOverrideMs !== null) return checkTimeoutOverrideMs;
+  let value: number;
+  try { value = settingInt(PUBLISH_CHECK_TIMEOUT_SETTING); } catch { value = MAINTENANCE_CHECK_TIMEOUT_MS; }
+  if (!Number.isFinite(value)) return MAINTENANCE_CHECK_TIMEOUT_MS;
+  return Math.min(PUBLISH_CHECK_TIMEOUT_MAX_MS, Math.max(PUBLISH_CHECK_TIMEOUT_MIN_MS, Math.round(value)));
+}
+
+let checkTimeoutOverrideMs: number | null = null;
 let stepTimeoutMs = MAINTENANCE_STEP_TIMEOUT_MS;
 
 /** Absolute Windows worktree under `D:\wt\timon-…` (or any drive). */
@@ -254,7 +268,7 @@ export function startPublishJob(opts: {
     if (opts.checkArgv) {
       pushLine(job, `check: ${opts.checkArgv.join(' ')} ${opts.worktree}`);
       const check = await runArgv([...opts.checkArgv, opts.worktree], {
-        cwd: opts.worktree, lowPriority: true, timeoutMs: checkTimeoutMs,
+        cwd: opts.worktree, lowPriority: true, timeoutMs: publishCheckTimeoutMs(),
       });
       if (check.timedOut || check.code !== 0) {
         pushLine(job, check.timedOut ? 'check timed out' : `check exited ${check.code}`);
@@ -333,12 +347,12 @@ export function resetMaintenanceJobsForTest(): void {
 
 /** Test-only: shorten per-step timeouts so a hung child fails quickly. */
 export function setMaintenanceTimeoutsForTest(checkMs: number, stepMs: number): void {
-  checkTimeoutMs = checkMs;
+  checkTimeoutOverrideMs = checkMs;
   stepTimeoutMs = stepMs;
 }
 
 /** Test-only: restore the production timeout constants. */
 export function resetMaintenanceTimeoutsForTest(): void {
-  checkTimeoutMs = MAINTENANCE_CHECK_TIMEOUT_MS;
+  checkTimeoutOverrideMs = null;
   stepTimeoutMs = MAINTENANCE_STEP_TIMEOUT_MS;
 }

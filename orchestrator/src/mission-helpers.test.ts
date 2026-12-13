@@ -3,15 +3,23 @@
  * list; task_started → progress → complete; foreground Agent tool_use ends on
  * tool_result; turn result clears foreground only; mission clear drops all.
  */
+import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clearAllMissionHelpers,
   clearMissionHelpers,
+  GENERAL_HELPER_NOTICE_DEFAULT_MS,
+  GENERAL_HELPER_NOTICE_SETTING,
+  generalHelperNoticeMs,
+  helperOverrunNoticeText,
+  helpersDueForNotice,
+  markHelperNoticed,
   missionHelperFields,
   missionHelpers,
   noteHelperEvent,
 } from './mission-helpers.js';
+import { resolve } from './settings.js';
 
 const MID = 'mission-helpers-1';
 const T0 = 1_700_000_000_000;
@@ -213,4 +221,34 @@ test('background_tasks_changed keeps a foreground Agent helper', () => {
     missionHelpers(MID).map((h) => h.task_id).sort(),
     ['bg', 'toolu_fg'],
   );
+});
+
+test('the helper notice setting defaults to 5 min and allows 0 (off)', () => {
+  const def = resolve(GENERAL_HELPER_NOTICE_SETTING)?.def;
+  assert.ok(def, 'setting registered');
+  assert.equal(def.default, GENERAL_HELPER_NOTICE_DEFAULT_MS);
+  assert.equal(def.min, 0);
+  assert.equal(generalHelperNoticeMs(), GENERAL_HELPER_NOTICE_DEFAULT_MS);
+});
+
+test('helpersDueForNotice: only after the limit, once per helper, off at 0', () => {
+  emit('system', {
+    subtype: 'task_started',
+    task_id: 'slow',
+    subagent_type: 'leser',
+    description: 'Read the board',
+    is_backgrounded: true,
+  }, T0);
+  const limit = 5 * 60_000;
+  assert.deepEqual(helpersDueForNotice(MID, T0 + limit - 1, limit), [], 'not yet');
+  const due = helpersDueForNotice(MID, T0 + limit, limit);
+  assert.equal(due.length, 1);
+  assert.equal(due[0]?.task_id, 'slow');
+  assert.match(helperOverrunNoticeText(due[0]!, T0 + limit), /Read the board/);
+  assert.match(helperOverrunNoticeText(due[0]!, T0 + limit), /type `leser`/);
+  assert.match(helperOverrunNoticeText(due[0]!, T0 + limit), /5 min/);
+
+  markHelperNoticed(MID, 'slow');
+  assert.deepEqual(helpersDueForNotice(MID, T0 + limit + 60_000, limit), [], 'once per helper');
+  assert.deepEqual(helpersDueForNotice(MID, T0 + limit, 0), [], '0 turns it off');
 });

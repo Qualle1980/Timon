@@ -170,7 +170,10 @@ import { isGeneralConversation, isMainConversationOnly } from './general-convers
 import { GENERAL_DETAILS_SKILL_ID, VAULT_NOTE_SECTIONS, chatShowMediaBullet, commandsBullet, timonBrowserBullet, uiRenderBullet } from './preamble-details.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
-import { clearMissionHelpers, noteHelperEvent } from './mission-helpers.js';
+import {
+  clearMissionHelpers, generalHelperNoticeMs, helperOverrunNoticeText, helpersDueForNotice,
+  markHelperNoticed, noteHelperEvent,
+} from './mission-helpers.js';
 import {
   compactBoundaryOf, compactedKickoff, contextTokensOfAssistant, freshSessionKickoff, generalCompactInstruction,
   generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct, generalHandoffThresholdTokens, handoffDue,
@@ -181,6 +184,10 @@ import {
   handoffDirFor, handoffFactsFor, handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile,
   type HandoffEvent, type HandoffPhase, type HandoffRequestInput,
 } from './general-handoff.js';
+import {
+  freshOnProjectDue, generalFreshOnProjectMinTokens, markProjectFreshFired, notePendingFreshOnProject,
+  peekPendingFreshOnProject, projectFreshAlreadyFired, takePendingFreshOnProject,
+} from './general-fresh-on-project.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { parkProviderScratch } from './backends/provider-scratch.js';
@@ -410,6 +417,8 @@ type GeneralHandoff = {
   state: HandoffPhase;
   readonly requestId: string;
   readonly requestedAt: number;
+  /** Why this handoff was asked: context threshold, or a new project with a large context. */
+  readonly reason: 'handoff_threshold' | 'new_project';
   /** The folder the handoff is written to and read from: `<working folder>/handoff`. */
   readonly dir: string;
   /** What the request said, for the reminder. */
@@ -4837,8 +4846,11 @@ function armHandoffDeadline(agent: RunningAgent): void {
   h.timer = timer;
 }
 
-/** At a clean end of turn with the context at the threshold: ask the General for its handoff. */
-function requestGeneralHandoff(agent: RunningAgent, tokens: number, limit: number, pct: number): void {
+/** At a clean end of turn with the context at the threshold (or a new project): ask the General for its handoff. */
+function requestGeneralHandoff(
+  agent: RunningAgent, tokens: number, limit: number, pct: number,
+  reason: 'handoff_threshold' | 'new_project' = 'handoff_threshold',
+): void {
   const dir = handoffDirOf(agent);
   if (!dir) return;
   const next = nextHandoffState({ state: 'normal', reminders: 0 }, 'threshold');
@@ -4846,11 +4858,12 @@ function requestGeneralHandoff(agent: RunningAgent, tokens: number, limit: numbe
   const requestId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
   const request: HandoffRequestInput = { requestId, used: tokens, limit, pct: (tokens / limit) * 100, handoffDir: dir };
   agent.handoff = {
-    state: next.state, requestId, requestedAt: Date.now(), dir, request, reminders: next.reminders,
+    state: next.state, requestId, requestedAt: Date.now(), reason, dir, request, reminders: next.reminders,
     turnSeen: false, overdue: false, lateMessages: [],
   };
   recordHandoffEvent(agent.missionId, 'context_handoff_requested', {
     request_id: requestId, tokens, limit, threshold: generalHandoffThresholdTokens(limit, pct), handoff_dir: dir,
+    reason,
   });
   armHandoffDeadline(agent);
   sendHandoffText(agent, handoffRequestPrompt(request));
@@ -4899,9 +4912,10 @@ function stepGeneralHandoff(
       console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: handoff facts not read: ${err instanceof Error ? err.message : String(err)}`);
     }
     // A P13 General mission is launched lean, with no slash command: it keeps its fresh session.
+    const freshReason: FreshSessionReason = h.reason === 'new_project' ? 'new_project' : 'handoff_threshold';
     const next = generalStore.isGeneralMission(agent.missionId)
       ? startFreshGeneralSession(agent, check.path, {
-        reason: 'handoff_threshold', requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
+        reason: freshReason, requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
       })
       : compactGeneralInPlace(agent, check.path, { requestId: h.requestId, facts, lateMessages: h.lateMessages });
     void next.then((outcome) => {
@@ -4916,8 +4930,9 @@ function stepGeneralHandoff(
 
 /**
  * A clean end of a General turn (not failed, not cut, nothing queued, nothing stopping): ask for the
- * handoff once the context reached the threshold, or decide on the handoff asked for once the turn
- * that carried the request ended. Never in the middle of a turn, never by interrupting one.
+ * handoff once the context reached the threshold (or a queued new-project request), or decide on the
+ * handoff asked for once the turn that carried the request ended. Never in the middle of a turn,
+ * never by interrupting one.
  */
 function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
   // The compaction's own turn: its end measures nothing, the kickoff turn after it does.
@@ -4926,6 +4941,19 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
   if (!h) {
     const limit = generalContextWindowTokens();
     const pct = generalHandoffThresholdPct();
+    const pendingProject = peekPendingFreshOnProject(agent.missionId);
+    if (pendingProject) {
+      takePendingFreshOnProject(agent.missionId);
+      const min = generalFreshOnProjectMinTokens();
+      if (typeof agent.contextTokens === 'number' && freshOnProjectDue({
+        tokens: agent.contextTokens, minTokens: min, hasSession: true,
+        alreadyFiredForProject: false, handoffPending: false,
+        sessionStartTokens: agent.sessionContextStart?.tokens,
+      })) {
+        requestGeneralHandoff(agent, agent.contextTokens, limit, pct, 'new_project');
+        return;
+      }
+    }
     if (handoffDue({ tokens: agent.contextTokens, limit, thresholdPct: pct, state: null, sessionStartTokens: agent.sessionContextStart?.tokens })) {
       requestGeneralHandoff(agent, agent.contextTokens!, limit, pct);
     }
@@ -4936,6 +4964,43 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
   if (check.ok) stepGeneralHandoff(agent, 'verified', null, check);
   else if (h.turnSeen) stepGeneralHandoff(agent, 'rejected', check.reason);
   else stepGeneralHandoff(agent, 'deadline', 'deadline');
+}
+
+/**
+ * A new project was created, or the General submitted the first plan of a project that had none:
+ * when a live General already has a session and a large enough context, queue the same handoff as
+ * the threshold path with reason `new_project` for the next clean end of turn. Never mid-turn,
+ * never twice for the same project, never without a session. Returns whether a handoff was queued.
+ */
+export function requestGeneralFreshOnProject(project: string): boolean {
+  const slug = project.trim();
+  if (!slug) return false;
+  const min = generalFreshOnProjectMinTokens();
+  if (min <= 0) return false;
+  if (projectFreshAlreadyFired(slug)) return false;
+
+  let queued = false;
+  for (const [missionId, live] of running) {
+    if (!handoffApplies(live)) continue;
+    const hasSession = !!(live.session || dbApi.getMission(missionId)?.session_id);
+    if (!freshOnProjectDue({
+      tokens: live.contextTokens,
+      minTokens: min,
+      hasSession,
+      alreadyFiredForProject: false,
+      handoffPending: false,
+      sessionStartTokens: live.sessionContextStart?.tokens,
+    })) continue;
+    // A handoff already in flight will refresh the session; mark the project so it is not asked again.
+    if (live.handoff) {
+      markProjectFreshFired(slug);
+      continue;
+    }
+    // Never interrupt a running turn: the request waits for onGeneralTurnEndForHandoff.
+    notePendingFreshOnProject(missionId, slug);
+    queued = true;
+  }
+  return queued;
 }
 
 /** The deadline: acts only while the General rests; a running turn is never cut, its end decides. */
@@ -4963,6 +5028,28 @@ function noteHandoffInput(agent: RunningAgent, text: string, origin: UserEventOr
   } else if (h.turnSeen) {
     const from = origin ? `${origin.kind} ${origin.from}` : 'person';
     h.lateMessages.push(`[${from}] ${text.slice(0, 2_000)}`);
+  }
+}
+
+/**
+ * One short notice per long-running Claude Code helper of the General, through
+ * the same system-origin path as other daemon notices (`sendToAgent`). Facts
+ * only: name/type and running minutes. Once per helper.
+ */
+function noticeGeneralHelperOverruns(agent: RunningAgent, now: number = Date.now()): void {
+  const limitMs = generalHelperNoticeMs();
+  if (limitMs <= 0) return;
+  if (!generalStore.isGeneralMission(agent.missionId)) return;
+  for (const helper of helpersDueForNotice(agent.missionId, now, limitMs)) {
+    markHelperNoticed(agent.missionId, helper.task_id);
+    const text = helperOverrunNoticeText(helper, now);
+    void sendToAgent(agent.missionId, text, undefined, { kind: 'system', from: 'orchestrator' }).then((outcome) => {
+      if (outcome !== 'delivered') {
+        console.warn(`[helpers] mission ${agent.missionId.slice(0, 8)}: helper notice not delivered (${outcome})`);
+      }
+    }).catch((err: unknown) => {
+      console.warn(`[helpers] mission ${agent.missionId.slice(0, 8)}: helper notice failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 }
 
@@ -7460,6 +7547,10 @@ function reapLeakedRegistryEntries(now: number): number {
  *  call on Windows) so that `reapStaleMissions` itself stays synchronous. */
 async function reapSweep(): Promise<void> {
   const now = Date.now();
+  // Helpers that stay silent still age: name a long-running General helper once.
+  for (const live of running.values()) {
+    if (generalStore.isGeneralMission(live.missionId)) noticeGeneralHelperOverruns(live, now);
+  }
   let table: ProcessEntry[] | undefined;
   for (const live of running.values()) {
     if (live.turnActive || !live.cliBaselinePids || now - live.turnSince <= bgProbeAfterMs(live)) continue;
@@ -9633,6 +9724,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // The General's (and workers') Claude Code helpers: Jobs panel sub-rows
   // (mission-helpers.ts), derived from the same stream at no token cost.
   noteHelperEvent(agent.missionId, type, stored);
+  if (generalStore.isGeneralMission(agent.missionId)) noticeGeneralHelperOverruns(agent);
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
     const tokens = contextTokensOfAssistant(payload);

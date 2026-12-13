@@ -1,0 +1,82 @@
+/**
+ * Fresh General session when a new project starts (or its first plan lands) and
+ * the current context is already large. The route only queues a request; the
+ * handoff itself runs at the next clean end of turn (`agent.ts`), never mid-turn.
+ */
+import { settingInt } from './settings.js';
+
+export const GENERAL_FRESH_ON_PROJECT_MIN_SETTING = 'TIMON_GENERAL_FRESH_ON_PROJECT_MIN_TOKENS';
+export const GENERAL_FRESH_ON_PROJECT_MIN_DEFAULT = 30_000;
+
+/** The configured minimum, or the default when the registry is unavailable. 0 turns the feature off. */
+export function generalFreshOnProjectMinTokens(read: (key: string) => number = settingInt): number {
+  let value: number;
+  try { value = read(GENERAL_FRESH_ON_PROJECT_MIN_SETTING); } catch { value = GENERAL_FRESH_ON_PROJECT_MIN_DEFAULT; }
+  if (!Number.isFinite(value) || value < 0) return GENERAL_FRESH_ON_PROJECT_MIN_DEFAULT;
+  return Math.round(value);
+}
+
+/**
+ * Whether a live General should be asked for a `new_project` handoff: session
+ * present, context at or above the minimum, this project not already handled,
+ * and no handoff already in flight.
+ */
+export function freshOnProjectDue(input: {
+  readonly tokens: number | null | undefined;
+  readonly minTokens: number;
+  readonly hasSession: boolean;
+  readonly alreadyFiredForProject: boolean;
+  readonly handoffPending: boolean;
+  /**
+   * Context at the session's first answer. The minimum counts what the session grew by, like the
+   * threshold path: a fresh General already carries its rules and tools, and that base alone must
+   * never trigger a handoff (it would hand off right after a fresh start).
+   */
+  readonly sessionStartTokens?: number | null;
+}): boolean {
+  if (input.minTokens <= 0) return false;
+  if (!input.hasSession) return false;
+  if (input.alreadyFiredForProject) return false;
+  if (input.handoffPending) return false;
+  if (typeof input.tokens !== 'number' || !Number.isFinite(input.tokens) || input.tokens <= 0) return false;
+  const start = input.sessionStartTokens;
+  const base = typeof start === 'number' && Number.isFinite(start) && start > 0 ? start : 0;
+  return input.tokens - base >= input.minTokens;
+}
+
+/** Projects that already queued or skipped a fresh-on-project handoff this process. */
+const firedProjects = new Set<string>();
+/** Mission → project slug waiting for the next clean end of turn. */
+const pendingByMission = new Map<string, string>();
+
+export function projectFreshAlreadyFired(project: string): boolean {
+  return firedProjects.has(project);
+}
+
+export function markProjectFreshFired(project: string): void {
+  firedProjects.add(project);
+}
+
+/** Queue a handoff for this mission at its next clean end of turn; marks the project once. */
+export function notePendingFreshOnProject(missionId: string, project: string): void {
+  pendingByMission.set(missionId, project);
+  firedProjects.add(project);
+}
+
+export function peekPendingFreshOnProject(missionId: string): string | null {
+  return pendingByMission.get(missionId) ?? null;
+}
+
+/** Take and clear a pending project for this mission, or null when none waits. */
+export function takePendingFreshOnProject(missionId: string): string | null {
+  const project = pendingByMission.get(missionId);
+  if (project === undefined) return null;
+  pendingByMission.delete(missionId);
+  return project;
+}
+
+/** Test-only: forget every project and pending mission. */
+export function clearFreshOnProjectForTest(): void {
+  firedProjects.clear();
+  pendingByMission.clear();
+}

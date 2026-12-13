@@ -35,6 +35,7 @@ import { readProjectIntegration } from '../../project-integration.js';
 import { integrationOfTask } from '../../chain-landing.js';
 import { describeRouting, previewTaskRouting, resolveTaskLlm } from '../../dispatcher.js';
 import { backendCatalog, catalogBackend, catalogClaimsModel } from '../../backends/index.js';
+import { requestGeneralFreshOnProject } from '../../agent.js';
 
 /** Packages in one plan, criteria in one package: small on purpose ("1 worker + 1 review"). */
 export const PLAN_MAX_ITEMS = 12;
@@ -198,7 +199,10 @@ export function registerPlanRoutes(app: Router): void {
     }
     if (refusePrModeUnconfirmed(body.project, body.pr_confirmed, res)) return;
     const auth = req.auth;
-    const { plan, items } = scopedDb(viewerFromRequest(req)).createPlanWithItems({
+    const scope = scopedDb(viewerFromRequest(req));
+    // First plan of this project: may start a fresh General session when its context is already large.
+    const firstPlanForProject = scope.listPlans(body.project).length === 0;
+    const { plan, items } = scope.createPlanWithItems({
       project: body.project,
       title: body.title,
       goal: body.goal ?? null,
@@ -207,6 +211,11 @@ export function registerPlanRoutes(app: Router): void {
       items: body.items,
     });
     publishPlanChanged(plan);
+    if (firstPlanForProject) {
+      try { requestGeneralFreshOnProject(body.project); } catch (err) {
+        console.warn(`[plans] fresh-on-project for ${body.project}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     res.status(201).json({ plan: planView(plan, items) });
   });
 

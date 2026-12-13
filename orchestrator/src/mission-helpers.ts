@@ -5,7 +5,12 @@
  *   - `system` / `task_started` | `task_progress` | `task_updated` | `task_notification`
  *   - foreground `Agent` tool_use (+ `tool_progress` / matching `tool_result`)
  * No DB table: a restart starts empty until the next stream events arrive.
+ *
+ * A General helper that runs longer than `TIMON_GENERAL_HELPER_NOTICE_MS` gets
+ * one short notice in the General's conversation (`agent.ts`).
  */
+import { settingNum } from './settings.js';
+
 export type MissionHelper = {
   readonly task_id: string;
   readonly subagent_type: string;
@@ -18,6 +23,16 @@ export type MissionHelper = {
   readonly tokens: number | null;
 };
 
+export const GENERAL_HELPER_NOTICE_SETTING = 'TIMON_GENERAL_HELPER_NOTICE_MS';
+/** Default of `TIMON_GENERAL_HELPER_NOTICE_MS`: five minutes. */
+export const GENERAL_HELPER_NOTICE_DEFAULT_MS = 300_000;
+
+/** How long a General helper may run before one notice; 0 or less turns notices off. */
+export function generalHelperNoticeMs(): number {
+  const v = settingNum(GENERAL_HELPER_NOTICE_SETTING);
+  return typeof v === 'number' && Number.isFinite(v) ? v : GENERAL_HELPER_NOTICE_DEFAULT_MS;
+}
+
 type HelperKind = 'bg' | 'fg';
 
 type HelperEntry = MissionHelper & { readonly kind: HelperKind };
@@ -28,11 +43,17 @@ export const HELPERS_CACHE_MAX = 500;
 export const HELPER_TEXT_MAX = 80;
 
 const byMission = new Map<string, Map<string, HelperEntry>>();
+/** Helpers already named in a notice this process (`missionId\\0taskId`). */
+const noticedHelpers = new Set<string>();
 
 type Json = Record<string, unknown>;
 const record = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+function noticeKey(missionId: string, taskId: string): string {
+  return `${missionId}\0${taskId}`;
+}
 
 function shorten(text: string | null): string | null {
   if (!text) return null;
@@ -85,6 +106,7 @@ function removeHelper(missionId: string, taskId: string): void {
   const map = byMission.get(missionId);
   if (!map) return;
   map.delete(taskId);
+  noticedHelpers.delete(noticeKey(missionId, taskId));
   if (map.size === 0) byMission.delete(missionId);
 }
 
@@ -300,10 +322,45 @@ export function missionHelperFields(missionId: string, alive: boolean): HelperFi
 
 /** Drop every helper of a mission (process exit / mission end). */
 export function clearMissionHelpers(missionId: string): void {
+  const map = byMission.get(missionId);
+  if (map) {
+    for (const taskId of map.keys()) noticedHelpers.delete(noticeKey(missionId, taskId));
+  }
   byMission.delete(missionId);
 }
 
 /** Forget every helper held in memory (tests / daemon restart). */
 export function clearAllMissionHelpers(): void {
   byMission.clear();
+  noticedHelpers.clear();
+}
+
+/**
+ * Active helpers of `missionId` that have run at least `limitMs` and have not
+ * been noticed yet. Empty when the feature is off (`limitMs` ≤ 0).
+ */
+export function helpersDueForNotice(
+  missionId: string,
+  now: number = Date.now(),
+  limitMs: number = generalHelperNoticeMs(),
+): MissionHelper[] {
+  if (limitMs <= 0) return [];
+  return missionHelpers(missionId).filter((h) => {
+    if (noticedHelpers.has(noticeKey(missionId, h.task_id))) return false;
+    return now - h.started_at >= limitMs;
+  });
+}
+
+/** Mark a helper as already noticed so a later sweep does not name it again. */
+export function markHelperNoticed(missionId: string, taskId: string): void {
+  noticedHelpers.add(noticeKey(missionId, taskId));
+}
+
+/**
+ * One short English notice: helper name/type and running minutes. Facts only.
+ */
+export function helperOverrunNoticeText(helper: MissionHelper, now: number = Date.now()): string {
+  const minutes = Math.max(1, Math.round((now - helper.started_at) / 60_000));
+  const name = helper.description.trim() || helper.subagent_type;
+  return `Helper still running: \`${name}\` (type \`${helper.subagent_type}\`) for ${minutes} min.`;
 }
