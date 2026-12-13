@@ -3547,7 +3547,11 @@
     "quietFor": "still seit {minutes} Min.",
     "helpersLabel": "Helfer",
     "helperRunningFor": "Läuft seit",
-    "helperSince": "seit {time}"
+    "helperSince": "seit {time}",
+    "previewsLabel": "Vorschauen",
+    "openPreview": "Vorschau öffnen",
+    "previewAnnouncedAt": "Angekündigt um {time}",
+    "previewSince": "angekündigt vor {time}"
   },
   "missionStop": {
     "byGeneral": "gestoppt (vom General)",

@@ -49,8 +49,18 @@ const POLL_MS = 60_000;
 
 const projectPullsPath = (slug: string) => `/api/ui/projects/${encodeURIComponent(slug)}/pull-requests`;
 
+/** A localhost preview a mission announced for the Jobs panel. */
+export type WorkerJobPreview = {
+  project: string;
+  url: string;
+  label: string | null;
+  missionId: string;
+  updatedAt: number;
+};
+
 export function WorkerJobsPanel() {
   const [missions, setMissions] = useState<WorkerJobMission[]>([]);
+  const [previews, setPreviews] = useState<WorkerJobPreview[]>([]);
   const [prByMission, setPrByMission] = useState<ReadonlyMap<string, PrWorkingLink>>(() => new Map());
   const [now, setNow] = useState(() => Date.now());
   const catalog = useBackendCatalog();
@@ -61,11 +71,19 @@ export function WorkerJobsPanel() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function refresh() {
       try {
-        const res = await fetch('/api/ui/missions?status=running&limit=200', { cache: 'no-store' });
-        if (!res.ok) return;
-        const body = (await res.json()) as { missions?: WorkerJobMission[] };
+        const [missionsRes, previewsRes] = await Promise.all([
+          fetch('/api/ui/missions?status=running&limit=200', { cache: 'no-store' }),
+          fetch('/api/ui/previews', { cache: 'no-store' }),
+        ]);
         if (!alive) return;
-        setMissions(body.missions ?? []);
+        if (missionsRes.ok) {
+          const body = (await missionsRes.json()) as { missions?: WorkerJobMission[] };
+          setMissions(body.missions ?? []);
+        }
+        if (previewsRes.ok) {
+          const body = (await previewsRes.json()) as { previews?: WorkerJobPreview[] };
+          setPreviews(body.previews ?? []);
+        }
         setNow(Date.now());
       } catch { /* keep the last list */ }
     }
@@ -156,14 +174,20 @@ export function WorkerJobsPanel() {
     () => workerJobCards(missions, agentProjects, slug),
     [missions, agentProjects, slug],
   );
+  const visiblePreviews = useMemo(
+    () => (slug && slug !== ALL_FILTER
+      ? previews.filter((p) => p.project === slug)
+      : previews),
+    [previews, slug],
+  );
 
   useEffect(() => {
-    if (cards.length === 0) return;
+    if (cards.length === 0 && visiblePreviews.length === 0) return;
     const id = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(id);
-  }, [cards.length]);
+  }, [cards.length, visiblePreviews.length]);
 
-  if (cards.length === 0) {
+  if (cards.length === 0 && visiblePreviews.length === 0) {
     return (
       <p data-worker-jobs-empty="" className="px-1 py-2 text-xs text-muted-foreground">
         {t('workerJobs.empty')}
@@ -172,17 +196,83 @@ export function WorkerJobsPanel() {
   }
 
   return (
-    <ul data-worker-jobs="" className="flex flex-col gap-1.5" aria-label={t('workerJobs.listLabel')}>
-      {cards.map((card) => (
-        <WorkerJobCardRow
-          key={card.missionId}
-          card={card}
-          now={now}
-          catalog={catalog}
-          pr={prByMission.get(card.missionId) ?? null}
-        />
-      ))}
-    </ul>
+    <div className="flex flex-col gap-1.5">
+      {visiblePreviews.length > 0 && (
+        <ul
+          data-worker-job-previews=""
+          className="flex flex-col gap-1"
+          aria-label={t('workerJobs.previewsLabel')}
+        >
+          {visiblePreviews.map((preview) => (
+            <WorkerJobPreviewRow key={preview.project} preview={preview} now={now} />
+          ))}
+        </ul>
+      )}
+      {cards.length === 0 ? (
+        <p data-worker-jobs-empty="" className="px-1 py-2 text-xs text-muted-foreground">
+          {t('workerJobs.empty')}
+        </p>
+      ) : (
+        <ul data-worker-jobs="" className="flex flex-col gap-1.5" aria-label={t('workerJobs.listLabel')}>
+          {cards.map((card) => (
+            <WorkerJobCardRow
+              key={card.missionId}
+              card={card}
+              now={now}
+              catalog={catalog}
+              pr={prByMission.get(card.missionId) ?? null}
+            />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Opens the announced localhost URL in a new tab (the built-in browser has no URL-open API). */
+export function openWorkerJobPreview(url: string): void {
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/** Exported for headless preview-row tests. */
+export function WorkerJobPreviewRow({
+  preview,
+  now,
+}: {
+  preview: WorkerJobPreview;
+  now: number;
+}) {
+  const announced = formatTime(preview.updatedAt);
+  const age = formatElapsed(Math.max(0, now - preview.updatedAt));
+  return (
+    <li
+      data-worker-job-preview={preview.project}
+      className="rounded-xl border border-border/60 bg-card/70 px-3 py-2"
+    >
+      <button
+        type="button"
+        data-worker-job-preview-open=""
+        className="text-left text-[12px] font-medium text-primary hover:underline"
+        title={preview.url}
+        onClick={() => openWorkerJobPreview(preview.url)}
+      >
+        {t('workerJobs.openPreview')}
+      </button>
+      <p className="mt-0.5 text-[11px] text-muted-foreground">
+        {preview.label ? (
+          <span data-worker-job-preview-label="">{preview.label}</span>
+        ) : (
+          <span data-worker-job-preview-project="">{preview.project}</span>
+        )}
+        <span
+          className="ml-2 tabular-nums"
+          data-worker-job-preview-time=""
+          title={t('workerJobs.previewAnnouncedAt', { time: announced })}
+        >
+          {t('workerJobs.previewSince', { time: age })}
+        </span>
+      </p>
+    </li>
   );
 }
 
