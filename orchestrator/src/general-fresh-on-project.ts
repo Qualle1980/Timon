@@ -27,13 +27,21 @@ export function freshOnProjectDue(input: {
   readonly hasSession: boolean;
   readonly alreadyFiredForProject: boolean;
   readonly handoffPending: boolean;
+  /**
+   * Context at the session's first answer. The minimum counts what the session grew by, like the
+   * threshold path: a fresh General already carries its rules and tools, and that base alone must
+   * never trigger a handoff (it would hand off right after a fresh start).
+   */
+  readonly sessionStartTokens?: number | null;
 }): boolean {
   if (input.minTokens <= 0) return false;
   if (!input.hasSession) return false;
   if (input.alreadyFiredForProject) return false;
   if (input.handoffPending) return false;
   if (typeof input.tokens !== 'number' || !Number.isFinite(input.tokens) || input.tokens <= 0) return false;
-  return input.tokens >= input.minTokens;
+  const start = input.sessionStartTokens;
+  const base = typeof start === 'number' && Number.isFinite(start) && start > 0 ? start : 0;
+  return input.tokens - base >= input.minTokens;
 }
 
 /** Projects that already queued or skipped a fresh-on-project handoff this process. */

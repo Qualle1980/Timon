@@ -60,6 +60,14 @@ test('freshOnProjectDue: only above the minimum, with a session, once, and never
   assert.equal(freshOnProjectDue({ ...base, tokens: undefined }), false);
 });
 
+test('freshOnProjectDue counts growth since the session started, never the fresh base (wrong: a fresh General with 45k of rules handed off at every new project)', () => {
+  const base = { minTokens: 30_000, hasSession: true, alreadyFiredForProject: false, handoffPending: false };
+  assert.equal(freshOnProjectDue({ ...base, tokens: 50_000, sessionStartTokens: 45_000 }), false, 'just started: only 5k grown');
+  assert.equal(freshOnProjectDue({ ...base, tokens: 75_000, sessionStartTokens: 45_000 }), true, '30k grown');
+  assert.equal(freshOnProjectDue({ ...base, tokens: 74_999, sessionStartTokens: 45_000 }), false);
+  assert.equal(freshOnProjectDue({ ...base, tokens: 40_000, sessionStartTokens: null }), true, 'start unknown: absolute as before');
+});
+
 test('pending queue is once per project and taken at most once per mission', () => {
   assert.equal(projectFreshAlreadyFired('shop'), false);
   notePendingFreshOnProject('m1', 'shop');

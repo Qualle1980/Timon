@@ -4948,6 +4948,7 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
       if (typeof agent.contextTokens === 'number' && freshOnProjectDue({
         tokens: agent.contextTokens, minTokens: min, hasSession: true,
         alreadyFiredForProject: false, handoffPending: false,
+        sessionStartTokens: agent.sessionContextStart?.tokens,
       })) {
         requestGeneralHandoff(agent, agent.contextTokens, limit, pct, 'new_project');
         return;
@@ -4988,6 +4989,7 @@ export function requestGeneralFreshOnProject(project: string): boolean {
       hasSession,
       alreadyFiredForProject: false,
       handoffPending: false,
+      sessionStartTokens: live.sessionContextStart?.tokens,
     })) continue;
     // A handoff already in flight will refresh the session; mark the project so it is not asked again.
     if (live.handoff) {
