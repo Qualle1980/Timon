@@ -396,7 +396,7 @@ export function WorkerJobCardRow({
       </ChatLink>
       {card.helpers.length > 0 && (
         <ul
-          className="mx-3 mb-2 flex flex-col gap-1 border-t border-border/50 pt-1.5"
+          className="mx-3 mb-2 flex flex-col gap-1 rounded-lg bg-muted/40 px-2 py-1.5"
           data-worker-job-helpers=""
           aria-label={t('workerJobs.helpersLabel')}
         >
