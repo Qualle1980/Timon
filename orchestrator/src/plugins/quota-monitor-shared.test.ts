@@ -164,3 +164,16 @@ test('one ring per quota pool: an entry sharing a listed pool draws no second ri
   assert.deepEqual(client.ringEntries!([planEntry()]).map((e) => e.backend), ['chatgpt-plan']);
   assert.deepEqual(client.ringEntries!([{ backend: 'claude' }, codex]).map((e) => e.backend), ['claude', 'codex']);
 });
+
+test('one entry per quota pool in the detail: a shared listed source is not listed twice (wrong: Codex and ChatGPT Plan with the same numbers)', () => {
+  locale = 'en';
+  const codex = {
+    backend: 'codex', label: 'Codex (GPT)', vendor: 'OpenAI', brand: 'openai',
+    available: true, connected: true, usage, risk: 42, state: 'available', stale: false,
+  };
+  const labels = lines(rows([codex, planEntry()]));
+  assert.ok(labels.some((line) => line.includes('Codex (GPT)')), labels.join(' | '));
+  assert.ok(!labels.some((line) => line.includes('ChatGPT Plan')), labels.join(' | '));
+  // Source absent: the shared entry stays, so the pool still has a line.
+  assert.ok(lines(rows([planEntry()])).some((line) => line.includes('ChatGPT Plan')));
+});
