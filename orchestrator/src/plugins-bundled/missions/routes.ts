@@ -293,6 +293,27 @@ function stopActor(auth: RequestAuth, viewer: DbViewer): string {
  * reaches the browser. Who may ask is the caller's to decide (`mayShowMedia`
  * for a request, the owner check of the plugin facade).
  */
+/**
+ * Folders `chat_show_media` may read for this mission: its working directory,
+ * folders a provider opened (`ctx.provider.media.allowShow`), and — for the
+ * General only — every registered project's root (screenshots its checkers
+ * save under `<project>/docs/screens`). Nothing else.
+ */
+export function missionMediaRoots(mission: Pick<MissionRow, 'id' | 'agent_name' | 'cwd_override'>): string[] {
+  let cwd: string | undefined;
+  try { cwd = loadConfig(mission.agent_name).cwd; } catch { cwd = undefined; }
+  const roots: Array<string | undefined> = [
+    mission.cwd_override ?? cwd,
+    ...providerMediaRoots(mission.id),
+  ];
+  if (generalStore.isGeneralMission(mission.id)) {
+    for (const row of dbApi.listProjectRows()) {
+      if (typeof row.cwd === 'string' && row.cwd.length > 0) roots.push(row.cwd);
+    }
+  }
+  return roots.filter((root): root is string => typeof root === 'string' && root.length > 0);
+}
+
 export async function showMissionMedia(
   mission: MissionRow, rawBody: unknown, opts: { explain?: boolean } = {},
 ): Promise<{ status: number; body: unknown }> {
@@ -300,13 +321,7 @@ export async function showMissionMedia(
   if (!parsed.success) {
     return { status: 400, body: { error: 'invalid_request', message: 'expected { src: string, caption?: string }' } };
   }
-  let cwd: string | undefined;
-  try { cwd = loadConfig(mission.agent_name).cwd; } catch { cwd = undefined; }
-  const roots = [
-    mission.cwd_override ?? cwd,
-    // Folders a provider plugin opened to the agent (`ctx.provider.media.allowShow`).
-    ...providerMediaRoots(mission.id),
-  ].filter((root): root is string => typeof root === 'string' && root.length > 0);
+  const roots = missionMediaRoots(mission);
   try {
     const block = await addMissionMedia(mission.id, parsed.data, { roots, explain: opts.explain === true });
     const row = dbApi.insertEvent(mission.id, 'media', block);

@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { platform, tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -21,7 +21,7 @@ import type { RequestAuth } from './users/identity.js';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-chat-media-test-'));
 
-const { dbApi } = await import('./db.js');
+const { dbApi, generalStore } = await import('./db.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
 const {
   MediaError, collectGeneratedImages, collectedMediaMissionCount, generatedMediaDir, missionMediaBytes, openMissionMedia, parseMediaPath, parseRange, reserveMissionMedia, resetCollectedMedia, sniffMedia,
@@ -166,29 +166,33 @@ if (canSymlink) {
   symlinkSync(join(root, 'nothing.png'), join(root, '.secret', 'link-absent.png'));
   symlinkSync(join(root, '.secret', 'hidden.png'), join(root, 'into-hidden-present.png'));
   symlinkSync(join(root, '.secret', 'nothing.png'), join(root, 'into-hidden-absent.png'));
-  // `.hop/..` reads as the root, but `.hop` is a link: the kernel lands
-  // outside, next to its target. A decoy of the same name sits in the root.
-  mkdirSync(join(outside, 'deep', 'inner'), { recursive: true });
-  writeFileSync(join(outside, 'deep', 'decoy.png'), PNG);
-  writeFileSync(join(root, 'decoy.png'), PNG);
-  symlinkSync(join(outside, 'deep', 'inner'), join(root, '.hop'));
-  symlinkSync(rawTarget(root, '.hop', '..', 'decoy.png'), join(root, 'dotdot-out-present.png'));
-  symlinkSync(rawTarget(root, '.hop', '..', 'gone.png'), join(root, 'dotdot-out-absent.png'));
-  // The same through a link into a hidden folder of the root.
-  mkdirSync(join(root, '.secret', 'inner'));
-  writeFileSync(join(root, '.secret', 'shadow.png'), PNG);
-  writeFileSync(join(root, 'shadow.png'), PNG);
-  symlinkSync(join(root, '.secret', 'inner'), join(root, '.hop-hidden'));
-  symlinkSync(rawTarget(root, '.hop-hidden', '..', 'shadow.png'), join(root, 'dotdot-hidden-present.png'));
-  symlinkSync(rawTarget(root, '.hop-hidden', '..', 'gone.png'), join(root, 'dotdot-hidden-absent.png'));
   LINK_PAIRS.push(
     { name: 'a link that leaves the root', status: 404, code: 'not_found', present: join(root, 'out-present.png'), absent: join(root, 'out-absent.png') },
     { name: 'a folder link that leaves the root', status: 404, code: 'not_found', present: join(root, 'out-dir', 'elsewhere.png'), absent: join(root, 'out-dir', 'nothing.png') },
     { name: 'a link inside a hidden folder', status: 403, code: 'path_hidden_segment', present: join(root, '.secret', 'link-present.png'), absent: join(root, '.secret', 'link-absent.png') },
     { name: 'a link into a hidden folder', status: 404, code: 'not_found', present: join(root, 'into-hidden-present.png'), absent: join(root, 'into-hidden-absent.png') },
-    { name: 'a link whose `..` leaves the root', status: 404, code: 'not_found', present: join(root, 'dotdot-out-present.png'), absent: join(root, 'dotdot-out-absent.png') },
-    { name: 'a link whose `..` lands in a hidden folder', status: 404, code: 'not_found', present: join(root, 'dotdot-hidden-present.png'), absent: join(root, 'dotdot-hidden-absent.png') },
   );
+  // `.hop/..` reads as the root on letters, but `.hop` is a link: on Unix the
+  // kernel lands outside next to its target. Windows resolves `..` before the
+  // link and stays on the decoy inside the root — these pairs are Unix-only.
+  if (platform() !== 'win32') {
+    mkdirSync(join(outside, 'deep', 'inner'), { recursive: true });
+    writeFileSync(join(outside, 'deep', 'decoy.png'), PNG);
+    writeFileSync(join(root, 'decoy.png'), PNG);
+    symlinkSync(join(outside, 'deep', 'inner'), join(root, '.hop'));
+    symlinkSync(rawTarget(root, '.hop', '..', 'decoy.png'), join(root, 'dotdot-out-present.png'));
+    symlinkSync(rawTarget(root, '.hop', '..', 'gone.png'), join(root, 'dotdot-out-absent.png'));
+    mkdirSync(join(root, '.secret', 'inner'));
+    writeFileSync(join(root, '.secret', 'shadow.png'), PNG);
+    writeFileSync(join(root, 'shadow.png'), PNG);
+    symlinkSync(join(root, '.secret', 'inner'), join(root, '.hop-hidden'));
+    symlinkSync(rawTarget(root, '.hop-hidden', '..', 'shadow.png'), join(root, 'dotdot-hidden-present.png'));
+    symlinkSync(rawTarget(root, '.hop-hidden', '..', 'gone.png'), join(root, 'dotdot-hidden-absent.png'));
+    LINK_PAIRS.push(
+      { name: 'a link whose `..` leaves the root', status: 404, code: 'not_found', present: join(root, 'dotdot-out-present.png'), absent: join(root, 'dotdot-out-absent.png') },
+      { name: 'a link whose `..` lands in a hidden folder', status: 404, code: 'not_found', present: join(root, 'dotdot-hidden-present.png'), absent: join(root, 'dotdot-hidden-absent.png') },
+    );
+  }
 }
 
 test('a symlink is refused the same whether its target exists or not', { skip: !canSymlink }, () => {
@@ -578,4 +582,42 @@ test('TODO #547: generated images stop being kept once the mission reaches its c
   const kept = collectGeneratedImages(mission, source, since, PNG.length * 2);
   assert.equal(kept.length, 2);
   assert.equal(missionMediaBytes(mission), PNG.length * 2);
+});
+
+test('the General may show a project screenshot; a path outside its folder and every project is refused', async () => {
+  const generalCwd = mkdtempSync(join(tmpdir(), 'timon-chat-media-general-'));
+  const projectRoot = mkdtempSync(join(tmpdir(), 'timon-chat-media-project-'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'timon-chat-media-elsewhere-'));
+  mkdirSync(join(projectRoot, 'docs', 'screens'), { recursive: true });
+  const screenshot = join(projectRoot, 'docs', 'screens', 'check.png');
+  writeFileSync(screenshot, PNG);
+  writeFileSync(join(elsewhere, 'secret.png'), PNG);
+
+  const generalMission = randomUUID();
+  dbApi.createMission(generalMission, 'media.general', 'general chat', undefined, owner);
+  dbApi.setMissionCwdOverride(generalMission, generalCwd);
+  generalStore.ensureInstance({ id: 'g-media', ownerUserId: owner, agentName: 'media.general', now: Date.now() });
+  generalStore.linkGeneralMission({ generalId: 'g-media', missionId: generalMission, now: Date.now() });
+  dbApi.upsertProject('media-proj', { cwd: projectRoot, name: 'Media proj' });
+
+  const asGeneral = { user: owner, mission: generalMission };
+  const shown = await call('POST', `/api/missions/${generalMission}/media`, asGeneral, { src: screenshot });
+  assert.equal(shown.status, 201, JSON.stringify(shown.json));
+  assert.equal((shown.json.block as { kind?: string } | undefined)?.kind, 'image');
+
+  const refused = await call('POST', `/api/missions/${generalMission}/media`, asGeneral, {
+    src: join(elsewhere, 'secret.png'),
+  });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.json.error, 'path_outside_roots');
+
+  // An ordinary mission still cannot reach a project folder it does not work in.
+  const ordinary = randomUUID();
+  dbApi.createMission(ordinary, 'media.agent', 'ordinary', undefined, owner);
+  dbApi.setMissionCwdOverride(ordinary, generalCwd);
+  const ordinaryRefused = await call('POST', `/api/missions/${ordinary}/media`, { user: owner, mission: ordinary }, {
+    src: screenshot,
+  });
+  assert.equal(ordinaryRefused.status, 403);
+  assert.equal(ordinaryRefused.json.error, 'path_outside_roots');
 });
