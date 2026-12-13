@@ -14,6 +14,7 @@ const ids = [
   'plugin:@timon/kanban:project-todo', 'plugin:@timon/kanban:plan-next', 'plugin:@timon/kanban:todo',
   'plugin:@timon/git:branches', 'plugin:@timon/git:graph', 'plugin:@timon/git:publish',
   'plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:github-issues:issues',
+  'plugin:@timon/kanban:git-branches', 'plugin:@timon/kanban:git-graph',
   ...ADD_WIDGET_IDS,
   'plugin:@timon/docker-supervision:docker', 'plugin:@timon/skills-widget:skills', 'plugin:@timon/mcp-widget:mcp',
   'plugin:@timon/projects:overview', 'plugin:@timon/vault:vault-graph', 'plugin:@timon/agents:team', 'plugin:@timon/video-factory:video',
@@ -373,15 +374,17 @@ test('/general opens as the General\'s cockpit: the main agent in the centre, bo
   assert.deepEqual(column('gauche').map(w => w.id),
     ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks']);
   assert.deepEqual(column('droite').map(w => w.id),
-    ['plugin:@timon/kanban:pull-requests', 'plugin:@timon/kanban:landings', 'plugin:@timon/kanban:plan-next']);
-  // Pull requests and Jobs open as one stack of two tabs, Pull requests in
-  // front, under a name of their own: a chat opened here must not fold them
-  // into its "Git" stack.
+    ['plugin:@timon/kanban:landings', 'plugin:@timon/kanban:pull-requests', 'plugin:github-issues:issues',
+      'plugin:@timon/kanban:git-branches', 'plugin:@timon/kanban:git-graph', 'plugin:@timon/kanban:plan-next']);
+  // Jobs, Pull requests, Issues, Branches and Graph open as one stack of
+  // tabs, Jobs in front (the person, 13/12/2026: what runs comes first),
+  // under a name of their own: a chat opened here must not fold them into
+  // its "Git" stack.
   const stack = column('droite').filter(w => w.group);
-  assert.equal(stack.length, 2);
+  assert.equal(stack.length, 5);
   assert.equal(new Set(stack.map(w => w.group)).size, 1, 'one stack');
   assert.notEqual(stack[0]?.group, 'stack:git');
-  assert.deepEqual(stack.filter(w => w.activeTab).map(w => w.id), ['plugin:@timon/kanban:pull-requests']);
+  assert.deepEqual(stack.filter(w => w.activeTab).map(w => w.id), ['plugin:@timon/kanban:landings']);
   assert.ok(!column('droite').at(-1)?.group, 'the project TO DO is a card of its own');
 
   // A chat open on the view keeps the review stack under its own name.

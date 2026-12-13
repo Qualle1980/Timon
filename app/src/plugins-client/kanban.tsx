@@ -21,6 +21,8 @@ const ProjectTodoWidget = dynamic(() => import('./kanban/project-todo-project-wi
 const PlanNextWidget = dynamic(() => import('./kanban/plan-next-widget').then((m) => m.PlanNextWidget), { ssr: false });
 const PullRequestsWidget = dynamic(() => import('./kanban/pull-requests-widget').then((m) => m.PullRequestsWidget), { ssr: false });
 const LandingWidget = dynamic(() => import('./kanban/landing-widget').then((m) => m.LandingWidget), { ssr: false });
+const BoardGitBranchesWidget = dynamic(() => import('./kanban/board-git-widgets').then((m) => m.BoardGitBranchesWidget), { ssr: false });
+const BoardGitGraphWidget = dynamic(() => import('./kanban/board-git-widgets').then((m) => m.BoardGitGraphWidget), { ssr: false });
 const BlockersWidget = dynamic(() => import('./kanban/blockers-widget').then((m) => m.BlockersWidget), { ssr: false });
 
 // Loaded on demand: statically imported, it weighed on every page of the app.
@@ -181,6 +183,33 @@ export const kanbanClient: BundledClientPlugin = {
         frame: 'none',
       },
       Component: LandingWidget,
+    });
+
+    // The repository's branches and graph, so the General's board carries
+    // the chat's whole Git stack next to its Jobs and PR tabs (the person,
+    // 13/12/2026: everything one needs to follow the work, on one page).
+    // Distinct keys: the chat rail registers its own `@timon/git` copies.
+    registerWidget(ctx, {
+      key: 'git-branches',
+      widget: {
+        title: t('widgetCatalog.gitBranches.title'), icon: widgetPicto('gitBranches'), description: t('widgetCatalog.gitBranches.description'),
+        zone: 'droite',
+        height: 320,
+        minHeight: 180,
+        frame: 'none',
+      },
+      Component: BoardGitBranchesWidget,
+    });
+    registerWidget(ctx, {
+      key: 'git-graph',
+      widget: {
+        title: t('widgetCatalog.gitGraph.title'), icon: widgetPicto('gitGraph'), description: t('widgetCatalog.gitGraph.description'),
+        zone: 'droite',
+        height: 320,
+        minHeight: 180,
+        frame: 'none',
+      },
+      Component: BoardGitGraphWidget,
     });
 
     // The tasks an agent blocked, with its reason (general-cockpit §4): a row

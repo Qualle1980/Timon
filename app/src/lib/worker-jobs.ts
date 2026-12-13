@@ -222,7 +222,12 @@ export function workerJobCards(
     if (wake && helpers.length === 0) continue;
     if (!wake) {
       const project = projectByAgent.get(m.agent_name) ?? null;
-      if (slug && slug !== ALL_FILTER && project !== slug) continue;
+      // An agent of no project running helpers is the General answering the
+      // person in its chat (live test 13: its checker ran ten minutes while
+      // the Jobs tab of the selected project said nothing runs). Its helpers
+      // stay on every board, as they do for its wake missions.
+      const projectlessHelpers = project === null && helpers.length > 0;
+      if (slug && slug !== ALL_FILTER && project !== slug && !projectlessHelpers) continue;
     }
     const model = m.model?.trim() || null;
     const stalled = finiteNumber(m.stalled_since);

@@ -172,6 +172,10 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
       ['plugin:@timon/kanban:pull-requests', 'Pull requests', 'droite', 320, 160],
       // The jobs that land through a pull request, and their preview.
       ['plugin:@timon/kanban:landings', 'Jobs', 'droite', 320, 160],
+      // The project's branches and its commit graph, read-only, in the
+      // General's tab stack next to the jobs and pull requests.
+      ['plugin:@timon/kanban:git-branches', 'Branches', 'droite', 320, 180],
+      ['plugin:@timon/kanban:git-graph', 'Graph', 'droite', 320, 180],
       // The tasks an agent blocked: the General's board places it, every other
       // view finds it in the palette.
       ['plugin:@timon/kanban:blockers', 'Blocked', 'gauche', 240, 120],
@@ -253,7 +257,7 @@ test('the notebook is a Kanban column, with no setting to move it out', () => {
   // module added since.
   assert.deepEqual(
     slotEntries('cockpit.widget').filter((e) => e.pluginId === '@timon/kanban').map((e) => e.key),
-    ['todo', 'project-todo', 'plan-next', 'pull-requests', 'landings', 'blockers'],
+    ['todo', 'project-todo', 'plan-next', 'pull-requests', 'landings', 'git-branches', 'git-graph', 'blockers'],
   );
 });
 

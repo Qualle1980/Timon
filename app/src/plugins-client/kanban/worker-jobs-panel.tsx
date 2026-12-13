@@ -277,7 +277,7 @@ export function WorkerJobPreviewRow({
 }
 
 /** True when a global SSE `event` may have changed a mission's helper list. */
-function helperStreamEvent(data: {
+export function helperStreamEvent(data: {
   type?: string;
   payload?: { subtype?: string; message?: { content?: unknown } };
 }): boolean {
