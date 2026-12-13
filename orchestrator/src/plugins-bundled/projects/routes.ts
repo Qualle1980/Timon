@@ -6,7 +6,7 @@
  * Routes extracted verbatim from `index.ts` (step 1.4).
  */
 import type { Router } from 'express';
-import { listAgents, loadConfig } from '../../agent.js';
+import { listAgents, loadConfig, requestGeneralFreshOnProject } from '../../agent.js';
 import { db, dbApi } from '../../db.js';
 import { autoColorFor, listProjects, readMeta, readRoles, type RoleSpec, writeRoles } from '../../projects.js';
 import { ProjectHasAgentsError, removeProject, type AgentsFate } from '../../project-removal.js';
@@ -243,6 +243,10 @@ export function registerRoutes(app: Router, deps: ProjectRouteDeps = {}): void {
         ? ensureProjectOrchestrator(project.slug, { cwd: project.cwd ?? null, inherit: inheritedLlm(req.auth?.missionId) })
         : undefined;
       focusBoardAfterCreate(req, project.slug);
+      // A new project with a large General context: hand off at the next clean end of turn.
+      try { requestGeneralFreshOnProject(project.slug); } catch (err) {
+        console.warn(`[projects] fresh-on-project for ${project.slug}: ${err instanceof Error ? err.message : String(err)}`);
+      }
       res.json({
         project,
         ...(orchestrator !== undefined ? { orchestrator } : {}),

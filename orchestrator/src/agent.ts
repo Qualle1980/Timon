@@ -181,6 +181,10 @@ import {
   handoffDirFor, handoffFactsFor, handoffReminderPrompt, handoffRequestPrompt, isHandoffRequestText, nextHandoffState, verifyHandoffFile,
   type HandoffEvent, type HandoffPhase, type HandoffRequestInput,
 } from './general-handoff.js';
+import {
+  freshOnProjectDue, generalFreshOnProjectMinTokens, markProjectFreshFired, notePendingFreshOnProject,
+  peekPendingFreshOnProject, projectFreshAlreadyFired, takePendingFreshOnProject,
+} from './general-fresh-on-project.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
 import { parkProviderScratch } from './backends/provider-scratch.js';
@@ -410,6 +414,8 @@ type GeneralHandoff = {
   state: HandoffPhase;
   readonly requestId: string;
   readonly requestedAt: number;
+  /** Why this handoff was asked: context threshold, or a new project with a large context. */
+  readonly reason: 'handoff_threshold' | 'new_project';
   /** The folder the handoff is written to and read from: `<working folder>/handoff`. */
   readonly dir: string;
   /** What the request said, for the reminder. */
@@ -4837,8 +4843,11 @@ function armHandoffDeadline(agent: RunningAgent): void {
   h.timer = timer;
 }
 
-/** At a clean end of turn with the context at the threshold: ask the General for its handoff. */
-function requestGeneralHandoff(agent: RunningAgent, tokens: number, limit: number, pct: number): void {
+/** At a clean end of turn with the context at the threshold (or a new project): ask the General for its handoff. */
+function requestGeneralHandoff(
+  agent: RunningAgent, tokens: number, limit: number, pct: number,
+  reason: 'handoff_threshold' | 'new_project' = 'handoff_threshold',
+): void {
   const dir = handoffDirOf(agent);
   if (!dir) return;
   const next = nextHandoffState({ state: 'normal', reminders: 0 }, 'threshold');
@@ -4846,11 +4855,12 @@ function requestGeneralHandoff(agent: RunningAgent, tokens: number, limit: numbe
   const requestId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
   const request: HandoffRequestInput = { requestId, used: tokens, limit, pct: (tokens / limit) * 100, handoffDir: dir };
   agent.handoff = {
-    state: next.state, requestId, requestedAt: Date.now(), dir, request, reminders: next.reminders,
+    state: next.state, requestId, requestedAt: Date.now(), reason, dir, request, reminders: next.reminders,
     turnSeen: false, overdue: false, lateMessages: [],
   };
   recordHandoffEvent(agent.missionId, 'context_handoff_requested', {
     request_id: requestId, tokens, limit, threshold: generalHandoffThresholdTokens(limit, pct), handoff_dir: dir,
+    reason,
   });
   armHandoffDeadline(agent);
   sendHandoffText(agent, handoffRequestPrompt(request));
@@ -4899,9 +4909,10 @@ function stepGeneralHandoff(
       console.warn(`[context] mission ${agent.missionId.slice(0, 8)}: handoff facts not read: ${err instanceof Error ? err.message : String(err)}`);
     }
     // A P13 General mission is launched lean, with no slash command: it keeps its fresh session.
+    const freshReason: FreshSessionReason = h.reason === 'new_project' ? 'new_project' : 'handoff_threshold';
     const next = generalStore.isGeneralMission(agent.missionId)
       ? startFreshGeneralSession(agent, check.path, {
-        reason: 'handoff_threshold', requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
+        reason: freshReason, requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
       })
       : compactGeneralInPlace(agent, check.path, { requestId: h.requestId, facts, lateMessages: h.lateMessages });
     void next.then((outcome) => {
@@ -4916,8 +4927,9 @@ function stepGeneralHandoff(
 
 /**
  * A clean end of a General turn (not failed, not cut, nothing queued, nothing stopping): ask for the
- * handoff once the context reached the threshold, or decide on the handoff asked for once the turn
- * that carried the request ended. Never in the middle of a turn, never by interrupting one.
+ * handoff once the context reached the threshold (or a queued new-project request), or decide on the
+ * handoff asked for once the turn that carried the request ended. Never in the middle of a turn,
+ * never by interrupting one.
  */
 function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
   // The compaction's own turn: its end measures nothing, the kickoff turn after it does.
@@ -4926,6 +4938,18 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
   if (!h) {
     const limit = generalContextWindowTokens();
     const pct = generalHandoffThresholdPct();
+    const pendingProject = peekPendingFreshOnProject(agent.missionId);
+    if (pendingProject) {
+      takePendingFreshOnProject(agent.missionId);
+      const min = generalFreshOnProjectMinTokens();
+      if (typeof agent.contextTokens === 'number' && freshOnProjectDue({
+        tokens: agent.contextTokens, minTokens: min, hasSession: true,
+        alreadyFiredForProject: false, handoffPending: false,
+      })) {
+        requestGeneralHandoff(agent, agent.contextTokens, limit, pct, 'new_project');
+        return;
+      }
+    }
     if (handoffDue({ tokens: agent.contextTokens, limit, thresholdPct: pct, state: null, sessionStartTokens: agent.sessionContextStart?.tokens })) {
       requestGeneralHandoff(agent, agent.contextTokens!, limit, pct);
     }
@@ -4936,6 +4960,42 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
   if (check.ok) stepGeneralHandoff(agent, 'verified', null, check);
   else if (h.turnSeen) stepGeneralHandoff(agent, 'rejected', check.reason);
   else stepGeneralHandoff(agent, 'deadline', 'deadline');
+}
+
+/**
+ * A new project was created, or the General submitted the first plan of a project that had none:
+ * when a live General already has a session and a large enough context, queue the same handoff as
+ * the threshold path with reason `new_project` for the next clean end of turn. Never mid-turn,
+ * never twice for the same project, never without a session. Returns whether a handoff was queued.
+ */
+export function requestGeneralFreshOnProject(project: string): boolean {
+  const slug = project.trim();
+  if (!slug) return false;
+  const min = generalFreshOnProjectMinTokens();
+  if (min <= 0) return false;
+  if (projectFreshAlreadyFired(slug)) return false;
+
+  let queued = false;
+  for (const [missionId, live] of running) {
+    if (!handoffApplies(live)) continue;
+    const hasSession = !!(live.session || dbApi.getMission(missionId)?.session_id);
+    if (!freshOnProjectDue({
+      tokens: live.contextTokens,
+      minTokens: min,
+      hasSession,
+      alreadyFiredForProject: false,
+      handoffPending: false,
+    })) continue;
+    // A handoff already in flight will refresh the session; mark the project so it is not asked again.
+    if (live.handoff) {
+      markProjectFreshFired(slug);
+      continue;
+    }
+    // Never interrupt a running turn: the request waits for onGeneralTurnEndForHandoff.
+    notePendingFreshOnProject(missionId, slug);
+    queued = true;
+  }
+  return queued;
 }
 
 /** The deadline: acts only while the General rests; a running turn is never cut, its end decides. */

@@ -160,8 +160,8 @@ export function handoffPathOf(text: string | null | undefined): string | null {
   return found && found.length <= 1_000 ? found : null;
 }
 
-/** Why the fresh session starts: the CLI compacted, or the General handed off at the threshold. */
-export type FreshSessionReason = 'auto_compact' | 'handoff_threshold';
+/** Why the fresh session starts: the CLI compacted, the General handed off at the threshold, or a new project. */
+export type FreshSessionReason = 'auto_compact' | 'handoff_threshold' | 'new_project';
 
 /** The most a fresh session is given of the person's messages that came after the handoff. */
 const LATE_MESSAGES_MAX_CHARS = 2_000;
@@ -179,10 +179,12 @@ export function freshSessionKickoff(handoffPath: string | null, opts: {
   const where = handoffPath
     ? `Read your handoff first: ${handoffPath}`
     : 'Read the newest handoff you wrote first (your instructions say where you keep them).';
-  const handedOff = opts.reason === 'handoff_threshold';
-  const opening = handedOff
-    ? 'Your context neared its limit and you wrote your handoff. This is a fresh session after your handoff: nothing of the earlier one is in your context any more.'
-    : 'Your context reached its limit and was compacted; you wrote your handoff. This is a fresh session: nothing of the earlier one is in your context any more.';
+  const handedOff = opts.reason === 'handoff_threshold' || opts.reason === 'new_project';
+  const opening = opts.reason === 'new_project'
+    ? 'A new project started and your context was already large, so you wrote your handoff. This is a fresh session after your handoff: nothing of the earlier one is in your context any more.'
+    : handedOff
+      ? 'Your context neared its limit and you wrote your handoff. This is a fresh session after your handoff: nothing of the earlier one is in your context any more.'
+      : 'Your context reached its limit and was compacted; you wrote your handoff. This is a fresh session: nothing of the earlier one is in your context any more.';
   const facts = opts.facts?.trim();
   const late = (opts.lateMessages ?? []).map((m) => m.trim()).filter(Boolean).join('\n---\n');
   const lateShown = late.length > LATE_MESSAGES_MAX_CHARS ? `${late.slice(0, LATE_MESSAGES_MAX_CHARS)} [...]` : late;
