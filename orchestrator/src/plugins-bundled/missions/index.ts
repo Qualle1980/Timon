@@ -9,7 +9,8 @@
  *
  * Routes extracted verbatim from `index.ts` (step 1.4).
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ModuleManifest } from '../../kernel/registry.js';
 import { registerRoutes } from './routes.js';
@@ -19,9 +20,11 @@ import { startMissionTitles } from '../../mission-titles.js';
 import { purgeChatAttachments } from '../../chat-attachments.js';
 import { purgeProviderScratch, trimProviderCaches } from '../../backends/provider-scratch.js';
 import { dbApi, generalStore } from '../../db.js';
+import { windowsFenceOn, winfenceGitDir } from '../../fenced-landing.js';
 import { purgeMissionTmpDirs, purgeOrphanAgentPackageCaches } from '../../mission-fence-target.js';
 import { agentDir, TIMON_HOME } from '../../paths.js';
 import { settingNum } from '../../settings.js';
+import { SLOT_MISSION_SWEEP_AGE_MS, slotRootsFromManifestFile, sweepSlotMissionFolders } from '../../slot-mission-cleanup.js';
 import { startEgressProxy } from '../../egress/service.js';
 import { pruneEgressJournal } from '../../egress/journal.js';
 import { registerEgressRoutes } from '../../egress/routes.js';
@@ -117,6 +120,34 @@ function purgeMissionTmp(): void {
   if (caches.length) console.log(`[fence] package cache(s) of ${caches.length} deleted agent(s) removed`);
 }
 
+/**
+ * Worker-slot mission folders (`<slot>\missions\<id>\`: work, review, home).
+ * A finished slot mission stays resumable: the next message continues it in the
+ * same folder (its clone in `work`, the CLI's session store in `home`), and a
+ * landed result can come back from review with changes asked. So a folder goes
+ * only with the provider-session retention (never before two days), and never
+ * while that retention is off. Only inside slot roots from the manifest.
+ */
+function purgeSlotMissionFolders(
+  lifeOf: (missionId: string) => { live: boolean; endedAt: number | null } | null,
+): void {
+  if (!windowsFenceOn()) return;
+  const ttl = settingNum('TIMON_PROVIDER_SESSION_TTL_MS');
+  if (ttl <= 0) return;
+  let slotRoots: string[] = [];
+  try {
+    slotRoots = slotRootsFromManifestFile(() => JSON.parse(readFileSync(join(winfenceGitDir(), 'manifest.json'), 'utf8')));
+  } catch {
+    return;
+  }
+  if (slotRoots.length === 0) return;
+  sweepSlotMissionFolders({
+    slotRoots,
+    lifeOf,
+    minAgeMs: Math.max(SLOT_MISSION_SWEEP_AGE_MS, ttl),
+  });
+}
+
 export function apply(ctx: Context): void {
   // Mounted at the root: the routes already carry their public prefix,
   // moving them would break the front proxy, the CLI and the agents.
@@ -144,7 +175,13 @@ export function apply(ctx: Context): void {
   ctx.effect(() => startEgressProxy());
 
   ctx.effect(() => {
-    const purge = (): void => { purgeOnce(); purgeProviderSessions(); purgeMissionTmp(); pruneEgress(); };
+    const purge = (): void => {
+      purgeOnce();
+      purgeProviderSessions();
+      purgeMissionTmp();
+      purgeSlotMissionFolders(missionLifetime);
+      pruneEgress();
+    };
     purge();
     const timer = setInterval(purge, PURGE_EVERY_MS);
     return () => clearInterval(timer);

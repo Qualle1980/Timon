@@ -6,8 +6,13 @@
  * fails at once there (measured: `EACCES` on `~/.npm/_cacache/tmp`, even with
  * the package already cached). A leaf, so that the MCP serializers can name
  * the variables a CLI must hand on to its servers.
+ *
+ * A Windows worker slot gets the same names under `<slot>\cache` (plus
+ * Playwright and pip): the slot account's profile on C: must not fill with
+ * npm-cache / ms-playwright / pip downloads. Paths use the Windows separator
+ * so the values stay correct when the daemon's tests run on Linux CI.
  */
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 
 export function packageCacheEnv(dir: string): Record<string, string> {
   return {
@@ -23,3 +28,21 @@ export function packageCacheEnv(dir: string): Record<string, string> {
 
 /** The names `packageCacheEnv` sets, for a CLI whose MCP servers inherit nothing it is not told to pass. */
 export const PACKAGE_CACHE_ENV_NAMES: readonly string[] = Object.freeze(Object.keys(packageCacheEnv('')));
+
+/**
+ * Cache folders a Windows worker-slot child must use: under the slot root's
+ * `cache\`, never under `C:\Users\timon-*\AppData\Local`. The slot's `cache`
+ * folder is already provisioned with the slot account as owner.
+ */
+export function slotPackageCacheEnv(slotRoot: string): Record<string, string> {
+  const root = slotRoot.replace(/[/\\]+$/, '');
+  const cache = win32.join(root, 'cache');
+  return {
+    npm_config_cache: win32.join(cache, 'npm'),
+    npm_config_cache_dir: win32.join(cache, 'pnpm', 'cache'),
+    npm_config_store_dir: win32.join(cache, 'pnpm', 'store'),
+    UV_CACHE_DIR: win32.join(cache, 'uv'),
+    PLAYWRIGHT_BROWSERS_PATH: win32.join(cache, 'ms-playwright'),
+    PIP_CACHE_DIR: win32.join(cache, 'pip'),
+  };
+}
