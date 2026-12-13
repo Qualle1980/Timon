@@ -31,7 +31,6 @@ import { registerEgressRoutes } from '../../egress/routes.js';
 import { registerFenceGrantRoutes } from './fence-grant-routes.js';
 import { registerMissionExportRoutes } from '../../mission-export.js';
 import { watchMissionDurations } from '../../mission-forecast.js';
-import { landingHoldsMission } from '../../task-landings.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/missions',
@@ -122,14 +121,19 @@ function purgeMissionTmp(): void {
 }
 
 /**
- * Worker-slot mission folders (`<slot>\missions\<id>\`: work, review, home):
- * remove when the mission is finished and nothing holds the folder, and sweep
- * any finished longer than two days. Only inside slot roots from the manifest.
+ * Worker-slot mission folders (`<slot>\missions\<id>\`: work, review, home).
+ * A finished slot mission stays resumable: the next message continues it in the
+ * same folder (its clone in `work`, the CLI's session store in `home`), and a
+ * landed result can come back from review with changes asked. So a folder goes
+ * only with the provider-session retention (never before two days), and never
+ * while that retention is off. Only inside slot roots from the manifest.
  */
 function purgeSlotMissionFolders(
   lifeOf: (missionId: string) => { live: boolean; endedAt: number | null } | null,
 ): void {
   if (!windowsFenceOn()) return;
+  const ttl = settingNum('TIMON_PROVIDER_SESSION_TTL_MS');
+  if (ttl <= 0) return;
   let slotRoots: string[] = [];
   try {
     slotRoots = slotRootsFromManifestFile(() => JSON.parse(readFileSync(join(winfenceGitDir(), 'manifest.json'), 'utf8')));
@@ -137,18 +141,10 @@ function purgeSlotMissionFolders(
     return;
   }
   if (slotRoots.length === 0) return;
-  // Finished and free: drop as soon as the hourly pass sees them (reviews, landed work).
   sweepSlotMissionFolders({
     slotRoots,
     lifeOf,
-    landingHolds: landingHoldsMission,
-    minAgeMs: 0,
-  });
-  // Aged: also clear folders a landing still held past the two-day mark.
-  sweepSlotMissionFolders({
-    slotRoots,
-    lifeOf,
-    minAgeMs: SLOT_MISSION_SWEEP_AGE_MS,
+    minAgeMs: Math.max(SLOT_MISSION_SWEEP_AGE_MS, ttl),
   });
 }
 

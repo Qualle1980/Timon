@@ -4,10 +4,10 @@
  *
  * Today `disposeProviderScratch` / `tidyMissionHomes` only clear the provider
  * `home\<plugin>` tree; `work` and `review` (clones, result bundles) stayed and
- * filled the VHDX. This module deletes the whole mission folder once the DB
- * knows the mission is finished and nothing still needs it (a landing that
- * still holds a result), and sweeps folders of missions finished longer than
- * two days ago. Only names that are mission ids the DB records as finished;
+ * filled the VHDX. This module deletes the whole mission folder of a mission
+ * the DB records as finished for at least the given age (the caller passes the
+ * provider-session retention: a finished mission stays resumable in its folder
+ * until then). Only names that are mission ids the DB records as finished;
  * never a running mission; never anything outside a slot's `missions\` folder.
  */
 import { lstatSync } from 'node:fs';
