@@ -17,6 +17,8 @@ const {
   parseArgvSetting,
   readLiveUpdateResult,
   TIMON_WORKTREE_PATH,
+  MAINTENANCE_CHECK_TIMEOUT_MS,
+  publishCheckTimeoutMs,
   startPublishJob,
   startMergeJob,
   maintenanceJobBusy,
@@ -26,6 +28,7 @@ const {
   resetMaintenanceTimeoutsForTest,
   scrubMaintenanceEnv,
 } = await import('./maintenance.js');
+const { resolve } = await import('../settings.js');
 
 async function waitJobIdle(ms = 8_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -48,6 +51,22 @@ test('parseArgvSetting accepts a non-empty JSON string array', () => {
   assert.equal(parseArgvSetting('["", "x"]'), null);
   assert.equal(parseArgvSetting('not-json'), null);
   assert.equal(parseArgvSetting('{"a":1}'), null);
+});
+
+test('TIMON_PUBLISH_CHECK_TIMEOUT_MS defaults to 45 min and is what publishCheckTimeoutMs reads', () => {
+  resetMaintenanceTimeoutsForTest();
+  const def = resolve('TIMON_PUBLISH_CHECK_TIMEOUT_MS')?.def;
+  assert.ok(def, 'setting registered');
+  assert.equal(def.hidden, true);
+  assert.equal(def.default, 2_700_000);
+  assert.equal(def.min, 300_000);
+  assert.equal(def.max, 7_200_000);
+  assert.equal(MAINTENANCE_CHECK_TIMEOUT_MS, 2_700_000);
+  assert.equal(publishCheckTimeoutMs(), 2_700_000);
+  setMaintenanceTimeoutsForTest(200, 200);
+  assert.equal(publishCheckTimeoutMs(), 200, 'test override wins');
+  resetMaintenanceTimeoutsForTest();
+  assert.equal(publishCheckTimeoutMs(), 2_700_000);
 });
 
 test('TIMON_WORKTREE_PATH matches absolute wt/timon-* paths only', () => {

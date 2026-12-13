@@ -755,6 +755,10 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_PUBLISH_CHECK_COMMAND', type: 'string', default: '', group: 'Misc', hidden: true,
     label: 'Publish check command argv',
     description: "JSON array of argv run before publishing, with the worktree as last argument. Empty = no pre-check." },
+  // The real pre-upload check takes 18-26 min; the old 20 min constant killed good runs.
+  { key: 'TIMON_PUBLISH_CHECK_TIMEOUT_MS', type: 'int', default: 2_700_000, min: 300_000, max: 7_200_000, group: 'Misc', hidden: true,
+    label: 'Publish check timeout',
+    description: "Milliseconds the publish pre-check may run before it is killed (default 45 min, between 5 and 120 min). Env or timon.config.json only." },
   { key: 'TIMON_MERGE_COMMAND', type: 'string', default: '', group: 'Misc', hidden: true,
     label: 'Merge command argv',
     description: "JSON array of argv for the controlled merge helper. Empty = feature off." },
