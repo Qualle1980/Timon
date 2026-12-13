@@ -22,7 +22,7 @@
  */
 import { accessSync, constants, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, parse, posix, relative, resolve, sep, win32 } from 'node:path';
 import { fenceAccess, isRefusedTimonEntry, type FencePolicy } from './host/isolation.js';
 import { FENCE_SLOT_IDS } from './host/windows-fence-manifest.js';
 import type { FenceMechanism } from './host/types.js';
@@ -71,7 +71,13 @@ export type FenceRefusal = {
    * exception. Additive: older readers ignore it.
    */
   workerSlot: boolean;
-  /** Whether an exception may open it: never in the Timon home nor a credential folder. */
+  /**
+   * The path is the root of a disk or the whole home folder, which no
+   * exception may open (`extraDirFenceProblem` refuses both): the agent has to
+   * work in a folder inside it. Additive: older readers ignore it.
+   */
+  tooWide?: boolean;
+  /** Whether an exception may open it: never in the Timon home, a credential folder, a disk root or the whole home. */
   grantable: boolean;
   /** Why the fence dropped its own grant on this path (a folder not made before the launch), when it did. */
   dropped: string | null;
@@ -414,6 +420,11 @@ export function fenceRefusal(input: {
   const credential = input.policy.deny.some((denied) => contains(denied, path) || contains(denied, real));
   const userHome = resolve(input.home ?? homedir());
   const display = contains(userHome, path) ? join('~', relative(userHome, path)) : path;
+  // A whole disk or home is never granted, so no exception may be suggested for it
+  // (a CLI listing `W:\` while it looks for its folder met this on 13/12/2026).
+  const fold = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+  const tooWide = !inTimonHome && [path, real].some((candidate) =>
+    candidate === parse(candidate).root || fold(candidate) === fold(userHome));
   return {
     path,
     display,
@@ -426,7 +437,8 @@ export function fenceRefusal(input: {
     timonHome: inTimonHome,
     kept,
     workerSlot,
-    grantable: !inTimonHome && !credential && !workerSlot,
+    tooWide,
+    grantable: !inTimonHome && !credential && !workerSlot && !tooWide,
     dropped: input.dropped ?? null,
     setting: FENCE_SETTING,
   };
@@ -468,6 +480,10 @@ export function fenceRefusalMessage(refusal: FenceRefusal): string {
   if (refusal.timonHome) {
     return `${head}${dropped}. This is a defect of Timon, not of your setup: please report it. `
       + 'Workaround: Settings › System › Security, set Mission isolation to Off, then start the mission again.';
+  }
+  if (refusal.tooWide) {
+    return `${head}${dropped}. A whole disk or home folder is never opened to a mission: the agent has to work `
+      + 'in a folder inside it (its project or working folder); nothing needs to change.';
   }
   if (!refusal.grantable) {
     return `${head}${dropped}. The fence always keeps this folder from missions (credentials, or a path `
