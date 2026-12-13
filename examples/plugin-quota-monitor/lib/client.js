@@ -228,9 +228,10 @@ function quotaRings(entry) {
 /** Quotas measure the Claude product, not its parent company. Other providers
  * keep the brand declared by the runtime catalogue. */
 /**
- * The entries that get a ring of their own: one per quota pool. An entry whose
+ * One entry per quota pool for the rings and the detail. An entry whose
  * figures are another listed entry's (`sharedWith`, e.g. ChatGPT Plan reading
- * Codex's pool) would draw the same ring twice; its line stays in the detail.
+ * Codex's pool) would show the same numbers twice; it stays when its source
+ * is hidden, or nothing would show the pool.
  */
 export function ringEntries(entries) {
   const listed = new Set(entries.map((entry) => entry.backend))
@@ -478,7 +479,7 @@ function Bar({ value, warning, critical }) {
 
 /** Exported for the tests, which render the rows without a platform around them. */
 export function QuotaRows({ entries, compact = false, warning = 70, critical = 90 }) {
-  return h('div', { className: 'flex flex-col gap-1' }, entries.map((entry) => {
+  return h('div', { className: 'flex flex-col gap-1' }, ringEntries(entries).map((entry) => {
     const windows = Object.entries((entry.usage && entry.usage.windows) || {}).filter(([, w]) => w)
     const extra = entry.usage && entry.usage.extra
     const measured = (entry.state === 'available' || entry.state === 'stale')
@@ -672,7 +673,7 @@ function makeCompact(store) {
             h('p', { className: 'text-muted-foreground' }, t('loadFailed')),
             h('p', { className: 'mt-1 break-words text-destructive' }, errorLabel(failed)))
           : h(QuotaRows, { entries, compact: true, warning: thresholds.warning, critical: thresholds.critical }),
-        h(QuotaHistory, { history, visibleBackends: new Set(entries.map((entry) => entry.backend)) })))
+        h(QuotaHistory, { history, visibleBackends: new Set(ringEntries(entries).map((entry) => entry.backend)) })))
   }
 }
 
@@ -690,7 +691,8 @@ function makeWidget(store) {
       return h(React.Fragment, null, h(QuotaCompact, { vertical: orientation !== 'horizontal' }), handle)
     }
     const entries = (data && data.entries) || []
-    const measured = entries.filter((entry) => entry.state === 'available').length
+    const pools = ringEntries(entries)
+    const measured = pools.filter((entry) => entry.state === 'available').length
     const thresholds = (data && data.thresholds) || { warning: 70, critical: 90 }
     return h(Tile, {
       title: t('title'),
@@ -709,8 +711,8 @@ function makeWidget(store) {
         h('p', { className: 'text-muted-foreground' }, t('loadFailed')),
         h('p', { className: 'mt-1 break-words text-destructive' }, errorLabel(failed)))
       : h(React.Fragment, null,
-        h(QuotaRows, { entries, warning: thresholds.warning, critical: thresholds.critical }),
-        h(QuotaHistory, { history, visibleBackends: new Set(entries.map((entry) => entry.backend)) })))
+        h(QuotaRows, { entries: pools, warning: thresholds.warning, critical: thresholds.critical }),
+        h(QuotaHistory, { history, visibleBackends: new Set(pools.map((entry) => entry.backend)) })))
   }
 }
 
