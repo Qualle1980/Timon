@@ -3526,6 +3526,8 @@
     "listLabel": "Laufende Worker",
     "empty": "Kein Worker läuft.",
     "open": "Gespräch des Workers öffnen",
+    "openGeneral": "Gespräch des Generals öffnen",
+    "general": "General",
     "unknownModel": "Modell unbekannt",
     "startedAt": "Gestartet um {time}",
     "runningFor": "Läuft seit",
@@ -3542,7 +3544,10 @@
     "tokensOnly": "{tokens} Tokens",
     "prLink": "PR #{number}",
     "prLinkLabel": "Pull Request #{number} öffnen",
-    "quietFor": "still seit {minutes} Min."
+    "quietFor": "still seit {minutes} Min.",
+    "helpersLabel": "Helfer",
+    "helperRunningFor": "Läuft seit",
+    "helperSince": "seit {time}"
   },
   "missionStop": {
     "byGeneral": "gestoppt (vom General)",

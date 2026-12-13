@@ -1,0 +1,216 @@
+/**
+ * Helper tracking for the Jobs panel: background_tasks_changed replaces the
+ * list; task_started → progress → complete; foreground Agent tool_use ends on
+ * tool_result; turn result clears foreground only; mission clear drops all.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  clearAllMissionHelpers,
+  clearMissionHelpers,
+  missionHelperFields,
+  missionHelpers,
+  noteHelperEvent,
+} from './mission-helpers.js';
+
+const MID = 'mission-helpers-1';
+const T0 = 1_700_000_000_000;
+
+function emit(type: string, payload: Record<string, unknown>, at = T0): void {
+  noteHelperEvent(MID, type, { type, ...payload }, at);
+}
+
+test.beforeEach(() => {
+  clearAllMissionHelpers();
+});
+
+test('task_started → progress → complete', () => {
+  emit('system', {
+    subtype: 'task_started',
+    task_id: 't1',
+    subagent_type: 'leser',
+    description: 'Read the board',
+    is_backgrounded: true,
+  }, T0);
+  assert.deepEqual(missionHelpers(MID), [{
+    task_id: 't1',
+    subagent_type: 'leser',
+    description: 'Read the board',
+    started_at: T0,
+    step: null,
+    tokens: null,
+  }]);
+
+  emit('system', {
+    subtype: 'task_progress',
+    task_id: 't1',
+    description: 'Opening the page',
+    usage: { total_tokens: 1200 },
+    last_tool_name: 'Read',
+  }, T0 + 60_000);
+  assert.deepEqual(missionHelpers(MID), [{
+    task_id: 't1',
+    subagent_type: 'leser',
+    description: 'Read the board',
+    started_at: T0,
+    step: 'Opening the page',
+    tokens: 1200,
+  }]);
+
+  emit('system', {
+    subtype: 'task_updated',
+    task_id: 't1',
+    patch: { status: 'completed', end_time: T0 + 120_000 },
+  }, T0 + 120_000);
+  assert.deepEqual(missionHelpers(MID), []);
+});
+
+test('background_tasks_changed replaces the background list', () => {
+  emit('system', {
+    subtype: 'task_started',
+    task_id: 'old',
+    subagent_type: 'helfer',
+    description: 'Old helper',
+  }, T0);
+  emit('system', {
+    subtype: 'background_tasks_changed',
+    tasks: [
+      {
+        task_id: 'a',
+        run_id: 'r1',
+        task_type: 'local_agent',
+        subagent_type: 'leser',
+        description: 'Scan files',
+        start_time: T0 + 10,
+        accepts_messages: true,
+      },
+      {
+        task_id: 'b',
+        subagent_type: 'frontend-pruefer',
+        description: 'Check the UI',
+        start_time: T0 + 20,
+      },
+    ],
+  }, T0 + 30);
+  assert.deepEqual(
+    missionHelpers(MID).map((h) => h.task_id),
+    ['a', 'b'],
+  );
+  assert.equal(missionHelpers(MID)[1]?.subagent_type, 'frontend-pruefer');
+
+  emit('system', { subtype: 'background_tasks_changed', tasks: [] }, T0 + 40);
+  assert.deepEqual(missionHelpers(MID), []);
+});
+
+test('task_notification clears a helper', () => {
+  emit('system', {
+    subtype: 'task_started',
+    task_id: 'bg1',
+    subagent_type: 'helfer',
+    description: 'Run tests',
+  }, T0);
+  emit('system', {
+    subtype: 'task_notification',
+    task_id: 'bg1',
+    tool_use_id: 'toolu_bg',
+    status: 'completed',
+    summary: 'done',
+  }, T0 + 1);
+  assert.deepEqual(missionHelpers(MID), []);
+});
+
+test('foreground Agent tool_use ends on matching tool_result', () => {
+  emit('assistant', {
+    message: {
+      role: 'assistant',
+      content: [{
+        type: 'tool_use',
+        id: 'toolu_agent',
+        name: 'Agent',
+        input: { subagent_type: 'leser', description: 'Skim the diff' },
+      }],
+    },
+  }, T0);
+  assert.equal(missionHelpers(MID).length, 1);
+  assert.equal(missionHelpers(MID)[0]?.task_id, 'toolu_agent');
+
+  emit('tool_progress', {
+    tool_use_id: 'toolu_nested',
+    parent_tool_use_id: 'toolu_agent',
+    tool_name: 'Bash',
+    elapsed_time_seconds: 30,
+  }, T0 + 30_000);
+  assert.equal(missionHelpers(MID)[0]?.step, 'Bash');
+
+  emit('user', {
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_agent', content: 'ok' }],
+    },
+  }, T0 + 60_000);
+  assert.deepEqual(missionHelpers(MID), []);
+});
+
+test('result clears foreground helpers and leaves background ones', () => {
+  emit('system', {
+    subtype: 'task_started',
+    task_id: 'bg',
+    subagent_type: 'helfer',
+    description: 'Background work',
+    is_backgrounded: true,
+  }, T0);
+  emit('assistant', {
+    message: {
+      role: 'assistant',
+      content: [{
+        type: 'tool_use',
+        id: 'toolu_fg',
+        name: 'Agent',
+        input: { subagent_type: 'leser', description: 'Foreground' },
+      }],
+    },
+  }, T0 + 1);
+  emit('result', { subtype: 'success', is_error: false }, T0 + 2);
+  assert.deepEqual(missionHelpers(MID).map((h) => h.task_id), ['bg']);
+});
+
+test('clearMissionHelpers drops everything; API fields are empty when not alive', () => {
+  emit('system', {
+    subtype: 'task_started',
+    task_id: 't1',
+    subagent_type: 'leser',
+    description: 'Work',
+  }, T0);
+  assert.equal(missionHelperFields(MID, true).helpers.length, 1);
+  assert.deepEqual(missionHelperFields(MID, false), { helpers: [] });
+  clearMissionHelpers(MID);
+  assert.deepEqual(missionHelpers(MID), []);
+  assert.deepEqual(missionHelperFields(MID, true), { helpers: [] });
+});
+
+test('background_tasks_changed keeps a foreground Agent helper', () => {
+  emit('assistant', {
+    message: {
+      role: 'assistant',
+      content: [{
+        type: 'tool_use',
+        id: 'toolu_fg',
+        name: 'Agent',
+        input: { subagent_type: 'leser', description: 'Foreground' },
+      }],
+    },
+  }, T0);
+  emit('system', {
+    subtype: 'background_tasks_changed',
+    tasks: [{
+      task_id: 'bg',
+      subagent_type: 'helfer',
+      description: 'Background',
+      start_time: T0 + 5,
+    }],
+  }, T0 + 10);
+  assert.deepEqual(
+    missionHelpers(MID).map((h) => h.task_id).sort(),
+    ['bg', 'toolu_fg'],
+  );
+});

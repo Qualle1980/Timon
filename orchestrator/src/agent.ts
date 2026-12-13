@@ -170,6 +170,7 @@ import { isGeneralConversation, isMainConversationOnly } from './general-convers
 import { GENERAL_DETAILS_SKILL_ID, VAULT_NOTE_SECTIONS, chatShowMediaBullet, commandsBullet, timonBrowserBullet, uiRenderBullet } from './preamble-details.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
+import { clearMissionHelpers, noteHelperEvent } from './mission-helpers.js';
 import {
   compactBoundaryOf, compactedKickoff, contextTokensOfAssistant, freshSessionKickoff, generalCompactInstruction,
   generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct, generalHandoffThresholdTokens, handoffDue,
@@ -3707,6 +3708,7 @@ async function spawnTurn(args: {
   handle.onError((err) => {
     if (launchObserver?.failed(err)) return;
     running.delete(missionId);
+    clearMissionHelpers(missionId);
     clearHandoffTimer(agent);
     agent.session?.close();
     endOpenGeneralTurns(missionId, stoppedByPerson(missionId) ? 'cancelled' : 'failed');
@@ -3744,6 +3746,9 @@ async function spawnTurn(args: {
     // Only its own entry: a replacement already registered (restart steer past its grace)
     // stays reachable for interrupts and follow-ups (p13s2acodex5 Nr. 2).
     if (running.get(missionId) === agent) running.delete(missionId);
+    // A backend switch keeps the same mission: its helpers stay. Any other exit
+    // ends the CLI that owned them (mission-helpers.ts).
+    if (!agent.switching) clearMissionHelpers(missionId);
     clearHandoffTimer(agent);
     // Lets go of the pipes and rejects what the driver still waits for.
     agent.session?.close();
@@ -9625,6 +9630,9 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // The worker's own step list (TodoWrite, a codex plan…): the Jobs card and the
   // General's notices read its progress, at no token cost (mission-progress.ts).
   noteStepEvent(agent.missionId, type, stored);
+  // The General's (and workers') Claude Code helpers: Jobs panel sub-rows
+  // (mission-helpers.ts), derived from the same stream at no token cost.
+  noteHelperEvent(agent.missionId, type, stored);
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
     const tokens = contextTokensOfAssistant(payload);

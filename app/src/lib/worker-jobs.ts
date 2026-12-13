@@ -8,6 +8,16 @@ import { formatTokens } from '@/lib/agent-injections';
 import { shortModelName } from '@/lib/kanban-card';
 import { ALL_FILTER } from '@/lib/kanban-filters';
 
+/** A Claude Code helper (sub-agent) the daemon tracks on a running mission. */
+export type WorkerJobHelper = {
+  task_id: string;
+  subagent_type: string;
+  description: string;
+  started_at: number;
+  step?: string | null;
+  tokens?: number | null;
+};
+
 /** A running mission as `/api/ui/missions?status=running` returns it today, plus
  *  optional progress / cost / stall fields the daemon may add later. */
 export type WorkerJobMission = {
@@ -46,6 +56,8 @@ export type WorkerJobMission = {
    * hung (Phase 4.2); absent or null means the card stays normal.
    */
   stalled_since?: number | null;
+  /** Active helpers (sub-agents) when the daemon reports them. */
+  helpers?: readonly WorkerJobHelper[] | null;
 };
 
 export type WorkerJobProgress =
@@ -61,6 +73,15 @@ export type WorkerJobCost = {
 };
 
 export type WorkerJobEstimateSource = 'general' | 'history';
+
+export type WorkerJobHelperCard = {
+  taskId: string;
+  role: string;
+  description: string;
+  startedAt: number;
+  step: string | null;
+  tokens: number | null;
+};
 
 export type WorkerJobCard = {
   missionId: string;
@@ -81,6 +102,13 @@ export type WorkerJobCard = {
   cost: WorkerJobCost | null;
   /** Epoch ms when progress went quiet; null when the mission is not stalled. */
   stalledSince: number | null;
+  /** Active helpers under this mission; empty when none. */
+  helpers: WorkerJobHelperCard[];
+  /**
+   * Wake-loop mission kept only so its helpers stay visible (the General's
+   * own helpers). The panel titles it as the General.
+   */
+  generalHelpers: boolean;
 };
 
 /** True once `now` is past the forecast end (finite numbers only). */
@@ -151,11 +179,35 @@ export function workerJobTitle(m: WorkerJobMission, max = 72): string {
   return meaningful.length > max ? `${meaningful.slice(0, max - 1)}…` : meaningful;
 }
 
+/** Map the daemon's helper list; missing or empty → []. */
+export function workerJobHelpers(m: WorkerJobMission): WorkerJobHelperCard[] {
+  const raw = m.helpers;
+  if (!raw || raw.length === 0) return [];
+  const rows: WorkerJobHelperCard[] = [];
+  for (const h of raw) {
+    const taskId = typeof h.task_id === 'string' ? h.task_id.trim() : '';
+    if (!taskId) continue;
+    const startedAt = finiteNumber(h.started_at);
+    if (startedAt === null) continue;
+    rows.push({
+      taskId,
+      role: (typeof h.subagent_type === 'string' && h.subagent_type.trim()) || 'agent',
+      description: typeof h.description === 'string' ? h.description.trim() : '',
+      startedAt,
+      step: typeof h.step === 'string' && h.step.trim() ? h.step.trim() : null,
+      tokens: finiteNumber(h.tokens ?? null),
+    });
+  }
+  return rows.sort((a, b) => a.startedAt - b.startedAt || a.taskId.localeCompare(b.taskId));
+}
+
 /**
- * One card per running worker mission. Wake-loop missions are left out.
- * `slug` narrows to a board project; `ALL_FILTER` / null keeps everything.
- * An agent absent from `projectByAgent` belongs to no project and is hidden
- * while a project is selected.
+ * One card per running worker mission. Wake-loop missions are left out, except
+ * when they carry active helpers (the General's own sub-agents must stay
+ * visible). `slug` narrows to a board project; `ALL_FILTER` / null keeps
+ * everything. An agent absent from `projectByAgent` belongs to no project and
+ * is hidden while a project is selected — helpers on a wake mission bypass
+ * that filter so the General's helpers remain on every board.
  */
 export function workerJobCards(
   missions: readonly WorkerJobMission[],
@@ -165,9 +217,13 @@ export function workerJobCards(
   const rows: WorkerJobCard[] = [];
   for (const m of missions) {
     if (m.status && m.status !== 'running') continue;
-    if (m.source_channel === 'wake') continue;
-    const project = projectByAgent.get(m.agent_name) ?? null;
-    if (slug && slug !== ALL_FILTER && project !== slug) continue;
+    const helpers = workerJobHelpers(m);
+    const wake = m.source_channel === 'wake';
+    if (wake && helpers.length === 0) continue;
+    if (!wake) {
+      const project = projectByAgent.get(m.agent_name) ?? null;
+      if (slug && slug !== ALL_FILTER && project !== slug) continue;
+    }
     const model = m.model?.trim() || null;
     const stalled = finiteNumber(m.stalled_since);
     const estimatedEndAt = typeof m.estimated_end_at === 'number' && Number.isFinite(m.estimated_end_at)
@@ -180,7 +236,7 @@ export function workerJobCards(
     rows.push({
       missionId: m.id,
       agent: m.agent_name,
-      title: workerJobTitle(m),
+      title: wake ? 'General' : workerJobTitle(m),
       startedAt: m.started_at,
       backend: m.backend?.trim() || null,
       model,
@@ -190,6 +246,8 @@ export function workerJobCards(
       estimateSource,
       cost: workerJobCost(m),
       stalledSince: stalled,
+      helpers,
+      generalHelpers: wake,
     });
   }
   return rows.sort((a, b) => a.startedAt - b.startedAt || a.missionId.localeCompare(b.missionId));

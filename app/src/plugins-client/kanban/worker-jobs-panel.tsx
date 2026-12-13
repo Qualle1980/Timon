@@ -84,6 +84,16 @@ export function WorkerJobsPanel() {
       sseOn('turn_complete', bump),
       sseOn('task_done', bump),
       sseOn('task_blocked', bump),
+      // Helper start/progress/end arrives as ordinary mission stream events.
+      sseOn('event', (ev) => {
+        try {
+          const data = JSON.parse(String(ev.data)) as {
+            type?: string;
+            payload?: { subtype?: string; message?: { content?: unknown } };
+          };
+          if (helperStreamEvent(data)) bump();
+        } catch { /* ignore malformed */ }
+      }),
     ];
     return () => {
       alive = false;
@@ -176,6 +186,33 @@ export function WorkerJobsPanel() {
   );
 }
 
+/** True when a global SSE `event` may have changed a mission's helper list. */
+function helperStreamEvent(data: {
+  type?: string;
+  payload?: { subtype?: string; message?: { content?: unknown } };
+}): boolean {
+  const type = data.type;
+  if (type === 'system') {
+    const sub = data.payload?.subtype;
+    return sub === 'background_tasks_changed'
+      || sub === 'task_started'
+      || sub === 'task_progress'
+      || sub === 'task_updated'
+      || sub === 'task_notification';
+  }
+  if (type === 'tool_progress') return true;
+  if (type === 'assistant' || type === 'user') {
+    const content = data.payload?.message?.content;
+    if (!Array.isArray(content)) return false;
+    return content.some((b) => {
+      const block = b && typeof b === 'object' ? b as { type?: string; name?: string } : null;
+      return block?.type === 'tool_use' && block.name === 'Agent'
+        || block?.type === 'tool_result';
+    });
+  }
+  return false;
+}
+
 async function loadPullsForJobs(slug: string | null): Promise<PrWorkingPull[]> {
   if (slug && slug !== ALL_FILTER) {
     const res = await sharedGet(projectPullsPath(slug));
@@ -229,10 +266,13 @@ export function WorkerJobCardRow({
       ? t('workerJobs.estimateHistory')
       : null;
   const overdue = workerJobOverdue(card.estimatedEndAt, now);
-  const modelLine = [providerName, card.modelLabel].filter(Boolean).join(' · ')
-    || card.modelLabel
-    || providerName
-    || t('workerJobs.unknownModel');
+  const modelLine = card.generalHelpers
+    ? t('workerJobs.general')
+    : ([providerName, card.modelLabel].filter(Boolean).join(' · ')
+      || card.modelLabel
+      || providerName
+      || t('workerJobs.unknownModel'));
+  const title = card.generalHelpers ? t('workerJobs.general') : card.title;
   const stalled = card.stalledSince != null;
   const quietMinutes = stalled ? workerJobQuietMinutes(card.stalledSince!, now) : null;
   const costText = costLine(card);
@@ -242,6 +282,7 @@ export function WorkerJobCardRow({
     <li
       data-worker-job={card.missionId}
       data-worker-job-stalled={stalled ? '' : undefined}
+      data-worker-job-general={card.generalHelpers ? '' : undefined}
       className={cn(
         'rounded-xl border transition-colors',
         stalled
@@ -251,7 +292,7 @@ export function WorkerJobCardRow({
     >
       <ChatLink
         href={chatHref(card.agent, card.missionId)}
-        title={t('workerJobs.open')}
+        title={card.generalHelpers ? t('workerJobs.openGeneral') : t('workerJobs.open')}
         className="block px-3 pt-2 pb-1"
       >
         <div className="flex items-center gap-2">
@@ -286,7 +327,7 @@ export function WorkerJobCardRow({
           </span>
         </div>
         <p className="mt-0.5 truncate text-[12.5px] font-medium text-foreground" data-worker-job-title="">
-          {card.title}
+          {title}
         </p>
         <p className="mt-0.5 text-[11px] text-muted-foreground">
           <span data-worker-job-runtime="" title={t('workerJobs.runningFor')}>
@@ -353,6 +394,47 @@ export function WorkerJobCardRow({
           </div>
         )}
       </ChatLink>
+      {card.helpers.length > 0 && (
+        <ul
+          className="mx-3 mb-2 flex flex-col gap-1 rounded-lg bg-muted/40 px-2 py-1.5"
+          data-worker-job-helpers=""
+          aria-label={t('workerJobs.helpersLabel')}
+        >
+          {card.helpers.map((h) => {
+            const helperRuntime = formatElapsed(now - h.startedAt);
+            return (
+              <li
+                key={h.taskId}
+                data-worker-job-helper={h.taskId}
+                className="rounded-md bg-muted/40 px-2 py-1"
+              >
+                <div className="flex items-baseline gap-1.5 text-[11px]">
+                  <span className="shrink-0 font-medium text-foreground" data-worker-job-helper-role="">
+                    {h.role}
+                  </span>
+                  {h.description && (
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground" data-worker-job-helper-desc="">
+                      {h.description}
+                    </span>
+                  )}
+                  <span
+                    className="flex-none tabular-nums text-muted-foreground"
+                    data-worker-job-helper-runtime=""
+                    title={t('workerJobs.helperRunningFor')}
+                  >
+                    {t('workerJobs.helperSince', { time: helperRuntime })}
+                  </span>
+                </div>
+                {h.step && (
+                  <p className="mt-0.5 truncate text-[10.5px] text-muted-foreground" data-worker-job-helper-step="">
+                    {h.step}
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {pr && prHref && (
         <div className="px-3 pb-2">
           <a
