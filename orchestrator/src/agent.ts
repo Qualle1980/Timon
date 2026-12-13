@@ -170,7 +170,10 @@ import { isGeneralConversation, isMainConversationOnly } from './general-convers
 import { GENERAL_DETAILS_SKILL_ID, VAULT_NOTE_SECTIONS, chatShowMediaBullet, commandsBullet, timonBrowserBullet, uiRenderBullet } from './preamble-details.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
-import { clearMissionHelpers, noteHelperEvent } from './mission-helpers.js';
+import {
+  clearMissionHelpers, generalHelperNoticeMs, helperOverrunNoticeText, helpersDueForNotice,
+  markHelperNoticed, noteHelperEvent,
+} from './mission-helpers.js';
 import {
   compactBoundaryOf, compactedKickoff, contextTokensOfAssistant, freshSessionKickoff, generalCompactInstruction,
   generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct, generalHandoffThresholdTokens, handoffDue,
@@ -5027,6 +5030,28 @@ function noteHandoffInput(agent: RunningAgent, text: string, origin: UserEventOr
 }
 
 /**
+ * One short notice per long-running Claude Code helper of the General, through
+ * the same system-origin path as other daemon notices (`sendToAgent`). Facts
+ * only: name/type and running minutes. Once per helper.
+ */
+function noticeGeneralHelperOverruns(agent: RunningAgent, now: number = Date.now()): void {
+  const limitMs = generalHelperNoticeMs();
+  if (limitMs <= 0) return;
+  if (!generalStore.isGeneralMission(agent.missionId)) return;
+  for (const helper of helpersDueForNotice(agent.missionId, now, limitMs)) {
+    markHelperNoticed(agent.missionId, helper.task_id);
+    const text = helperOverrunNoticeText(helper, now);
+    void sendToAgent(agent.missionId, text, undefined, { kind: 'system', from: 'orchestrator' }).then((outcome) => {
+      if (outcome !== 'delivered') {
+        console.warn(`[helpers] mission ${agent.missionId.slice(0, 8)}: helper notice not delivered (${outcome})`);
+      }
+    }).catch((err: unknown) => {
+      console.warn(`[helpers] mission ${agent.missionId.slice(0, 8)}: helper notice failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
+}
+
+/**
  * Resource guard notice: a process of this mission was OOM-killed inside its
  * scope. The agent's shell tool only saw `Killed` (exit 137) — without the
  * cause, it reruns the same command and dies the same way. `missionPrefix`
@@ -7520,6 +7545,10 @@ function reapLeakedRegistryEntries(now: number): number {
  *  call on Windows) so that `reapStaleMissions` itself stays synchronous. */
 async function reapSweep(): Promise<void> {
   const now = Date.now();
+  // Helpers that stay silent still age: name a long-running General helper once.
+  for (const live of running.values()) {
+    if (generalStore.isGeneralMission(live.missionId)) noticeGeneralHelperOverruns(live, now);
+  }
   let table: ProcessEntry[] | undefined;
   for (const live of running.values()) {
     if (live.turnActive || !live.cliBaselinePids || now - live.turnSince <= bgProbeAfterMs(live)) continue;
@@ -9693,6 +9722,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // The General's (and workers') Claude Code helpers: Jobs panel sub-rows
   // (mission-helpers.ts), derived from the same stream at no token cost.
   noteHelperEvent(agent.missionId, type, stored);
+  if (generalStore.isGeneralMission(agent.missionId)) noticeGeneralHelperOverruns(agent);
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
     const tokens = contextTokensOfAssistant(payload);
