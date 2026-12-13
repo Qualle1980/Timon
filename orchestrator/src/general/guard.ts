@@ -32,6 +32,8 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   // permission_decide: the General answers, once, a permission request of a worker it leads;
   // the daemon refuses a person-only action and any request not routed to it (`decideAsGeneral`).
   { method: 'POST', path: /^\/api\/general\/permissions\/[A-Za-z0-9-]+\/decide$/ },
+  // preview_announce: the Jobs panel link to a localhost app under test.
+  { method: 'POST', path: /^\/api\/previews$/ },
 ];
 
 export const GENERAL_NO_DIRECT_WORK = 'general_no_direct_work';

@@ -183,7 +183,9 @@ export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 
 // daemon proves the review and does the git work, `src/general-integrate.ts`).
 // `permission_decide`: the General answers its workers' permission requests (never a person-only one).
 // `review_decide`: the General settles a review; the daemon records the reason and moves the chain.
-export const GENERAL_PROPOSAL_TOOLS = Object.freeze(['vault_propose', 'vault_remember', 'task_integrate', 'permission_decide', ...REVIEW_TOOLS]);
+export const GENERAL_PROPOSAL_TOOLS = Object.freeze([
+  'vault_propose', 'vault_remember', 'task_integrate', 'permission_decide', 'preview_announce', ...REVIEW_TOOLS,
+]);
 
 /**
  * General-only tools the person's conversation with the main agent also shows (profile `main`): it
