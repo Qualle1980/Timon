@@ -95,9 +95,14 @@ const STARTERS: Record<string, Record<string, Starter>> = {
     'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 2, hauteur: 420, heightMode: 'fill', fillPercent: 28, borderless: true, transparent: true },
     'plugin:@timon/agents:tasks': { rail: 'gauche', rang: 3, hauteur: 400, heightMode: 'fill', fillPercent: 28, borderless: true, transparent: true },
     [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
-    'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review', activeTab: true },
-    'plugin:@timon/kanban:landings': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
-    'plugin:@timon/kanban:plan-next': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
+    // The work stack, in the person's order (13/12/2026): what runs first and
+    // in front, then what is up for review, then the repository itself.
+    'plugin:@timon/kanban:landings': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review', activeTab: true },
+    'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
+    'plugin:github-issues:issues': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
+    'plugin:@timon/kanban:git-branches': { rail: 'droite', rang: 3, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
+    'plugin:@timon/kanban:git-graph': { rail: 'droite', rang: 4, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
+    'plugin:@timon/kanban:plan-next': { rail: 'droite', rang: 5, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
   },
 };
 
