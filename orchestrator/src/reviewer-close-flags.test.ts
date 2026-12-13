@@ -94,7 +94,7 @@ test('coder and reviewer roles write files with Write/Edit only; the reviewer pu
   for (const id of ['coder', 'reviewer'] as const) {
     const role = getRole(id);
     assert.ok(role);
-    assert.ok(role.default_directives.includes('Write and edit files only with the Write/Edit tools, never via shell heredocs, python or node scripts.'), id);
+    assert.ok(role.default_directives.includes('Write and edit files only with the Write/Edit tools, never via `sed -i`, `cat >`, `echo >`, shell heredocs, python or node scripts: each of those waits for an approval, the tools do not.'), id);
   }
   const reviewer = getRole('reviewer')!.default_directives;
   assert.match(reviewer, /directly into the `comment` of the MCP tool `kanban_mark_as_done`; write no file for it/);

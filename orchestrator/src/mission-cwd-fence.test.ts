@@ -142,3 +142,22 @@ test('an unknown volume label warns, a known label that is not TimonWorkers stil
   assert.ok(judge('D:\\wt\\x', { drives: () => [{ id: 'D:', type: 3, label: '', fs: 'NTFS' }] }).refusal);
   assert.ok(judge('D:\\wt\\x').refusal);
 });
+
+// Live test 12 (12/12/2026): the General was refused at start because the main agent's configured cwd
+// lay on D:, though its conversation runs in the General's own slot (wg), which the fence opens.
+const { spawnsGeneralSlotConversation } = await import('./mission-cwd-fence.js');
+const general = { generalSlot: 'wg', mainAgent: 'Jarvis', fenceOn: true };
+
+test('the main agent conversation with a General slot is not judged by its configured cwd', () => {
+  assert.equal(spawnsGeneralSlotConversation('jarvis', { sourceChannel: null, carriesLineage: false }, general), true);
+  assert.equal(spawnsGeneralSlotConversation('Jarvis', { sourceChannel: 'web', carriesLineage: false }, general), true);
+});
+
+test('work the main agent hands on, other agents and no General slot are judged as before', () => {
+  assert.equal(spawnsGeneralSlotConversation('Jarvis', { sourceChannel: null, carriesLineage: true }, general), false);
+  assert.equal(spawnsGeneralSlotConversation('Jarvis', { sourceChannel: 'dispatcher', carriesLineage: false }, general), false);
+  assert.equal(spawnsGeneralSlotConversation('helper', { sourceChannel: null, carriesLineage: false }, general), false);
+  assert.equal(spawnsGeneralSlotConversation('Jarvis', { sourceChannel: null, carriesLineage: false }, { ...general, generalSlot: null }), false);
+  assert.equal(spawnsGeneralSlotConversation('Jarvis', { sourceChannel: null, carriesLineage: false }, { ...general, fenceOn: false }), false);
+  assert.equal(spawnsGeneralSlotConversation('Jarvis', { sourceChannel: null, carriesLineage: false }, { ...general, mainAgent: null }), false);
+});

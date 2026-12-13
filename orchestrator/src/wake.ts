@@ -111,7 +111,7 @@ import {
   readsInputMidTurn,
   steerMission,
 } from './agent.js';
-import { GENERAL_PERMISSION_WAKE_WORD } from './permissions.js';
+import { GENERAL_PERMISSION_WAKE_WORD, setGeneralPermissionWake } from './permissions.js';
 import { enqueueMissionReturn, isQuietDocReturn } from './mission-return.js';
 import { cooldownReason, isBackendCoolingDown, redirectIfStillDry } from './backend-fallback.js';
 import { agentDir } from './paths.js';
@@ -2666,6 +2666,7 @@ export function handleUserInput(missionId: string, payload: unknown): void {
 }
 
 export function startWake(): () => void {
+  setGeneralPermissionWake(scheduleWake);
   const onBusEvent = (ev: BusEvent) => {
     if (ev.kind === 'turn_complete') {
       // A turn a steer stopped is not an answer: the steered turn that follows
@@ -2806,6 +2807,7 @@ export function startWake(): () => void {
 
   console.log(`[wake] loop started (recurring sweep every ${Math.round(SWEEP_INTERVAL_MS() / 1000)}s)`);
   return () => {
+    setGeneralPermissionWake(null);
     bus.off('event', onBusEvent);
     clearInterval(reaper);
     clearInterval(sweeper);

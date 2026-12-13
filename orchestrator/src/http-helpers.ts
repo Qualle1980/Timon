@@ -36,7 +36,7 @@ import type { LaunchProvenance } from './launch-boundary.js';
 import { runAttendedByPerson } from './mission-autonomy.js';
 import { isPrivilegedCaller, overrideAuthority, rejectOverride, type SpawnOverrides, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
 import { apiError } from './api-error.js';
-import { cwdFenceCheck, cwdWarningsField } from './mission-cwd-fence.js';
+import { cwdFenceCheck, cwdWarningsField, spawnsGeneralSlotConversation } from './mission-cwd-fence.js';
 import { notePersonTurn } from './general-conversation.js';
 import {
   IdempotencyReservationLostError,
@@ -177,7 +177,10 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
     // access. A task's mission works in a clone inside its slot (`fenced-landing.ts`), not here.
     const taskMeta = body.source_meta && typeof body.source_meta === 'object'
       ? (body.source_meta as Record<string, unknown>).task_id : null;
-    const fenced = typeof taskMeta === 'string' && taskMeta !== '' ? { body: null, warnings: [] } : cwdFenceCheck(agent, agentConfig?.cwd);
+    // The General's own conversation runs in its slot (`generalSlot`), not in the agent's configured cwd.
+    const inOwnFolder = (typeof taskMeta === 'string' && taskMeta !== '')
+      || spawnsGeneralSlotConversation(agent, { sourceChannel: body.source_channel ?? null, carriesLineage: carriesLineage(body.source_meta) });
+    const fenced = inOwnFolder ? { body: null, warnings: [] } : cwdFenceCheck(agent, agentConfig?.cwd);
     if (fenced.body) {
       res.status(409).json(fenced.body);
       return;
