@@ -68,7 +68,7 @@ test('a whole disk or home: no exception suggested, the agent works inside it', 
   assert.match(notice, /never opened to a mission/);
   assert.doesNotMatch(notice, /exceptions|credentials/);
   setLocale('de');
-  assert.match(fenceRefusalNotice({ display: 'W:\\', tooWide: true, grantable: false }), /es muss nichts geändert werden/);
+  assert.match(fenceRefusalNotice({ display: 'W:\\', tooWide: true, grantable: false }), /es muss nichts ge\u00e4ndert werden/);
   setLocale('en');
 });
 
