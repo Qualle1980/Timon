@@ -240,6 +240,27 @@ test('helpers are mapped; missing helpers are none', () => {
   ]);
 });
 
+test('a projectless chat mission running helpers stays on a project board; without helpers it is hidden', () => {
+  const helper = { task_id: 'h1', subagent_type: 'frontend-pruefer', description: 'Check tres', started_at: 60, step: 'Clicking' };
+  const bare = workerJobCards([mission({ id: 'chat', agent_name: 'loose', started_at: 50, title: 'Chat' })], projects, 'alpha');
+  assert.deepEqual(bare, []);
+  const [card] = workerJobCards(
+    [mission({ id: 'chat2', agent_name: 'loose', started_at: 50, title: 'Chat', helpers: [helper] })],
+    projects,
+    'alpha',
+  );
+  assert.ok(card);
+  assert.equal(card.helpers.length, 1);
+  assert.equal(card.helpers[0]?.role, 'frontend-pruefer');
+  // An agent of ANOTHER project keeps its board, helpers or not.
+  const other = workerJobCards(
+    [mission({ id: 'ops1', agent_name: 'ops', started_at: 50, title: 'Ops', helpers: [helper] })],
+    projects,
+    'alpha',
+  );
+  assert.deepEqual(other, []);
+});
+
 test('a wake mission with helpers becomes a General card; without helpers it stays hidden', () => {
   const bare = workerJobCards(
     [mission({ id: 'wake', agent_name: 'coder', started_at: 50, source_channel: 'wake', title: 'Wake' })],
