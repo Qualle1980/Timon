@@ -56,6 +56,7 @@ import {
   type CreateRemoteOptions,
 } from '@/components/git-remote-create-dialog';
 import { cwdValue } from './cwd-value';
+import { grepaiRowView, type GrepaiApi } from './grepai-availability';
 import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './types';
 import { GREPAI_STALE_AFTER_MS, humanAge } from './types';
 import { apiErrorMessage } from '@/lib/api-error';
@@ -66,6 +67,8 @@ export type ProjectCardProps = {
   secondaries: Agent[];
   /** Live state by agent name (thinking / needs_action / done). */
   stateByAgent: Map<string, ActiveState>;
+  /** Whether the daemon serves the grepai routes: the row is drawn only then. */
+  grepaiApi: GrepaiApi;
   watcher: Watcher | null;
   git: GitRemote | null;
   docker: Docker | null;
@@ -196,7 +199,9 @@ function SignalRow({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-2">
+    // The height of an action button, reserved on every row: a status that
+    // arrives late (git is read a few projects at a time) must not move the card.
+    <div className="flex min-h-[22px] items-center gap-2">
       {/* The glyph carries the severity: the colour dot it replaces was
           redundant and stole 30 px of label from the value, which ended up
           truncated on half the cards. */}
@@ -278,6 +283,7 @@ export function ProjectCard({
   main,
   secondaries,
   stateByAgent,
+  grepaiApi,
   watcher,
   git,
   docker,
@@ -494,9 +500,10 @@ export function ProjectCard({
       </div>
 
       <div className="flex flex-col gap-1 pt-2">
-        <GrepaiRow watcher={watcher} busy={busy} onAct={grepaiAct} />
+        <GrepaiRow api={grepaiApi} watcher={watcher} busy={busy} onAct={grepaiAct} />
         <GitRow
           git={git}
+          hasCwd={!!project.cwd}
           busy={busy}
           manage={manage}
           onPush={() => gitAct('push')}
@@ -528,6 +535,7 @@ export function ProjectCard({
       {editOpen && (
         <ProjectEditDialog
           slug={project.slug}
+          initial={project}
           onSaved={onEdited}
           onClose={() => setEditOpen(false)}
         />
@@ -537,15 +545,23 @@ export function ProjectCard({
 }
 
 function GrepaiRow({
+  api,
   watcher,
   busy,
   onAct,
 }: {
+  api: GrepaiApi;
   watcher: Watcher | null;
   busy: string | null;
   onAct: (a: 'start' | 'stop' | 'init') => void;
 }) {
-  if (!watcher || watcher.state === 'no-cwd') {
+  const view = grepaiRowView(api, watcher);
+  if (view === 'hidden') return null;
+  // An unknown watcher is not a missing working directory: say nothing yet.
+  if (view === 'pending' || !watcher) {
+    return <SignalRow severity="idle" label={t('agentsGrid.grepaiIndex')} icon={<ScanSearch className="size-3.5" />} value="…" />;
+  }
+  if (watcher.state === 'no-cwd') {
     return (
       <SignalRow
         severity={watcher?.cwd_error ? 'warn' : 'idle'}
@@ -761,6 +777,7 @@ function BrowserRow({
 
 function GitRow({
   git,
+  hasCwd,
   busy,
   manage,
   onPush,
@@ -768,6 +785,8 @@ function GitRow({
   onCreate,
 }: {
   git: GitRemote | null;
+  /** The project record has a working directory; without one git is never read. */
+  hasCwd: boolean;
   busy: string | null;
   manage: PermissionAccess;
   onPush: () => void;
@@ -782,7 +801,16 @@ function GitRow({
     <GitBranch className="size-3.5" />
   );
 
-  if (!git) return <SignalRow severity="idle" label={t('agentsGrid.gitPublication')} icon={gitIcon} value="…" />;
+  if (!git) {
+    return (
+      <SignalRow
+        severity="idle"
+        label={t('agentsGrid.gitPublication')}
+        icon={gitIcon}
+        value={hasCwd ? '…' : cwdValue(null)}
+      />
+    );
+  }
   if (git.state === 'no-cwd') {
     return (
       <SignalRow

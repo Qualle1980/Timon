@@ -118,6 +118,12 @@ async function otherProjects(slug: string): Promise<string[]> {
 export type ProjectEditDialogProps = {
   /** `null` = creation; otherwise the slug of the project to edit. */
   slug: string | null;
+  /**
+   * The record the caller already holds (a project card does): the form paints
+   * it at once instead of empty fields until the re-read lands. Ignored when
+   * its slug is not `slug`.
+   */
+  initial?: Project | null;
   /** Called after a successful write: the caller reloads its list. */
   onSaved: () => void;
   onClose: () => void;
@@ -127,15 +133,48 @@ export type ProjectEditDialogProps = {
 type CwdWarning = { field: string; error: 'missing' | 'denied' | 'not-a-directory'; code: string; path: string };
 type IntegrationWarning = { field: 'integration'; code: string; message: string };
 
-export function ProjectEditDialog({ slug: editingSlug, onSaved, onClose }: ProjectEditDialogProps): ReactElement {
-  const [project, setProject] = useState<{ slug: string; fields: ProjectEditFields } | null>(null);
+/** A record as the form edits it: unset fields become empty strings. */
+export function projectFields(p: Project): ProjectEditFields {
+  return {
+    slug: p.slug,
+    name: p.name ?? '',
+    color: p.color ?? '',
+    icon: p.icon ?? '',
+    workspace: p.workspace ?? '',
+    cwd: p.cwd ?? '',
+    speech: p.speech ?? '',
+  };
+}
+
+function seededRecord(slug: string | null, initial: Project | null | undefined): { slug: string; fields: ProjectEditFields } | null {
+  return slug !== null && initial && initial.slug === slug ? { slug, fields: projectFields(initial) } : null;
+}
+
+/**
+ * The draft after a newer record arrived: replaced while the user has not
+ * changed anything since the record it was seeded from (or since the bare
+ * slug), kept as soon as they typed, so a late re-read never steals input.
+ */
+export function reseedDraft(draft: ProjectEditFields, seededFrom: ProjectEditFields | null, next: ProjectEditFields): ProjectEditFields {
+  const untouched = seededFrom
+    ? (Object.keys(draft) as Array<keyof ProjectEditFields>).every((k) => draft[k] === seededFrom[k])
+    : !(draft.name || draft.color || draft.icon || draft.workspace || draft.cwd || draft.speech);
+  return untouched ? next : draft;
+}
+
+export function ProjectEditDialog({ slug: editingSlug, initial, onSaved, onClose }: ProjectEditDialogProps): ReactElement {
+  const [project, setProject] = useState<{ slug: string; fields: ProjectEditFields } | null>(() => seededRecord(editingSlug, initial));
+  // Read once per opened slug: the caller's object changes identity on every poll.
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
   const [busy, setBusy] = useState<ProjectEditDialogValue['busy']>(null);
   // Set when the daemon refuses to delete a project that still has agents: the user picks their fate.
   const [fate, setFate] = useState<ProjectAgentsFate | null>(null);
 
-  // The full record is not in the props: read it again on open.
+  // The caller's copy may be one poll old: read the record again on open, and
+  // paint the caller's copy meanwhile.
   useEffect(() => {
-    setProject(null);
+    setProject(seededRecord(editingSlug, initialRef.current));
     setFate(null);
     if (editingSlug === null) return;
     let cancelled = false;
@@ -146,18 +185,7 @@ export function ProjectEditDialog({ slug: editingSlug, onSaved, onClose }: Proje
         const j = (await r.json()) as { projects?: Project[] };
         const p = (j.projects ?? []).find((x) => x.slug === editingSlug);
         if (!p || cancelled) return;
-        setProject({
-          slug: editingSlug,
-          fields: {
-            slug: p.slug,
-            name: p.name ?? '',
-            color: p.color ?? '',
-            icon: p.icon ?? '',
-            workspace: p.workspace ?? '',
-            cwd: p.cwd ?? '',
-            speech: p.speech ?? '',
-          },
-        });
+        setProject({ slug: editingSlug, fields: projectFields(p) });
       } catch {
         /* unreadable record: the form keeps the slug alone rather than going blank */
       }
@@ -304,7 +332,10 @@ export function ProductProjectEditDialog(): ReactElement | null {
   const editingSlug = host?.slug ?? null;
   const record = host?.project ?? null;
   const fate = host?.fate ?? null;
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  // Seeded from the record when the host already has one: no empty first frame.
+  const [draft, setDraft] = useState<Draft>(() => record ?? (editingSlug === null ? EMPTY_DRAFT : { ...EMPTY_DRAFT, slug: editingSlug }));
+  // The record the draft was last seeded from, to tell an untouched draft.
+  const seededFrom = useRef<Draft | null>(record);
   const [fateMode, setFateMode] = useState<'delete' | 'detach' | 'move'>('move');
   const [fateTarget, setFateTarget] = useState('');
   const [browsing, setBrowsing] = useState(false);
@@ -326,16 +357,21 @@ export function ProductProjectEditDialog(): ReactElement | null {
 
   // Immediate seed so the title and the slug field are right from the first
   // frame; the full record arrives right after.
+  const openedSlug = useRef(editingSlug);
   useEffect(() => {
+    if (openedSlug.current === editingSlug) return;
+    openedSlug.current = editingSlug;
+    seededFrom.current = null;
     setDraft(editingSlug === null ? EMPTY_DRAFT : { ...EMPTY_DRAFT, slug: editingSlug });
   }, [editingSlug]);
 
-  // The record arrives after the first render: if the user already typed,
-  // overwriting it would steal their input. Only seed a draft that is still
-  // untouched.
+  // A newer record (the re-read after the caller's copy) replaces a draft the
+  // user has not touched; once they typed, their input wins.
   useEffect(() => {
     if (!record) return;
-    setDraft((d) => (d.name || d.color || d.icon || d.workspace || d.cwd || d.speech ? d : record));
+    const from = seededFrom.current;
+    seededFrom.current = record;
+    setDraft((d) => reseedDraft(d, from, record));
   }, [record]);
 
   // A refused deletion: preselect the first other project, or detaching when there is none.

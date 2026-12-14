@@ -6,8 +6,9 @@
  * Why it exists: while working, you only talk to the project's orchestrator.
  * Secondary agents do not need a node of their own in a graph you then have to
  * pan and zoom to find the right project. Here, one card per project, vertical
- * scroll, sorted by recent activity: the project you are working on rises on
- * its own.
+ * scroll, what waits for the user first (an agent needing an answer, a
+ * command to decide), then by recent activity: the project you are working on
+ * rises on its own.
  *
  * The frame (hexagonal background, Notifications rail on the left, Tasks rail
  * on the right, bottom action bar) is the one of /agents: only the central area
@@ -33,11 +34,15 @@ import { ProjectEditDialog } from '@/components/project-edit-dialog';
 import { useActiveAgents } from '@/lib/active-agents';
 import { type ActiveState } from '@/lib/agent-state';
 import { ProjectCard } from './project-card';
+import { compareProjectOrder, projectRank } from './project-order';
 import { pendingFor } from '@/lib/command-requests';
 import { usePendingCommandRequests } from '@/lib/use-pending-command-requests';
 import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './types';
 import { mainAgentOf } from '@/lib/main-agent';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
+import { useCapabilities } from '@/lib/capabilities';
+import { usePlainBackdrop } from '@/components/background/plain-backdrop';
+import { grepaiApiAfter, grepaiOffInCapabilities, type GrepaiApi } from './grepai-availability';
 
 const CORE_POLL_MS = 15_000;
 const GREPAI_POLL_MS = 8_000;
@@ -65,15 +70,6 @@ function roleRank(a: Agent): number {
   const i = ROLE_ORDER.indexOf(key);
   return i === -1 ? ROLE_ORDER.length : i;
 }
-
-/** Rising priority: what waits for a human answer comes before what is
- *  running, which comes before what has just finished. */
-const STATE_RANK: Record<ActiveState, number> = {
-  needs_action: 3,
-  thinking: 2,
-  done: 1,
-  idle: 0,
-};
 
 /** The project's orchestrator, by its ROLE. Its name used to count too
  *  (`globex`, `globex.main`), which forced an orchestrator to be named after
@@ -120,8 +116,12 @@ type Group = {
 
 export function AgentsGridClient() {
   const contentClass = useAgentsContentClass();
+  // Twenty cards over a texture: the texture loses, so it goes on this page.
+  usePlainBackdrop();
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  // Until the list is read, an empty list would name "the main agent" instead of its name.
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [activity, setActivity] = useState<Record<string, number>>({});
   const [watchers, setWatchers] = useState<Record<string, Watcher>>({});
   const [gits, setGits] = useState<Record<string, GitRemote>>({});
@@ -179,6 +179,7 @@ export function AgentsGridClient() {
       if (ar.ok) {
         const j = (await ar.json()) as { agents?: Agent[] };
         setAgents(j.agents ?? []);
+        setAgentsLoaded(true);
       }
       if (actr?.ok) {
         const j = (await actr.json()) as { activity?: Record<string, number> };
@@ -198,28 +199,48 @@ export function AgentsGridClient() {
   }, [loadCore]);
 
   /* ── grepai watchers (a single call for all projects) ─────────────────── */
+  // The module is not mounted where its requirements are missing (Windows, no
+  // systemd): its route then answers 404 for the daemon's whole life, so the
+  // poll stops there and the cards drop the row instead of guessing.
+  const caps = useCapabilities();
+  const grepaiOff = grepaiOffInCapabilities(caps);
+  const [grepaiApi, setGrepaiApi] = useState<GrepaiApi>('unknown');
   useEffect(() => {
+    if (grepaiOff) {
+      setGrepaiApi('unavailable');
+      return;
+    }
     let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
     async function load() {
       try {
         const r = await fetch('/api/ui/grepai', { cache: 'no-store' });
+        if (cancelled) return;
+        const api = grepaiApiAfter(r.status, 'unknown');
+        if (api === 'unavailable') {
+          setGrepaiApi(api);
+          if (timer) clearInterval(timer);
+          timer = null;
+          return;
+        }
         if (!r.ok) return;
         const j = (await r.json()) as { watchers?: Watcher[] };
         if (cancelled) return;
         const next: Record<string, Watcher> = {};
         for (const w of j.watchers ?? []) next[w.slug] = w;
         setWatchers(next);
+        setGrepaiApi('available');
       } catch {
         /* same: keep the last known state */
       }
     }
     void load();
-    const t = setInterval(() => void load(), GREPAI_POLL_MS);
+    timer = setInterval(() => void load(), GREPAI_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(t);
+      if (timer) clearInterval(timer);
     };
-  }, []);
+  }, [grepaiOff]);
 
   /* ── Docker containers (a single call for all projects) ───────────────── */
   // Same shape as grepai: the orchestrator scans docker once and splits by
@@ -347,10 +368,10 @@ export function AgentsGridClient() {
       const secondaries = list
         .filter((a) => a !== main)
         .sort((a, b) => roleRank(a) - roleRank(b) || compareText(a.name, b.name));
-      const rank = list.reduce((best, a) => {
-        const s = stateByAgent.get(a.name);
-        return s ? Math.max(best, STATE_RANK[s]) : best;
-      }, 0);
+      const rank = projectRank(
+        list.map((a) => stateByAgent.get(a.name)),
+        pendingFor(pendingCommands, project.slug),
+      );
       built.push({
         project,
         main,
@@ -360,11 +381,11 @@ export function AgentsGridClient() {
       });
     }
 
-    built.sort(
-      (a, b) =>
-        b.rank - a.rank ||
-        b.at - a.at ||
-        compareText(a.project.name || a.project.slug, b.project.name || b.project.slug),
+    built.sort((a, b) =>
+      compareProjectOrder(
+        { rank: a.rank, at: a.at, label: a.project.name || a.project.slug },
+        { rank: b.rank, at: b.at, label: b.project.name || b.project.slug },
+      ),
     );
 
     const ws = [...new Set(projects.map((p) => p.workspace).filter(Boolean))] as string[];
@@ -374,7 +395,7 @@ export function AgentsGridClient() {
       groups: built,
       workspaces: ws,
     };
-  }, [projects, agents, activity, stateByAgent]);
+  }, [projects, agents, activity, stateByAgent, pendingCommands]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -415,15 +436,12 @@ export function AgentsGridClient() {
   return (
     // `h-full`: the route's height, the viewport's alone, an island's in the workspace (§1).
     <div className="relative z-[1] h-full overflow-hidden">
-
-
-
-
       {/* Central column: the only scrollable area. The side margins
           keep room for the fixed rails (Notifications on the left from md,
           Tasks on the right from lg) and the bottom for the action bar. */}
       <div className={cn(contentClass, "absolute inset-0 overflow-y-auto overflow-x-hidden pb-24")}>
-        <div className="mx-auto flex w-full max-w-[1020px] flex-col gap-4">
+        {/* The whole width: a fixed column left half of a wide screen empty. */}
+        <div className="flex w-full flex-col gap-4">
           {/* Workspaces centred, on the grid's axis. */}
           {workspaces.length > 0 && (
             <div className="flex flex-wrap justify-center gap-1">
@@ -492,19 +510,21 @@ export function AgentsGridClient() {
               title={t('agentsGrid.refreshProjectsAgents')}
             >
               <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
-              {t('agentsGrid.projectCount', { count: visible.length })}
+              {/* "0 projects" while the first read is under way would be a false answer. */}
+              {loading ? '…' : t('agentsGrid.projectCount', { count: visible.length })}
             </Button>
             </div>
           </div>
 
-          {/* Grid: auto-fill bounded by the container width → 3 columns on a
-              large screen, 2 then 1 when the rails eat the room. */}
+          {/* Grid: auto-fill over the full width, cards never narrower than
+              300 px (or the screen, on a phone): one column on a phone, two on
+              a tablet, as many as fit on a desktop or a wide screen. */}
           {visible.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border/70 p-10 text-center text-[12.5px] text-muted-foreground">
               {loading ? t('agentsGrid.loading') : t('agentsGrid.noMatchingProject')}
             </p>
           ) : (
-            <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(290px,1fr))]">
+            <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))]">
               {visible.map((g) => (
                 <ProjectCard
                   key={g.project.slug}
@@ -512,6 +532,7 @@ export function AgentsGridClient() {
                   main={g.main}
                   secondaries={g.secondaries}
                   stateByAgent={stateByAgent}
+                  grepaiApi={grepaiApi}
                   watcher={watchers[g.project.slug] ?? null}
                   git={gits[g.project.slug] ?? null}
                   docker={dockers[g.project.slug] ?? null}
@@ -566,7 +587,9 @@ export function AgentsGridClient() {
         <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium" asChild>
           <Link href="/chat">
             <MessageSquare className="size-3.5" />
-            {t('agentsGrid.askAgent', { name: mainAgentOf(agents) ?? t('agentsGrid.mainAgentFallback') })}
+            {agentsLoaded
+              ? t('agentsGrid.askAgent', { name: mainAgentOf(agents) ?? t('agentsGrid.mainAgentFallback') })
+              : t('nav.chat')}
           </Link>
         </Button>
 
