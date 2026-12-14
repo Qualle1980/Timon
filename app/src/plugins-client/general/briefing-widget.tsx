@@ -16,7 +16,23 @@ import { useCallback, useEffect, useState } from 'react';
 
 type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault';
 
-type Section = { key: SectionKey; ok: boolean; count: number; items: string[]; error?: string };
+type StructuredItem =
+  | { type: 'mission_status'; count: number; status: string }
+  | { type: 'mission_ended'; status: string; name: string }
+  | { type: 'project_activity'; slug: string; commits: string; subject: string }
+  | { type: 'approval'; name: string }
+  | { type: 'blocked_task'; title: string; reason?: string }
+  | { type: 'upstream_release'; repo: string; tag: string; date: string }
+  | { type: 'vault_note'; title: string; path: string };
+
+type Section = {
+  key: SectionKey;
+  ok: boolean;
+  count: number;
+  items: string[];
+  structuredItems?: StructuredItem[];
+  error?: string;
+};
 
 type Briefing = { day: string; createdAt: number; since: number; sections: Section[] };
 
@@ -33,6 +49,37 @@ function sectionLabel(key: SectionKey): string {
     case 'upstream': return t('cockpit.briefing.section.upstream');
     case 'vault': return t('cockpit.briefing.section.vault');
   }
+}
+
+/** Prefer structured fields through `t()`; fall back to the English prose when absent. */
+function sectionLines(section: Section): string[] {
+  if (section.structuredItems && section.structuredItems.length > 0) {
+    return section.structuredItems.map((item) => {
+      switch (item.type) {
+        case 'mission_status':
+          return t('cockpit.briefing.line.missionStatus', { count: item.count, status: item.status });
+        case 'mission_ended':
+          return t('cockpit.briefing.line.missionEnded', { status: item.status, name: item.name });
+        case 'project_activity':
+          return t('cockpit.briefing.line.projectActivity', {
+            slug: item.slug, commits: item.commits, subject: item.subject,
+          });
+        case 'approval':
+          return t('cockpit.briefing.line.approval', { name: item.name });
+        case 'blocked_task':
+          return item.reason
+            ? t('cockpit.briefing.line.blockedTask', { title: item.title, reason: item.reason })
+            : t('cockpit.briefing.line.blockedTaskNoReason', { title: item.title });
+        case 'upstream_release':
+          return t('cockpit.briefing.line.upstreamRelease', {
+            repo: item.repo, tag: item.tag, date: item.date,
+          });
+        case 'vault_note':
+          return t('cockpit.briefing.line.vaultNote', { title: item.title, path: item.path });
+      }
+    });
+  }
+  return section.items;
 }
 
 export function BriefingWidget({ handle, className }: WidgetProps) {
@@ -105,7 +152,7 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
                     {section.ok ? String(section.count) : t('cockpit.briefing.notAvailable')}
                   </span>
                 </div>
-                {section.items.map((item, i) => (
+                {sectionLines(section).map((item, i) => (
                   <p key={i} className="mt-0.5 truncate text-[11px] text-muted-foreground" title={item}>{item}</p>
                 ))}
               </li>
