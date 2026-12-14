@@ -6,9 +6,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
+  type Dirent,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -81,6 +83,7 @@ function openRetriever(
     now: over.now,
     readEveryCandidate: over.readEveryCandidate,
     onNoteRead: over.onNoteRead,
+    listDir: over.listDir,
     log: (line) => {
       logs.push(line);
       over.log?.(line);
@@ -457,7 +460,7 @@ test('a typo is an alternative and an exact word is not rewritten', () => {
   writeNote(root, 'ident.md', '# Ident\nimport_timon\n');
   const { retriever } = openRetriever(root, 'index');
   try {
-    const exact = retriever.search('importtimon', { fresh: true });
+    const exact = retriever.search('importtimon');
     assert.equal(exact.hits[0]?.path, 'exact.md');
     assert.equal(exact.hits.some((hit) => hit.path === 'decoy.md'), false);
     assert.equal(exact.corrections, undefined);
@@ -497,7 +500,7 @@ test('short words, numbers, versions and hex strings are not corrected', () => {
   const { retriever } = openRetriever(root, 'index');
   try {
     for (const query of ['cat', '20241', 'abcdef1234567890', '1.2.3-beta1', 'v2']) {
-      const result = retriever.search(query, { fresh: true });
+      const result = retriever.search(query);
       assert.equal(result.hits.length, 0, query);
       assert.equal(result.corrections, undefined, query);
     }
@@ -514,8 +517,8 @@ test('correction order is stable and a changed note reloads the vocabulary', () 
   writeNote(ordered, 'd.md', '# D\nhousx\n');
   const first = openRetriever(ordered, 'index');
   try {
-    const once = first.retriever.search('house', { fresh: true });
-    const twice = first.retriever.search('house', { fresh: true });
+    const once = first.retriever.search('house');
+    const twice = first.retriever.search('house');
     assert.deepEqual(once.corrections, [{ from: 'house', to: ['housa', 'housx'] }]);
     assert.deepEqual(twice.corrections, once.corrections);
     assert.deepEqual(once.hits.map((hit) => hit.path).sort(), ['a.md', 'b.md', 'd.md']);
@@ -529,11 +532,11 @@ test('correction order is stable and a changed note reloads the vocabulary', () 
   try {
     // Adjacent swap of t and o. The pair oe would collapse while folding, so this
     // spelling is the one the vocabulary actually sees.
-    const before = retriever.search('zephyrsotne', { fresh: true });
+    const before = retriever.search('zephyrsotne');
     assert.equal(before.hits.length, 0);
     assert.equal(before.corrections, undefined);
     writeNote(growing, 'b.md', '# B\nzephyrstone\n');
-    const after = retriever.search('zephyrsotne', { fresh: true });
+    const after = retriever.search('zephyrsotne', { written: ['b.md'] });
     assert.equal(after.hits[0]?.path, 'b.md');
     assert.deepEqual(after.corrections, [{ from: 'zephyrsotne', to: ['zephyrstone'] }]);
   } finally {
@@ -548,7 +551,7 @@ test('a corrected word stays one group and scan does not correct', () => {
   const index = openRetriever(root, 'index');
   const scan = openRetriever(root, 'scan');
   try {
-    const hit = index.retriever.search('alpha importtmon', { fresh: true });
+    const hit = index.retriever.search('alpha importtmon');
     assert.equal(hit.stage, 'all-terms');
     assert.deepEqual(hit.hits.map((row) => row.path), ['both.md']);
     const plain = scan.retriever.search('importtmon');
@@ -679,10 +682,10 @@ test('removing the link removes the neighbor', () => {
   writeNote(root, 'kept.md', '# Kept\nelsewhere\n');
   const { retriever } = openRetriever(root, 'index');
   try {
-    const before = retriever.search('droplinktoken', { fresh: true });
+    const before = retriever.search('droplinktoken');
     assert.equal(before.hits.some((hit) => hit.path === 'kept.md' && hit.via === 'link'), true);
     writeFileSync(seed, '# Seed\ndroplinktoken\nThe link is gone.\n');
-    const after = retriever.search('droplinktoken', { fresh: true });
+    const after = retriever.search('droplinktoken', { written: ['seed.md'] });
     assert.equal(after.hits.some((hit) => hit.path === 'kept.md'), false);
     assert.equal(after.hits[0]?.path, 'seed.md');
     assert.equal(after.hits[0]?.via, undefined);
@@ -830,7 +833,7 @@ test('a note edited after sync is ranked from the new bytes', () => {
   const abs = writeNote(root, 'note.md', '# Note\nfreshcopper alpha\n');
   const { retriever } = openRetriever(root, 'index', { now: () => now });
   try {
-    const before = retriever.search('freshcopper', { fresh: true });
+    const before = retriever.search('freshcopper');
     assert.equal(before.hits[0]?.snippet.includes('alpha'), true);
     writeFileSync(abs, '# Note\nfreshcopper beta and more\n');
     now += 400;
@@ -850,7 +853,7 @@ test('a note deleted after sync disappears from the next search', () => {
   const gone = writeNote(root, 'gone.md', '# Gone\ngonecopper leaves\n');
   const { retriever } = openRetriever(root, 'index', { now: () => now });
   try {
-    const before = retriever.search('gonecopper', { fresh: true });
+    const before = retriever.search('gonecopper');
     assert.deepEqual(before.hits.map((hit) => hit.path).sort(), ['gone.md', 'keep.md']);
     rmSync(gone);
     now += 400;
@@ -861,21 +864,89 @@ test('a note deleted after sync disappears from the next search', () => {
   }
 });
 
-test('a search walks the whole vault at most once a minute, and a new note is found after that', () => {
+test('a stale index answers at once and catches up in one background walk (wrong: a search walks the vault on the main thread)', async () => {
   let now = 7_500_000;
   const root = rootDir();
   writeNote(root, 'old.md', '# Old\nwalkcopper first\n');
-  const { retriever } = openRetriever(root, 'index', { now: () => now });
+  let walks = 0;
+  const listDir = (dir: string): Dirent[] => {
+    if (dir === root) walks += 1;
+    return readdirSync(dir, { withFileTypes: true });
+  };
+  const { retriever } = openRetriever(root, 'index', { now: () => now, listDir });
   try {
-    const before = retriever.search('walkcopper', { fresh: true });
+    const before = retriever.search('walkcopper');
     assert.deepEqual(before.hits.map((hit) => hit.path), ['old.md']);
+    assert.equal(walks, 1, 'an index never filled is built once');
     writeNote(root, 'new.md', '# New\nwalkcopper second\n');
     now += 30_000;
     const within = retriever.search('walkcopper');
+    await retriever.idle();
     assert.deepEqual(within.hits.map((hit) => hit.path), ['old.md'], 'no full walk inside the gap');
+    assert.equal(walks, 1, 'no walk inside the gap, not even in the background');
+
     now += SEARCH_SYNC_GAP_MS;
+    const stale = retriever.search('walkcopper');
+    const again = retriever.search('walkcopper');
+    assert.equal(walks, 1, 'the searches returned before the vault was listed');
+    assert.deepEqual(stale.hits.map((hit) => hit.path), ['old.md'], 'answered from the index as it was');
+    assert.deepEqual(again.hits.map((hit) => hit.path), ['old.md']);
+    await retriever.idle();
+    assert.equal(walks, 2, 'two stale searches started exactly one background walk');
     const after = retriever.search('walkcopper');
     assert.deepEqual(after.hits.map((hit) => hit.path).sort(), ['new.md', 'old.md']);
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a note Timon just wrote is found by the next search without a walk (wrong: it waits for the next walk of the vault)', async () => {
+  let now = 7_700_000;
+  const root = rootDir();
+  writeNote(root, 'old.md', '# Old\nlanterncopper first\n');
+  let walks = 0;
+  const listDir = (dir: string): Dirent[] => {
+    if (dir === root) walks += 1;
+    return readdirSync(dir, { withFileTypes: true });
+  };
+  const { retriever } = openRetriever(root, 'index', { now: () => now, listDir });
+  try {
+    retriever.search('lanterncopper');
+    writeNote(root, 'Inbox/written.md', '# Written\nlanterncopper quasarnote\n');
+    writeNote(root, 'backups/written.md', '# Copy\nlanterncopper quasarnote\n');
+    now += 1_000;
+    const found = retriever.search('quasarnote', { written: ['Inbox/written.md', 'backups/written.md', '../outside.md'] });
+    assert.deepEqual(found.hits.map((hit) => hit.path), ['Inbox/written.md'], 'the written note, and nothing from a skipped folder');
+    await retriever.idle();
+    assert.equal(walks, 1, 'only the first build listed the vault');
+  } finally {
+    retriever.close();
+  }
+});
+
+test('a slow background sync is logged once with its duration (wrong: a freeze leaves no trace in the daemon log)', async () => {
+  let now = 7_900_000;
+  const root = rootDir();
+  writeNote(root, 'old.md', '# Old\nslowcopper\n');
+  let slow = false;
+  const listDir = (dir: string): Dirent[] => {
+    // Stands for a slow disk: the clock the report reads moves while the root is listed.
+    if (slow && dir === root) {
+      const until = Date.now() + 2_100;
+      while (Date.now() < until) { /* busy wait: only this test, a few seconds */ }
+    }
+    return readdirSync(dir, { withFileTypes: true });
+  };
+  const { retriever, logs } = openRetriever(root, 'index', { now: () => now, listDir });
+  try {
+    retriever.search('slowcopper');
+    slow = true;
+    now += SEARCH_SYNC_GAP_MS + 1;
+    retriever.search('slowcopper');
+    await retriever.idle();
+    const lines = logs.filter((line) => line.startsWith('[vault] index sync ms='));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^\[vault\] index sync ms=\d+ scanned=1 added=0 updated=0 removed=0$/);
   } finally {
     retriever.close();
   }
@@ -890,7 +961,7 @@ test('a symlink that replaces a candidate is never a hit', (t) => {
   const decoy = writeNote(root, 'decoy.md', '# Decoy\nsymtoken alpha\n');
   const { retriever } = openRetriever(root, 'index', { now: () => now });
   try {
-    const first = retriever.search('symtoken', { fresh: true });
+    const first = retriever.search('symtoken');
     assert.equal(first.hits.some((hit) => hit.path === 'decoy.md'), true);
     rmSync(decoy);
     try {
