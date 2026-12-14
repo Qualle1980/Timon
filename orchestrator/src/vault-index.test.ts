@@ -28,6 +28,8 @@ import {
   VaultIndexError,
   openVaultIndex,
   vaultIndexFile,
+  walkVaultNotes,
+  walkVaultNotesAsync,
 } from './vault-index.js';
 
 const HOME = mkdtempSync(join(tmpdir(), 'timon-vault-index-'));
@@ -394,4 +396,99 @@ test('note links follow the note that writes them and drop when the target is re
   assert.ok(index.linkStats().unresolved >= 1);
   console.log(`unresolved after rename: ${index.linkStats().unresolved}`);
   index.close();
+});
+
+test('the async walk returns what the sync walk returns (wrong: the background walk indexes other notes than the full one)', async (t) => {
+  const root = rootDir();
+  for (let i = 0; i < 12; i++) writeNote(root, `b/n${String(i).padStart(2, '0')}.md`, `# N${i}\ncopper\n`);
+  writeNote(root, 'a/first.md', '# First\ncopper\n');
+  writeNote(root, 'a/large.md', `# Large\n${'x'.repeat(400)}\n`);
+  writeNote(root, 'a/not-a-note.txt', 'copper\n');
+  writeNote(root, 'backups/copy.md', '# Copy\ncopper\n');
+  writeNote(root, 'General/backups/copy.md', '# Copy\ncopper\n');
+  writeNote(root, 'locked/hidden.md', '# Hidden\ncopper\n');
+  const outside = mkdtempSync(join(tmpdir(), 'timon-vault-outside-'));
+  writeFileSync(join(outside, 'secret.md'), '# Secret\n');
+  let linked = true;
+  try { symlinkSync(outside, join(root, 'linked'), 'junction'); } catch { linked = false; }
+  const listDir = (dir: string): Dirent[] => {
+    if (basename(dir) === 'locked') {
+      const err = new Error('denied') as NodeJS.ErrnoException;
+      err.code = 'EACCES';
+      throw err;
+    }
+    return readdirSync(dir, { withFileTypes: true });
+  };
+  for (const maxNotes of [100, 7]) {
+    const opts = { skipDirs: SKIP, maxNotes, maxNoteBytes: 200, listDir };
+    const sync = walkVaultNotes(root, opts);
+    const async = await walkVaultNotesAsync(root, opts);
+    assert.deepEqual(async, sync, `cap ${maxNotes}`);
+    assert.equal(sync.skippedLarge, 1);
+    assert.deepEqual(sync.unreadable, maxNotes === 100 ? ['locked'] : []);
+    assert.equal(sync.capped, maxNotes === 7);
+    assert.equal(sync.files.some((file) => file.rel.includes('backups') || file.rel.startsWith('linked')), false);
+  }
+  const plain = await walkVaultNotesAsync(root, { skipDirs: SKIP, maxNotes: 100, maxNoteBytes: 1_000_000 });
+  assert.deepEqual(plain.files.map((file) => file.rel), walkVaultNotes(root, { skipDirs: SKIP, maxNotes: 100, maxNoteBytes: 1_000_000 }).files.map((file) => file.rel));
+  assert.equal(plain.files.length, 15);
+  const gone = await walkVaultNotesAsync(join(root, 'nowhere'), { skipDirs: SKIP, maxNotes: 100, maxNoteBytes: 200 });
+  assert.equal(gone.rootMissing, true);
+  if (!linked) t.diagnostic('no directory link here: the symlink rule was not exercised');
+});
+
+test('a warm-up of a few hundred notes lets the event loop run (wrong: the vault walk holds the daemon thread)', async () => {
+  const root = rootDir();
+  for (let i = 0; i < 300; i++) writeNote(root, `d${i % 10}/n${i}.md`, `# N${i}\ncopper ${i}\n`);
+  const index = openAt(root);
+  let ticks = 0;
+  let done = false;
+  const tick = (): void => {
+    if (done) return;
+    ticks += 1;
+    setImmediate(tick);
+  };
+  setImmediate(tick);
+  try {
+    const report = await index.warm();
+    done = true;
+    assert.equal(report.added, 300);
+    assert.equal(index.status().notes, 300);
+    // One tick per slice at least: the walk, the reads and the row writes each yield.
+    assert.ok(ticks >= 10, `event loop turns during the warm-up: ${ticks}`);
+  } finally {
+    done = true;
+    index.close();
+  }
+});
+
+test('one background sync at a time, and a note refreshed meanwhile stays (wrong: a second search starts a second walk, or the walk drops the note just written)', async () => {
+  let clock = 9_000_000;
+  const root = rootDir();
+  for (let i = 0; i < 80; i++) writeNote(root, `n${i}.md`, `# N${i}\ncopper\n`);
+  let listings = 0;
+  const listDir = (dir: string): Dirent[] => {
+    if (dir === root) listings += 1;
+    return readdirSync(dir, { withFileTypes: true });
+  };
+  const index = openAt(root, { now: () => clock, listDir });
+  try {
+    index.sync({ force: true });
+    listings = 0;
+    clock += 60_000;
+    const first = index.syncAsync({ gapMs: 1_000 });
+    const second = index.syncAsync({ gapMs: 1_000 });
+    assert.equal(second, first, 'the second caller shares the running sync');
+    assert.equal(listings, 0, 'nothing was listed before the caller got its promise back');
+    // Written after the walk listed the root, and indexed directly the way a search does.
+    while (listings === 0) await new Promise<void>((done) => { setImmediate(done); });
+    writeNote(root, 'zz-written.md', '# Written\nfreshlywritten\n');
+    index.refresh('zz-written.md');
+    await first;
+    assert.equal(listings, 1);
+    assert.deepEqual(pathsOf(index, 'freshlywritten'), ['zz-written.md']);
+    assert.equal(index.status().notes, 81);
+  } finally {
+    index.close();
+  }
 });
