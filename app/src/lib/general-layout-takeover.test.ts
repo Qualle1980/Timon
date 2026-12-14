@@ -51,13 +51,13 @@ test('the click saves the cockpit as a layout first, then copies the /general ca
     [`${HOME}.widgets`, mine], [`${HOME}.columns`, { left: 300 }], [`${GENERAL}.widgets`, generals],
   ]);
   const { io, writes } = rig(rows);
-  const out = await takeOverGeneralLayout(io, [], 'Cockpit vor Übernahme 2026-12-14 09:30', 1);
+  const out = await takeOverGeneralLayout(io, [], 'Cockpit backup 2026-12-14 09:30', 1);
   assert.ok(out.ok);
   assert.deepEqual(writes, ['presets', 'home'], 'the backup before the copy');
   assert.deepEqual(rows.get(`${HOME}.widgets`), generals, 'the cockpit holds the /general cards');
   assert.deepEqual(rows.get(`${GENERAL}.widgets`), generals, 'the source is not erased');
   const [backup] = readPresets(rows.get(`${HOME}.shared-presets`));
-  assert.equal(backup?.name, 'Cockpit vor Übernahme 2026-12-14 09:30');
+  assert.equal(backup?.name, 'Cockpit backup 2026-12-14 09:30');
   assert.deepEqual(backup?.scopes, { widgets: mine, columns: { left: 300 } }, 'the backup holds the cockpit as it was');
   assert.equal(out.ok && out.backup.id, backup?.id);
 });
