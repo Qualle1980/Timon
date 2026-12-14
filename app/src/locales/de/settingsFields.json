@@ -369,6 +369,10 @@
       "label": "Bekannte Fehler im Auftrag eines Workers",
       "description": "Bevor ein Worker eine Aufgabe beginnt, fügt Timon die aufgezeichneten Fehler in die erste Nachricht der Aufgabe ein, als Hinweise markiert: jede Regel (ein mindestens zweimal aufgezeichneter oder von einer Person korrigierter Fehler, egal in welchem Projekt), die zur Art der Aufgabe passt, und bis zu drei geprüfte Lektionen des eigenen Projekts. Ein Hinweis ist keine Erlaubnis und ersetzt nie eine Freigabe. Aus (Standard) = die Nachricht der Aufgabe bleibt unverändert."
     },
+    "TIMON_EVALUATION_ENABLED": {
+      "label": "Fertige Aufträge bewerten",
+      "description": "Wenn ein Auftrag endet (fertig, gemergt oder gescheitert), bewertet Timon ihn mit 0 bis 100 Punkten aus Messwerten, die es selbst aufgezeichnet hat: Ergebnis, Review-Runden und gescheiterte Läufe, die Prüfungen des Pull Requests, deine Korrekturen sowie Dauer und Kosten im Vergleich zu üblichen Aufträgen derselben Art. Was ein Agent über seine eigene Arbeit schreibt, zählt nicht, und kein Modell wird gefragt. Die Kachel „Bewertung“ zeigt die Punkte; die Aufzeichnung wächst nur und meldet, wenn eine Zeile verändert wurde. Aus (Standard) = es wird nichts bewertet."
+    },
     "TIMON_VAULT_DUPES_WEEKLY": {
       "label": "Wöchentliche Prüfung des Vaults auf doppelte Notizen",
       "description": "Einmal pro Woche sucht Timon im Vault nach Notizen, die wahrscheinlich dasselbe sagen, und legt dir höchstens zehn Vorschläge an: Eine Kopie wird zum Markieren als ersetzt (gilt: nein) vorgeschlagen, eine ähnliche Notiz zum Vergleichen, zwei Notizen, die sich widersprechen könnten, werden als Konflikt markiert. Gelöscht wird nichts, und keine Notiz ändert sich, bevor du freigibst. Ein Paar, das du abgelehnt hast, wird nicht erneut vorgeschlagen, solange beide Notizen gleich bleiben. Aus (Standard) = es läuft keine Prüfung."
