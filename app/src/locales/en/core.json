@@ -2420,7 +2420,7 @@
     },
     "briefing": {
       "title": "Briefing",
-      "description": "The day's briefing: what waits for you, blocked tasks, missions ended, active projects and new vault notes, made at the first start of the day."
+      "description": "The day's briefing: missions ended, active projects, new releases and new vault notes, made at the first start of the day. What waits on you is in \"Needs you\"."
     },
     "missionNetwork": {
       "title": "Mission network",

@@ -2420,7 +2420,7 @@
     },
     "briefing": {
       "title": "Briefing",
-      "description": "Le briefing du jour : ce qui vous attend, les tâches bloquées, les missions terminées, les projets actifs et les nouvelles notes du coffre, fait au premier démarrage de la journée."
+      "description": "Le briefing du jour : les missions terminées, les projets actifs, les nouvelles versions et les nouvelles notes du coffre, fait au premier démarrage de la journée. Ce qui vous attend est dans « Attend votre réponse »."
     },
     "missionNetwork": {
       "title": "Réseau de la mission",

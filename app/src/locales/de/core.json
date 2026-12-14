@@ -2690,7 +2690,7 @@
     },
     "briefing": {
       "title": "Briefing",
-      "description": "Das Tagesbriefing: was auf dich wartet, blockierte Aufgaben, beendete Missionen, aktive Projekte und neue Vault-Notizen, erstellt beim ersten Start des Tages."
+      "description": "Das Tagesbriefing: beendete Missionen, aktive Projekte, neue Versionen und neue Vault-Notizen, erstellt beim ersten Start des Tages. Was auf dich wartet, steht in „Braucht dich“."
     },
     "missionNetwork": {
       "title": "Missionsnetzwerk",
