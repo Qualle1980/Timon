@@ -1214,3 +1214,7 @@ html[data-glass-bubbles] .chat-bubble[data-glass-surface='user'][data-glass-visi
 
 .widget-stack > .widget-content > section > header:not(:has(button, a, input, select)) { display: none; }
 
+
+/* A page holding `usePlainBackdrop()` keeps the account's colour or photo,
+   not the pattern texture over which its content would read as noise. */
+body[data-plain-backdrop] #timon-background [data-background-mode="pattern"] > svg { display: none; }

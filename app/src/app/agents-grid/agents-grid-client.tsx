@@ -41,6 +41,7 @@ import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './type
 import { mainAgentOf } from '@/lib/main-agent';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { useCapabilities } from '@/lib/capabilities';
+import { usePlainBackdrop } from '@/components/background/plain-backdrop';
 import { grepaiApiAfter, grepaiOffInCapabilities, type GrepaiApi } from './grepai-availability';
 
 const CORE_POLL_MS = 15_000;
@@ -115,6 +116,8 @@ type Group = {
 
 export function AgentsGridClient() {
   const contentClass = useAgentsContentClass();
+  // Twenty cards over a texture: the texture loses, so it goes on this page.
+  usePlainBackdrop();
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   // Until the list is read, an empty list would name "the main agent" instead of its name.
@@ -433,15 +436,12 @@ export function AgentsGridClient() {
   return (
     // `h-full`: the route's height, the viewport's alone, an island's in the workspace (§1).
     <div className="relative z-[1] h-full overflow-hidden">
-
-
-
-
       {/* Central column: the only scrollable area. The side margins
           keep room for the fixed rails (Notifications on the left from md,
           Tasks on the right from lg) and the bottom for the action bar. */}
       <div className={cn(contentClass, "absolute inset-0 overflow-y-auto overflow-x-hidden pb-24")}>
-        <div className="mx-auto flex w-full max-w-[1020px] flex-col gap-4">
+        {/* The whole width: a fixed column left half of a wide screen empty. */}
+        <div className="flex w-full flex-col gap-4">
           {/* Workspaces centred, on the grid's axis. */}
           {workspaces.length > 0 && (
             <div className="flex flex-wrap justify-center gap-1">
@@ -516,14 +516,15 @@ export function AgentsGridClient() {
             </div>
           </div>
 
-          {/* Grid: auto-fill bounded by the container width → 3 columns on a
-              large screen, 2 then 1 when the rails eat the room. */}
+          {/* Grid: auto-fill over the full width, cards never narrower than
+              300 px (or the screen, on a phone): one column on a phone, two on
+              a tablet, as many as fit on a desktop or a wide screen. */}
           {visible.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border/70 p-10 text-center text-[12.5px] text-muted-foreground">
               {loading ? t('agentsGrid.loading') : t('agentsGrid.noMatchingProject')}
             </p>
           ) : (
-            <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(290px,1fr))]">
+            <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))]">
               {visible.map((g) => (
                 <ProjectCard
                   key={g.project.slug}
