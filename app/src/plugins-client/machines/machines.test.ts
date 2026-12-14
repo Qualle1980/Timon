@@ -40,6 +40,15 @@ async function withDom(run: (env: {
     push(path: string) { pushed.push(path); for (const listener of pushListeners) listener(path); },
     replace(path: string) { pushed.push(path); },
   };
+  // Settings open through the history API, not the router (no server round trip).
+  const history = dom.window.history;
+  const pushState = history.pushState.bind(history);
+  const replaceState = history.replaceState.bind(history);
+  history.pushState = (data, unused, url) => {
+    pushState(data, unused, url);
+    if (url) { pushed.push(String(url)); for (const listener of pushListeners) listener(String(url)); }
+  };
+  history.replaceState = (data, unused, url) => { replaceState(data, unused, url); if (url) pushed.push(String(url)); };
   const root = createRoot(document.getElementById('root')!);
   const render = async (element: import('react').ReactElement) => {
     await React.act(async () => { root.render(React.createElement(AppRouterContext.Provider, { value: router }, element)); });

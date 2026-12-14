@@ -43,6 +43,12 @@ async function withDom(run: (env: {
     push(path: string) { navigations.push(path); },
     replace(path: string) { navigations.push(path); },
   };
+  // Settings open through the history API, not the router (no server round trip).
+  const history = dom.window.history;
+  const pushState = history.pushState.bind(history);
+  const replaceState = history.replaceState.bind(history);
+  history.pushState = (data, unused, url) => { pushState(data, unused, url); if (url) navigations.push(String(url)); };
+  history.replaceState = (data, unused, url) => { replaceState(data, unused, url); if (url) navigations.push(String(url)); };
   (await import('@/lib/capabilities')).resetCapabilitiesCacheForTests();
   (await import('@/lib/machines/add-request')).resetAddRequest();
   const root = createRoot(document.getElementById('root')!);
