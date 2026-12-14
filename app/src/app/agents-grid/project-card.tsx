@@ -56,6 +56,7 @@ import {
   type CreateRemoteOptions,
 } from '@/components/git-remote-create-dialog';
 import { cwdValue } from './cwd-value';
+import { grepaiRowView, type GrepaiApi } from './grepai-availability';
 import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './types';
 import { GREPAI_STALE_AFTER_MS, humanAge } from './types';
 import { apiErrorMessage } from '@/lib/api-error';
@@ -66,6 +67,8 @@ export type ProjectCardProps = {
   secondaries: Agent[];
   /** Live state by agent name (thinking / needs_action / done). */
   stateByAgent: Map<string, ActiveState>;
+  /** Whether the daemon serves the grepai routes: the row is drawn only then. */
+  grepaiApi: GrepaiApi;
   watcher: Watcher | null;
   git: GitRemote | null;
   docker: Docker | null;
@@ -278,6 +281,7 @@ export function ProjectCard({
   main,
   secondaries,
   stateByAgent,
+  grepaiApi,
   watcher,
   git,
   docker,
@@ -494,7 +498,7 @@ export function ProjectCard({
       </div>
 
       <div className="flex flex-col gap-1 pt-2">
-        <GrepaiRow watcher={watcher} busy={busy} onAct={grepaiAct} />
+        <GrepaiRow api={grepaiApi} watcher={watcher} busy={busy} onAct={grepaiAct} />
         <GitRow
           git={git}
           busy={busy}
@@ -537,15 +541,23 @@ export function ProjectCard({
 }
 
 function GrepaiRow({
+  api,
   watcher,
   busy,
   onAct,
 }: {
+  api: GrepaiApi;
   watcher: Watcher | null;
   busy: string | null;
   onAct: (a: 'start' | 'stop' | 'init') => void;
 }) {
-  if (!watcher || watcher.state === 'no-cwd') {
+  const view = grepaiRowView(api, watcher);
+  if (view === 'hidden') return null;
+  // An unknown watcher is not a missing working directory: say nothing yet.
+  if (view === 'pending' || !watcher) {
+    return <SignalRow severity="idle" label={t('agentsGrid.grepaiIndex')} icon={<ScanSearch className="size-3.5" />} value="…" />;
+  }
+  if (watcher.state === 'no-cwd') {
     return (
       <SignalRow
         severity={watcher?.cwd_error ? 'warn' : 'idle'}

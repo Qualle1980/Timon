@@ -38,6 +38,8 @@ import { usePendingCommandRequests } from '@/lib/use-pending-command-requests';
 import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './types';
 import { mainAgentOf } from '@/lib/main-agent';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
+import { useCapabilities } from '@/lib/capabilities';
+import { grepaiApiAfter, grepaiOffInCapabilities, type GrepaiApi } from './grepai-availability';
 
 const CORE_POLL_MS = 15_000;
 const GREPAI_POLL_MS = 8_000;
@@ -198,28 +200,48 @@ export function AgentsGridClient() {
   }, [loadCore]);
 
   /* ── grepai watchers (a single call for all projects) ─────────────────── */
+  // The module is not mounted where its requirements are missing (Windows, no
+  // systemd): its route then answers 404 for the daemon's whole life, so the
+  // poll stops there and the cards drop the row instead of guessing.
+  const caps = useCapabilities();
+  const grepaiOff = grepaiOffInCapabilities(caps);
+  const [grepaiApi, setGrepaiApi] = useState<GrepaiApi>('unknown');
   useEffect(() => {
+    if (grepaiOff) {
+      setGrepaiApi('unavailable');
+      return;
+    }
     let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
     async function load() {
       try {
         const r = await fetch('/api/ui/grepai', { cache: 'no-store' });
+        if (cancelled) return;
+        const api = grepaiApiAfter(r.status, 'unknown');
+        if (api === 'unavailable') {
+          setGrepaiApi(api);
+          if (timer) clearInterval(timer);
+          timer = null;
+          return;
+        }
         if (!r.ok) return;
         const j = (await r.json()) as { watchers?: Watcher[] };
         if (cancelled) return;
         const next: Record<string, Watcher> = {};
         for (const w of j.watchers ?? []) next[w.slug] = w;
         setWatchers(next);
+        setGrepaiApi('available');
       } catch {
         /* same: keep the last known state */
       }
     }
     void load();
-    const t = setInterval(() => void load(), GREPAI_POLL_MS);
+    timer = setInterval(() => void load(), GREPAI_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(t);
+      if (timer) clearInterval(timer);
     };
-  }, []);
+  }, [grepaiOff]);
 
   /* ── Docker containers (a single call for all projects) ───────────────── */
   // Same shape as grepai: the orchestrator scans docker once and splits by
@@ -512,6 +534,7 @@ export function AgentsGridClient() {
                   main={g.main}
                   secondaries={g.secondaries}
                   stateByAgent={stateByAgent}
+                  grepaiApi={grepaiApi}
                   watcher={watchers[g.project.slug] ?? null}
                   git={gits[g.project.slug] ?? null}
                   docker={dockers[g.project.slug] ?? null}
