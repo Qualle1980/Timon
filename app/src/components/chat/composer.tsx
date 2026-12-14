@@ -311,6 +311,14 @@ function ChatComposer() {
   // Declared by the backend: a remote agent cannot open a file announced by
   // its path on this disk. Images still go inline (paste, drop).
   const acceptsFiles = capabilitiesFor(catalog, effBackend).attachments;
+  // No strip above (no project, no branch, wide): its terminal and pencil
+  // move into the foot row, beside the attachments.
+  const headerBare = composerHeaderBare({
+    project: agent.project ?? null,
+    branch: appearance.showBranch && composerShowsBranch(projectSlugOf(agent.project, agent.name)),
+    compact: dense,
+    narrow,
+  });
   // `send` empties the field: the prompt is taken before it goes.
   // `alternate` = Ctrl/Cmd+Enter: while the agent works, the other of steer
   // and queue than Enter does.
@@ -679,6 +687,21 @@ function ChatComposer() {
         )}
         {/* The explanation sits on a wrapper: a disabled button gets no hover
           * in every browser, so its own title may never show. */}
+        {headerBare && (
+          <>
+            <TerminalButton cwd={missionCwd ?? agent.cwd ?? null} agent={agent} />
+            <NewMissionMenu current={agent.name} options={newMission} onNew={onNewConversation}>
+              <button
+                type="button"
+                className={ICON_BUTTON}
+                title={i18n('agentChat.newConversation')}
+                aria-label={i18n('agentChat.newConversation')}
+              >
+                <SquarePen className="size-4" />
+              </button>
+            </NewMissionMenu>
+          </>
+        )}
         <span title={acceptsFiles ? undefined : i18n('chatPage.attachImagesOnly')}>
           <button
             type="button"
@@ -1070,7 +1093,9 @@ function ComposerHeader({
   // wide screen the strip would be an empty band over the input holding only
   // the new-conversation pencil, which the mission list already offers. A
   // narrow or dense composer keeps it: the mission list may be out of sight.
-  if (composerHeaderBare({ project: agent.project ?? null, branch: Boolean(showBranch && g), cwd, compact, narrow })) {
+  // Same reading as the foot row's (`Composer`): the strip goes exactly when
+  // the foot carries the terminal and the pencil, never both, never neither.
+  if (composerHeaderBare({ project: agent.project ?? null, branch: showBranch, compact, narrow })) {
     return null;
   }
 

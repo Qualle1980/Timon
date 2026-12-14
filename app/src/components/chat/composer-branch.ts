@@ -13,16 +13,17 @@ export function composerShowsBranch(projectSlug: string | null | undefined): boo
 
 /**
  * True when the strip above the composer has nothing of its own to show: no
- * project, no branch, no folder for a terminal. A wide composer then drops the
- * strip (the mission list offers a new conversation); a narrow or dense one
- * keeps it, its mission list may be out of sight.
+ * project and no branch. A folder alone does not keep it: the General always
+ * has one, and the strip was then an empty band holding a terminal and a
+ * pencil. A wide composer drops the strip and carries those two in its foot
+ * row beside the attachments; a narrow or dense one keeps the strip, its
+ * mission list may be out of sight.
  */
 export function composerHeaderBare(s: {
   project: string | null;
   branch: boolean;
-  cwd: string | null;
   compact: boolean;
   narrow: boolean;
 }): boolean {
-  return !s.compact && !s.narrow && !s.project && !s.branch && !s.cwd;
+  return !s.compact && !s.narrow && !s.project && !s.branch;
 }
