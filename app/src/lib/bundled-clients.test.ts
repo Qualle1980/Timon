@@ -197,12 +197,12 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
   );
 });
 
-test('the Needs you inbox is placed by default; the cards it combines wait in the palette', () => {
+test('the Needs you inbox and the cards it combines are not forced onto every view', () => {
   mountLayout();
   mountBundledClients(null);
   const entries = tileCatalog();
   const byId = (id: string) => entries.find((e) => e.id === id);
-  assert.equal(byId('plugin:@timon/missions:needs-you')?.placedByDefault, true);
+  assert.equal(byId('plugin:@timon/missions:needs-you')?.placedByDefault, undefined);
   assert.equal(byId('plugin:@timon/missions:pending-approvals')?.placedByDefault, undefined);
   assert.equal(byId('plugin:@timon/kanban:blockers')?.placedByDefault, undefined);
 });

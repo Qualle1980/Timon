@@ -65,7 +65,7 @@ export const coreMissionsClient: BundledClientPlugin = {
     // so it lands in the left rail of every view that never placed nor
     // removed it (`placedByDefault`); a stored arrangement keeps every other
     // card where it is. The two cards it combines stay in the palette.
-    registerWidget(ctx, { key: 'needs-you', widget: { title: t('widgetCatalog.needsYou.title'), icon: widgetPicto('needsYou'), description: t('widgetCatalog.needsYou.description'), zone: 'gauche', height: 320, minHeight: 120, frame: 'none', placedByDefault: true }, Component: NeedsYouWidget });
+    registerWidget(ctx, { key: 'needs-you', widget: { title: t('widgetCatalog.needsYou.title'), icon: widgetPicto('needsYou'), description: t('widgetCatalog.needsYou.description'), zone: 'gauche', height: 320, minHeight: 120, frame: 'none' }, Component: NeedsYouWidget });
     // The same view for a named mission, beside any page: what the new-host
     // alert opens (`lib/egress-deep-link.ts`).
     ctx.register({
