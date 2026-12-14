@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import { apiErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { subscribePendingPermissionChanges } from '@/lib/pending-permission-events';
+import type { NeedsYouSource } from '@/lib/needs-you';
 import type { ApprovalCard, ApprovalMission } from '@/lib/pending-approvals';
 import { sseOn } from '@/lib/sse-stream';
 import { acceptedLine, decisionUrl, type MemoryProposal } from '../memory/proposal-view';
@@ -31,27 +32,30 @@ export type PendingPermissions = {
   cards: ApprovalCard[];
   /** When the lists were last read (ms); 0 before the first read. */
   readAt: number;
+  /** `failed` only while no read has answered yet: a later failure keeps the last list. */
+  source: NeedsYouSource;
 };
 
 /** The running missions and their open permission cards, kept current. */
 export function usePendingPermissions(): PendingPermissions {
-  const [state, setState] = useState<PendingPermissions>({ missions: [], cards: [], readAt: 0 });
+  const [state, setState] = useState<PendingPermissions>({ missions: [], cards: [], readAt: 0, source: 'loading' });
 
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const failed = () => { if (alive) setState((s) => (s.source === 'loading' ? { ...s, source: 'failed' } : s)); };
     async function refresh() {
       try {
         const [pr, mr] = await Promise.all([
           fetch('/api/ui/permissions', { cache: 'no-store' }),
           fetch('/api/ui/missions?status=running&limit=200', { cache: 'no-store' }),
         ]);
-        if (!pr.ok || !mr.ok) return;
+        if (!pr.ok || !mr.ok) { failed(); return; }
         const pj = (await pr.json()) as { pending?: ApprovalCard[] };
         const mj = (await mr.json()) as { missions?: ApprovalMission[] };
         if (!alive) return;
-        setState({ cards: pj.pending ?? [], missions: mj.missions ?? [], readAt: Date.now() });
-      } catch { /* the list keeps its last state */ }
+        setState({ cards: pj.pending ?? [], missions: mj.missions ?? [], readAt: Date.now(), source: 'ready' });
+      } catch { failed(); /* the list keeps its last state */ }
     }
     void refresh();
     const poll = setInterval(() => { void refresh(); }, POLL_MS);
@@ -73,6 +77,8 @@ export function usePendingPermissions(): PendingPermissions {
 
 export type RuleProposals = {
   rules: WaitingRule[];
+  /** A refused overview (no memory access, module off) is an answer: no rule waits. */
+  source: NeedsYouSource;
   /** Accepts or refuses one proposal, says so in a toast, then reads the list again. */
   decide: (p: WaitingRule, action: 'accept' | 'reject') => Promise<void>;
 };
@@ -80,6 +86,7 @@ export type RuleProposals = {
 /** The memory rule proposals still pending, kept current. */
 export function useRuleProposals(): RuleProposals {
   const [rules, setRules] = useState<WaitingRule[]>([]);
+  const [source, setSource] = useState<NeedsYouSource>('loading');
 
   useEffect(() => {
     let alive = true;
@@ -87,10 +94,13 @@ export function useRuleProposals(): RuleProposals {
       try {
         const r = await fetch('/api/ui/memory/overview', { cache: 'no-store' });
         // No memory access (or the module off): no rule row, the permissions still show.
-        if (!r.ok) { if (alive) setRules([]); return; }
+        if (!r.ok) { if (alive) { setRules([]); setSource('ready'); } return; }
         const j = (await r.json()) as { proposals?: WaitingRule[] };
-        if (alive) setRules(j.proposals ?? []);
-      } catch { /* the list keeps its last state */ }
+        if (alive) { setRules(j.proposals ?? []); setSource('ready'); }
+      } catch {
+        // The list keeps its last state; only a first read that failed says so.
+        if (alive) setSource((s) => (s === 'loading' ? 'failed' : s));
+      }
     }
     void refreshRules();
     // The permission poll used to read the rules too: keep their minute.
@@ -122,5 +132,5 @@ export function useRuleProposals(): RuleProposals {
     } catch { /* the next ping reads it */ }
   }, []);
 
-  return { rules, decide };
+  return { rules, source, decide };
 }

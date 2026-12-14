@@ -99,6 +99,17 @@
       "accept": "Accept",
       "refuse": "Refuse"
     },
+    "needsYou": {
+      "title": "Needs you",
+      "none": "Nothing is waiting on you",
+      "loading": "Reading…",
+      "unreadable": "What waits on you could not be read.",
+      "group": {
+        "permissions": "Permissions · {count}",
+        "rules": "Memory rules · {count}",
+        "blocked": "Blocked tasks · {count}"
+      }
+    },
     "blockers": {
       "title": "Blocked",
       "none": "No task is blocked",

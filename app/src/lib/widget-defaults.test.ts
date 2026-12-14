@@ -125,6 +125,29 @@ test('a widget placed by default lands in its zone on every view, stored layout 
   assert.equal(mergeWorkspaceWidgets(moved, withBell, '/').find(w => w.id === bell)?.rail, 'sidebar.left.widget');
 });
 
+test('the Needs you inbox joins a stored cockpit in the left rail and moves nothing else', () => {
+  const inbox = 'plugin:@timon/missions:needs-you';
+  const withInbox: WidgetConstraints[] = [
+    ...constraints,
+    { id: inbox, defaultHeight: 320, minHeight: 120, defaultZone: 'gauche', defaultRank: 99, placedByDefault: true },
+  ];
+  const saved = [
+    { id: 'plugin:@timon/agents:notifications', rail: 'gauche', rang: 0, hauteur: 520 },
+    { id: 'plugin:@timon/missions:pending-approvals', rail: 'gauche', rang: 1, hauteur: 260 },
+    { id: 'plugin:@timon/kanban:blockers', rail: 'droite', rang: 0, hauteur: 240 },
+  ];
+  const merged = mergeWorkspaceWidgets(saved, withInbox, '/');
+  const placed = merged.find(w => w.id === inbox);
+  assert.equal(placed?.rail, 'gauche');
+  assert.ok(!placed?.removed);
+  for (const own of saved) {
+    const kept = merged.find(w => w.id === own.id);
+    assert.equal(kept?.rail, own.rail, own.id);
+    assert.equal(kept?.rang, own.rang, own.id);
+    assert.ok(!kept?.removed, own.id);
+  }
+});
+
 test('a renamed widget takes over the place its former id had on screen', () => {
   const bell = 'plugin:@timon/notifications:bell';
   const inbox = 'plugin:@timon/notifications:inbox';

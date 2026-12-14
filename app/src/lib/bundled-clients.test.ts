@@ -159,6 +159,9 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
       // The missions whose permission card waits on the person: the General's
       // board places it, every other view finds it in the palette.
       ['plugin:@timon/missions:pending-approvals', 'Waiting on you', 'gauche', 260, 120],
+      // Everything that waits on the person, in one live inbox: placed by
+      // default in the left rail, the two cards it combines stay in the palette.
+      ['plugin:@timon/missions:needs-you', 'Needs you', 'gauche', 320, 120],
       ['plugin:@timon/projects:overview', 'Projects overview', 'gauche', 300, 150],
       // The notebook has TWO surfaces since part 4/4: the "TO DO" column of the
       // board, and this tile — a widget in its own right, not the alternative
@@ -192,6 +195,16 @@ test('the cockpit cards keep their placement id, title, rail and heights', () =>
       ['plugin:@timon/notifications:bell', 'Notification bell', 'topbar.widget', 320, 160],
     ],
   );
+});
+
+test('the Needs you inbox is placed by default; the cards it combines wait in the palette', () => {
+  mountLayout();
+  mountBundledClients(null);
+  const entries = tileCatalog();
+  const byId = (id: string) => entries.find((e) => e.id === id);
+  assert.equal(byId('plugin:@timon/missions:needs-you')?.placedByDefault, true);
+  assert.equal(byId('plugin:@timon/missions:pending-approvals')?.placedByDefault, undefined);
+  assert.equal(byId('plugin:@timon/kanban:blockers')?.placedByDefault, undefined);
 });
 
 // TODO #479: the agent strip was on screen on every view before it became a

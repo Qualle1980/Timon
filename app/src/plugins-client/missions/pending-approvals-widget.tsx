@@ -78,7 +78,7 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
   );
 }
 
-function ApprovalRow({ row, now }: { row: PendingApprovalRow; now: number }) {
+export function ApprovalRow({ row, now }: { row: PendingApprovalRow; now: number }) {
   const what = row.tool ?? t('cockpit.pendingApprovals.unknownTool');
   return (
     <li>
@@ -103,7 +103,7 @@ function ApprovalRow({ row, now }: { row: PendingApprovalRow; now: number }) {
   );
 }
 
-function RuleProposalRow({ p, now, onDecide }: { p: WaitingRule & { since: number }; now: number; onDecide: (action: 'accept' | 'reject') => Promise<void> }) {
+export function RuleProposalRow({ p, now, onDecide }: { p: WaitingRule & { since: number }; now: number; onDecide: (action: 'accept' | 'reject') => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const run = (action: 'accept' | 'reject') => async () => {
     setBusy(true);

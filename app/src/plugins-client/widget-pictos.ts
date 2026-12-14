@@ -17,6 +17,7 @@ export const WIDGET_PICTOS: Readonly<Record<string, string>> = Object.freeze({
   delegations: '<circle cx="7" cy="8" r="2.6"/><path d="M2.8 18.5c.5-2.6 2.1-4.2 4.2-4.2s3.7 1.6 4.2 4.2"/><path d="M13.5 11.5h7M17.5 8.5l3 3-3 3"/>',
   pendingApprovals: '<path d="M12 3.5l7 2.8v5.2c0 4.3-2.9 7.8-7 9-4.1-1.2-7-4.7-7-9V6.3z"/><path d="M12 8.5v4l2.5 1.5"/>',
   blockers: '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
+  needsYou: '<path d="M4 13.5l2.2-7A2 2 0 0 1 8.1 5h7.8a2 2 0 0 1 1.9 1.5l2.2 7v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13.5h4.5l1.2 2h4.6l1.2-2H20"/>',
   missionNetwork: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z"/>',
   allTodo: '<path d="M3.8 6.5l1.5 1.5 2.7-2.8M3.8 12.5l1.5 1.5 2.7-2.8M3.8 18.5l1.5 1.5 2.7-2.8"/><path d="M11 7h9M11 13h9M11 19h9"/>',
   projectTodo: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M9 13.3l2.2 2.2 4-4.2"/>',

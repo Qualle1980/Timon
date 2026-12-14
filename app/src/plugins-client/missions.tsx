@@ -29,6 +29,7 @@ const DelegationsWidget = dynamic(() => import('./missions/delegations-widget').
 const EgressWidget = dynamic<WidgetProps>(() => import('./missions/egress-view').then((m) => m.EgressWidget), { ssr: false });
 const EgressIsland = dynamic(() => import('./missions/egress-view').then((m) => m.EgressIsland), { ssr: false });
 const PendingApprovalsWidget = dynamic(() => import('./missions/pending-approvals-widget').then((m) => m.PendingApprovalsWidget), { ssr: false });
+const NeedsYouWidget = dynamic(() => import('./missions/needs-you-widget').then((m) => m.NeedsYouWidget), { ssr: false });
 const MissionTitleModelSettings = dynamic(() => import('./missions/title-model-settings').then((m) => m.MissionTitleModelSettings), { ssr: false });
 
 const TAB_SURFACE: Readonly<Record<ActivityTabId, { href: string; zone?: string }>> = {
@@ -59,6 +60,12 @@ export const coreMissionsClient: BundledClientPlugin = {
     // §4): a row opens the mission's chat, where the card is answered. Placed
     // by the General's board; waiting in the palette everywhere else.
     registerWidget(ctx, { key: 'pending-approvals', widget: { title: t('widgetCatalog.pendingApprovals.title'), icon: widgetPicto('pendingApprovals'), description: t('widgetCatalog.pendingApprovals.description'), zone: 'gauche', height: 260, minHeight: 120, frame: 'none' }, Component: PendingApprovalsWidget });
+    // "Needs you": the waiting permission cards, rule proposals and blocked
+    // tasks in one live inbox, one count. It is where the person looks first,
+    // so it lands in the left rail of every view that never placed nor
+    // removed it (`placedByDefault`); a stored arrangement keeps every other
+    // card where it is. The two cards it combines stay in the palette.
+    registerWidget(ctx, { key: 'needs-you', widget: { title: t('widgetCatalog.needsYou.title'), icon: widgetPicto('needsYou'), description: t('widgetCatalog.needsYou.description'), zone: 'gauche', height: 320, minHeight: 120, frame: 'none', placedByDefault: true }, Component: NeedsYouWidget });
     // The same view for a named mission, beside any page: what the new-host
     // alert opens (`lib/egress-deep-link.ts`).
     ctx.register({

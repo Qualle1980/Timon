@@ -53,7 +53,7 @@ export function BlockersWidget({ handle, className }: WidgetProps) {
   );
 }
 
-function BlockerItem({ row, now }: { row: BlockerRow; now: number }) {
+export function BlockerItem({ row, now }: { row: BlockerRow; now: number }) {
   return (
     <li>
       <Link
