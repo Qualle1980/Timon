@@ -67,10 +67,14 @@ function bump(into: Map<string, number>, slug: string | null | undefined, at: nu
  */
 export function workProjectsOf(input: WorkProjectsInput): WorkProjectHit[] {
   const bySlug = new Map<string, number>();
+  // An open conversation owns only its own children: counting every mission of
+  // the agent made a fresh General chat show the projects of older chats. With
+  // no conversation open, the agent's missions keep the work of one that ended.
   const ownMissionIds = new Set(
-    input.missions.filter((m) => m.agent_name === input.agentName).map((m) => m.id),
+    input.missionId
+      ? [input.missionId]
+      : input.missions.filter((m) => m.agent_name === input.agentName).map((m) => m.id),
   );
-  if (input.missionId) ownMissionIds.add(input.missionId);
 
   const childAgents = new Set<string>();
 
