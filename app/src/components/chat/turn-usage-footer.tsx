@@ -30,6 +30,12 @@ function fmtCost(n: number | null): string {
 }
 
 /** `timon_turn_usage` of a `result`, as the daemon worked it out; null on a result without one. */
+/** The sum of the figures given, `null` when none is (a lone 0 stays 0). */
+function inputTotal(...figures: Array<number | null>): number | null {
+  const known = figures.filter((n): n is number => n !== null);
+  return known.length ? known.reduce((a, b) => a + b, 0) : null;
+}
+
 export function turnUsageView(value: unknown): TurnUsageView | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
@@ -38,7 +44,9 @@ export function turnUsageView(value: unknown): TurnUsageView | null {
   return {
     backend: str(v.backend),
     usedModel: str(v.used_model),
-    inputTokens: num(v.input_tokens),
+    // Everything the model read this turn: with prompt caching, `input_tokens`
+    // is only the uncached tail, so a 100k-token turn showed as "4 in".
+    inputTokens: inputTotal(num(v.input_tokens), num(v.cached_read_tokens), num(v.cache_write_tokens)),
     outputTokens: num(v.output_tokens),
     costUsd: num(v.cost_usd),
   };

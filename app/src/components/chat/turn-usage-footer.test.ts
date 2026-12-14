@@ -124,3 +124,9 @@ test('an answer cut from its result by a page boundary gets its footer back', ()
   const none = foldOrphanUsage<Row>([{ id: 'a', role: 'agent', turn: 0 }, { id: 'u', role: 'user' }], current);
   assert.deepEqual([used(none.older), none.current], [[], current]);
 });
+
+test('the input figure counts the cached part of the prompt', () => {
+  const view = turnUsageView({ backend: 'claude', used_model: 'claude-opus-5-5', input_tokens: 4, cached_read_tokens: 98_000, cache_write_tokens: 1_200, output_tokens: 2_000, cost_usd: 0.4 });
+  assert.equal(view?.inputTokens, 99_204);
+  assert.equal(turnUsageView({ input_tokens: null, output_tokens: 5 })?.inputTokens, null);
+});
