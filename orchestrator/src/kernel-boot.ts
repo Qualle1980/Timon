@@ -42,6 +42,7 @@ import './data-restore-boot.js';
 import express from 'express';
 import { join } from 'node:path';
 import { DB_PATH, TIMON_HOME } from './paths.js';
+import { createBootProgress } from './boot-progress.js';
 import { setOAuthSessionServiceFactory } from './backends/provider-oauth-session.js';
 import { createOAuthSessionService } from './oauth-session/service.js';
 import * as oauthSessionStore from './oauth-session/store.js';
@@ -128,6 +129,9 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   // adapter, and the modules that check their credentials in `apply()`
   // (`web-push` looks for its VAPID private key there).
   loadSecretsAtBoot();
+  // Tests boot without a port: no waiting page reads their temporary home.
+  const progress = opts.listen === false ? null : createBootProgress(TIMON_HOME);
+  progress?.phase('core');
   // Provider plugins reach their OAuth session through ctx.provider.oauthSession;
   // the daemon's sealed store backs it (built lazily on the plugin's first call).
   setOAuthSessionServiceFactory((options) => createOAuthSessionService({ ...options, store: oauthSessionStore }));
@@ -215,9 +219,12 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   await ctx.plugin({ name: 'timon-bus-bridge', apply: applyBusBridge });
   await ctx.plugin(Loader);
 
-  for (const entry of toLoaderEntries(decisions)) {
-    await ctx.loader.create(entry);
+  const entries = toLoaderEntries(decisions);
+  for (const [index, entry] of entries.entries()) {
+    if (progress) await progress.module(entry.id, index, entries.length, () => ctx.loader.create(entry));
+    else await ctx.loader.create(entry);
   }
+  progress?.phase('plugins');
 
   // An unsatisfied `inject` leaves a module PENDING **silently** (a pitfall
   // documented by Cordis and by dsh). The audit turns that silence into a
@@ -286,6 +293,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   try { noticeSuspendedAccounts(); } catch (err) { console.warn('[users] suspended accounts notice failed:', (err as Error).message); }
   // Before anything picks a default backend (main agent seeding waits on `providersLoaded`).
   setSignInEnv(mainAgentAuthEnv);
+  progress?.phase('providers');
   await primeProviderSignIn(backendNames());
   providersLoaded();
   // Said once the providers shipped as plugins are there: the CLIs the machine cannot run (`codex` among them),
@@ -315,6 +323,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   reconciler.watch();
 
   // ── After the tree: the gestures that need EVERYTHING in place ──────────────
+  progress?.phase('recovery');
   // A host tool call the previous daemon left running has an unknown outcome:
   // marked so (never run again) before any reattached driver can call again.
   try {
@@ -378,6 +387,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
         // WebSocket upgrades bypass Express: hand them to the modules that claimed one.
         server.on('upgrade', (req, socket, head) => ctx.http.handleUpgrade(req, socket, head));
       }
+      progress?.phase('listening');
       console.log(`[timon] orchestrator (kernel) listening on http://localhost:${port}`);
       // The app and the browser host start beside the daemon: give them time to offer the browser.
       setTimeout(() => {

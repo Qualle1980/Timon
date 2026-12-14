@@ -506,6 +506,7 @@
     "note_path_required": "Indique le chemin d’une note dans le coffre.",
     "evidence_lost": "Une source de la note mise de côté manque dans la note qui reste, donc rien n'a été modifié.",
     "vault_note_not_found": "Cette note n'est pas dans votre vault.",
+    "vault_graph_failed": "Le graphe du vault n'a pas pu être construit.",
     "workflow_script_by_agent": "Un agent ne peut pas ajouter, modifier, publier ni lancer un nœud script non publié ({nodes}) : il vous propose la modification à accepter.",
     "workflow_pipeline_import_by_agent": "Un agent ne peut pas importer un pipeline : il devient un nœud script, qu'une personne ajoute.",
     "workflow_import_failed": "L'import a échoué : {detail}",

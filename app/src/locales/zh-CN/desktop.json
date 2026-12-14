@@ -38,7 +38,14 @@
       "service": { "active": "正在启动服务…", "done": "服务已就绪", "pending": "服务" },
       "interface": { "active": "正在启动界面…", "done": "界面已就绪", "pending": "界面" },
       "failedTitle": "Timon 未能启动。",
-      "failedDetail": "请阅读提示，然后退出并重新打开 Timon。"
+      "failedDetail": "请阅读提示，然后退出并重新打开 Timon。",
+      "phase": {
+        "core": "正在加载基础组件…",
+        "modules": "正在加载模块（{done}/{total}）…",
+        "plugins": "正在加载插件…",
+        "providers": "正在检查 AI 提供商…",
+        "recovery": "正在恢复运行中的任务…"
+      }
     },
     "startup": {
       "failed": "启动失败。",

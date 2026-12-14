@@ -1,6 +1,7 @@
 import { themeFor } from './data-update.js';
 import { FIRST_RUN_THEME } from './first-run-theme.js';
 import { shellText } from './shell-i18n.js';
+import { bootFraction, type BootStep } from './boot-progress.js';
 
 /** Where startup stands: the service is coming up, then the interface, or neither made it. */
 export type WaitingStep = 'service' | 'interface' | 'failed';
@@ -23,6 +24,9 @@ export function waitingCopy(locale: string) {
     interface: steps('interface'),
     failedTitle: t('waiting.failedTitle'),
     failedDetail: t('waiting.failedDetail'),
+    phase: (step: BootStep) => step.phase === 'modules' && step.total
+      ? t('waiting.phase.modules', { done: step.done ?? 0, total: step.total })
+      : t(`waiting.phase.${step.phase}`),
   };
 }
 
@@ -37,7 +41,7 @@ export function waitingCopy(locale: string) {
  * slow computer used to stare at a full-window list of spinners. The centre
  * stays empty, except for the restart's sentence and a failure's explanation.
  */
-export function waitingPage(locale: string, scheme: 'light' | 'dark', step: PageStep, restart = false, firstRun = false): string {
+export function waitingPage(locale: string, scheme: 'light' | 'dark', step: PageStep, restart = false, firstRun = false, progress: BootStep | null = null): string {
   const THEME = firstRun ? FIRST_RUN_THEME[scheme] : themeFor(scheme);
   const copy = waitingCopy(locale);
   const state = (own: 'service' | 'interface'): 'done' | 'active' | 'pending' =>
@@ -45,7 +49,12 @@ export function waitingPage(locale: string, scheme: 'light' | 'dark', step: Page
       : step === 'interface' ? (own === 'service' ? 'done' : 'active') : own === 'service' ? 'active' : 'pending';
   const row = (own: 'service' | 'interface') => {
     const s = state(own);
-    return `<li class="${s}"><span class="mark" aria-hidden="true"></span>${escape(copy[own][s])}</li>`;
+    const line = `<li class="${s}"><span class="mark" aria-hidden="true"></span>${escape(copy[own][s])}</li>`;
+    // What the daemon is loading, while it boots: said instead of a spinner with no end in sight.
+    if (own !== 'service' || s !== 'active' || !progress) return line;
+    const percent = Math.round(bootFraction(progress) * 100);
+    return line + `<li class="detail"><span>${escape(copy.phase(progress))}</span>`
+      + `<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></span></li>`;
   };
   const verifying = step === 'verifying' ? `<li class="active"><span class="mark" aria-hidden="true"></span>${escape(copy.verifying)}</li>` : '';
   const hint = step === 'verifying' ? copy.verifyingHint : restart ? null : copy.hint;
@@ -62,9 +71,9 @@ export function waitingPage(locale: string, scheme: 'light' | 'dark', step: Page
 <title>Timon</title><style>
 :root{color-scheme:${scheme}}*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:${THEME.background}${halo};color:${THEME.foreground};font:15px/1.6 system-ui,sans-serif;display:flex;align-items:center;justify-content:center}main{padding:32px;min-width:280px;text-align:center}h1{font-size:24px;line-height:1.3;margin:0 0 12px}.muted{color:${THEME.muted};font-size:13px;margin:0}`
     + `.card{position:fixed;bottom:16px;inset-inline-end:16px;width:min(260px,calc(100vw - 32px));padding:12px 14px;border-radius:14px;background:${THEME.chip};box-shadow:0 10px 30px rgba(0,0,0,.25);font-size:12.5px;line-height:1.4}.card-title{margin:0 0 8px;font-size:13px;font-weight:600}.card .muted{font-size:12px;margin-top:8px}`
-    + `ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}li{display:flex;align-items:center;gap:9px;color:${THEME.muted}}li.active,li.done{color:${THEME.foreground}}.mark{width:13px;height:13px;border-radius:50%;border:1.5px solid ${THEME.border};flex:none}li.done .mark{background:${THEME.primary};border-color:${THEME.primary}}li.active .mark{border-color:${THEME.border};border-top-color:${THEME.primary};animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){li.active .mark{animation:none;border-color:${THEME.primary}}}
+    + `ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}li{display:flex;align-items:center;gap:9px;color:${THEME.muted}}li.active,li.done{color:${THEME.foreground}}.mark{width:13px;height:13px;border-radius:50%;border:1.5px solid ${THEME.border};flex:none}li.done .mark{background:${THEME.primary};border-color:${THEME.primary}}li.active .mark{border-color:${THEME.border};border-top-color:${THEME.primary};animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}li.detail{flex-direction:column;align-items:stretch;gap:5px;padding-inline-start:22px;font-size:12px}.bar{display:block;height:4px;border-radius:2px;background:${THEME.border};overflow:hidden}.bar>span{display:block;height:100%;border-radius:2px;background:${THEME.primary}}@media (prefers-reduced-motion:reduce){li.active .mark{animation:none;border-color:${THEME.primary}}}
 </style>${body}</html>`;
 }
 
-export const waitingUrl = (locale: string, scheme: 'light' | 'dark', step: PageStep, restart = false, firstRun = false): string =>
-  `data:text/html;charset=utf-8,${encodeURIComponent(waitingPage(locale, scheme, step, restart, firstRun))}`;
+export const waitingUrl = (locale: string, scheme: 'light' | 'dark', step: PageStep, restart = false, firstRun = false, progress: BootStep | null = null): string =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(waitingPage(locale, scheme, step, restart, firstRun, progress))}`;

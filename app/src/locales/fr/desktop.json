@@ -38,7 +38,14 @@
       "service": { "active": "Démarrage du service…", "done": "Service prêt", "pending": "Service" },
       "interface": { "active": "Démarrage de l’interface…", "done": "Interface prête", "pending": "Interface" },
       "failedTitle": "Timon n’a pas démarré.",
-      "failedDetail": "Consultez le message affiché, puis quittez et rouvrez Timon."
+      "failedDetail": "Consultez le message affiché, puis quittez et rouvrez Timon.",
+      "phase": {
+        "core": "Chargement de l’essentiel…",
+        "modules": "Chargement des modules ({done} sur {total})…",
+        "plugins": "Chargement des extensions…",
+        "providers": "Vérification des fournisseurs d’IA…",
+        "recovery": "Reprise des tâches en cours…"
+      }
     },
     "startup": {
       "failed": "Le démarrage a échoué.",

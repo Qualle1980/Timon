@@ -515,6 +515,7 @@
     "note_path_required": "Give the path of a note inside the vault.",
     "evidence_lost": "A source on the note being set aside is missing from the note that remains, so nothing was changed.",
     "vault_note_not_found": "This note is not in your vault.",
+    "vault_graph_failed": "The vault graph could not be built.",
     "workflow_script_by_agent": "An agent cannot add, change, publish or run an unpublished script node ({nodes}): it proposes the change for you to accept.",
     "workflow_pipeline_import_by_agent": "An agent cannot import a pipeline: it becomes a script node, which a person adds.",
     "workflow_import_failed": "The import failed: {detail}",

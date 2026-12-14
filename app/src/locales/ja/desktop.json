@@ -46,7 +46,14 @@
         "pending": "インターフェース"
       },
       "failedTitle": "Timon が起動しませんでした。",
-      "failedDetail": "表示されたメッセージを読んでから、Timon を終了して再度開いてください。"
+      "failedDetail": "表示されたメッセージを読んでから、Timon を終了して再度開いてください。",
+      "phase": {
+        "core": "基本機能を読み込んでいます…",
+        "modules": "モジュールを読み込んでいます（{done}/{total}）…",
+        "plugins": "プラグインを読み込んでいます…",
+        "providers": "AI プロバイダーを確認しています…",
+        "recovery": "実行中のタスクを再開しています…"
+      }
     },
     "startup": {
       "failed": "起動に失敗しました。",
