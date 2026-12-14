@@ -4192,6 +4192,7 @@
     "restored": "Mission restaurée",
     "archiveFailed": "La mission n'a pas pu être archivée",
     "restoreFailed": "La mission n'a pas pu être restaurée",
+    "loading": "Chargement…",
     "archivesLoading": "Chargement des archives…",
     "noArchives": "Aucune mission archivée.",
     "fork": "Forker",

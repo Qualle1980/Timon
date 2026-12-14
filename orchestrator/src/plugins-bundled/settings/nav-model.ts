@@ -26,6 +26,7 @@ export function sharedNavKey(owner: string): string {
 /** The product's side-menu entries, in menu order. */
 export const NAV_PAGES: ReadonlyArray<{ path: string; title: string }> = [
   { path: '/', title: 'Cockpit' },
+  { path: '/chat', title: 'Chat' },
   { path: '/brain', title: 'Brain' },
   { path: '/agents', title: 'Agents' },
   { path: '/bots', title: 'TIMs' },

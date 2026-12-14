@@ -59,6 +59,7 @@ const OPEN_CHILD_FILL = 'bg-card bg-[linear-gradient(hsl(var(--foreground)/0.04)
 export function MissionRail({
   agentId,
   missions,
+  loading = false,
   currentMissionId,
   thinking,
   onPick,
@@ -70,6 +71,8 @@ export function MissionRail({
 }: {
   agentId: string;
   missions: MissionSummary[];
+  /** The first list has not answered yet: say so instead of "no missions". */
+  loading?: boolean;
   currentMissionId: string | null;
   thinking?: boolean;
   onPick: (id: string, permId?: string | null) => void;
@@ -567,7 +570,9 @@ export function MissionRail({
           />
         ) : (
           <span className="min-w-0 flex-1 truncate text-[11px] tabular-nums text-muted-foreground" title={agentId}>
-            {i18n('missionRail.summary', { filter: activeRole === 'all' ? i18n('missionRail.all') : roleLabel(activeRole), count: rail.count })}
+            {loading && missions.length === 0
+              ? i18n('missionRail.loading')
+              : i18n('missionRail.summary', { filter: activeRole === 'all' ? i18n('missionRail.all') : roleLabel(activeRole), count: rail.count })}
           </span>
         )}
         <button
@@ -694,7 +699,7 @@ export function MissionRail({
             {archives
               ? i18n(archivedRows === null ? 'missionRail.archivesLoading' : 'missionRail.noArchives')
               : missions.length === 0
-                ? i18n('missionRail.noMissions')
+                ? i18n(loading ? 'missionRail.loading' : 'missionRail.noMissions')
                 : rail.total === 0
                   ? i18n('missionOrigin.noneByHand')
                   : i18n('chatPage.noMissionForRole', { role: roleLabel(activeRole) })}

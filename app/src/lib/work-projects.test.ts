@@ -102,3 +102,20 @@ test('with no child work the list stays empty', () => {
     projectByAgent: agents,
   }), []);
 });
+
+test('a new conversation does not show the projects of an older one', () => {
+  const hits = workProjectsOf({
+    agentName: 'Jarvis',
+    missionId: 'g-new',
+    delegations: [],
+    missions: [
+      { id: 'g-old', agent_name: 'Jarvis', parent_mission_id: null, started_at: 1 },
+      { id: 'c-old', agent_name: 'shop.coder', parent_mission_id: 'g-old', last_event_at: 2 },
+      { id: 'g-new', agent_name: 'Jarvis', parent_mission_id: null, started_at: 3 },
+    ],
+    active: [],
+    tasks: [],
+    projectByAgent: agents,
+  });
+  assert.deepEqual(hits, []);
+});

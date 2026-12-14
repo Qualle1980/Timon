@@ -88,7 +88,7 @@ import { useProviderAccess } from '@/hooks/use-me';
 import { useAfterConversation } from '@/lib/load-priority';
 import { agentGitId, useGit } from '@/lib/git-store';
 import { projectSlugOf } from '@/lib/project-slug';
-import { composerShowsBranch } from '@/components/chat/composer-branch';
+import { composerHeaderBare, composerShowsBranch } from '@/components/chat/composer-branch';
 import { GitBranchPicker } from '@/plugins-client/git/git-branch-picker';
 import { COMPOSER_MAX_HEIGHT, observeTextareaWidth } from '@/lib/textarea-autosize';
 import { canRecallPrompt, isTextareaWrapped, usePromptHistory } from '@/lib/prompt-history';
@@ -1065,6 +1065,14 @@ function ComposerHeader({
   // Read with the project: the picker must know whether the agent's folder
   // is that project's repository before it offers to switch its branches.
   const g = useGit('agent', gitOn && later && showBranch ? agentGitId(agent.name, gitSlug) : null).data;
+
+  // Nothing to say about the place (no project, no branch, no folder): on a
+  // wide screen the strip would be an empty band over the input holding only
+  // the new-conversation pencil, which the mission list already offers. A
+  // narrow or dense composer keeps it: the mission list may be out of sight.
+  if (composerHeaderBare({ project: agent.project ?? null, branch: Boolean(showBranch && g), cwd, compact, narrow })) {
+    return null;
+  }
 
   return (
     <div className={cn(!compact && !narrow && 'mx-auto max-w-[calc(var(--chat-col,780px)+48px)]')}>
