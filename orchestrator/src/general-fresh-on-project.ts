@@ -44,6 +44,21 @@ export function freshOnProjectDue(input: {
   return input.tokens - base >= input.minTokens;
 }
 
+/**
+ * Whether a released or idle General (no live session) must be armed for a fresh
+ * start right away: the end-of-turn handoff cannot run, and the person's next
+ * message must not resume the old session (live install 14/12/2026).
+ */
+export function idleFreshOnProjectDue(input: {
+  readonly minTokens: number;
+  readonly hasLiveGeneral: boolean;
+  readonly alreadyFiredForProject: boolean;
+}): boolean {
+  if (input.minTokens <= 0) return false;
+  if (input.alreadyFiredForProject) return false;
+  return !input.hasLiveGeneral;
+}
+
 /** Projects that already queued or skipped a fresh-on-project handoff this process. */
 const firedProjects = new Set<string>();
 /** Mission → project slug waiting for the next clean end of turn. */

@@ -185,8 +185,8 @@ import {
   type HandoffEvent, type HandoffPhase, type HandoffRequestInput,
 } from './general-handoff.js';
 import {
-  freshOnProjectDue, generalFreshOnProjectMinTokens, markProjectFreshFired, notePendingFreshOnProject,
-  peekPendingFreshOnProject, projectFreshAlreadyFired, takePendingFreshOnProject,
+  freshOnProjectDue, generalFreshOnProjectMinTokens, idleFreshOnProjectDue, markProjectFreshFired,
+  notePendingFreshOnProject, peekPendingFreshOnProject, projectFreshAlreadyFired, takePendingFreshOnProject,
 } from './general-fresh-on-project.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
@@ -4971,7 +4971,9 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
  * A new project was created, or the General submitted the first plan of a project that had none:
  * when a live General already has a session and a large enough context, queue the same handoff as
  * the threshold path with reason `new_project` for the next clean end of turn. Never mid-turn,
- * never twice for the same project, never without a session. Returns whether a handoff was queued.
+ * never twice for the same project. When no General is live (idle-released or never started), arm
+ * a fresh start immediately so the person's next message cannot resume the old session. Returns
+ * whether a handoff was queued or an idle fresh start was armed.
  */
 export function requestGeneralFreshOnProject(project: string): boolean {
   const slug = project.trim();
@@ -4981,8 +4983,10 @@ export function requestGeneralFreshOnProject(project: string): boolean {
   if (projectFreshAlreadyFired(slug)) return false;
 
   let queued = false;
+  let hasLiveGeneral = false;
   for (const [missionId, live] of running) {
     if (!handoffApplies(live)) continue;
+    hasLiveGeneral = true;
     const hasSession = !!(live.session || dbApi.getMission(missionId)?.session_id);
     if (!freshOnProjectDue({
       tokens: live.contextTokens,
@@ -5001,7 +5005,30 @@ export function requestGeneralFreshOnProject(project: string): boolean {
     notePendingFreshOnProject(missionId, slug);
     queued = true;
   }
-  return queued;
+  if (queued) return true;
+  // No live General: the end-of-turn path never runs. Fence the main agent's sessions so a spawn
+  // that omits resume cannot reopen the old thread before the person writes in a blank chat.
+  if (idleFreshOnProjectDue({ minTokens: min, hasLiveGeneral, alreadyFiredForProject: false })) {
+    return armIdleGeneralFreshOnProject(slug);
+  }
+  return false;
+}
+
+/** Fence the main agent and mark the project: the next General chat starts without the old session. */
+function armIdleGeneralFreshOnProject(project: string): boolean {
+  markProjectFreshFired(project);
+  const main = mainAgentName();
+  if (main) {
+    try {
+      dbApi.fenceAgentSessions([main]);
+      console.log(`[general] fresh-on-project ${project}: no live session — fenced ${main} so the next chat starts fresh`);
+    } catch (err) {
+      console.warn(`[general] fresh-on-project ${project}: fence failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  } else {
+    console.log(`[general] fresh-on-project ${project}: no live session — marked (no main agent to fence)`);
+  }
+  return true;
 }
 
 /** The deadline: acts only while the General rests; a running turn is never cut, its end decides. */
