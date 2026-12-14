@@ -183,6 +183,100 @@
       "skillSave": "Speichern",
       "skillApprove": "Freigeben",
       "skillRevoke": "Zurücknehmen"
+    },
+    "evaluation": {
+      "title": "Bewertung",
+      "unavailable": "Bewertung nicht verfügbar.",
+      "off": "Die Bewertung ist ausgeschaltet.",
+      "empty": "Noch nichts bewertet.",
+      "trial": "Probe",
+      "trialHint": "Die ersten 14 Tage sind eine Probe: Die Regeln werden noch geprüft.",
+      "average": "Ø {score} Punkte ({days, plural, one {# Tag} other {# Tage}})",
+      "evaluated": "{count, plural, one {# Auftrag bewertet} other {# Aufträge bewertet}}",
+      "withoutRework": "Ohne Nacharbeit: {count} von {of}",
+      "ciFirstGreen": "CI beim ersten Mal grün: {count} von {of}",
+      "corrections": "Korrekturen von dir: {n}",
+      "agreement": "Trefferquote des Bewerters: {percent} %",
+      "agreementNone": "Trefferquote des Bewerters: noch keine Stimme",
+      "chainIntact": "Aufzeichnung unversehrt",
+      "chainBroken": "Aufzeichnung wurde verändert",
+      "untitled": "Auftrag ohne Titel",
+      "points": "{score} Punkte",
+      "noScore": "Nicht bewertbar",
+      "reviewerRole": "Prüfer",
+      "detailLoading": "Bewertung wird gelesen…",
+      "detailUnreadable": "Diese Bewertung konnte nicht gelesen werden.",
+      "judged": "Mit Modell-Urteil",
+      "measuredOnly": "Nur Messwerte",
+      "dimensionScore": "{score} Punkte, Gewicht {weight}",
+      "notScorable": "Nicht bewertbar, Gewicht {weight}",
+      "seconds": "{n} s",
+      "minutes": "{n} min",
+      "hoursMinutes": "{h} h {m} min",
+      "cost": "{amount} $",
+      "word": {
+        "good": "gut",
+        "medium": "mittel",
+        "weak": "schwach"
+      },
+      "dimension": {
+        "outcome": "Ergebnis",
+        "rework": "Nacharbeit",
+        "ci": "CI",
+        "corrections": "Korrekturen von dir",
+        "speed": "Tempo (ganzer Lauf)",
+        "cost": "Kosten",
+        "verdictReadable": "Urteil lesbar",
+        "verdictHeld": "Urteil hielt"
+      },
+      "outcome": {
+        "merged": "zusammengeführt",
+        "done": "erledigt",
+        "failed": "fehlgeschlagen",
+        "waiting": "wartet",
+        "cancelled": "abgebrochen"
+      },
+      "ci": {
+        "success": "grün",
+        "failure": "rot",
+        "pending": "läuft"
+      },
+      "review": {
+        "pass": "bestanden",
+        "changes_requested": "Änderungen verlangt",
+        "cannot_review": "nicht prüfbar",
+        "unknown": "nicht lesbar",
+        "none": "kein Review"
+      },
+      "line": {
+        "outcome": "Ergebnis: {outcome}",
+        "rounds": "Review-Runden: {n}",
+        "failedRuns": "Gescheiterte Läufe: {n}",
+        "quotaDeaths": "Kontingent-Abbrüche (nicht gezählt): {n}",
+        "ci": "CI zuerst {first}, am Ende {last}",
+        "ciLast": "CI am Ende: {last}",
+        "redRounds": "Rote Runden: {n}",
+        "corrections": "Korrekturen von dir: {n}",
+        "durationUsual": "Dauer ganzer Lauf: {duration}, üblich {usual}",
+        "duration": "Dauer ganzer Lauf: {duration}",
+        "samples": "Vergleichsläufe: {n}",
+        "costUsual": "Kosten: {cost}, üblich {usual}",
+        "cost": "Kosten: {cost}",
+        "verdict": "Erstes Review: {verdict}"
+      },
+      "deduction": {
+        "sentence": "Größter Abzug: {what}",
+        "failed": "Auftrag fehlgeschlagen",
+        "rounds": "{count, plural, one {# Review-Runde} other {# Review-Runden}}",
+        "failedRuns": "{count, plural, one {# gescheiterter Lauf} other {# gescheiterte Läufe}}",
+        "ciRed": "CI am Ende rot",
+        "ciRedFirst": "CI erst rot, dann grün",
+        "corrections": "{count, plural, one {# Korrektur von dir} other {# Korrekturen von dir}}",
+        "slow": "Dauer ganzer Lauf {duration}, üblich {usual}",
+        "costly": "Kosten {cost}, üblich {usual}",
+        "verdictUnreadable": "Urteil nicht lesbar",
+        "verdictBroke": "Urteil hielt nicht"
+      }
     }
   }
 }

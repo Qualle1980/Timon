@@ -2381,6 +2381,10 @@
       "title": "Learning",
       "description": "What Timon has learned: lessons, rules, today's model calls, and runs that failed or are waiting."
     },
+    "evaluation": {
+      "title": "Evaluation",
+      "description": "How the last jobs went, scored from what Timon measured: rework, CI, your corrections, speed and cost."
+    },
     "jobs": {"title": "Jobs", "description": "The Kanban jobs that land through a pull request, by what they wait for: state, checks, and a preview of the diff before the push."},
     "botsRail": {
       "title": "TIMs",
