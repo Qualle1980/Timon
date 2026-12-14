@@ -63,14 +63,14 @@ export function CockpitDreamsTile({ handle, className }: WidgetProps) {
     >
       {loading ? (
         <div className="flex items-center justify-center py-6">
-          <span className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground/50">
+          <span className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
             {t('cockpit.common.loading')}
           </span>
         </div>
       ) : dreams.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-1.5 py-6">
           <span className="text-lg">🌙</span>
-          <span className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground/50">
+          <span className="text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
             {t('cockpit.dreams.empty')}
           </span>
         </div>
@@ -96,7 +96,7 @@ export function CockpitDreamsTile({ handle, className }: WidgetProps) {
                 </span>
 
                 {/* Age */}
-                <span className="shrink-0 text-[10px] uppercase tracking-[0.1em] text-muted-foreground/60">
+                <span className="shrink-0 text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
                   {fmtAge(d.created_at)}
                 </span>
               </Link>

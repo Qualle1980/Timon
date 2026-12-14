@@ -93,7 +93,7 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
           {reply?.enabled ? t('cockpit.briefing.none') : t('cockpit.briefing.off')}
         </p>
       ) : (
-        <ul className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-none">
+        <ul className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-thin">
           {SECTION_KEYS.map((key) => {
             const section = byKey.get(key);
             if (!section) return null;
@@ -101,7 +101,7 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
               <li key={key} className="rounded-xl bg-card/70 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{sectionLabel(key)}</span>
-                  <span className={`flex-none text-[11px] tabular-nums ${section.ok ? 'text-muted-foreground' : 'text-destructive'}`}>
+                  <span className="flex-none text-[11px] tabular-nums text-muted-foreground">
                     {section.ok ? String(section.count) : t('cockpit.briefing.notAvailable')}
                   </span>
                 </div>

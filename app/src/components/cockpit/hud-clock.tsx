@@ -35,7 +35,7 @@ export function HudClock() {
       >
         {formatTime(now)}
       </time>
-      <span className="tabular-nums text-[10.5px] uppercase tracking-[0.18em] text-muted-foreground/60">
+      <span className="tabular-nums text-[10.5px] uppercase tracking-[0.18em] text-muted-foreground">
         {formatDay(now)}
       </span>
     </div>
