@@ -1,16 +1,73 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeAgentsView } from '../app/agents/view-mode';
+import {
+  agentsPageViews,
+  agentsViewHref,
+  canonicalAgentsViewKey,
+  isAgentsPageView,
+  resolveAgentsView,
+} from './agents-views';
+import { setLocale } from './i18n';
+import './i18n-test-locales';
 import { declareLayoutSlots } from './plugin-host/client-plugin-host';
 import { resetSlotsForTests, slotEntry, register, slotKind } from './plugin-host/slots';
 import { mountBundledClients } from '../plugins-client/mount';
 import { isSlotAdmissible } from './plugin-host/slot-compat';
 import type { Capabilities } from './capabilities';
 
-test('old Grid links and preferences resolve to Projects', () => {
+test('old Grid and Workspaces links resolve to Projects for the redirect', () => {
   assert.equal(normalizeAgentsView('grid'), 'projects');
-  for (const view of ['canvas', 'projects', 'company']) assert.equal(normalizeAgentsView(view), view);
+  assert.equal(normalizeAgentsView('workspaces'), 'projects');
+  assert.equal(normalizeAgentsView('projects'), 'projects');
+  assert.equal(normalizeAgentsView('company'), 'company');
+  assert.equal(normalizeAgentsView('list'), null);
+  assert.equal(normalizeAgentsView('graph'), null);
+  assert.equal(normalizeAgentsView('canvas'), null);
   assert.equal(normalizeAgentsView('missing'), null);
+});
+
+test('an address names a page view; canvas is the former name of the graph', () => {
+  assert.equal(canonicalAgentsViewKey('grid'), 'projects');
+  assert.equal(canonicalAgentsViewKey('workspaces'), 'projects');
+  assert.equal(canonicalAgentsViewKey('canvas'), 'graph');
+  for (const view of ['list', 'graph', 'projects', 'company', 'acme-3d']) {
+    assert.equal(canonicalAgentsViewKey(view), view);
+  }
+  for (const value of [null, undefined, '', 'Canvas', '../x', 'a b', 'x'.repeat(65)]) {
+    assert.equal(canonicalAgentsViewKey(value), null, String(value));
+  }
+  assert.equal(isAgentsPageView('list'), true);
+  assert.equal(isAgentsPageView('graph'), true);
+  assert.equal(isAgentsPageView('projects'), false);
+});
+
+test('the page opens on the list by default; graph is addressed with ?view=graph', () => {
+  setLocale('en');
+  const views = agentsPageViews();
+  assert.deepEqual(views.map((view) => [view.key, view.isDefault]), [
+    ['list', true],
+    ['graph', false],
+  ]);
+  assert.equal(resolveAgentsView(views, null)?.key, 'list');
+  assert.equal(resolveAgentsView(views, 'graph')?.key, 'graph');
+  assert.equal(resolveAgentsView(views, 'gone')?.key, 'list');
+  assert.equal(agentsViewHref(views, 'list'), '/agents');
+  assert.equal(agentsViewHref(views, 'graph'), '/agents?view=graph');
+  assert.equal(agentsViewHref(views, 'gone'), '/agents');
+});
+
+test('product view labels follow the locale', () => {
+  setLocale('en');
+  assert.equal(agentsPageViews().find((view) => view.key === 'list')?.label, 'List');
+  assert.equal(agentsPageViews().find((view) => view.key === 'graph')?.label, 'Graph');
+  setLocale('de');
+  assert.equal(agentsPageViews().find((view) => view.key === 'list')?.label, 'Liste');
+  assert.equal(agentsPageViews().find((view) => view.key === 'graph')?.label, 'Graph');
+  setLocale('fr');
+  assert.equal(agentsPageViews().find((view) => view.key === 'list')?.label, 'Liste');
+  assert.equal(agentsPageViews().find((view) => view.key === 'graph')?.label, 'Graphe');
+  setLocale('en');
 });
 
 test('Projects is independently disabled and restored through plugin lifecycle', () => {
