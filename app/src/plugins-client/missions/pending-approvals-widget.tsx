@@ -11,10 +11,7 @@
  * judged, and on the memory page alone nobody found it. A decision taken
  * anywhere else rings `notifications_changed`, which reads the list again.
  *
- * Load: the card events (`pending-permission-events.ts`) say when to read
- * again, so the poll only catches a missed event, once a minute. The open
- * cards are in the daemon's memory; the mission list is asked for running
- * missions only, the one status a card can wait in.
+ * The reads and their refresh are shared (`waiting-reads.ts`).
  */
 
 import { ChatLink } from '@/components/chat/chat-link';
@@ -25,116 +22,30 @@ import { effectiveProject, useBoardProject } from '@/lib/board-project';
 import { chatHref } from '@/lib/chat-island-params';
 import { formatElapsed } from '@/lib/elapsed';
 import { t } from '@/lib/i18n';
-import { subscribePendingPermissionChanges } from '@/lib/pending-permission-events';
-import { pendingApprovalRows, type ApprovalCard, type ApprovalMission, type PendingApprovalRow } from '@/lib/pending-approvals';
-import { sharedGet } from '@/lib/shared-read';
+import { pendingApprovalRows, type PendingApprovalRow } from '@/lib/pending-approvals';
+import { useAgentProjects } from '@/lib/use-agent-projects';
 import { cn } from '@/lib/utils';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { toast } from 'sonner';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { apiErrorMessage } from '@/lib/api-error';
 import { pendingRuleProposalRows } from '@/lib/pending-rule-proposals';
-import { sseOn } from '@/lib/sse-stream';
-import { acceptedLine, decisionUrl, proposalAudience, type MemoryProposal } from '../memory/proposal-view';
-
-const POLL_MS = 60_000;
-
-/** A pending proposal as the memory overview lists it. */
-type WaitingRule = MemoryProposal & { kind: string; ts: string };
+import { proposalAudience } from '../memory/proposal-view';
+import { usePendingPermissions, useRuleProposals, type WaitingRule } from './waiting-reads';
 
 export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
-  const [missions, setMissions] = useState<ApprovalMission[]>([]);
-  const [cards, setCards] = useState<ApprovalCard[]>([]);
-  const [rules, setRules] = useState<WaitingRule[]>([]);
-  const [agentProjects, setAgentProjects] = useState<ReadonlyMap<string, string | null>>(new Map());
-  const [now, setNow] = useState(() => Date.now());
+  const { missions, cards, readAt } = usePendingPermissions();
+  const { rules, decide } = useRuleProposals();
+  const [ticked, setNow] = useState(() => Date.now());
+  const now = Math.max(ticked, readAt);
 
   // In a chat's rail the conversation's project decides, then the board's;
   // anywhere else every project is shown.
   const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
-
-  useEffect(() => {
-    if (!slug) return;
-    let alive = true;
-    void (async () => {
-      try {
-        const res = await sharedGet('/api/ui/agents');
-        if (!res.ok) return;
-        const body = (await res.json()) as { agents?: { name: string; project?: string | null }[] };
-        if (alive) setAgentProjects(new Map((body.agents ?? []).map((a) => [a.name, a.project ?? null])));
-      } catch { /* no mapping: a chosen project shows nothing until the next read */ }
-    })();
-    return () => { alive = false; };
-  }, [slug]);
-
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function refreshRules() {
-      try {
-        const r = await fetch('/api/ui/memory/overview', { cache: 'no-store' });
-        // No memory access (or the module off): no rule row, the permissions still show.
-        if (!r.ok) { if (alive) setRules([]); return; }
-        const j = (await r.json()) as { proposals?: WaitingRule[] };
-        if (alive) setRules(j.proposals ?? []);
-      } catch { /* the list keeps its last state */ }
-    }
-    async function refresh() {
-      void refreshRules();
-      try {
-        const [pr, mr] = await Promise.all([
-          fetch('/api/ui/permissions', { cache: 'no-store' }),
-          fetch('/api/ui/missions?status=running&limit=200', { cache: 'no-store' }),
-        ]);
-        if (!pr.ok || !mr.ok) return;
-        const pj = (await pr.json()) as { pending?: ApprovalCard[] };
-        const mj = (await mr.json()) as { missions?: ApprovalMission[] };
-        if (!alive) return;
-        setCards(pj.pending ?? []);
-        setMissions(mj.missions ?? []);
-        setNow(Date.now());
-      } catch { /* the list keeps its last state */ }
-    }
-    void refresh();
-    const poll = setInterval(() => { void refresh(); }, POLL_MS);
-    // A card resolved and the next one raised arrive together: one read per burst.
-    const stop = subscribePendingPermissionChanges(() => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { void refresh(); }, 250);
-    });
-    // A rule proposed or decided anywhere moves its "Need you" card.
-    const stopRules = sseOn('notifications_changed', () => { void refreshRules(); });
-    return () => {
-      alive = false;
-      clearInterval(poll);
-      clearTimeout(timer);
-      stop();
-      stopRules();
-    };
-  }, []);
+  const agentProjects = useAgentProjects(slug);
 
   const rows = useMemo(() => pendingApprovalRows(missions, cards, agentProjects, slug), [missions, cards, agentProjects, slug]);
   const ruleRows = useMemo(() => pendingRuleProposalRows(rules, agentProjects, slug), [rules, agentProjects, slug]);
   const total = rows.length + ruleRows.length;
   const waiting = total > 0;
-
-  const decide = useCallback(async (p: WaitingRule, action: 'accept' | 'reject') => {
-    try {
-      const r = await fetch(decisionUrl(p), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }),
-      });
-      const j = (await r.json().catch(() => ({}))) as { changed?: boolean };
-      if (!r.ok) throw new Error(apiErrorMessage(j, { status: r.status }));
-      if (j.changed === false) toast.info(t('memoryPage.alreadyDecided'));
-      else toast.success(action === 'accept' ? acceptedLine(p) : t('memoryPage.rejected'));
-    } catch (e) { toast.error((e as Error).message); }
-    // Decided or refused, the row shows what is there now.
-    setRules((list) => list.filter((x) => x.id !== p.id));
-    try {
-      const r = await fetch('/api/ui/memory/overview', { cache: 'no-store' });
-      if (r.ok) setRules(((await r.json()) as { proposals?: WaitingRule[] }).proposals ?? []);
-    } catch { /* the next ping reads it */ }
-  }, []);
 
   // The waiting times move while something waits, and only then.
   useEffect(() => {

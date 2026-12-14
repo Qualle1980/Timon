@@ -5,87 +5,32 @@
  * oldest block first. A row opens the task's window on the board, where it
  * is read, edited or sent back to work; the widget itself changes nothing.
  *
- * Load: a task is blocked by its own mission, so the end of a mission says
- * when to read again; the poll only catches a block made by hand, once a
- * minute. The daemon filters by status only: the project is applied here.
+ * The read and its refresh are shared (`blocked-tasks-read.ts`).
  */
 
 import Link from 'next/link';
 import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
-import { daemonMessageText } from '@/lib/api-error';
 import { effectiveProject, useBoardProject } from '@/lib/board-project';
-import { blockerRows, taskHref, type BlockedTask, type BlockerRow } from '@/lib/blockers';
-import { preferStopReason } from '@/lib/stop-reason';
+import { taskHref, type BlockerRow } from '@/lib/blockers';
 import { formatElapsed } from '@/lib/elapsed';
 import { t } from '@/lib/i18n';
-import { sharedGet } from '@/lib/shared-read';
-import { sseOn } from '@/lib/sse-stream';
+import { useAgentProjects } from '@/lib/use-agent-projects';
 import { useEffect, useMemo, useState } from 'react';
-
-const POLL_MS = 60_000;
+import { readBlockerRows, useBlockedTasks } from './blocked-tasks-read';
 
 export function BlockersWidget({ handle, className }: WidgetProps) {
-  const [tasks, setTasks] = useState<BlockedTask[]>([]);
-  const [agentProjects, setAgentProjects] = useState<ReadonlyMap<string, string | null>>(new Map());
-  const [now, setNow] = useState(() => Date.now());
+  const { tasks, readAt } = useBlockedTasks();
+  const [ticked, setNow] = useState(() => Date.now());
+  const now = Math.max(ticked, readAt);
 
   // In a chat's rail the conversation's project decides, then the board's;
   // anywhere else every project is shown.
   const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
+  const agentProjects = useAgentProjects(slug);
 
-  useEffect(() => {
-    if (!slug) return;
-    let alive = true;
-    void (async () => {
-      try {
-        const res = await sharedGet('/api/ui/agents');
-        if (!res.ok) return;
-        const body = (await res.json()) as { agents?: { name: string; project?: string | null }[] };
-        if (alive) setAgentProjects(new Map((body.agents ?? []).map((a) => [a.name, a.project ?? null])));
-      } catch { /* no mapping: only the tasks with a project of their own show until the next read */ }
-    })();
-    return () => { alive = false; };
-  }, [slug]);
-
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function refresh() {
-      try {
-        const res = await fetch('/api/ui/tasks?status=BLOCKED', { cache: 'no-store' });
-        if (!res.ok) return;
-        const body = (await res.json()) as { tasks?: BlockedTask[] };
-        if (!alive) return;
-        setTasks(body.tasks ?? []);
-        setNow(Date.now());
-      } catch { /* the list keeps its last state */ }
-    }
-    void refresh();
-    const poll = setInterval(() => { void refresh(); }, POLL_MS);
-    // Several missions ending together: one read per burst.
-    const stop = sseOn('mission_complete', () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { void refresh(); }, 500);
-    });
-    return () => {
-      alive = false;
-      clearInterval(poll);
-      clearTimeout(timer);
-      stop();
-    };
-  }, []);
-
-  const rows = useMemo(
-    () => blockerRows(tasks, agentProjects, slug, {
-      fallback: t('cockpit.blockers.noReason'),
-      // Prefer "stopped (by the General)" over a coded user_stop that only
-      // says "stopped by hand".
-      readReason: (code, text) => preferStopReason(text, daemonMessageText(code, text)),
-    }),
-    [tasks, agentProjects, slug],
-  );
+  const rows = useMemo(() => readBlockerRows(tasks, agentProjects, slug), [tasks, agentProjects, slug]);
   const blocked = rows.length > 0;
 
   // The blocked times move while something is blocked, and only then.
