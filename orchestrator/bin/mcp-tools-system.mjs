@@ -22,7 +22,8 @@ export const tools = [
     title: 'Check the built-in browser',
     description:
       'Does the project have its built-in browser up? (CLI `timon browser status`). That browser is driven ' +
-      'with the `timon-browser` MCP tools. If it is stopped, start it with browser_start.',
+      'with the `timon-browser` MCP tools, which start it themselves: call them directly. ' +
+      'browser_start is only for a mission without the `timon-browser` tools.',
     inputSchema: { type: 'object', properties: { slug: slugProp } },
   },
   {
@@ -30,6 +31,7 @@ export const tools = [
     title: 'Start the built-in browser',
     description:
       'Starts the project\'s built-in browser, with its persistent profile (CLI `timon browser start`). ' +
+      'Not needed when you have the `timon-browser` tools: they start the browser themselves. ' +
       'The first start may pull the Chromium image and take minutes. A mission already running keeps its ' +
       'old tool config: the `timon-browser` tools appear at its next spawn.',
     inputSchema: { type: 'object', properties: { slug: slugProp } },

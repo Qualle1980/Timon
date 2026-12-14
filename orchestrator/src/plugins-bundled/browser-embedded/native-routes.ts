@@ -172,7 +172,8 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     }
     if (reads.has(action)) {
       if (human) controls.renew(profile.id, actor!);
-      const result = await call(profile.id, command);
+      // A cold start launches Chrome, which outlasts the 20 s default of a command.
+      const result = action === 'start' ? await call(profile.id, command, { timeoutMs: 85_000 }) : await call(profile.id, command);
       if (action === 'status' || action === 'start') return { ...(result as Record<string, unknown>), control: controls.status(profile.id, actor) };
       return result;
     }

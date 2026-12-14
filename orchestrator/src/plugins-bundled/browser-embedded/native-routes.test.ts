@@ -33,6 +33,7 @@ dbApi.createMission(mission, 'native-agent', 'test', undefined, alice.id);
 dbApi.setMissionBrowserProfile(mission, profile.id);
 const missionToken = issueMissionApiToken(mission);
 const calls: { id: string; command: Record<string, unknown> }[] = [];
+const callOptions: { action: unknown; timeoutMs: number | undefined }[] = [];
 let pageOrigin = 'https://login.example';
 let fillRefuses = false;
 let chrome: ChromeDetection = { found: true, binary: { path: '/usr/bin/google-chrome', flavour: 'chrome', name: 'Google Chrome' } };
@@ -42,8 +43,9 @@ app.use(express.json());
 registerNativeBrowserRoutes(app, {
   capabilities: async () => ({ available: true }),
   detectChrome: () => chrome,
-  call: async (id, command) => {
+  call: async (id, command, options) => {
     calls.push({ id, command });
+    callOptions.push({ action: command.action, timeoutMs: options?.timeoutMs });
     if (command.action === 'screenshot') return { data: 'aW1hZ2U=', mimeType: 'image/jpeg', width: 1366, height: 768 };
     if (command.action === 'fillCredential' && fillRefuses) throw new Error(`page said no to ${String(command.password)}`);
     if (command.action === 'fillCredential') return { filled: true, password: command.password };
@@ -345,4 +347,11 @@ test('two fills racing for a once value: one reaches the page, the other is refu
   const journal = dbApi.listSecretAccess(row.secret_id!, 20);
   assert.ok(journal.some((l) => l.kind === 'fill' && l.outcome === 'denied' && l.detail === 'once: already used'));
   assert.ok(!JSON.stringify(journal).includes(VALUE));
+});
+
+test('a mission start waits long enough for a cold Chrome launch, other reads keep the default', async () => {
+  callOptions.length = 0;
+  assert.equal((await call('mission/command', { action: 'start' }, 'mission')).status, 200);
+  assert.equal((await call('mission/command', { action: 'status' }, 'mission')).status, 200);
+  assert.deepEqual(callOptions, [{ action: 'start', timeoutMs: 85_000 }, { action: 'status', timeoutMs: undefined }]);
 });
