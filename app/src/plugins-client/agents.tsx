@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { Plug, Waypoints } from 'lucide-react';
+import { MessageSquare, Plug, Waypoints } from 'lucide-react';
 import { t } from '@/lib/i18n';
 import { AGENTS_LEFT_ZONE, AGENTS_RIGHT_ZONE } from '@/app/agents/agents-widget-rails';
 import { registerWidget } from './widget';
@@ -95,7 +95,9 @@ export const coreAgentsClient: BundledClientPlugin = {
     registerWidget(ctx, { key: 'notifications', zone: 'agents.notifications', widget: { title: t('widgetCatalog.notificationCenter.title'), icon: widgetPicto('notificationCenter'), description: t('widgetCatalog.notificationCenter.description'), zone: AGENTS_LEFT_ZONE, height: 520, minHeight: 200, frame: 'none' }, Component: NotificationRail });
     registerWidget(ctx, { key: 'tasks', widget: { title: t('widgetCatalog.taskQueue.title'), icon: widgetPicto('taskQueue'), description: t('widgetCatalog.taskQueue.description'), zone: AGENTS_RIGHT_ZONE, height: 400, minHeight: 180, frame: 'none' }, Component: QueueRail });
     registerWidget(ctx, { key: 'injections', widget: { title: t('widgetCatalog.injections.title'), icon: widgetPicto('injections'), description: t('widgetCatalog.injections.description'), zone: 'droite', height: 420, minHeight: 200, frame: 'none' }, Component: AgentInjectionsCard });
-    registerNavItem(ctx, { href: '/agents', labelKey: 'nav.agents', icon: Waypoints, order: 30, activeRoutes: ['/chat'] });
+    // The chat has its own entry: the page people use most must not hide behind "Agents".
+    registerNavItem(ctx, { href: '/chat', labelKey: 'nav.chat', icon: MessageSquare, order: 15 });
+    registerNavItem(ctx, { href: '/agents', labelKey: 'nav.agents', icon: Waypoints, order: 30 });
     // Deleted agents, under the trash settings (TODO #476). Same curtain as the
     // Agents page: a viewer who may not open it has no trash to see either.
     if (isNavSurfaceAllowed(ctx.caps, '/agents')) ctx.register({ slot: 'settings.agenttrash' }, AgentTrashPanel);

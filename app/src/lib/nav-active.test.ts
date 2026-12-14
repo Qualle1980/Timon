@@ -23,13 +23,19 @@ test('an alias route lights the entry, its subpaths too, and nothing else does',
   assert.equal(isNavItemActive('/chatter', '/agents', ['/chat']), false);
 });
 
-test('the Agents entry, as mounted, lights on /chat', () => {
+test('the chat has its own entry; Agents no longer lights on /chat', () => {
   resetSlotsForTests();
   register({ slot: 'root', pluginId: '@timon/ui-layout', children: UI_LAYOUT_CHILD_SLOTS }, () => null);
   mountBundledClients(null);
-  const entry = slotEntries('nav.item').find((e) => e.pluginId === '@timon/agents' && e.order === 30);
-  assert.ok(entry, 'the Agents nav entry is registered');
-  const element = (entry.Component as unknown as () => React.ReactElement<{ href: string; activeRoutes?: string[] }>)();
-  assert.equal(element.props.href, '/agents');
-  assert.deepEqual(element.props.activeRoutes, ['/chat']);
+  type Props = { href: string; activeRoutes?: string[] };
+  const props = (order: number) => {
+    const entry = slotEntries('nav.item').find((e) => e.pluginId === '@timon/agents' && e.order === order);
+    assert.ok(entry, `the nav entry with order ${order} is registered`);
+    return (entry.Component as unknown as () => React.ReactElement<Props>)().props;
+  };
+  const chat = props(15);
+  assert.equal(chat.href, '/chat');
+  const agents = props(30);
+  assert.equal(agents.href, '/agents');
+  assert.equal(agents.activeRoutes, undefined);
 });
