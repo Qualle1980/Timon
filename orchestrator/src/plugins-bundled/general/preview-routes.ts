@@ -12,7 +12,7 @@ import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
 import { getAgent, loadConfig } from '../../agent.js';
 import { projectFromCwd } from '../../task-project.js';
-import { generalStore } from '../../db.js';
+import { isGeneralConversation } from '../../general-conversation.js';
 import { tokenMission } from '../../delegation-guard.js';
 import {
   announcePreview,
@@ -58,7 +58,9 @@ function refuseUnlessMissionMayAnnounce(
     return true;
   }
   const missionId = req.auth.missionId;
-  if (generalStore.isGeneralMission(missionId)) return false;
+  // The General announces previews of every project. Its conversation is the main agent's
+  // (`general_missions` stays empty on this setup): L13-7, 13/12/2026, 403 for the General.
+  if (isGeneralConversation(missionId)) return false;
   const own = missionProject(req);
   if (own === project) return false;
   res.status(403).json(apiError(

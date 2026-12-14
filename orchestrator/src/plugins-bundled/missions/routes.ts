@@ -63,7 +63,7 @@ import { scopedDb } from '../../users/scoped-db.js';
 import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
 import { rejectGeneralForm } from '../../general-guard.js';
-import { notePersonTurn } from '../../general-conversation.js';
+import { isGeneralConversation, notePersonTurn } from '../../general-conversation.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
@@ -300,7 +300,7 @@ export function missionMediaRoots(mission: Pick<MissionRow, 'id' | 'agent_name' 
     mission.cwd_override ?? cwd,
     ...providerMediaRoots(mission.id),
   ];
-  if (generalStore.isGeneralMission(mission.id)) {
+  if (isGeneralConversation(mission.id)) {
     for (const row of dbApi.listProjectRows()) {
       if (typeof row.cwd === 'string' && row.cwd.length > 0) roots.push(row.cwd);
     }

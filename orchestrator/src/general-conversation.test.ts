@@ -24,6 +24,8 @@ const { db, dbApi } = await import('./db.js');
 const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('./plugins-bundled/http/auth.js');
 const { createBodyParser } = await import('./kernel/body-parser.js');
 const { registerRoutes: memory } = await import('./plugins-bundled/memory/routes.js');
+const { registerPreviewRoutes } = await import('./plugins-bundled/general/preview-routes.js');
+const { missionMediaRoots } = await import('./plugins-bundled/missions/routes.js');
 const { issueMissionApiToken } = await import('./users/api-tokens.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 const { upsertAgent } = await import('./agent.js');
@@ -68,6 +70,7 @@ const app = express();
 app.use(createDaemonAuthMiddleware({ token: OPERATOR, required: true }));
 app.use(createBodyParser());
 memory(app);
+registerPreviewRoutes(app);
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -119,4 +122,20 @@ test('profile main: the whole ordinary catalog plus the memory tools, never miss
   for (const name of ['agent_list', 'memory_rule_add', 'vault_propose']) {
     assert.equal(toolOffered(main, name), toolOffered(plain, name), `wrong variant: main lost or gained ${name}`);
   }
+});
+
+test('L13-7: the main conversation announces a preview of any project, a coder only of its own', async () => {
+  const body = { project: 'essen', url: 'http://127.0.0.1:4173/', label: 'Vorschau' };
+  assert.equal(await call('POST', '/api/previews', issueMissionApiToken(chat), body), 200,
+    'wrong variant: the General without a general_missions row gets 403 preview_project_denied (13/12/2026)');
+  assert.equal(await call('POST', '/api/previews', issueMissionApiToken(coder), body), 403,
+    'wrong variant: any mission announces for a project not its own');
+});
+
+test('L13-7: chat_show_media reads every project root for the main conversation, not for a coder', () => {
+  const projectRoot = mkdtempSync(join(tmpdir(), 'timon-general-conversation-project-'));
+  dbApi.upsertProject('essen-media', { name: 'Essen', cwd: projectRoot });
+  const rootsOf = (id: string) => missionMediaRoots(dbApi.getMission(id)!);
+  assert.ok(rootsOf(chat).includes(projectRoot), 'wrong variant: the General cannot show a screenshot from a project folder');
+  assert.ok(!rootsOf(coder).includes(projectRoot), 'wrong variant: a coder reads every project folder');
 });

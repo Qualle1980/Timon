@@ -77,7 +77,8 @@ export const tools = [
     description:
       'Blocks until the mission\'s turn ends (or the mission finishes), then returns its assistant text ' +
       '(CLI `timon wait`). `timeout_s` defaults to 120, capped at 600. On timeout it returns ' +
-      '`timed_out: true` and the mission keeps running: call it again.',
+      '`timed_out: true` and the mission keeps running: call it again. When the mission waits on a ' +
+      'permission it returns at once with `pending_permission`: decide it, then wait again.',
     inputSchema: {
       type: 'object',
       properties: { mission_id, timeout_s: { type: 'number', description: 'Seconds to wait, default 120, max 600.' } },
@@ -266,6 +267,11 @@ export const handlers = {
       if (last.status && last.status !== 'running' && last.status !== 'queued') break;
       // A persistent backend keeps its process after the turn: the end of the turn IS the answer.
       if (last.turn_complete && !last.turn_active) { turnEnded = true; break; }
+      // L13-1 (13/12/2026): a worker waiting on a permission waits on the caller. Sitting here
+      // until the timeout let the request expire (300 s) while both waited: return at once.
+      if (last.pending_permission) {
+        return { mission_id: args.mission_id, timed_out: false, status: last.status ?? null, pending_permission: last.pending_permission };
+      }
       await sleep(1500);
     }
     if (!turnEnded && (!last || last.status === 'running' || last.status === 'queued')) {

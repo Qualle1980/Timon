@@ -254,3 +254,16 @@ test('timon wait running across a steer prints the steered turn, not the stopped
   }));
   assert.equal(stdout.trim(), 'done the other way');
 });
+
+test('L13-1: mission_wait returns at once when the worker waits on a permission (wrong: waits until it expires)', async () => {
+  const pending = { tool: 'Bash', created_at: Date.now(), count: 1 };
+  let polls = 0;
+  const started = Date.now();
+  const out = await handlers.mission_wait({ mission_id: 'm-perm', timeout_s: 20 }, {
+    call: async () => { polls += 1; return { status: 'running', turn_active: true, turn_complete: false, pending_permission: pending }; },
+  }) as unknown as { timed_out: boolean; pending_permission?: unknown };
+  assert.equal(out.timed_out, false);
+  assert.deepEqual(out.pending_permission, pending, 'the caller learns what the worker waits on');
+  assert.equal(polls, 1, 'wrong variant: it keeps polling while the request runs out');
+  assert.ok(Date.now() - started < 1000);
+});
