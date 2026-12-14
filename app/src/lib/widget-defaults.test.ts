@@ -24,23 +24,22 @@ const constraints: WidgetConstraints[] = ids.map(id => ({ id, defaultHeight: 260
 test('a fresh install opens on the short arrangement the product ships (05/11/2026)', () => {
   const [add, add2] = ADD_WIDGET_IDS;
   const cockpit = mergeWorkspaceWidgets(null, constraints, '/').filter(w => !w.removed);
-  // The cockpit is an overview with no chat (02/12/2026): the person talks to
-  // the General on `/general`, never on the home page.
-  assert.ok(cockpit.every(w => w.id !== MAIN_AGENT_WIDGET_ID), 'no chat on the cockpit');
+  // The centre of the cockpit is the main agent's chat, as in the original
+  // (the maintainer, 13/12/2026): the person talks to the General here, and
+  // there is no `/general` page of its own any more.
+  const center = cockpit.find(w => w.rail === 'centre');
+  assert.equal(center?.id, MAIN_AGENT_WIDGET_ID);
+  assert.equal(center?.heightMode, 'fill');
   const column = (cards: typeof cockpit, rail: string) => cards.filter(w => w.rail === rail).sort((a, b) => a.rang - b.rang);
   const byRail = (rail: string) => column(cockpit, rail).map(w => w.id);
   const shares = (cards: typeof cockpit, rail: string) => column(cards, rail).map(w => w.fillPercent);
-  assert.deepEqual(byRail('gauche'), ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/agents:notifications']);
-  assert.deepEqual(shares(cockpit, 'gauche'), [34, 33, 33]);
-  // The places (05/12/2026) above what runs.
-  assert.deepEqual(byRail('centre'), ['plugin:@timon/agents:places-card', 'plugin:@timon/agents:tasks', 'plugin:@timon/projects:overview']);
-  assert.deepEqual(shares(cockpit, 'centre'), [22, 46, 32]);
-  assert.deepEqual(byRail('droite'), ['plugin:@timon/kanban:todo', 'plugin:@timon/kanban:pull-requests', 'plugin:@timon/vault:vault-graph']);
-  assert.deepEqual(shares(cockpit, 'droite'), [40, 30, 30]);
-  assert.ok(cockpit.every(w => w.heightMode === 'fill'), 'every card shares the free height');
-  // The General's own view keeps exactly one chat, in its centre.
-  const general = mergeWorkspaceWidgets(null, constraints, '/general').filter(w => !w.removed);
-  assert.deepEqual(general.filter(w => w.id === MAIN_AGENT_WIDGET_ID).map(w => w.rail), ['centre'], 'one chat, on /general');
+  assert.deepEqual(byRail('gauche'), ['plugin:@timon/agents:notifications', add]);
+  assert.deepEqual(shares(cockpit, 'gauche'), [66, 34], 'the notifications take two thirds, "Your widget here" the rest');
+  assert.deepEqual(byRail('centre'), [MAIN_AGENT_WIDGET_ID]);
+  assert.deepEqual(byRail('droite'), ['plugin:@timon/kanban:todo', 'plugin:@timon/agents:tasks']);
+  assert.deepEqual(shares(cockpit, 'droite'), [50, 50]);
+  // `/general` has no arrangement of its own: it forwards to `/`.
+  assert.ok(mergeWorkspaceWidgets(null, constraints, '/general').every(w => w.removed), 'nothing shipped on /general');
   // Frameless and transparent: the cockpit's cards sit on the background
   // rather than in boxes; the dashed placeholder draws its own outline.
   assert.ok(cockpit.filter(w => !isAddWidgetPlaceholder(w.id)).every(w => w.borderless && w.transparent));
@@ -99,7 +98,7 @@ test('a scope that has not answered yet paints nothing, an answered empty one pa
   assert.deepEqual(workspaceWidgets(null, false, constraints, '/'), []);
   assert.deepEqual(workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], false, constraints, '/'), []);
   const fresh = workspaceWidgets(null, true, constraints, '/').filter(w => !w.removed);
-  assert.equal(fresh.length, 9, 'approvals, blockers, notifications; places, tasks, projects; TODO, pull requests, vault');
+  assert.equal(fresh.length, 5, 'notifications, "Your widget here"; the chat; TODO, tasks');
   const stored = workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], true, constraints, '/');
   assert.equal(stored.find(w => w.id === constraints[0]!.id)?.hauteur, 420);
 });
@@ -363,42 +362,20 @@ test('a card split into several widgets hands its place to all of them, as one s
   assert.ok(parts.every((id) => away.find((w) => w.id === id)?.removed === true));
 });
 
-test('/general opens as the General\'s cockpit: the main agent in the centre, both rails filled, its own review stack', () => {
-  const board = mergeWorkspaceWidgets(null, constraints, '/general').filter(w => !w.removed);
-  const column = (rail: string) => board.filter(w => w.rail === rail).sort((a, b) => a.rang - b.rang);
-  assert.deepEqual(column('centre').map(w => w.id), [MAIN_AGENT_WIDGET_ID]);
-  assert.equal(column('centre')[0]?.heightMode, 'fill');
-  // What waits on the person opens the left rail: the open permission cards
-  // and, directly below, the blocked tasks; then the notifications and the
-  // task queue.
-  assert.deepEqual(column('gauche').map(w => w.id),
-    ['plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks']);
-  assert.deepEqual(column('droite').map(w => w.id),
-    ['plugin:@timon/kanban:landings', 'plugin:@timon/kanban:pull-requests', 'plugin:github-issues:issues',
-      'plugin:@timon/kanban:git-branches', 'plugin:@timon/kanban:git-graph', 'plugin:@timon/kanban:plan-next']);
-  // Jobs, Pull requests, Issues, Branches and Graph open as one stack of
-  // tabs, Jobs in front (the person, 13/12/2026: what runs comes first),
-  // under a name of their own: a chat opened here must not fold them into
-  // its "Git" stack.
-  const stack = column('droite').filter(w => w.group);
-  assert.equal(stack.length, 5);
-  assert.equal(new Set(stack.map(w => w.group)).size, 1, 'one stack');
-  assert.notEqual(stack[0]?.group, 'stack:git');
-  assert.deepEqual(stack.filter(w => w.activeTab).map(w => w.id), ['plugin:@timon/kanban:landings']);
-  assert.ok(!column('droite').at(-1)?.group, 'the project TO DO is a card of its own');
-
-  // A chat open on the view keeps the review stack under its own name.
-  const withChat = mergeWorkspaceWidgets(null, constraints, '/general', true).filter(w => !w.removed);
-  assert.ok(withChat.filter(w => w.id.endsWith(':pull-requests') || w.id.endsWith(':landings')).every(w => w.group === stack[0]?.group));
-
-  // A stored layout wins over the starter.
-  const saved = [{ id: MAIN_AGENT_WIDGET_ID, rail: 'droite', rang: 0, hauteur: 420 }];
-  const stored = mergeWorkspaceWidgets(saved, constraints, '/general');
-  assert.equal(stored.find(w => w.id === MAIN_AGENT_WIDGET_ID)?.rail, 'droite');
-  assert.ok(stored.filter(w => w.id !== MAIN_AGENT_WIDGET_ID).every(w => w.removed));
-
-  // The cockpit at `/` is not touched by the General's arrangement: no chat,
-  // no project TO DO, no next packages, no review stack.
-  const home = mergeWorkspaceWidgets(null, constraints, '/').filter(w => !w.removed);
-  assert.ok(home.every(w => w.id !== MAIN_AGENT_WIDGET_ID && !w.id.endsWith(':project-todo') && !w.id.endsWith(':plan-next') && !w.group));
+test('a stored cockpit is never replaced by the shipped arrangement', () => {
+  // The person's own `/` (the maintainer, 13/12/2026: a saved arrangement is
+  // never overwritten nor reset): whatever the starters say, the stored row
+  // is what the board shows, card for card, and nothing shipped is added.
+  const saved = [
+    { id: 'plugin:@timon/missions:pending-approvals', rail: 'gauche', rang: 0, hauteur: 260, heightMode: 'fill', fillPercent: 40 },
+    { id: 'plugin:@timon/agents:tasks', rail: 'centre', rang: 0, hauteur: 400, heightMode: 'fill', fillPercent: 50 },
+    { id: 'plugin:@timon/vault:vault-graph', rail: 'droite', rang: 0, hauteur: 320 },
+  ];
+  const before = JSON.stringify(saved);
+  const board = mergeWorkspaceWidgets(saved, constraints, '/');
+  assert.equal(JSON.stringify(saved), before, 'the stored row is not mutated');
+  for (const card of saved) assert.deepEqual(board.find(w => w.id === card.id), card, card.id);
+  const shown = board.filter(w => !w.removed).map(w => w.id).sort();
+  assert.deepEqual(shown, saved.map(w => w.id).sort(), 'no starter card joins a stored cockpit');
+  assert.ok(board.find(w => w.id === MAIN_AGENT_WIDGET_ID)?.removed, 'not even the chat');
 });

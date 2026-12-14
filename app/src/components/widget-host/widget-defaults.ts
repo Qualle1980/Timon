@@ -53,20 +53,14 @@ function gitStack(rail: string, from: number): Record<string, Starter> {
  * "Your widget here" (`add-widget.ts`) where the person's own will go.
  */
 const STARTERS: Record<string, Record<string, Starter>> = {
-  // The cockpit is an overview with no chat (the maintainer, 02/12/2026): the
-  // person talks to the General only, on `/general`. On the left what waits on
-  // the person, in the centre what runs and on which projects, on the right
-  // the TO DO, what is up for review and the vault.
+  // As in the original (the maintainer, 13/12/2026): the person talks to the
+  // General here, its chat alone in the centre, two cards on each side.
   '/': {
-    'plugin:@timon/missions:pending-approvals': { rail: 'gauche', rang: 0, hauteur: 260, heightMode: 'fill', fillPercent: 34, borderless: true, transparent: true },
-    'plugin:@timon/kanban:blockers': { rail: 'gauche', rang: 1, hauteur: 240, heightMode: 'fill', fillPercent: 33, borderless: true, transparent: true },
-    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 2, hauteur: 420, heightMode: 'fill', fillPercent: 33, borderless: true, transparent: true },
-    'plugin:@timon/agents:places-card': { rail: 'centre', rang: 0, hauteur: 220, heightMode: 'fill', fillPercent: 22, borderless: true, transparent: true },
-    'plugin:@timon/agents:tasks': { rail: 'centre', rang: 1, hauteur: 400, heightMode: 'fill', fillPercent: 46, borderless: true, transparent: true },
-    'plugin:@timon/projects:overview': { rail: 'centre', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 32, borderless: true, transparent: true },
-    'plugin:@timon/kanban:todo': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 40, borderless: true, transparent: true },
-    'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 30, borderless: true, transparent: true },
-    'plugin:@timon/vault:vault-graph': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 30, borderless: true, transparent: true },
+    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 0, hauteur: 520, heightMode: 'fill', fillPercent: 66, borderless: true, transparent: true },
+    [ADD_WIDGET]: { rail: 'gauche', rang: 1, hauteur: 160, heightMode: 'fill', fillPercent: 34 },
+    [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
+    'plugin:@timon/kanban:todo': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
+    'plugin:@timon/agents:tasks': { rail: 'droite', rang: 1, hauteur: 400, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
   },
   // The agents canvas starts bare: one "Your widget here" at the foot of
   // each column, at its own height (`widget-zone.tsx`, `docked`).
@@ -83,26 +77,6 @@ const STARTERS: Record<string, Record<string, Starter>> = {
     'plugin:@timon/files-widget:Files': { rail: 'chat.left.widget', rang: 1, hauteur: 300, heightMode: 'fill', fillPercent: 50 },
     ...gitStack('chat.right.widget', 0),
     'plugin:@timon/docker-supervision:docker': { rail: 'chat.right.widget', rang: GIT_STACK.length, hauteur: 260, heightMode: 'fill', fillPercent: 34 },
-  },
-  // The General's cockpit (general-cockpit-konzept §3): what waits on the
-  // person on the left (the open permission cards, then the blocked tasks), the main agent's chat in the centre as on `/`, and on
-  // the right what is up for review above the project's TO DO. The review
-  // stack has a group of its own: under `stack:git` a chat opened on this
-  // view would fold it into its Git stack.
-  '/general': {
-    'plugin:@timon/missions:pending-approvals': { rail: 'gauche', rang: 0, hauteur: 260, heightMode: 'fill', fillPercent: 22, borderless: true, transparent: true },
-    'plugin:@timon/kanban:blockers': { rail: 'gauche', rang: 1, hauteur: 240, heightMode: 'fill', fillPercent: 22, borderless: true, transparent: true },
-    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 2, hauteur: 420, heightMode: 'fill', fillPercent: 28, borderless: true, transparent: true },
-    'plugin:@timon/agents:tasks': { rail: 'gauche', rang: 3, hauteur: 400, heightMode: 'fill', fillPercent: 28, borderless: true, transparent: true },
-    [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
-    // The work stack, in the person's order (13/12/2026): what runs first and
-    // in front, then what is up for review, then the repository itself.
-    'plugin:@timon/kanban:landings': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review', activeTab: true },
-    'plugin:@timon/kanban:pull-requests': { rail: 'droite', rang: 1, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
-    'plugin:github-issues:issues': { rail: 'droite', rang: 2, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
-    'plugin:@timon/kanban:git-branches': { rail: 'droite', rang: 3, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
-    'plugin:@timon/kanban:git-graph': { rail: 'droite', rang: 4, hauteur: 320, heightMode: 'fill', fillPercent: 50, group: 'stack:general-review' },
-    'plugin:@timon/kanban:plan-next': { rail: 'droite', rang: 5, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
   },
 };
 
