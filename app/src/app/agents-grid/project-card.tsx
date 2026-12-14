@@ -199,7 +199,9 @@ function SignalRow({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-2">
+    // The height of an action button, reserved on every row: a status that
+    // arrives late (git is read a few projects at a time) must not move the card.
+    <div className="flex min-h-[22px] items-center gap-2">
       {/* The glyph carries the severity: the colour dot it replaces was
           redundant and stole 30 px of label from the value, which ended up
           truncated on half the cards. */}
@@ -501,6 +503,7 @@ export function ProjectCard({
         <GrepaiRow api={grepaiApi} watcher={watcher} busy={busy} onAct={grepaiAct} />
         <GitRow
           git={git}
+          hasCwd={!!project.cwd}
           busy={busy}
           manage={manage}
           onPush={() => gitAct('push')}
@@ -774,6 +777,7 @@ function BrowserRow({
 
 function GitRow({
   git,
+  hasCwd,
   busy,
   manage,
   onPush,
@@ -781,6 +785,8 @@ function GitRow({
   onCreate,
 }: {
   git: GitRemote | null;
+  /** The project record has a working directory; without one git is never read. */
+  hasCwd: boolean;
   busy: string | null;
   manage: PermissionAccess;
   onPush: () => void;
@@ -795,7 +801,16 @@ function GitRow({
     <GitBranch className="size-3.5" />
   );
 
-  if (!git) return <SignalRow severity="idle" label={t('agentsGrid.gitPublication')} icon={gitIcon} value="…" />;
+  if (!git) {
+    return (
+      <SignalRow
+        severity="idle"
+        label={t('agentsGrid.gitPublication')}
+        icon={gitIcon}
+        value={hasCwd ? '…' : cwdValue(null)}
+      />
+    );
+  }
   if (git.state === 'no-cwd') {
     return (
       <SignalRow

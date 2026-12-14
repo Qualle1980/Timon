@@ -124,6 +124,8 @@ export function AgentsGridClient() {
   const contentClass = useAgentsContentClass();
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  // Until the list is read, an empty list would name "the main agent" instead of its name.
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [activity, setActivity] = useState<Record<string, number>>({});
   const [watchers, setWatchers] = useState<Record<string, Watcher>>({});
   const [gits, setGits] = useState<Record<string, GitRemote>>({});
@@ -181,6 +183,7 @@ export function AgentsGridClient() {
       if (ar.ok) {
         const j = (await ar.json()) as { agents?: Agent[] };
         setAgents(j.agents ?? []);
+        setAgentsLoaded(true);
       }
       if (actr?.ok) {
         const j = (await actr.json()) as { activity?: Record<string, number> };
@@ -514,7 +517,8 @@ export function AgentsGridClient() {
               title={t('agentsGrid.refreshProjectsAgents')}
             >
               <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
-              {t('agentsGrid.projectCount', { count: visible.length })}
+              {/* "0 projects" while the first read is under way would be a false answer. */}
+              {loading ? '…' : t('agentsGrid.projectCount', { count: visible.length })}
             </Button>
             </div>
           </div>
@@ -589,7 +593,9 @@ export function AgentsGridClient() {
         <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium" asChild>
           <Link href="/chat">
             <MessageSquare className="size-3.5" />
-            {t('agentsGrid.askAgent', { name: mainAgentOf(agents) ?? t('agentsGrid.mainAgentFallback') })}
+            {agentsLoaded
+              ? t('agentsGrid.askAgent', { name: mainAgentOf(agents) ?? t('agentsGrid.mainAgentFallback') })
+              : t('nav.chat')}
           </Link>
         </Button>
 
