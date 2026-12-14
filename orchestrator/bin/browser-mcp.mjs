@@ -80,11 +80,14 @@ function compactBrowserAction(value) {
   if (typeof value.url === 'string' && value.url) out.url = value.url;
   return out;
 }
+// A cold Chrome launch through the desktop outlasts the 25 s of an ordinary command:
+// the first tool call then failed and the agent spent turns retrying (live test 13, ~2 min).
+const START_TIMEOUT_MS = 90_000;
 async function command(action, extra = {}) {
   if (!token) throw new Error('A mission token is required. No fallback browser is permitted.');
   const response = await fetch(`${origin}/api/native-browser/mission/command`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: JSON.stringify({ ...extra, action }), signal: AbortSignal.timeout(25_000), redirect: 'error',
+    body: JSON.stringify({ ...extra, action }), signal: AbortSignal.timeout(action === 'start' ? START_TIMEOUT_MS : 25_000), redirect: 'error',
   });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || `Browser request failed (${response.status}).`);

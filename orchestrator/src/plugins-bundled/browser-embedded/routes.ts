@@ -17,7 +17,7 @@ import { apiError } from '../../api-error.js';
 function rejectBoundMission(req: Request, res: Response): boolean {
   const mission = req.auth?.missionId ? scopedDb(viewerFromRequest(req)).getMission(req.auth.missionId) : null;
   if (!mission?.browser_profile_resolved) return false;
-  res.status(403).json(apiError('browser_profile_bound', 'This mission may only use its assigned browser profile through the managed browser API.'));
+  res.status(403).json(apiError('browser_profile_bound', 'This mission may only use its assigned browser profile through the managed browser API: call the `timon-browser` tools directly, they start the browser themselves.'));
   return true;
 }
 
