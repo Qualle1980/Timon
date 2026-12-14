@@ -16,7 +16,7 @@ function boardStorage(): Storage | null {
 }
 
 /**
- * Brings `/general` back to the project picked last: the menu entry links to
+ * Brings the cockpit back to the project picked last: the menu entry links to
  * the bare view. Picking "All projects" forgets the pick, so the bare view
  * then stays as it is.
  */

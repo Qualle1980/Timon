@@ -1,0 +1,27 @@
+'use client';
+
+import { useSearchParams } from 'next/navigation';
+import { BOARD_VIEW, boardFocus } from '@/lib/board-project';
+import { BoardProjectPicker, useRestoreBoardFocus } from './board-project-picker';
+import { BoardActivityLine } from './board-activity-line';
+
+/**
+ * The line on top of the cockpit: which project the board shows, and what
+ * runs right now. It was the head of the `/general` board; the General talks
+ * on the cockpit now (the maintainer, 13/12/2026), so it moved here with it.
+ * Outside the board, above both swipe panes, so the phone shows it on both.
+ *
+ * `?focus=<slug>` points the whole board at one project
+ * (`lib/board-project.ts`); the bare cockpit returns to the last pick.
+ */
+export function CockpitHeader() {
+  const params = useSearchParams();
+  const focus = boardFocus(BOARD_VIEW, params);
+  useRestoreBoardFocus(focus, true);
+  return (
+    <div className="flex min-w-0 shrink-0 items-center">
+      <BoardProjectPicker focus={focus} />
+      <BoardActivityLine />
+    </div>
+  );
+}

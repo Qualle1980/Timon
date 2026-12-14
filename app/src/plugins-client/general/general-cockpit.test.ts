@@ -31,5 +31,5 @@ test('the redirect keeps the board focus of the link, nothing else', () => {
   assert.equal(generalRedirectHref(params('focus=')), '/');
   assert.equal(generalRedirectHref(params('focus=%20%20')), '/');
   assert.equal(generalRedirectHref(params('focus=trinkwasser')), '/?focus=trinkwasser');
-  assert.equal(generalRedirectHref(params('focus=a%20b&x=1')), '/?focus=a+b');
+  assert.equal(generalRedirectHref(params('focus=a%20b&x=1')), '/?focus=a%20b');
 });

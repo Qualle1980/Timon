@@ -19,7 +19,7 @@ function memoryStorage(): Storage {
 
 test('a project the main agent created moves the board on screen and is kept for the next visit', () => {
   const onBoard = memoryStorage();
-  assert.equal(applyBoardFocus({ project: 'calc' }, '/general', onBoard), '/general?focus=calc');
+  assert.equal(applyBoardFocus({ project: 'calc' }, '/', onBoard), '/?focus=calc');
   assert.equal(readBoardFocus(onBoard), 'calc');
   // Elsewhere the person is not pulled off their page; the board opens on it next time.
   const elsewhere = memoryStorage();
@@ -30,7 +30,7 @@ test('a project the main agent created moves the board on screen and is kept for
 test('a malformed board focus changes nothing (wrong: a crafted slug lands in the address)', () => {
   const storage = memoryStorage();
   for (const bad of [null, 'calc', { project: 42 }, { project: '' }, { project: '../x?y' }, { project: 'a'.repeat(65) }]) {
-    assert.equal(applyBoardFocus(bad, '/general', storage), null);
+    assert.equal(applyBoardFocus(bad, '/', storage), null);
   }
   assert.equal(readBoardFocus(storage), null);
 });
@@ -47,7 +47,7 @@ test('the chat project beats the board project, which beats the widget\'s own pi
   assert.equal(effectiveProject(null, null, 'all'), 'all');
 });
 
-test('on /general, "All projects" suppresses the widget\'s own pick; a focus keeps it', () => {
+test('on the cockpit, "All projects" suppresses the widget\'s own pick; a focus keeps it', () => {
   assert.equal(resolveBoardProject('chat', { kind: 'all' }, 'picked'), 'chat');
   assert.equal(resolveBoardProject(null, { kind: 'one', project: 'alpha' }, 'picked'), 'alpha');
   assert.equal(resolveBoardProject(null, { kind: 'all' }, 'picked'), null);
@@ -56,30 +56,32 @@ test('on /general, "All projects" suppresses the widget\'s own pick; a focus kee
   assert.equal(resolveBoardProject(null, { kind: 'off' }, 'all'), 'all');
 });
 
-test('the board project is read from ?focus= on /general only', () => {
-  assert.equal(boardFocus('/general', params('focus=alpha')), 'alpha');
-  assert.equal(boardFocus('/general', params('focus=%20beta%20')), 'beta');
-  assert.equal(boardFocus('/general', params('')), null, 'no parameter: all projects');
-  assert.equal(boardFocus('/general', params('focus=')), null);
-  assert.equal(boardFocus('/general', params('project=alpha')), null, '?project= is not the board\'s');
-  assert.equal(boardFocus('/general', null), null);
-  for (const view of ['/', '/chat', '/agents', '/general/x', null]) {
-    assert.equal(boardFocus(view, params('focus=alpha')), null, `outside /general (${view})`);
+// The board moved from `/general` to the cockpit (the maintainer, 13/12/2026).
+test('the board project is read from ?focus= on the cockpit only', () => {
+  assert.equal(boardFocus('/', params('focus=alpha')), 'alpha');
+  assert.equal(boardFocus('/', params('focus=%20beta%20')), 'beta');
+  assert.equal(boardFocus('/', params('')), null, 'no parameter: all projects');
+  assert.equal(boardFocus('/', params('focus=')), null);
+  assert.equal(boardFocus('/', params('project=alpha')), null, '?project= is not the board\'s');
+  assert.equal(boardFocus('/', null), null);
+  for (const view of ['/general', '/chat', '/agents', '/general/x', null]) {
+    assert.equal(boardFocus(view, params('focus=alpha')), null, `outside the cockpit (${view})`);
   }
 });
 
 test('boardScope tells "all projects" apart from off the board', () => {
-  assert.deepEqual(boardScope('/general', params('')), { kind: 'all' });
-  assert.deepEqual(boardScope('/general', params('focus=alpha')), { kind: 'one', project: 'alpha' });
+  assert.deepEqual(boardScope('/', params('')), { kind: 'all' });
+  assert.deepEqual(boardScope('/', null), { kind: 'all' });
+  assert.deepEqual(boardScope('/', params('focus=alpha')), { kind: 'one', project: 'alpha' });
   assert.deepEqual(boardScope('/chat', params('focus=alpha')), { kind: 'off' });
-  assert.deepEqual(boardScope('/', null), { kind: 'off' });
+  assert.deepEqual(boardScope('/general', params('focus=alpha')), { kind: 'off' }, 'the former board only forwards');
 });
 
 test('the picker writes ?focus=, no parameter for all projects', () => {
-  assert.equal(focusHref('alpha'), '/general?focus=alpha');
-  assert.equal(focusHref('a b&c'), '/general?focus=a%20b%26c');
-  assert.equal(focusHref(null), '/general');
-  assert.equal(boardFocus('/general', new URL(`http://x${focusHref('a b&c')}`).searchParams), 'a b&c');
+  assert.equal(focusHref('alpha'), '/?focus=alpha');
+  assert.equal(focusHref('a b&c'), '/?focus=a%20b%26c');
+  assert.equal(focusHref(null), '/');
+  assert.equal(boardFocus('/', new URL(`http://x${focusHref('a b&c')}`).searchParams), 'a b&c');
 });
 
 test('the last pick is remembered, and a storage that throws is ignored', () => {
