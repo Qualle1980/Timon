@@ -35,7 +35,7 @@ import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-ori
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { personOnlyReason } from '../../general/person-only.js';
-import { decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
+import { answerOpenQuestionFromChat, decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { queryPersonOk } from '../general/routes.js';
 import { resolve } from '../../settings.js';
@@ -365,6 +365,23 @@ export function personWrote(req: Pick<Request, 'auth'>, origin: UserEventOrigin 
 function notePersonMessage(missionId: string): void {
   dbApi.markMissionUserEngaged(missionId);
   notePersonTurn(missionId);
+}
+
+/**
+ * The person's own chat message, as the answer to the open question card of
+ * `missionId` (`answerOpenQuestionFromChat`). Attended like an answer given in
+ * the card: a replay into an idle mission is the person's turn. False when no
+ * question card was open: the message then goes its usual way.
+ */
+function answerQuestionFromChat(req: Pick<Request, 'auth'>, missionId: string, text: string): boolean {
+  const userId = req.auth?.user?.id ?? null;
+  const answered = runAttendedByPerson(
+    missionId,
+    () => answerOpenQuestionFromChat(missionId, text, userId ? { kind: 'user', id: userId } : undefined),
+    { userId },
+  );
+  if (answered) notePersonMessage(missionId);
+  return answered !== null;
 }
 
 /** Kanban sentence for a DELETE stop: the General's token vs a person at the screen. */
@@ -1452,6 +1469,12 @@ export function registerRoutes(
     const origin = agentCallerOrigin(req);
     if (refusePersonToWorker(req, res, m.id, origin)) return;
     const person = personWrote(req, origin);
+    // A plain message of the person answers the question card the turn waits on (L13-8).
+    if (person && !body.images?.length && body.attachments == null && body.pasted == null
+      && answerQuestionFromChat(req, m.id, body.input)) {
+      res.json({ ok: true, answered_question: true });
+      return;
+    }
     // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
     // decided for this call only — not for later automated turns of the mission.
     const outcome = await (person
@@ -1489,6 +1512,13 @@ export function registerRoutes(
     const turn = reply.target
       ? composeChatTurn({ expanded: parsed.data.input }, [], undefined, undefined, reply.target)
       : { text: parsed.data.input, presentation: undefined };
+    // Typed into the chat while the turn waits on a question card: the message
+    // answers the card, as the form would (L13-8), instead of waiting behind it.
+    if (personWrote(req, agentCallerOrigin(req)) && !parsed.data.images?.length
+      && answerQuestionFromChat(req, owned.id, parsed.data.input)) {
+      res.json({ ok: true, method: 'question_answered' });
+      return;
+    }
     try {
       const origin = agentCallerOrigin(req);
       const steer = () => steerMission(owned.id, turn.text, origin, parsed.data.images, turn.presentation);
