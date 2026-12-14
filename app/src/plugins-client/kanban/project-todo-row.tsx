@@ -14,6 +14,18 @@ import type { KanbanTodoCardValue } from './kanban-card-context';
 import { AuthorBadge } from './project-todo-tag-chips';
 import { TodoActions, TodoAttachmentCount, TodoBadges, todoHasActions, useTodoHasBadges } from './todo-card-parts';
 
+/** Small plan-stage label; absent when the daemon is older than plan stages. */
+function StageBadge({ stage }: { stage: NonNullable<KanbanTodoCardValue['item']['stage']> }): ReactElement {
+  return (
+    <span
+      data-todo-stage={stage}
+      className="inline-flex items-center rounded-md border border-transparent bg-foreground/[0.06] px-1.5 py-px text-[10.5px] font-medium leading-4 text-muted-foreground"
+    >
+      {t(`projectTodo.stage.${stage}`)}
+    </span>
+  );
+}
+
 export function TodoRow({ card }: { card: KanbanTodoCardValue }): ReactElement {
   const { item, show } = card;
   const done = item.status === 'done';
@@ -21,6 +33,7 @@ export function TodoRow({ card }: { card: KanbanTodoCardValue }): ReactElement {
   const project = show.project && item.project;
   const author = show.author && item.author;
   const files = (item.attachment_count ?? 0) > 0;
+  const stage = item.stage ?? null;
   return (
     <BoardCard
       as="li"
@@ -29,9 +42,10 @@ export function TodoRow({ card }: { card: KanbanTodoCardValue }): ReactElement {
       corner={show.id ? `#${item.id}` : undefined}
       title={item.text}
       // The row has no meta line: the 📎 joins the tags.
-      badges={(hasBadges || project || author || files) ? (
+      badges={(hasBadges || project || author || files || stage) ? (
         <>
           {hasBadges && <TodoBadges item={item} />}
+          {stage && <StageBadge stage={stage} />}
           {project && <span>{project}</span>}
           {author && <AuthorBadge author={author} links={item.links} />}
           {files && <TodoAttachmentCount item={item} />}

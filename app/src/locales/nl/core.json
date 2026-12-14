@@ -3222,7 +3222,18 @@
     "chooseProject": "Project kiezen",
     "noProjectOption": "— kiezen —",
     "open": "Open",
+    "inProgress": "Bezig",
     "done": "Klaar",
+    "stage": {
+      "todo": "Te doen",
+      "in_progress": "bezig",
+      "review": "Review",
+      "rework": "Nabewerking",
+      "integrate": "wordt geïntegreerd",
+      "done": "Klaar",
+      "stuck": "vastgelopen",
+      "dropped": "verworpen"
+    },
     "filter": "Ideeën tonen",
     "filterType": "Filteren op type",
     "filterChip": "{type} — {count}",

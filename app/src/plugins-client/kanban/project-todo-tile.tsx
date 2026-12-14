@@ -99,7 +99,7 @@ export function ProjectTodoTile({
   const [counts, setCounts] = useState<ProjectTodoCounts | null>(null);
   const [tronque, setTronque] = useState(false);
   const [chargement, setChargement] = useState(true);
-  const [vueChoisie, setVue] = useState<'open' | 'done'>('open');
+  const [vueChoisie, setVue] = useState<'open' | 'promoted' | 'done'>('open');
   const [creation, setCreation] = useState(false);
   const [detailId, setDetailId] = useState<number | null>(null);
   const detail = detailId === null ? null : items.find((i) => i.id === detailId) ?? null;
@@ -122,10 +122,21 @@ export function ProjectTodoTile({
   const projet = scope.kind === 'project' ? scope.slug : null;
   const inerte = scope.kind === 'project' && !projet;
 
-  // Reopening the last done idea must not strand the tile on an empty list.
-  // Read across every type: a type filter must not flip the view.
+  // Open if it has rows, else In progress, else Done. A type filter must not
+  // flip the view: totals are read across every type. Keep the user's pick
+  // when that tab still has rows.
+  const totalOuverts = statusTotal(counts, 'open');
+  const totalPromus = statusTotal(counts, 'promoted');
   const totalFaits = statusTotal(counts, 'done');
-  const vue = totalFaits > 0 ? vueChoisie : 'open';
+  const vue: 'open' | 'promoted' | 'done' = (() => {
+    if (!counts) return vueChoisie;
+    const totals = { open: totalOuverts, promoted: totalPromus, done: totalFaits };
+    if (totals[vueChoisie] > 0) return vueChoisie;
+    if (totals.open > 0) return 'open';
+    if (totals.promoted > 0) return 'promoted';
+    if (totals.done > 0) return 'done';
+    return vueChoisie;
+  })();
   const typesKey = [...types].sort().join(',');
   // Only the latest answer lands: a click on a chip must not be overwritten
   // by the slower answer to the click before.
@@ -161,8 +172,14 @@ export function ProjectTodoTile({
 
   useEffect(() => {
     const unsubscribe = subscribeProjectTodoChanges(realtime, () => { void load(); });
+    // plans.changed is the Uhrwerk signal for a package's stage; fall back to
+    // the notebook event alone when the daemon is older.
+    const offPlans = realtime.subscribe('plans.changed', () => { void load(); });
     void load();
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      offPlans();
+    };
   }, [load, realtime]);
   // An idea's landing badge moves with its jobs, which the notebook's own
   // signal does not announce. Not narrowed to the project: an idea may be
@@ -191,8 +208,9 @@ export function ProjectTodoTile({
   );
 
   // Each control counts what pressing it would show, given the other one:
-  // Open/Done count the selected types, a type chip counts the current view.
+  // Open / In progress / Done count the selected types, a type chip the view.
   const ouvertsFiltres = counts?.byStatus.open ?? 0;
+  const promusFiltres = counts?.byStatus.promoted ?? 0;
   const faitsFiltres = counts?.byStatus.done ?? 0;
   const parType = counts?.byUrgency[vue] ?? NO_CHIPS;
   const puces = visibleUrgencyKeys(parType, types);
@@ -270,6 +288,12 @@ export function ProjectTodoTile({
             {t('projectTodo.open')}
             <span className="tabular-nums">{chargement ? '…' : ouvertsFiltres}</span>
           </button>
+          {totalPromus > 0 && (
+            <button type="button" aria-pressed={vue === 'promoted'} onClick={() => setVue('promoted')} className={cn(widgetSegmentClass(vue === 'promoted'), SEGMENT_COMPACT)}>
+              {t('projectTodo.inProgress')}
+              <span className="tabular-nums">{chargement ? '…' : promusFiltres}</span>
+            </button>
+          )}
           <button type="button" aria-pressed={vue === 'done'} disabled={totalFaits === 0} onClick={() => setVue('done')} className={cn(widgetSegmentClass(vue === 'done'), SEGMENT_COMPACT)}>
             {t('projectTodo.done')}
             <span className="tabular-nums">{chargement ? '…' : faitsFiltres}</span>
@@ -354,7 +378,11 @@ export function ProjectTodoTile({
                   item: it,
                   show: { id: display.showId, author: display.showAuthor, project: scope.kind === 'all' },
                   open: () => setDetailId(it.id),
-                  toggleDone: () => void patch(it.id, { status: it.status === 'done' ? 'open' : 'done' }),
+                  // The daemon refuses PATCH to promoted; a running chain must
+                  // not be ticked done from the notebook.
+                  toggleDone: it.status === 'promoted'
+                    ? null
+                    : () => void patch(it.id, { status: it.status === 'done' ? 'open' : 'done' }),
                   handoff: it.project ? () => void handOffIdea(it.id) : null,
                   remove: () => void supprimer(it.id),
                 }}
