@@ -178,6 +178,100 @@
       "skillSave": "Save",
       "skillApprove": "Approve",
       "skillRevoke": "Revoke"
+    },
+    "evaluation": {
+      "title": "Evaluation",
+      "unavailable": "Evaluation not available.",
+      "off": "Evaluation is switched off.",
+      "empty": "Nothing evaluated yet.",
+      "trial": "Trial",
+      "trialHint": "The first 14 days are a trial: the rules are still being checked.",
+      "average": "Ø {score} points ({days, plural, one {# day} other {# days}})",
+      "evaluated": "{count, plural, one {# job evaluated} other {# jobs evaluated}}",
+      "withoutRework": "Without rework: {count} of {of}",
+      "ciFirstGreen": "CI green the first time: {count} of {of}",
+      "corrections": "Corrections from you: {n}",
+      "agreement": "Evaluator hit rate: {percent} %",
+      "agreementNone": "Evaluator hit rate: no vote yet",
+      "chainIntact": "Record intact",
+      "chainBroken": "Record was altered",
+      "untitled": "Untitled job",
+      "points": "{score} points",
+      "noScore": "Not scorable",
+      "reviewerRole": "Reviewer",
+      "detailLoading": "Reading the evaluation…",
+      "detailUnreadable": "This evaluation could not be read.",
+      "judged": "With model judgement",
+      "measuredOnly": "Measured values only",
+      "dimensionScore": "{score} points, weight {weight}",
+      "notScorable": "Not scorable, weight {weight}",
+      "seconds": "{n} s",
+      "minutes": "{n} min",
+      "hoursMinutes": "{h} h {m} min",
+      "cost": "${amount}",
+      "word": {
+        "good": "good",
+        "medium": "medium",
+        "weak": "weak"
+      },
+      "dimension": {
+        "outcome": "Result",
+        "rework": "Rework",
+        "ci": "CI",
+        "corrections": "Corrections from you",
+        "speed": "Speed (whole run)",
+        "cost": "Cost",
+        "verdictReadable": "Verdict readable",
+        "verdictHeld": "Verdict held"
+      },
+      "outcome": {
+        "merged": "merged",
+        "done": "done",
+        "failed": "failed",
+        "waiting": "waiting",
+        "cancelled": "cancelled"
+      },
+      "ci": {
+        "success": "green",
+        "failure": "red",
+        "pending": "pending"
+      },
+      "review": {
+        "pass": "passed",
+        "changes_requested": "changes requested",
+        "cannot_review": "could not review",
+        "unknown": "unreadable",
+        "none": "no review"
+      },
+      "line": {
+        "outcome": "Result: {outcome}",
+        "rounds": "Review rounds: {n}",
+        "failedRuns": "Failed runs: {n}",
+        "quotaDeaths": "Stopped by quota (not counted): {n}",
+        "ci": "CI first {first}, at the end {last}",
+        "ciLast": "CI at the end: {last}",
+        "redRounds": "Red rounds: {n}",
+        "corrections": "Corrections from you: {n}",
+        "durationUsual": "Whole run: {duration}, usually {usual}",
+        "duration": "Whole run: {duration}",
+        "samples": "Compared runs: {n}",
+        "costUsual": "Cost: {cost}, usually {usual}",
+        "cost": "Cost: {cost}",
+        "verdict": "First review: {verdict}"
+      },
+      "deduction": {
+        "sentence": "Biggest deduction: {what}",
+        "failed": "job failed",
+        "rounds": "{count, plural, one {# review round} other {# review rounds}}",
+        "failedRuns": "{count, plural, one {# failed run} other {# failed runs}}",
+        "ciRed": "CI red at the end",
+        "ciRedFirst": "CI red first, then green",
+        "corrections": "{count, plural, one {# correction from you} other {# corrections from you}}",
+        "slow": "whole run {duration}, usually {usual}",
+        "costly": "cost {cost}, usually {usual}",
+        "verdictUnreadable": "verdict not readable",
+        "verdictBroke": "verdict did not hold"
+      }
     }
   }
 }
