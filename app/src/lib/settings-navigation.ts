@@ -71,7 +71,7 @@ export function providersListHref(): string {
  */
 export function openSettingsFromAnywhere(target: SettingsTarget = DEFAULT_TARGET): void {
   if (typeof window === 'undefined') return;
-  window.history.pushState(window.history.state, '', settingsHref(target));
+  window.history.pushState(null, '', settingsHref(target));
 }
 
 export function useSettingsNavigation(): {
@@ -84,26 +84,29 @@ export function useSettingsNavigation(): {
   // Back does not replay every tab visited. Through the history API, not the
   // router: the dialog only reads the query, and a router navigation re-fetched
   // the page from the server first, which on the chat page left the gear
-  // without an answer for seconds. Next keeps `useSearchParams` in step.
+  // without an answer for seconds. Next keeps `useSearchParams` in step, but
+  // only for a state of ours: handed its own (`__NA`), it takes the call for
+  // one of its internals and leaves the query untouched, so the gear changed
+  // the address and never opened the dialog. `null`: Next copies its state.
   const open = useCallback((target: SettingsTarget = DEFAULT_TARGET) => {
-    window.history.pushState(window.history.state, '', settingsHref(target));
+    window.history.pushState(null, '', settingsHref(target));
   }, []);
   const select = useCallback((target: SettingsTarget) => {
-    window.history.replaceState(window.history.state, '', settingsHref(target));
+    window.history.replaceState(null, '', settingsHref(target));
   }, []);
   const selectAccount = useCallback((view: SettingsAccountView) => {
     const url = currentUrl();
     url.searchParams.set(SETTINGS_PARAM, view);
     url.searchParams.delete(PROVIDER_PARAM);
     url.searchParams.delete(ADD_PROVIDER_PARAM);
-    window.history.replaceState(window.history.state, '', relative(url));
+    window.history.replaceState(null, '', relative(url));
   }, []);
   const close = useCallback(() => {
     const url = currentUrl();
     url.searchParams.delete(SETTINGS_PARAM);
     url.searchParams.delete(PROVIDER_PARAM);
     url.searchParams.delete(ADD_PROVIDER_PARAM);
-    window.history.replaceState(window.history.state, '', relative(url));
+    window.history.replaceState(null, '', relative(url));
   }, []);
   return { open, select, selectAccount, close };
 }
