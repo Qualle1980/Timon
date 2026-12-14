@@ -47,8 +47,11 @@ export function workspaceRoute(view: string, params: URLSearchParams): Workspace
  * resolves the next workspace before committing (`preloadWorkspace`): one
  * list, so the two cannot drift into a switch that paints a row empty.
  */
-export const WORKSPACE_LAYOUT_ROWS: ReadonlyArray<{ suffix: string; legacy?: string }> = [
-  { suffix: 'widgets', legacy: 'cockpit' },
+export const WORKSPACE_LAYOUT_ROWS: ReadonlyArray<{ suffix: string; legacy?: string; former?: true }> = [
+  // The cards are the one row a view takes over from the page it replaced
+  // (`FORMER_VIEWS`): the rest of that page (a split, a chat's columns) is
+  // not what its grid looked like, and would surprise on the canvas.
+  { suffix: 'widgets', legacy: 'cockpit', former: true },
   { suffix: 'columns', legacy: 'chat.columns' },
   { suffix: 'appearance', legacy: 'chat.appearance' },
   // The island workspace of the view: without it, a split view would
@@ -79,6 +82,9 @@ export type InitialWorkspace = {
    *  that reads them (`lib/layout-handover.ts`). */
   previousKey?: string | null;
   previousOwner?: string | null;
+  /** `key` of the page this view took over (`FORMER_VIEWS`): its cards are
+   *  handed over once. */
+  formerKey?: string | null;
   owner: string;
   project: string | null;
   view: string;
@@ -86,8 +92,17 @@ export type InitialWorkspace = {
 
 /**
  * Where the row `<key>.<suffix>` takes its first value from: the same row
- * under the workspace's previous key (consumed), then `shared` (kept).
+ * under the workspace's previous key (consumed), then under the key of the
+ * page the view took over, `formerKey` (consumed: handed over once, so a reset
+ * of the view never brings the old page back), then `shared` (kept).
  */
-export function workspaceRowHandover(previousKey: string | null | undefined, suffix: string, shared?: string): LayoutHandover {
-  return rowHandover(previousKey ? `${previousKey}.${suffix}` : null, shared);
+export function workspaceRowHandover(
+  previousKey: string | null | undefined,
+  suffix: string,
+  shared?: string,
+  formerKey?: string | null,
+): LayoutHandover {
+  const chain = [...rowHandover(previousKey ? `${previousKey}.${suffix}` : null)];
+  if (formerKey) chain.push({ scope: `${formerKey}.${suffix}`, consumed: true });
+  return [...chain, ...rowHandover(null, shared)];
 }

@@ -16,6 +16,14 @@ test('a view row hands over from the same suffix under the previous key', () => 
   assert.deepEqual(workspaceRowHandover(null, 'islands'), []);
 });
 
+test('a view that took over a page reads its row after the previous key, consumed, before the shared one', () => {
+  assert.deepEqual(workspaceRowHandover('v2.old', 'widgets', 'cockpit', 'v2.general'), [
+    { scope: 'v2.old.widgets', consumed: true }, { scope: 'v2.general.widgets', consumed: true }, { scope: 'cockpit' },
+  ]);
+  assert.deepEqual(workspaceRowHandover(null, 'widgets', 'cockpit', 'v2.general'), [{ scope: 'v2.general.widgets', consumed: true }, { scope: 'cockpit' }]);
+  assert.deepEqual(workspaceRowHandover(null, 'widgets', 'cockpit', null), [{ scope: 'cockpit' }]);
+});
+
 test('the identity of a chain is its content, kept and consumed sources apart', () => {
   assert.equal(handoverKey(rowHandover('a', 'b')), handoverKey(rowHandover('a', 'b')));
   assert.notEqual(handoverKey(rowHandover('a')), handoverKey('a'));

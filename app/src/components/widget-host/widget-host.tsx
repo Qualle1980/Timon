@@ -265,7 +265,8 @@ export function WidgetHost({ children }: { children: React.ReactNode }) {
   const workspace = useWorkspaceLayout();
   const { raw: stored, update: updateLayout, ready, known } = useStoredLayout(
     workspace.key ? `${workspace.key}.widgets` : null,
-    workspaceRowHandover(workspace.previousKey, 'widgets', 'cockpit'),
+    // On `/`, the cards the former `/general` page held come next (`FORMER_VIEWS`).
+    workspaceRowHandover(workspace.previousKey, 'widgets', 'cockpit', workspace.formerKey),
   );
   const [dragging, setDragging] = useState<string | null>(null);
   // The whole widget in the hand, not a label: a snapshot taken at pickup.
