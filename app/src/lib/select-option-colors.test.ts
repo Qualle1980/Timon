@@ -13,8 +13,9 @@ const css = readFileSync(path.join(here, '..', 'styles/globals.css'), 'utf8');
 
 test('select options use the menu surface and its text colour', () => {
   const rule = /select option, select optgroup \{([^}]*)\}/.exec(css);
+  const body = rule?.[1] ?? '';
   assert.ok(rule, 'a rule for select options');
-  assert.match(rule[1], /background-color: hsl\(var\(--popover\)\)/);
-  assert.match(rule[1], /color: hsl\(var\(--popover-foreground\)\)/);
+  assert.match(body, /background-color: hsl\(var\(--popover\)\)/);
+  assert.match(body, /color: hsl\(var\(--popover-foreground\)\)/);
 });
 
