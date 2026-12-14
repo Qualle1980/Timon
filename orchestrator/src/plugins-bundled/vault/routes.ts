@@ -11,8 +11,13 @@ import { getVaultGraph, getVaultNote } from '../../vault-graph.js';
 import { apiError } from '../../api-error.js';
 
 export function registerRoutes(app: Router): void {
-  app.get('/api/vault/graph', (_req, res) => {
-    res.json({ ...getVaultGraph(), configured: Boolean(configuredVaultRoot()) });
+  app.get('/api/vault/graph', async (_req, res) => {
+    try {
+      res.json({ ...(await getVaultGraph()), configured: Boolean(configuredVaultRoot()) });
+    } catch (err) {
+      console.warn('[vault] graph failed:', (err as Error).message);
+      res.status(500).json(apiError('vault_graph_failed', 'the vault graph could not be built'));
+    }
   });
 
   app.get('/api/vault/disc', (_req, res) => {

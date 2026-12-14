@@ -1,6 +1,7 @@
-import { realpathSync, type FSWatcher, readFileSync, readdirSync, statSync, watch } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
-import { configuredVaultRoot } from './vault-root.js';
+import { realpathSync, type FSWatcher, readFileSync, statSync, watch } from 'node:fs';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { VAULT_SKIP_DIRS, configuredVaultRoot } from './vault-root.js';
 
 let VAULT_ROOT = '';
 let watcher: FSWatcher | null = null;
@@ -11,6 +12,8 @@ function refreshRoot(): void {
   watcher = null;
   watchInitialized = false;
   cachedGraph = null;
+  building = null;
+  generation++;
   VAULT_ROOT = root;
 }
 
@@ -113,36 +116,72 @@ export function resolveWikilink(
 
 // --- Graph builder ---
 
-function buildGraph(): VaultGraph {
+/** Notes read between two yields to the event loop: small enough that a request never waits long. */
+const NOTES_PER_SLICE = 25;
+
+const yieldToLoop = (): Promise<void> => new Promise((done) => setImmediate(done));
+
+/** True when a folder holds copies, not notes (`backups`, search mirrors, dot folders). */
+function skippedFolder(name: string): boolean {
+  return name.startsWith('.') || VAULT_SKIP_DIRS.has(name) || VAULT_SKIP_DIRS.has(name.toLowerCase());
+}
+
+/** True when a path relative to the vault lies in a skipped folder (watcher events). */
+export function inSkippedFolder(relPath: string): boolean {
+  const parts = relPath.split(/[\\/]/);
+  parts.pop();
+  return parts.some((part) => part !== '' && skippedFolder(part));
+}
+
+/** The `.md` files of the vault, relative to it, without descending into skipped folders. */
+async function listNotes(root: string): Promise<string[]> {
+  const notes: string[] = [];
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let entries;
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skippedFolder(entry.name)) stack.push(abs);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        notes.push(relative(root, abs));
+      }
+    }
+  }
+  return notes;
+}
+
+/**
+ * Reads every note and links them. Asynchronous and sliced: the walk of a large vault on a USB
+ * disk took 75 to 255 s and, done in one synchronous run, froze the daemon for that long (the app
+ * lost its requests with ECONNRESET, 14/12/2026). Copy folders are skipped: in a personal vault
+ * they held 83 % of the notes.
+ */
+async function buildGraph(root: string): Promise<VaultGraph> {
   const nodes: NoteNode[] = [];
   const nodeMap = new Map<string, NoteNode>();
   const basenameIndex = new Map<string, string[]>();
 
-  let files: string[] = [];
-  try {
-    files = readdirSync(VAULT_ROOT, {
-      recursive: true,
-      encoding: 'utf8',
-    }).filter((f) => f.endsWith('.md'));
-  } catch {
-    return { nodes: [], links: [], stats: { noteCount: 0, linkCount: 0, generatedAt: Date.now() } };
-  }
+  const files = await listNotes(root);
 
   // Content kept from the 1st pass to avoid a 2nd disk read per note.
   const contents = new Map<string, string>();
 
   // First pass: nodes
+  let sinceYield = 0;
   for (const relPath of files) {
-    let absPath: string;
-    try { absPath = realpathSync(join(VAULT_ROOT, relPath)); } catch { continue; }
-    if (!absPath.startsWith(VAULT_ROOT + sep)) continue;
+    if (++sinceYield >= NOTES_PER_SLICE) { sinceYield = 0; await yieldToLoop(); }
     let content: string;
     let mtime: number;
     try {
-      content = readFileSync(absPath, 'utf8');
-      // statSync must stay inside the try: a note deleted between the readdir
-      // and here would otherwise crash the whole buildGraph (→ HTTP 500).
-      mtime = statSync(absPath).mtimeMs;
+      // The listing follows no link (a link is neither a file nor a folder entry), so every
+      // path is inside the vault already.
+      const absPath = join(root, relPath);
+      content = await readFile(absPath, 'utf8');
+      // stat stays inside the try: a note deleted between the listing and here is skipped.
+      mtime = (await stat(absPath)).mtimeMs;
     } catch {
       continue;
     }
@@ -172,7 +211,9 @@ function buildGraph(): VaultGraph {
   const links: Link[] = [];
   const linkSet = new Set<string>();
 
+  sinceYield = 0;
   for (const [sourceId, content] of contents) {
+    if (++sinceYield >= NOTES_PER_SLICE * 8) { sinceYield = 0; await yieldToLoop(); }
     const targets = extractWikilinks(content);
 
     for (const target of targets) {
@@ -209,6 +250,10 @@ function buildGraph(): VaultGraph {
 // --- Cache + invalidation ---
 
 let cachedGraph: VaultGraph | null = null;
+/** The walk in progress, shared by every caller that asks meanwhile: one walk at a time. */
+let building: Promise<VaultGraph> | null = null;
+/** Bumped when the cache is dropped: a walk that started before must not refill it with old notes. */
+let generation = 0;
 let watchInitialized = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -216,13 +261,17 @@ function invalidateCache(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     cachedGraph = null;
+    building = null;
+    generation++;
   }, 2000);
 }
 
 function initWatcher(): void {
   if (watchInitialized) return;
   try {
-    watcher = watch(VAULT_ROOT, { recursive: true }, () => {
+    watcher = watch(VAULT_ROOT, { recursive: true }, (_event, filename) => {
+      // A backup written into the vault is not a note of the graph: no new walk for it.
+      if (filename && inSkippedFolder(String(filename))) return;
       invalidateCache();
     });
     // Flag set only on success: if the vault is missing at the first
@@ -276,28 +325,33 @@ export function getVaultNote(id: string): VaultNote | null {
 }
 
 /**
- * Builds and caches the graph in the background after the daemon starts. The walk is synchronous
- * (every note is read): done on the Brain view's first open it held the daemon for up to ten
- * seconds, and requests in flight from the app server broke with ECONNRESET (07/12/2026).
- * Returns the number of notes; 0 without a vault.
+ * Builds and caches the graph in the background after the daemon starts, so the Brain view's
+ * first open reads the cached graph. Returns the number of notes; 0 without a vault.
  */
-export function warmVaultGraph(): number {
+export async function warmVaultGraph(): Promise<number> {
   const started = Date.now();
-  const graph = getVaultGraph();
+  const graph = await getVaultGraph();
   if (graph.stats.noteCount > 0) console.log(`[vault] graph ready: notes=${graph.stats.noteCount} ms=${Date.now() - started}`);
   return graph.stats.noteCount;
 }
 
-export function getVaultGraph(): VaultGraph {
+export async function getVaultGraph(): Promise<VaultGraph> {
   refreshRoot();
   if (!VAULT_ROOT) return { nodes: [], links: [], stats: { noteCount: 0, linkCount: 0, generatedAt: Date.now() } };
   initWatcher();
-  if (!cachedGraph) {
-    const graph = buildGraph();
-    // An empty graph almost always comes from an unavailable vault: we do not
-    // cache it, otherwise the orchestrator has to be restarted to get out of it.
-    if (graph.stats.noteCount > 0) cachedGraph = graph;
-    return graph;
+  if (cachedGraph) return cachedGraph;
+  if (!building) {
+    const root = VAULT_ROOT;
+    const startedAt = generation;
+    const walk = buildGraph(root).then((graph) => {
+      // An empty graph almost always comes from an unavailable vault: we do not
+      // cache it, otherwise the orchestrator has to be restarted to get out of it.
+      if (generation === startedAt && root === VAULT_ROOT && graph.stats.noteCount > 0) cachedGraph = graph;
+      return graph;
+    }).finally(() => {
+      if (building === walk) building = null;
+    });
+    building = walk;
   }
-  return cachedGraph;
+  return building;
 }

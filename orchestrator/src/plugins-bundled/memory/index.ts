@@ -64,7 +64,7 @@ export function apply(ctx: Context): void {
       void warmVaultSearch()
         .catch((err: unknown) => console.warn('[vault] search warm-up failed:', (err as Error).message))
         // The Brain view's graph too, after the index: one walk at a time, before anyone opens it.
-        .then(() => { warmVaultGraph(); })
+        .then(() => warmVaultGraph())
         .catch((err: unknown) => console.warn('[vault] graph warm-up failed:', (err as Error).message));
     }, VAULT_WARM_DELAY_MS);
     timer.unref();
