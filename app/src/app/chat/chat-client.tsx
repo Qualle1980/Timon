@@ -1792,6 +1792,9 @@ export function ChatClient({
   });
   // Missions list for this agent — drives the left rail.
   const [missions, setMissions] = useState<MissionSummary[]>([]);
+  // Until the first list answers, an empty `missions` means "not read yet", not "none":
+  // the rail said "0 / no missions" next to an open conversation.
+  const [missionsLoaded, setMissionsLoaded] = useState(false);
   // A title the daemon writes (generated at the end of a first turn, renamed
   // from another tab) lands in the rail at once, without waiting for the poll.
   useEffect(() => sseOn('mission_title_changed', (ev) => {
@@ -2842,6 +2845,7 @@ export function ChatClient({
       if ((projectSlug || agentReadyRef.current) && fresh && !shrinks) {
         if (projectSlug) missionsProjectScoped.current = true;
         setMissions(list);
+        setMissionsLoaded(true);
       }
       return list;
     } catch {
@@ -6127,6 +6131,7 @@ export function ChatClient({
       projectColor,
       projectIcon,
       missions: railMissions,
+      missionsLoaded,
       delegations,
       currentMissionId,
       thinking,
@@ -6136,7 +6141,7 @@ export function ChatClient({
       onKill: killMission,
       onMissionsChanged: () => { void refreshMissions(); },
     }),
-    [agentId, agent, railSlug, agentRole, projectColor, projectIcon, railMissions, delegations, currentMissionId, thinking, choisirMission, nouvelleConversation, newMission, killMission, refreshMissions],
+    [agentId, agent, railSlug, agentRole, projectColor, projectIcon, railMissions, missionsLoaded, delegations, currentMissionId, thinking, choisirMission, nouvelleConversation, newMission, killMission, refreshMissions],
   );
 
   // What only the mission sheet reads: a separate memo so the cost and tokens,

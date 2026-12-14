@@ -4599,6 +4599,7 @@
     "restored": "Mission wiederhergestellt",
     "archiveFailed": "Die Mission konnte nicht archiviert werden",
     "restoreFailed": "Die Mission konnte nicht wiederhergestellt werden",
+    "loading": "Wird geladen…",
     "archivesLoading": "Archiv wird geladen…",
     "noArchives": "Keine archivierten Missionen.",
     "fork": "Abzweigen",
