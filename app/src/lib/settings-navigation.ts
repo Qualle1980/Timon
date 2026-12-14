@@ -80,29 +80,31 @@ export function useSettingsNavigation(): {
   selectAccount: (view: SettingsAccountView) => void;
   close: () => void;
 } {
-  const router = useRouter();
   // Opening pushes, so Back closes the dialog; switching tabs replaces, so
-  // Back does not replay every tab visited.
+  // Back does not replay every tab visited. Through the history API, not the
+  // router: the dialog only reads the query, and a router navigation re-fetched
+  // the page from the server first, which on the chat page left the gear
+  // without an answer for seconds. Next keeps `useSearchParams` in step.
   const open = useCallback((target: SettingsTarget = DEFAULT_TARGET) => {
-    router.push(settingsHref(target), { scroll: false });
-  }, [router]);
+    window.history.pushState(window.history.state, '', settingsHref(target));
+  }, []);
   const select = useCallback((target: SettingsTarget) => {
-    router.replace(settingsHref(target), { scroll: false });
-  }, [router]);
+    window.history.replaceState(window.history.state, '', settingsHref(target));
+  }, []);
   const selectAccount = useCallback((view: SettingsAccountView) => {
     const url = currentUrl();
     url.searchParams.set(SETTINGS_PARAM, view);
     url.searchParams.delete(PROVIDER_PARAM);
     url.searchParams.delete(ADD_PROVIDER_PARAM);
-    router.replace(relative(url), { scroll: false });
-  }, [router]);
+    window.history.replaceState(window.history.state, '', relative(url));
+  }, []);
   const close = useCallback(() => {
     const url = currentUrl();
     url.searchParams.delete(SETTINGS_PARAM);
     url.searchParams.delete(PROVIDER_PARAM);
     url.searchParams.delete(ADD_PROVIDER_PARAM);
-    router.replace(relative(url), { scroll: false });
-  }, [router]);
+    window.history.replaceState(window.history.state, '', relative(url));
+  }, []);
   return { open, select, selectAccount, close };
 }
 
