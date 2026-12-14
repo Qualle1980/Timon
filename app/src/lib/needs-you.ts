@@ -1,0 +1,72 @@
+/**
+ * The "Needs you" inbox, as a pure function: everything that waits on the
+ * person, in one list and one count.
+ *
+ * Before it, what waited was spread over the "Waiting on you" card, the
+ * "Blocked" card and the morning briefing, and they contradicted each other
+ * (the briefing's snapshot said 3 while the live cards said none). The inbox
+ * reads the same live sources as the two cards and orders them by urgency:
+ * the permission cards first (a mission is stopped on them), then the memory
+ * rule proposals, then the blocked tasks; inside each group the oldest first.
+ *
+ * Nothing is claimed before it is known: while a source has not answered yet
+ * and nothing else waits, the state is `loading`, never `empty`; a source that
+ * failed and left the list empty makes it `unreadable`.
+ */
+import type { BlockerRow } from './blockers';
+import type { PendingApprovalRow } from './pending-approvals';
+
+/** Where one source stands: not answered yet, answered, or its last read failed before any answer. */
+export type NeedsYouSource = 'loading' | 'ready' | 'failed';
+
+/** A rule proposal row, the fields the inbox orders by. */
+export type NeedsYouRule = { id: number; since: number };
+
+export type NeedsYouItem<R extends NeedsYouRule> =
+  | { kind: 'permission'; key: string; since: number; row: PendingApprovalRow }
+  | { kind: 'rule'; key: string; since: number; row: R }
+  | { kind: 'blocked'; key: string; since: number; row: BlockerRow };
+
+export type NeedsYouView<R extends NeedsYouRule> = {
+  /** `items` as soon as one thing waits, whatever the other sources say. */
+  status: 'loading' | 'unreadable' | 'empty' | 'items';
+  items: NeedsYouItem<R>[];
+  /** The header's count: every item of every group. */
+  total: number;
+  counts: { permissions: number; rules: number; blocked: number };
+};
+
+export type NeedsYouInput<R extends NeedsYouRule> = {
+  permissions: readonly PendingApprovalRow[];
+  rules: readonly R[];
+  blocked: readonly BlockerRow[];
+  /** The state of each source read; their order does not matter. */
+  sources: readonly NeedsYouSource[];
+};
+
+const oldestFirst = <T extends { since: number; key: string }>(a: T, b: T) => a.since - b.since || a.key.localeCompare(b.key);
+
+export function needsYouView<R extends NeedsYouRule>(input: NeedsYouInput<R>): NeedsYouView<R> {
+  const permissions = input.permissions
+    .map((row) => ({ kind: 'permission' as const, key: `permission:${row.missionId}`, since: row.since, row }))
+    .sort(oldestFirst);
+  const rules = input.rules
+    .map((row) => ({ kind: 'rule' as const, key: `rule:${row.id}`, since: row.since, row }))
+    .sort(oldestFirst);
+  const blocked = input.blocked
+    .map((row) => ({ kind: 'blocked' as const, key: `blocked:${row.taskId}`, since: row.since, row }))
+    .sort(oldestFirst);
+  const items: NeedsYouItem<R>[] = [...permissions, ...rules, ...blocked];
+  const total = items.length;
+  const status = total > 0
+    ? 'items'
+    : input.sources.includes('failed')
+      ? 'unreadable'
+      : input.sources.includes('loading') ? 'loading' : 'empty';
+  return {
+    status,
+    items,
+    total,
+    counts: { permissions: permissions.length, rules: rules.length, blocked: blocked.length },
+  };
+}

@@ -9,6 +9,7 @@ import { ADD_WIDGET_IDS, isAddWidgetPlaceholder } from '../components/widget-hos
  *  view must land in the palette, not on the board. */
 const ids = [
   MAIN_AGENT_WIDGET_ID,
+  'plugin:@timon/missions:needs-you',
   'plugin:@timon/agents:notifications', 'plugin:@timon/agents:tasks', 'plugin:@timon/agents:places-card', 'plugin:@timon/ui-layout:clock',
   'plugin:@timon/missions:Missions', 'plugin:@timon/missions:pending-approvals', 'plugin:@timon/kanban:blockers', 'plugin:@timon/workflows:trace', 'plugin:@timon/files-widget:Files',
   'plugin:@timon/kanban:project-todo', 'plugin:@timon/kanban:plan-next', 'plugin:@timon/kanban:todo',
@@ -33,8 +34,8 @@ test('a fresh install opens on the short arrangement the product ships (05/11/20
   const column = (cards: typeof cockpit, rail: string) => cards.filter(w => w.rail === rail).sort((a, b) => a.rang - b.rang);
   const byRail = (rail: string) => column(cockpit, rail).map(w => w.id);
   const shares = (cards: typeof cockpit, rail: string) => column(cards, rail).map(w => w.fillPercent);
-  assert.deepEqual(byRail('gauche'), ['plugin:@timon/agents:notifications', add]);
-  assert.deepEqual(shares(cockpit, 'gauche'), [66, 34], 'the notifications take two thirds, "Your widget here" the rest');
+  assert.deepEqual(byRail('gauche'), ['plugin:@timon/missions:needs-you', 'plugin:@timon/agents:notifications']);
+  assert.deepEqual(shares(cockpit, 'gauche'), [40, 60], 'what waits on the person first, the notifications under it');
   assert.deepEqual(byRail('centre'), [MAIN_AGENT_WIDGET_ID]);
   assert.deepEqual(byRail('droite'), ['plugin:@timon/kanban:todo', 'plugin:@timon/agents:tasks']);
   assert.deepEqual(shares(cockpit, 'droite'), [50, 50]);
@@ -98,7 +99,7 @@ test('a scope that has not answered yet paints nothing, an answered empty one pa
   assert.deepEqual(workspaceWidgets(null, false, constraints, '/'), []);
   assert.deepEqual(workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], false, constraints, '/'), []);
   const fresh = workspaceWidgets(null, true, constraints, '/').filter(w => !w.removed);
-  assert.equal(fresh.length, 5, 'notifications, "Your widget here"; the chat; TODO, tasks');
+  assert.equal(fresh.length, 5, 'Needs you, notifications; the chat; TODO, tasks');
   const stored = workspaceWidgets([{ id: constraints[0]!.id, rail: 'droite', rang: 0, hauteur: 420 }], true, constraints, '/');
   assert.equal(stored.find(w => w.id === constraints[0]!.id)?.hauteur, 420);
 });
@@ -123,6 +124,30 @@ test('a widget placed by default lands in its zone on every view, stored layout 
   // So does a move into a rail.
   const moved = [...saved, { id: bell, rail: 'sidebar.left.widget', rang: 0, hauteur: 320 }];
   assert.equal(mergeWorkspaceWidgets(moved, withBell, '/').find(w => w.id === bell)?.rail, 'sidebar.left.widget');
+});
+
+test('a fresh cockpit opens with the Needs you inbox on the left; a stored one and other views keep it in the palette', () => {
+  const inbox = 'plugin:@timon/missions:needs-you';
+  const withInbox: WidgetConstraints[] = [
+    ...constraints,
+    { id: inbox, defaultHeight: 320, minHeight: 120, defaultZone: 'gauche', defaultRank: 99 },
+  ];
+  const fresh = mergeWorkspaceWidgets(null, withInbox, '/').find(w => w.id === inbox);
+  assert.equal(fresh?.rail, 'gauche');
+  assert.equal(fresh?.rang, 0);
+  assert.ok(!fresh?.removed);
+  const saved = [
+    { id: 'plugin:@timon/agents:notifications', rail: 'gauche', rang: 0, hauteur: 520 },
+    { id: 'plugin:@timon/missions:pending-approvals', rail: 'gauche', rang: 1, hauteur: 260 },
+  ];
+  const merged = mergeWorkspaceWidgets(saved, withInbox, '/');
+  assert.equal(merged.find(w => w.id === inbox)?.removed, true, 'a stored cockpit is left as the person arranged it');
+  for (const own of saved) {
+    const kept = merged.find(w => w.id === own.id);
+    assert.equal(kept?.rang, own.rang, own.id);
+    assert.ok(!kept?.removed, own.id);
+  }
+  assert.equal(mergeWorkspaceWidgets(null, withInbox, '/kanban').find(w => w.id === inbox)?.removed, true, 'no other view gets it unasked');
 });
 
 test('a renamed widget takes over the place its former id had on screen', () => {

@@ -4,8 +4,8 @@
  * "Briefing": the day's briefing the daemon makes at the first start of the day
  * (`daily-briefing.ts`). One block per source with its count and a few lines;
  * a source the daemon could not read says so instead of reading as nothing.
- * "Refresh" makes a new one at once. The card only reads: the lines name what
- * waits, the other cards of the cockpit are where it is handled.
+ * "Refresh" makes a new one at once. The card only reads; what waits on the
+ * person is the live "Needs you" inbox's, not the briefing's.
  */
 
 import { Tile } from '@/components/tile';
@@ -38,7 +38,13 @@ type Briefing = { day: string; createdAt: number; since: number; sections: Secti
 
 type Reply = { enabled: boolean; briefing: Briefing | null };
 
-const SECTION_KEYS: readonly SectionKey[] = ['approvals', 'blocked', 'missions', 'projects', 'upstream', 'vault'];
+/**
+ * The sections shown. The daemon still writes `approvals` and `blocked`, but
+ * as a morning snapshot they contradicted the live "Needs you" inbox (the
+ * briefing said 3 while nothing waited any more): what waits is read there,
+ * live, and the briefing keeps what happened.
+ */
+const SECTION_KEYS: readonly SectionKey[] = ['missions', 'projects', 'upstream', 'vault'];
 
 function sectionLabel(key: SectionKey): string {
   switch (key) {

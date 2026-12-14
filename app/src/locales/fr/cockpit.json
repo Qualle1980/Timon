@@ -99,6 +99,17 @@
       "accept": "Accepter",
       "refuse": "Refuser"
     },
+    "needsYou": {
+      "title": "Attend votre réponse",
+      "none": "Rien ne vous attend",
+      "loading": "Lecture…",
+      "unreadable": "Ce qui vous attend n’a pas pu être lu.",
+      "group": {
+        "permissions": "Autorisations · {count}",
+        "rules": "Règles de mémoire · {count}",
+        "blocked": "Tâches bloquées · {count}"
+      }
+    },
     "blockers": {
       "title": "Bloquées",
       "none": "Aucune tâche n’est bloquée",

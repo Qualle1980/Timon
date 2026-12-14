@@ -56,8 +56,11 @@ const STARTERS: Record<string, Record<string, Starter>> = {
   // As in the original (the maintainer, 13/12/2026): the person talks to the
   // General here, its chat alone in the centre, two cards on each side.
   '/': {
-    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 0, hauteur: 520, heightMode: 'fill', fillPercent: 66, borderless: true, transparent: true },
-    [ADD_WIDGET]: { rail: 'gauche', rang: 1, hauteur: 160, heightMode: 'fill', fillPercent: 34 },
+    // What waits on the person first: the one inbox (approvals, rules, blocked
+    // tasks). Only here: a stored cockpit keeps it in the palette, and the
+    // other views never get it unasked.
+    'plugin:@timon/missions:needs-you': { rail: 'gauche', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 40, borderless: true, transparent: true },
+    'plugin:@timon/agents:notifications': { rail: 'gauche', rang: 1, hauteur: 520, heightMode: 'fill', fillPercent: 60, borderless: true, transparent: true },
     [MAIN_AGENT_WIDGET_ID]: { rail: 'centre', rang: 0, hauteur: 520, heightMode: 'fill', borderless: true, transparent: true },
     'plugin:@timon/kanban:todo': { rail: 'droite', rang: 0, hauteur: 320, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },
     'plugin:@timon/agents:tasks': { rail: 'droite', rang: 1, hauteur: 400, heightMode: 'fill', fillPercent: 50, borderless: true, transparent: true },

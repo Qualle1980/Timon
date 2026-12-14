@@ -110,6 +110,17 @@
       "accept": "Annehmen",
       "refuse": "Ablehnen"
     },
+    "needsYou": {
+      "title": "Braucht dich",
+      "none": "Nichts wartet auf dich",
+      "loading": "Wird gelesen…",
+      "unreadable": "Was auf dich wartet, konnte nicht gelesen werden.",
+      "group": {
+        "permissions": "Freigaben · {count}",
+        "rules": "Merkregeln · {count}",
+        "blocked": "Blockierte Tasks · {count}"
+      }
+    },
     "blockers": {
       "title": "Blocker",
       "none": "Kein Task ist blockiert",

@@ -2678,15 +2678,19 @@
     },
     "pendingApprovals": {
       "title": "Wartet auf dich",
-      "description": "Die Missionen, deren Freigabekarte auf deine Antwort wartet, die längste Wartezeit zuerst; ein Klick öffnet das Gespräch bei der Karte."
+      "description": "Die Missionen, deren Freigabekarte auf deine Antwort wartet, die längste Wartezeit zuerst; ein Klick öffnet das Gespräch bei der Karte. „Braucht dich“ fasst diese Karte und „Blocker“ zusammen."
+    },
+    "needsYou": {
+      "title": "Braucht dich",
+      "description": "Alles, was auf dich wartet, live an einem Ort: die offenen Freigaben laufender Missionen, die Merkregel-Vorschläge und die blockierten Tasks mit ihrem Grund; eine Zahl für alles."
     },
     "blockers": {
       "title": "Blocker",
-      "description": "Die Kanban-Tasks, die ein Agent blockiert hat, mit seinem Grund, die älteste Blockade zuerst; ein Klick öffnet den Task auf dem Board."
+      "description": "Die Kanban-Tasks, die ein Agent blockiert hat, mit seinem Grund, die älteste Blockade zuerst; ein Klick öffnet den Task auf dem Board. „Braucht dich“ fasst diese Karte und „Wartet auf dich“ zusammen."
     },
     "briefing": {
       "title": "Briefing",
-      "description": "Das Tagesbriefing: was auf dich wartet, blockierte Aufgaben, beendete Missionen, aktive Projekte und neue Vault-Notizen, erstellt beim ersten Start des Tages."
+      "description": "Das Tagesbriefing: beendete Missionen, aktive Projekte, neue Versionen und neue Vault-Notizen, erstellt beim ersten Start des Tages. Was auf dich wartet, steht in „Braucht dich“."
     },
     "missionNetwork": {
       "title": "Missionsnetzwerk",
