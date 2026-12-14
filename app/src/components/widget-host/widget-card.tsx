@@ -256,11 +256,23 @@ export function WidgetCard({ entry, members = [entry], part, orientation = 'vert
   const openMenu = (e: React.MouseEvent) => { e.preventDefault(); setMenuAt({ x: e.clientX, y: e.clientY }); };
   return <div ref={(node) => { setNodeRef(node); frame.current = node; }}
     onPointerDown={(e) => {
+      // Picking a tab is not moving the card: the hint has nothing to offer there.
+      if (tabbed && e.target instanceof Element && e.target.closest('.widget-tabbar [role="tab"]')) { disarm(); setHintShown(false); }
       if (e.button !== 0 || !onTitle(e)) return;
       (listeners?.onPointerDown as React.PointerEventHandler<HTMLDivElement> | undefined)?.(e);
     }}
     onPointerMove={(e) => {
-      if (e.pointerType !== 'mouse' || host.dragging || hintShown) return;
+      if (e.pointerType !== 'mouse' || host.dragging) return;
+      // A shown hint follows the pointer: it goes once the pointer leaves the title
+      // (or the strip of a stack) for the card's body, not only when it leaves the card.
+      if (hintShown) {
+        // The band down to the pill's bottom edge keeps it: a stack's pill sits just
+        // under the tabs, and the way down to it must not hide it.
+        const pill = frame.current?.querySelector<HTMLElement>('[data-widget-hint]');
+        const overBand = !!pill && e.clientY <= pill.getBoundingClientRect().bottom;
+        if (!overBand && !onTitle(e, true)) setHintShown(false);
+        return;
+      }
       if (!onTitle(e, true)) { disarm(); return; }
       if (hintTimer.current === null) hintTimer.current = setTimeout(() => { hintTimer.current = null; setHintShown(true); }, DRAG_HINT_DELAY);
     }}
@@ -307,7 +319,9 @@ export function WidgetCard({ entry, members = [entry], part, orientation = 'vert
     {/* The hint: a pill at the top of the card, over the middle of its title
         bar, with the grip (the keyboard's way to move it) and the gear. It
         stays reachable from the keyboard: focusing it shows it. */}
-    {!bare && <div data-widget-hint className={cn('widget-chrome absolute left-1/2 top-1.5 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 shadow-elev-2 ring-1 ring-border transition-opacity duration-150',
+    {!bare && <div data-widget-hint className={cn('widget-chrome absolute z-30 flex items-center gap-0.5 rounded-lg bg-popover/95 p-0.5 shadow-elev-2 ring-1 ring-border transition-opacity duration-150',
+      // A stack's strip is all tabs: the pill sits under it, at the right, so no tab is hidden.
+      tabbed ? 'right-1.5 top-11' : 'left-1/2 top-1.5 -translate-x-1/2',
       showTools ? 'opacity-100' : 'pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100')}>{grip}{gear}</div>}
     {leadingGrip}
     {/* One panel per member, keyed, so a widget that publishes a count

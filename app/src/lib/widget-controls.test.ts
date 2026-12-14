@@ -350,3 +350,33 @@ test('a widget follows the site style until it makes its own choice, and can go 
     await cleanup();
   }
 });
+
+test('in a stack, the hint sits under the tabs and goes when the pointer reaches the body or picks a tab', async () => {
+  const { React, dom, until, cleanup } = await mountZones([
+    { id: 'plugin:fixture:card', rail: 'droite', rang: 0, hauteur: 200, group: 'stack:t:1', activeTab: true },
+    { id: 'plugin:fixture:bell', rail: 'droite', rang: 1, hauteur: 200, group: 'stack:t:1' },
+  ]);
+  try {
+    const card = document.querySelector<HTMLElement>('[data-widget-id="plugin:fixture:card"][data-tabbed]')!;
+    const tab = card.querySelector<HTMLElement>('[role="tab"]')!;
+    const pill = card.querySelector<HTMLElement>('[data-widget-hint]')!;
+    assert.ok(pill.className.includes('top-11') && !pill.className.includes('left-1/2'), 'the pill is placed under the strip, not over the tabs');
+    const move = (target: Element, clientY: number) => {
+      const event = new dom.window.MouseEvent('pointermove', { bubbles: true, clientY });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      return React.act(async () => { target.dispatchEvent(event); });
+    };
+    await move(tab, 5);
+    await until(() => card.getAttribute('data-drag-ready') === 'true', 'resting on a tab to show the hint');
+    const body = card.querySelector<HTMLElement>('.widget-content')!;
+    await move(body, 150);
+    await until(() => card.getAttribute('data-drag-ready') === null, 'the body to hide the hint');
+    await move(tab, 5);
+    await until(() => card.getAttribute('data-drag-ready') === 'true', 'the hint again');
+    const down = new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientY: 5 });
+    await React.act(async () => { tab.dispatchEvent(down); });
+    await until(() => card.getAttribute('data-drag-ready') === null, 'picking a tab to hide the hint');
+  } finally {
+    await cleanup();
+  }
+});
