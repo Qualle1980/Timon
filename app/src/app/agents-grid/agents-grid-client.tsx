@@ -6,8 +6,9 @@
  * Why it exists: while working, you only talk to the project's orchestrator.
  * Secondary agents do not need a node of their own in a graph you then have to
  * pan and zoom to find the right project. Here, one card per project, vertical
- * scroll, sorted by recent activity: the project you are working on rises on
- * its own.
+ * scroll, what waits for the user first (an agent needing an answer, a
+ * command to decide), then by recent activity: the project you are working on
+ * rises on its own.
  *
  * The frame (hexagonal background, Notifications rail on the left, Tasks rail
  * on the right, bottom action bar) is the one of /agents: only the central area
@@ -33,6 +34,7 @@ import { ProjectEditDialog } from '@/components/project-edit-dialog';
 import { useActiveAgents } from '@/lib/active-agents';
 import { type ActiveState } from '@/lib/agent-state';
 import { ProjectCard } from './project-card';
+import { compareProjectOrder, projectRank } from './project-order';
 import { pendingFor } from '@/lib/command-requests';
 import { usePendingCommandRequests } from '@/lib/use-pending-command-requests';
 import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './types';
@@ -67,15 +69,6 @@ function roleRank(a: Agent): number {
   const i = ROLE_ORDER.indexOf(key);
   return i === -1 ? ROLE_ORDER.length : i;
 }
-
-/** Rising priority: what waits for a human answer comes before what is
- *  running, which comes before what has just finished. */
-const STATE_RANK: Record<ActiveState, number> = {
-  needs_action: 3,
-  thinking: 2,
-  done: 1,
-  idle: 0,
-};
 
 /** The project's orchestrator, by its ROLE. Its name used to count too
  *  (`globex`, `globex.main`), which forced an orchestrator to be named after
@@ -372,10 +365,10 @@ export function AgentsGridClient() {
       const secondaries = list
         .filter((a) => a !== main)
         .sort((a, b) => roleRank(a) - roleRank(b) || compareText(a.name, b.name));
-      const rank = list.reduce((best, a) => {
-        const s = stateByAgent.get(a.name);
-        return s ? Math.max(best, STATE_RANK[s]) : best;
-      }, 0);
+      const rank = projectRank(
+        list.map((a) => stateByAgent.get(a.name)),
+        pendingFor(pendingCommands, project.slug),
+      );
       built.push({
         project,
         main,
@@ -385,11 +378,11 @@ export function AgentsGridClient() {
       });
     }
 
-    built.sort(
-      (a, b) =>
-        b.rank - a.rank ||
-        b.at - a.at ||
-        compareText(a.project.name || a.project.slug, b.project.name || b.project.slug),
+    built.sort((a, b) =>
+      compareProjectOrder(
+        { rank: a.rank, at: a.at, label: a.project.name || a.project.slug },
+        { rank: b.rank, at: b.at, label: b.project.name || b.project.slug },
+      ),
     );
 
     const ws = [...new Set(projects.map((p) => p.workspace).filter(Boolean))] as string[];
@@ -399,7 +392,7 @@ export function AgentsGridClient() {
       groups: built,
       workspaces: ws,
     };
-  }, [projects, agents, activity, stateByAgent]);
+  }, [projects, agents, activity, stateByAgent, pendingCommands]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
