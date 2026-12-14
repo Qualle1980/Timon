@@ -157,3 +157,21 @@ test('German wording of the plan', () => {
     setLocale('en');
   }
 });
+
+test('the detail names the daemon rubric writes are all read', () => {
+  // The exact `detail` shapes of orchestrator/src/evaluation-rubric.ts (v1).
+  assert.equal(
+    deductionSentence('corrections', { personCorrections: 2 }),
+    deductionSentence('corrections', { corrections: 2 }),
+  );
+  assert.deepEqual(
+    dimensionLines(dimension({ key: 'cost', detail: { ratio: 2, costUsd: 1.2, medianCostUsd: 0.6, samples: 9 } })),
+    dimensionLines(dimension({ key: 'cost', detail: { costUsd: 1.2, medianUsd: 0.6 } })),
+  );
+  assert.deepEqual(
+    dimensionLines(dimension({ key: 'verdictHeld', detail: { firstReview: 'pass', personCorrections: 0, ciFirst: 'failure', ciLast: 'success', redRounds: 1 } })),
+    dimensionLines(dimension({ key: 'verdictHeld', detail: { verdict: 'pass' } })),
+  );
+  assert.ok(dimensionLines(dimension({ key: 'ci', detail: { redRounds: 1, first: 'failure', last: 'success' } })).length === 2);
+  assert.ok(dimensionLines(dimension({ key: 'speed', detail: { ratio: 1.5, durationMs: 90_000, medianMs: 60_000, samples: 7 } })).length === 2);
+});
