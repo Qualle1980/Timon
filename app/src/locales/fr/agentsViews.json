@@ -1,0 +1,11 @@
+{
+  "agentsViews": {
+    "selector": "Vue des agents",
+    "list": "Liste",
+    "graph": "Graphe"
+  },
+  "agentsList": {
+    "general": "Général",
+    "loading": "Chargement des agents"
+  }
+}

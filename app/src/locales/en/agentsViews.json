@@ -1,0 +1,11 @@
+{
+  "agentsViews": {
+    "selector": "Agents view",
+    "list": "List",
+    "graph": "Graph"
+  },
+  "agentsList": {
+    "general": "General",
+    "loading": "Loading agents"
+  }
+}
