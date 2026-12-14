@@ -39,13 +39,29 @@ export type BriefingSectionKey = 'approvals' | 'blocked' | 'missions' | 'project
 /** At most this many watched repositories are read per briefing. */
 export const BRIEFING_WATCH_MAX = 10;
 
+/**
+ * Structured fields for one briefing line. The UI translates these; `items`
+ * keeps the English prose for one release so older clients still render.
+ */
+export type BriefingStructuredItem =
+  | { type: 'mission_status'; count: number; status: string }
+  | { type: 'mission_ended'; status: string; name: string }
+  | { type: 'project_activity'; slug: string; commits: string; subject: string }
+  | { type: 'approval'; name: string }
+  | { type: 'blocked_task'; title: string; reason?: string }
+  | { type: 'upstream_release'; repo: string; tag: string; date: string }
+  | { type: 'vault_note'; title: string; path: string };
+
 export type BriefingSection = {
   key: BriefingSectionKey;
   /** False: the source could not be read; `items` is then empty and `error` says why. */
   ok: boolean;
   /** How many there are in all; `items` shows at most a few of them. */
   count: number;
+  /** English prose lines (kept for older clients for one release). */
   items: string[];
+  /** Structured fields the UI translates when present. */
+  structuredItems?: BriefingStructuredItem[];
   error?: string;
 };
 
@@ -58,7 +74,22 @@ export type Briefing = {
   sections: BriefingSection[];
 };
 
-type SectionReading = { count: number; items: string[] };
+type SectionReading = {
+  count: number;
+  items: string[];
+  structuredItems?: BriefingStructuredItem[];
+};
+
+function cappedStructured(
+  pairs: { text: string; structured: BriefingStructuredItem }[],
+): SectionReading {
+  const slice = pairs.slice(0, MAX_ITEMS);
+  return {
+    count: pairs.length,
+    items: slice.map((p) => p.text),
+    structuredItems: slice.map((p) => p.structured),
+  };
+}
 
 /**
  * What one section reads; injectable so tests never touch git, a vault or the network.
@@ -83,20 +114,55 @@ function endedBadly(status: string): boolean {
 
 export const defaultBriefingSources: BriefingSources = {
   async approvals() {
-    const cards = listPending().map((p) => p.tool_name);
-    const proposals = listVaultProposals('pending').map((p) => `vault: ${p.path}`);
-    return capped([...cards, ...proposals]);
+    const cards = listPending().map((p) => ({
+      text: p.tool_name,
+      structured: { type: 'approval' as const, name: p.tool_name },
+    }));
+    const proposals = listVaultProposals('pending').map((p) => ({
+      text: `vault: ${p.path}`,
+      structured: { type: 'approval' as const, name: `vault: ${p.path}` },
+    }));
+    return cappedStructured([...cards, ...proposals]);
   },
   async blocked() {
-    return capped(dbApi.listTasks('BLOCKED').map((t) => t.blocked_reason ? `${t.title} (${t.blocked_reason})` : t.title));
+    return cappedStructured(dbApi.listTasks('BLOCKED').map((t) => ({
+      text: t.blocked_reason ? `${t.title} (${t.blocked_reason})` : t.title,
+      structured: {
+        type: 'blocked_task' as const,
+        title: t.title,
+        ...(t.blocked_reason ? { reason: t.blocked_reason } : {}),
+      },
+    })));
   },
   async missions(since) {
     const ended = dbApi.listMissions(500).filter((m) => m.ended_at !== null && m.ended_at >= since);
     const byStatus = new Map<string, number>();
     for (const m of ended) byStatus.set(m.status, (byStatus.get(m.status) ?? 0) + 1);
-    const summary = [...byStatus.entries()].sort((a, b) => b[1] - a[1]).map(([s, n]) => `${n} ${s}`).join(', ');
-    const bad = ended.filter((m) => endedBadly(m.status)).map((m) => `${m.status}: ${m.title ?? m.agent_name}`);
-    return { count: ended.length, items: [...(summary ? [summary] : []), ...bad].slice(0, MAX_ITEMS) };
+    const statusPairs = [...byStatus.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([status, count]) => ({
+        text: `${count} ${status}`,
+        structured: { type: 'mission_status' as const, count, status },
+      }));
+    // One summary line joins the status counts for the old prose field.
+    const summaryText = statusPairs.map((p) => p.text).join(', ');
+    const summaryStructured = statusPairs.map((p) => p.structured);
+    const bad = ended.filter((m) => endedBadly(m.status)).map((m) => {
+      const name = m.title ?? m.agent_name;
+      return {
+        text: `${m.status}: ${name}`,
+        structured: { type: 'mission_ended' as const, status: m.status, name },
+      };
+    });
+    const structuredItems = [
+      ...summaryStructured,
+      ...bad.map((b) => b.structured),
+    ].slice(0, MAX_ITEMS);
+    const items = [
+      ...(summaryText ? [summaryText] : []),
+      ...bad.map((b) => b.text),
+    ].slice(0, MAX_ITEMS);
+    return { count: ended.length, items, structuredItems };
   },
   async projects(_since, now) {
     const from = now - BRIEFING_COMMIT_WINDOW_MS;
@@ -113,28 +179,45 @@ export const defaultBriefingSources: BriefingSources = {
       if (newest) active.push({ slug, commits: `${recent.length}${more ? '+' : ''}`, last: newest.ts, subject: newest.subject });
     }
     active.sort((a, b) => b.last - a.last);
-    return capped(active.map((p) => `${p.slug}: ${p.commits} commit(s), last "${p.subject}"`));
+    return cappedStructured(active.map((p) => ({
+      text: `${p.slug}: ${p.commits} commit(s), last "${p.subject}"`,
+      structured: {
+        type: 'project_activity' as const,
+        slug: p.slug,
+        commits: p.commits,
+        subject: p.subject,
+      },
+    })));
   },
   async upstream(since) {
     const repos = briefingWatchList();
     if (repos.length === 0) return null;
-    const lines: string[] = [];
+    const pairs: { text: string; structured: BriefingStructuredItem }[] = [];
     let failed = 0;
     for (const repo of repos) {
       const read = await upstreamReleases(repo);
       if ('error' in read) { failed += 1; continue; }
       for (const r of read.releases) {
-        if (Date.parse(r.publishedAt) >= since) lines.push(`${repo} ${r.tag} (${r.publishedAt.slice(0, 10)})`);
+        if (Date.parse(r.publishedAt) >= since) {
+          const date = r.publishedAt.slice(0, 10);
+          pairs.push({
+            text: `${repo} ${r.tag} (${date})`,
+            structured: { type: 'upstream_release', repo, tag: r.tag, date },
+          });
+        }
       }
     }
     // Every repository failed: the section cannot say "no new release".
     if (failed === repos.length) throw new Error('GitHub could not be read');
-    return capped(lines);
+    return cappedStructured(pairs);
   },
   async vault(since) {
     const root = configuredVaultRoot();
     if (!root) throw new Error('no vault configured');
-    return capped(recentVaultNotes(root, since).map((n) => `${n.title} (${n.path})`));
+    return cappedStructured(recentVaultNotes(root, since).map((n) => ({
+      text: `${n.title} (${n.path})`,
+      structured: { type: 'vault_note' as const, title: n.title, path: n.path },
+    })));
   },
 };
 
