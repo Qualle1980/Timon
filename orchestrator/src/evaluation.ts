@@ -1,0 +1,394 @@
+/**
+ * The evaluator's store (plan: Timon-Build/reviews/PLAN-bewertungsinstanz-2026-12-14.md, §4.3, §4.7, §4.10).
+ *
+ * Every finished or failed job gets a score from figures the daemon recorded
+ * (`evaluation-facts.ts` → `evaluation-rubric.ts`). The table only grows: a new
+ * figure (a CI result, a late end) is a new revision, never an edit. Each row
+ * carries the digest of the row before it, so a row changed afterwards breaks
+ * the chain and the tile says so.
+ *
+ * This file is the only one that writes `evaluations` (guarded by
+ * `evaluation-write-guard.test.ts`). No route and no agent tool writes it. An
+ * error here never changes a task: every entry point from the task chain and
+ * the bus goes through a `...Safely` wrapper.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import { bus, type BusEvent } from './bus.js';
+import { db, dbApi } from './db.js';
+import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
+import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
+import { scoreChain } from './evaluation-rubric.js';
+import {
+  RUBRIC_VERSION,
+  scoreWord,
+  type ChainFacts,
+  type Dimension,
+  type DimensionKey,
+  type EvaluationDetail,
+  type EvaluationListItem,
+  type EvaluationRole,
+  type EvaluationSummary,
+  type RoleScore,
+} from './evaluation-types.js';
+import { settingBool } from './settings.js';
+
+export type EvaluationTrigger = 'chain_end' | 'blocked' | 'ci' | 'sweep';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Window of the tile's figures. */
+export const SUMMARY_WINDOW_DAYS = 7;
+/** Every figure is marked "trial" for this long after the first evaluation. */
+const TRIAL_DAYS = 14;
+/** The sweep looks this far back on boot, then a little past its last run. */
+const FIRST_SWEEP_DAYS = 14;
+const SWEEP_EVERY_MS = 10 * 60 * 1000;
+const SWEEP_OVERLAP_MS = 60 * 60 * 1000;
+const RECENT = 5;
+
+const TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS evaluations (
+  id TEXT PRIMARY KEY,
+  subject_kind TEXT NOT NULL,
+  subject_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  agent_name TEXT,
+  backend TEXT,
+  model TEXT,
+  project TEXT,
+  rubric_version INTEGER NOT NULL,
+  score INTEGER,
+  dimensions TEXT NOT NULL,
+  facts TEXT NOT NULL,
+  judged INTEGER NOT NULL DEFAULT 0,
+  judge_model TEXT,
+  judge_reason TEXT,
+  trigger TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  owner_user_id TEXT,
+  prev_digest TEXT,
+  digest TEXT NOT NULL,
+  UNIQUE (subject_kind, subject_id, role, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_evaluations_subject ON evaluations(subject_kind, subject_id, role, revision);
+CREATE INDEX IF NOT EXISTS idx_evaluations_created ON evaluations(created_at);`;
+
+export function ensureEvaluationSchema(): void {
+  db.exec(TABLE_SQL);
+}
+
+ensureEvaluationSchema();
+
+export function evaluationEnabled(): boolean {
+  return settingBool('TIMON_EVALUATION_ENABLED');
+}
+
+type EvaluationRow = {
+  id: string;
+  subject_kind: string;
+  subject_id: string;
+  revision: number;
+  role: string;
+  agent_name: string | null;
+  backend: string | null;
+  model: string | null;
+  project: string | null;
+  rubric_version: number;
+  score: number | null;
+  dimensions: string;
+  facts: string;
+  judged: number;
+  judge_model: string | null;
+  judge_reason: string | null;
+  trigger: string;
+  created_at: number;
+  owner_user_id: string | null;
+  prev_digest: string | null;
+  digest: string;
+};
+
+/** Fields the digest covers, in a fixed order: everything but the digest itself. */
+const DIGEST_FIELDS = [
+  'id', 'subject_kind', 'subject_id', 'revision', 'role', 'agent_name', 'backend', 'model', 'project',
+  'rubric_version', 'score', 'dimensions', 'facts', 'judged', 'judge_model', 'judge_reason', 'trigger',
+  'created_at', 'owner_user_id',
+] as const satisfies readonly (keyof EvaluationRow)[];
+
+function digestOf(row: Omit<EvaluationRow, 'digest'>): string {
+  const content = JSON.stringify(DIGEST_FIELDS.map((field) => row[field]));
+  return createHash('sha256').update(`${row.prev_digest ?? ''}\n${content}`).digest('hex');
+}
+
+const selectLastDigest = db.prepare(`SELECT digest FROM evaluations ORDER BY rowid DESC LIMIT 1`);
+const selectLatest = db.prepare(
+  `SELECT * FROM evaluations WHERE subject_kind = ? AND subject_id = ? AND role = ?
+    ORDER BY revision DESC LIMIT 1`,
+);
+const insertRow = db.prepare(
+  `INSERT INTO evaluations (id, subject_kind, subject_id, revision, role, agent_name, backend, model, project,
+     rubric_version, score, dimensions, facts, judged, judge_model, judge_reason, trigger, created_at,
+     owner_user_id, prev_digest, digest)
+   VALUES (@id, @subject_kind, @subject_id, @revision, @role, @agent_name, @backend, @model, @project,
+     @rubric_version, @score, @dimensions, @facts, @judged, @judge_model, @judge_reason, @trigger, @created_at,
+     @owner_user_id, @prev_digest, @digest)`,
+);
+
+/** What decides whether a new revision is due: the same figures write nothing. */
+function signature(score: number | null, dimensions: string, facts: string, rubricVersion: number): string {
+  return JSON.stringify([rubricVersion, score, dimensions, facts]);
+}
+
+function appendRole(facts: ChainFacts, role: RoleScore, trigger: EvaluationTrigger, ownerUserId: string | null, now: number): boolean {
+  const factsJson = JSON.stringify(facts);
+  const dimensionsJson = JSON.stringify(role.dimensions);
+  const latest = selectLatest.get('chain', facts.rootTaskId, role.role) as EvaluationRow | undefined;
+  if (latest && signature(latest.score, latest.dimensions, latest.facts, latest.rubric_version)
+    === signature(role.score, dimensionsJson, factsJson, RUBRIC_VERSION)) {
+    return false;
+  }
+  const last = selectLastDigest.get() as { digest: string } | undefined;
+  const builder = role.role === 'builder';
+  const row: Omit<EvaluationRow, 'digest'> = {
+    id: randomUUID(),
+    subject_kind: 'chain',
+    subject_id: facts.rootTaskId,
+    revision: (latest?.revision ?? 0) + 1,
+    role: role.role,
+    agent_name: builder ? facts.agent : facts.reviewerAgent,
+    backend: builder ? facts.backend : null,
+    model: builder ? facts.model : null,
+    project: facts.project,
+    rubric_version: RUBRIC_VERSION,
+    score: role.score,
+    dimensions: dimensionsJson,
+    facts: factsJson,
+    judged: 0,
+    judge_model: null,
+    judge_reason: null,
+    trigger,
+    created_at: now,
+    owner_user_id: ownerUserId,
+    prev_digest: last?.digest ?? null,
+  };
+  insertRow.run({ ...row, digest: digestOf(row) });
+  return true;
+}
+
+/**
+ * Scores one chain and appends a revision per role whose figures changed.
+ * A chain still waiting for a decision, or cancelled by a person, is not the
+ * agent's result: it is left alone. Returns how many rows were written.
+ */
+export function evaluateChain(rootTaskId: string, trigger: EvaluationTrigger, now: number = Date.now()): number {
+  const facts = readChainFacts(rootTaskId, { ciOf: ciOfChain, now });
+  if (!facts) return 0;
+  if (facts.outcome === 'waiting' || facts.outcome === 'cancelled') return 0;
+  const owner = dbApi.getTask(rootTaskId)?.owner_user_id ?? null;
+  let written = 0;
+  db.transaction(() => {
+    for (const role of scoreChain(facts)) {
+      if (appendRole(facts, role, trigger, owner, now)) written += 1;
+    }
+  })();
+  return written;
+}
+
+function rootOf(taskId: string): string {
+  return dbApi.getTask(taskId)?.verification_root_id ?? taskId;
+}
+
+/** The task chain's and the bus's entry: off unless enabled, and never throws. */
+export function evaluateChainSafely(taskId: string, trigger: EvaluationTrigger): void {
+  try {
+    if (!evaluationEnabled()) return;
+    evaluateChain(rootOf(taskId), trigger);
+  } catch (err) {
+    console.error(`[evaluation] could not evaluate the job of task ${taskId}: ${(err as Error).message}`);
+  }
+}
+
+/** Catches up every job that ended since `sinceMs`; the events are only the fast path. */
+export function sweepEvaluations(sinceMs: number, now: number = Date.now()): number {
+  let written = 0;
+  for (const root of listFinishedChainRoots(sinceMs)) {
+    try {
+      written += evaluateChain(root, 'sweep', now);
+    } catch (err) {
+      console.error(`[evaluation] sweep could not evaluate job ${root}: ${(err as Error).message}`);
+    }
+  }
+  return written;
+}
+
+function onIntegrationChanged(integrationId: string): void {
+  if (!recordIntegrationCi(integrationId)) return;
+  for (const root of chainRootsOfIntegration(integrationId)) evaluateChain(root, 'ci');
+}
+
+/**
+ * Follows blocks and CI readings, and sweeps on start and every ten minutes.
+ * The switch is read on each event, so turning it on needs no restart.
+ */
+export function watchEvaluations(): () => void {
+  let lastSweep: number | null = null;
+  const sweep = (): void => {
+    try {
+      if (!evaluationEnabled()) return;
+      const now = Date.now();
+      const since = lastSweep === null ? now - FIRST_SWEEP_DAYS * DAY_MS : lastSweep - SWEEP_OVERLAP_MS;
+      sweepEvaluations(since, now);
+      lastSweep = now;
+    } catch (err) {
+      console.error(`[evaluation] sweep failed: ${(err as Error).message}`);
+    }
+  };
+  const onEvent = (ev: BusEvent): void => {
+    if (ev.kind === 'task_blocked') {
+      evaluateChainSafely(ev.taskId, 'blocked');
+      return;
+    }
+    if (ev.kind === 'integration_changed' && (ev.changed.includes('checks') || ev.changed.includes('state'))) {
+      try {
+        if (evaluationEnabled()) onIntegrationChanged(ev.integrationId);
+      } catch (err) {
+        console.error(`[evaluation] could not take the CI reading of ${ev.integrationId}: ${(err as Error).message}`);
+      }
+    }
+  };
+  bus.on('event', onEvent);
+  // After boot settles: the first sweep reads up to two weeks of jobs.
+  const first = setTimeout(sweep, 30_000);
+  first.unref?.();
+  const timer = setInterval(sweep, SWEEP_EVERY_MS);
+  timer.unref?.();
+  return () => {
+    bus.off('event', onEvent);
+    clearTimeout(first);
+    clearInterval(timer);
+  };
+}
+
+/* ---- reading ---- */
+
+const selectAllInOrder = db.prepare(`SELECT * FROM evaluations ORDER BY rowid ASC`);
+
+/** True when every row's digest matches its content and the row before it. */
+export function verifyEvaluationChain(): boolean {
+  let prev: string | null = null;
+  for (const row of selectAllInOrder.iterate() as IterableIterator<EvaluationRow>) {
+    if ((row.prev_digest ?? null) !== prev) return false;
+    const { digest, ...rest } = row;
+    if (digestOf(rest) !== digest) return false;
+    prev = digest;
+  }
+  return true;
+}
+
+/** The current revision of every subject and role the viewer may see. */
+const selectCurrent = db.prepare(
+  `SELECT e.* FROM evaluations e
+     INNER JOIN (
+       SELECT subject_kind, subject_id, role, MAX(revision) AS revision
+         FROM evaluations GROUP BY subject_kind, subject_id, role
+     ) m ON m.subject_kind = e.subject_kind AND m.subject_id = e.subject_id
+        AND m.role = e.role AND m.revision = e.revision
+    WHERE e.owner_user_id IS NULL OR e.owner_user_id = ?`,
+);
+const selectFirstAt = db.prepare(`SELECT MIN(created_at) AS at FROM evaluations`);
+
+type Current = { row: EvaluationRow; facts: ChainFacts; dimensions: Dimension[]; endedAt: number };
+
+function parseCurrent(row: EvaluationRow): Current | null {
+  try {
+    const facts = JSON.parse(row.facts) as ChainFacts;
+    const dimensions = JSON.parse(row.dimensions) as Dimension[];
+    return { row, facts, dimensions, endedAt: facts.endedAt ?? row.created_at };
+  } catch {
+    return null;
+  }
+}
+
+function currentRows(viewerId: string): Current[] {
+  return (selectCurrent.all(viewerId) as EvaluationRow[])
+    .map(parseCurrent)
+    .filter((c): c is Current => c !== null);
+}
+
+function biggestOf(dimensions: Dimension[]): DimensionKey | null {
+  let key: DimensionKey | null = null;
+  let lost = 0;
+  for (const d of dimensions) {
+    if (d.score !== null && d.lost > lost) {
+      lost = d.lost;
+      key = d.key;
+    }
+  }
+  return key;
+}
+
+function itemOf(c: Current): EvaluationListItem {
+  const biggest = biggestOf(c.dimensions);
+  return {
+    subjectKind: 'chain',
+    subjectId: c.row.subject_id,
+    revision: c.row.revision,
+    role: c.row.role as EvaluationRole,
+    title: c.facts.title,
+    agentName: c.row.agent_name,
+    project: c.row.project,
+    score: c.row.score,
+    word: scoreWord(c.row.score),
+    biggestDeduction: biggest,
+    deductionDetail: biggest ? c.dimensions.find((d) => d.key === biggest)?.detail ?? null : null,
+    createdAt: c.row.created_at,
+  };
+}
+
+function hadRework(f: ChainFacts): boolean {
+  return f.reviewRounds > 1 || f.failedRuns - f.quotaDeaths > 0;
+}
+
+/** The tile's figures over the last days, for one person. */
+export function evaluationSummary(viewerId: string, now: number = Date.now()): EvaluationSummary {
+  const since = now - SUMMARY_WINDOW_DAYS * DAY_MS;
+  const builders = currentRows(viewerId)
+    .filter((c) => c.row.role === 'builder' && c.endedAt >= since)
+    .sort((a, b) => b.endedAt - a.endedAt);
+  const scored = builders.filter((c) => c.row.score !== null);
+  const withCi = builders.filter((c) => c.facts.ci?.first != null);
+  const firstAt = (selectFirstAt.get() as { at: number | null }).at;
+  return {
+    enabled: evaluationEnabled(),
+    trial: firstAt !== null && now - firstAt < TRIAL_DAYS * DAY_MS,
+    windowDays: SUMMARY_WINDOW_DAYS,
+    averageScore: scored.length === 0
+      ? null
+      : Math.round(scored.reduce((sum, c) => sum + (c.row.score ?? 0), 0) / scored.length),
+    evaluated: builders.length,
+    withoutRework: { count: builders.filter((c) => !hadRework(c.facts)).length, of: builders.length },
+    ciFirstGreen: { count: withCi.filter((c) => c.facts.ci?.first === 'success').length, of: withCi.length },
+    personCorrections: builders.reduce((sum, c) => sum + c.facts.personCorrections, 0),
+    // Package 2 brings the person's vote; until then there is nothing to compare.
+    agreementRate: null,
+    recent: builders.slice(0, RECENT).map(itemOf),
+    chainIntact: verifyEvaluationChain(),
+  };
+}
+
+/** The current evaluations, newest end first. */
+export function listEvaluations(viewerId: string, limit = 50): EvaluationListItem[] {
+  return currentRows(viewerId)
+    .sort((a, b) => b.endedAt - a.endedAt)
+    .slice(0, Math.max(1, Math.min(200, limit)))
+    .map(itemOf);
+}
+
+/** One job's current builder evaluation (its reviewer's when asked), or null. */
+export function getEvaluation(viewerId: string, subjectId: string, role: EvaluationRole = 'builder'): EvaluationDetail | null {
+  const row = selectLatest.get('chain', subjectId, role) as EvaluationRow | undefined;
+  if (!row) return null;
+  if (row.owner_user_id !== null && row.owner_user_id !== viewerId) return null;
+  const c = parseCurrent(row);
+  if (!c) return null;
+  return { item: itemOf(c), dimensions: c.dimensions, facts: c.facts, judged: row.judged === 1 };
+}

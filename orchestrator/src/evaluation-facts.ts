@@ -10,6 +10,13 @@
 import { db, dbApi, type TaskRow } from './db.js';
 import type { ChainFacts, ChainOutcome, FirstReview } from './evaluation-types.js';
 import { effectiveReviewVerdict, parseReviewVerdict } from './review-verdict.js';
+import { ensureLessonSchema } from './lessons.js';
+import { ensureLessonPatternSchema } from './lesson-patterns.js';
+
+// The rule and correction counts read these tables: make sure they exist even
+// when the evaluator loads before the lesson modules (a fresh home, a test).
+ensureLessonSchema();
+ensureLessonPatternSchema();
 
 /** Human stops on `interrupted_reason` — same set as experience.ts. */
 const HUMAN_STOP = new Set(['user_stop', 'stopped']);
