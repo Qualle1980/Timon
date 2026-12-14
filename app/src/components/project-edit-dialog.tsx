@@ -379,7 +379,9 @@ export function ProductProjectEditDialog(): ReactElement | null {
               {editingSlug ? t('projectsPage.editTitle', { slug: editingSlug }) : t('projectsPage.createTitle')}
             </DialogTitle>
           </DialogHeader>
-          <div className="flex flex-col gap-3.5">
+          {/* min-w-0: a grid item sizes to its longest unbreakable line by default; the
+              truncated line of a settings slot then widened the form past the dialog. */}
+          <div className="flex min-w-0 flex-col gap-3.5">
             {/* The logo on top, centred: it is the project's identity, not one
                 form field among others. */}
             <LogoField

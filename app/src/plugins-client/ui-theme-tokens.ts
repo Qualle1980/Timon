@@ -63,7 +63,9 @@ export const THEME_TOKENS_CSS = `
     --accent: var(--primary);
     --accent-foreground: 0 0% 8%;
     --destructive: 0 64% 68%;         /* #e07a7a */
-    --destructive-foreground: 0 0% 98%;
+    --destructive-foreground: 0 0% 8%; /* dark, like --primary-foreground:
+                                          * near-white on #e07a7a was 2.8:1,
+                                          * the delete confirmation unreadable. */
     --border: 220 8% 24%;              /* must stay above
                                           * --surface-4: otherwise borders
                                           * would vanish on secondary
