@@ -26,7 +26,7 @@
       "unlockBrokerResetFailed": "Broker-Reset fehlgeschlagen: {detail}",
       "confirmUnlock": {
         "title": "{place} entsperren?",
-        "body": "Heben Sie die Sperre des Daemons auf, nachdem Sie geprüft haben, was außerhalb des Slot-Jobs lief. Wenn der Broker Starts weiterhin ablehnt, setzt Timon ihn auch zurück."
+        "body": "Hebe die Sperre des Daemons auf, nachdem du geprüft hast, was außerhalb des Slot-Jobs lief. Wenn der Broker Starts weiterhin ablehnt, setzt Timon ihn auch zurück."
       },
       "hidden": "Belegt von einer Mission, die du nicht sehen kannst.",
       "countMode": "Auf diesem Rechner gibt es keinen Worker-Zaun: die Worker-Plätze werden aus der laufenden Arbeit gezählt.",

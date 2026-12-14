@@ -1,5 +1,6 @@
 {
   "agentsPage": {
+    "poleAll": "Alle",
     "graph": {
       "workspace": "Arbeitsbereich",
       "readout": "{nodes, plural, one {# Knoten} other {# Knoten}} · {edges, plural, one {# Kante} other {# Kanten}} · {subagents, plural, one {# Sub-Agent} other {# Sub-Agenten}}",

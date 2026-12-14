@@ -4,10 +4,10 @@
     "description": "Bedienhandlungen für diese Windows-Live-Installation. Nur eine angemeldete Person kann sie ausführen; Agenten nicht. Leere Einstellungen lassen jede Aktion aus.",
     "liveUpdate": {
       "title": "TIMON aktualisieren",
-      "description": "Startet die konfigurierte Windows-Aufgabenplanung. TIMON startet neu; rechnen Sie mit etwa 3–5 Minuten.",
+      "description": "Startet die konfigurierte Windows-Aufgabenplanung. TIMON startet neu; rechne mit etwa 3–5 Minuten.",
       "action": "TIMON aktualisieren",
       "confirmTitle": "TIMON jetzt aktualisieren?",
-      "confirmBody": "TIMON startet neu. Rechnen Sie mit etwa 3–5 Minuten, bis die App wieder antwortet.",
+      "confirmBody": "TIMON startet neu. Rechne mit etwa 3–5 Minuten, bis die App wieder antwortet.",
       "accepted": "Aktualisierung gestartet. TIMON startet neu.",
       "failed": "Die Live-Aktualisierung konnte nicht gestartet werden.",
       "notConfigured": "Live-Aktualisierung ist auf diesem Rechner nicht eingerichtet (TIMON_LIVE_UPDATE_TASK ist leer).",

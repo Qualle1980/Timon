@@ -39,7 +39,7 @@
     "serviceHideDetails": "Installationsdetails ausblenden",
     "serviceRecheck": "Erneut prüfen",
     "resumeTitle": "Auf diesem Rechner gibt es bereits eine Timon-Instanz",
-    "resumeFound": "Hier gefunden: {agents, plural, one {# eigener Agent} other {# eigene Agenten}}, {projects, plural, one {# Projekt} other {# Projekte}} und {missions, plural, one {# Mission} other {# Missionen}}. Ihre Konfigurationsdatei fehlt, und nur deshalb bist du auf diesem Bildschirm.",
+    "resumeFound": "Hier gefunden: {agents, plural, one {# eigener Agent} other {# eigene Agenten}}, {projects, plural, one {# Projekt} other {# Projekte}} und {missions, plural, one {# Mission} other {# Missionen}}. Seine Konfigurationsdatei fehlt, und nur deshalb bist du auf diesem Bildschirm.",
     "resume": "Dort weitermachen, wo ich aufgehört habe",
     "resuming": "Wird fortgesetzt…",
     "resumeHint": "Schreibt die fehlende Konfiguration und öffnet die App. Nichts wird erstellt, umbenannt oder überschrieben.",

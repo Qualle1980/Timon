@@ -267,7 +267,7 @@
         "engine": "Engine",
         "effort": "Denkaufwand",
         "effortDefault": "Standard des Modells",
-        "effortHint": "Wie gründlich es nachdenkt, bevor es antwortet. Höher ist langsamer und verbraucht mehr von Ihrem Abonnement.",
+        "effortHint": "Wie gründlich es nachdenkt, bevor es antwortet. Höher ist langsamer und verbraucht mehr von deinem Abonnement.",
         "permissions": "Berechtigungen",
         "perm": {
           "default": "Bei jedem sensiblen Tool nachfragen",

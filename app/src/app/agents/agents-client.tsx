@@ -1670,7 +1670,7 @@ export function AgentsClient() {
     };
   }, []);
 
-  const poleChips = [{ slug: 'all', label: 'all' }, ...poles.map((p) => ({ slug: p.slug, label: p.name }))];
+  const poleChips = [{ slug: 'all', label: i18n('agentsPage.poleAll') }, ...poles.map((p) => ({ slug: p.slug, label: p.name }))];
 
   return (
     // `h-full`: the route's height, the viewport's alone, an island's in the workspace (§1).
