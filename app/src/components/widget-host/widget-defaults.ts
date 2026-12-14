@@ -103,6 +103,11 @@ export function workspaceWidgets(
 const CHAT_VIEW = '/chat';
 const CHAT_ZONES = ['chat.left.widget', 'chat.right.widget'];
 
+/** The top bar's two zones (`topbar.tsx`; `TOPBAR_CENTER_ZONE` in `widget-catalog.ts`): shown on every page. */
+export function isTopbarZone(zone: unknown): boolean {
+  return zone === 'topbar.widget' || zone === 'topbar.center.widget';
+}
+
 /** A chat column, or one of its tabs (`<column>#<suffix>`, `chat-columns.ts`). */
 export function isChatZone(zone: unknown): boolean {
   return typeof zone === 'string' && CHAT_ZONES.some((z) => zone === z || zone.startsWith(`${z}#`));

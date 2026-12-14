@@ -379,3 +379,12 @@ test('a stored cockpit is never replaced by the shipped arrangement', () => {
   assert.deepEqual(shown, saved.map(w => w.id).sort(), 'no starter card joins a stored cockpit');
   assert.ok(board.find(w => w.id === MAIN_AGENT_WIDGET_ID)?.removed, 'not even the chat');
 });
+
+test('the top bar zones are recognised, other zones are not', async () => {
+  const { isTopbarZone } = await import('../components/widget-host/widget-defaults');
+  assert.equal(isTopbarZone('topbar.widget'), true);
+  assert.equal(isTopbarZone('topbar.center.widget'), true);
+  assert.equal(isTopbarZone('cockpit.widget'), false);
+  assert.equal(isTopbarZone('chat.right.widget#tab'), false);
+  assert.equal(isTopbarZone(undefined), false);
+});

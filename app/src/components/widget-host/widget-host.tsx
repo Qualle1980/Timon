@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { isChatZone, mergeWorkspaceWidgets, workspaceWidgets } from './widget-defaults';
+import { isChatZone, isTopbarZone, mergeWorkspaceWidgets, workspaceWidgets } from './widget-defaults';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
@@ -292,10 +292,16 @@ export function WidgetHost({ children }: { children: React.ReactNode }) {
 
   // A chat open on a view that is not `/chat` starts from `/chat`'s places (Q14).
   const chatZonesMounted = useMemo(() => zones.some((z) => isChatZone(z.id)), [zones]);
-  const layout = useMemo(
-    () => workspaceWidgets(stored, known, catalog.entries, workspace.view, chatZonesMounted),
-    [stored, known, catalog, workspace.view, chatZonesMounted],
-  );
+  // The top bar is on every page, but its cards live in each page's row: on a
+  // page change the bar went empty for the seconds the new row took to answer.
+  // Until it answers, the bar keeps the cards of the last row that did.
+  const lastTopbar = useRef<WidgetLayout[]>([]);
+  const layout = useMemo(() => {
+    const next = workspaceWidgets(stored, known, catalog.entries, workspace.view, chatZonesMounted);
+    if (!known) return lastTopbar.current;
+    lastTopbar.current = next.filter((entry) => isTopbarZone(entry.rail));
+    return next;
+  }, [stored, known, catalog, workspace.view, chatZonesMounted]);
 
   /**
    * The only write path of the placement. `op` receives the merged layout,
