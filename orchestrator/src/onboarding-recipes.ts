@@ -44,7 +44,7 @@ const BROWSER = { type: '@timon/browser-embedded:view', params: { agent: '<chat-
  * and Agents left a newcomer without the pages the product is built around
  * (TODO #904).
  */
-export const ESSENTIAL_NAV_PAGES: readonly string[] = ['/', '/agents', '/bots', '/projects', '/kanban', '/brain', '/settings'];
+export const ESSENTIAL_NAV_PAGES: readonly string[] = ['/', '/chat', '/agents', '/bots', '/projects', '/kanban', '/brain', '/settings'];
 
 /**
  * The advanced pages a newcomer can do without at first. Only the product's
