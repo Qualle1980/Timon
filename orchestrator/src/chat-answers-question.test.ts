@@ -76,7 +76,7 @@ test('a steered chat message answers the open question card with the text, once,
   assert.equal(listPending(missionId).length, 1, 'setup: the question card is open');
   const before = userEvents(missionId);
 
-  const r = await post(`/api/missions/${missionId}/steer`, { input: '  ich muss es erstmal sehen können ' });
+  const r = await post(`/api/missions/${missionId}/steer`, { input: '  ich muss es erstmal sehen koennen ' });
   assert.equal(r.status, 200, `a 409/404 means the message went to steerMission instead of the card: ${JSON.stringify(r.body)}`);
   assert.equal(r.body.method, 'question_answered', 'the message must be consumed by the card, not steered');
   assert.equal(listPending(missionId).length, 0, 'the card stays open: the chat message did not answer it');
@@ -84,7 +84,7 @@ test('a steered chat message answers the open question card with the text, once,
   assert.equal(final.behavior, 'allow', 'the card must be answered, not cancelled');
   assert.deepEqual(
     final.behavior === 'allow' ? final.updatedInput : null,
-    { answers: { 'What do you need first?': 'ich muss es erstmal sehen können' } },
+    { answers: { 'What do you need first?': 'ich muss es erstmal sehen koennen' } },
     'the tool result must carry the typed text as the answer, keyed by the question, as the form does',
   );
   assert.equal(userEvents(missionId), before, 'the text was also written as a turn: a duplicate');
