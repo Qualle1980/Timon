@@ -940,6 +940,9 @@
         "delete": "Delete {name}",
         "overwritten": "{name} now holds the current layout",
         "deleted": "{name} deleted",
+        "takeOverGeneral": "Take over the General page's layout",
+        "takeOverGeneralBackup": "Cockpit before takeover {date}",
+        "takeOverGeneralDone": "The General page's layout is now on the cockpit; the previous one is saved as {name}.",
         "error": {
           "empty-name": "Give the layout a name.",
           "duplicate-name": "A saved layout already goes by that name.",
@@ -950,7 +953,8 @@
           "projects": "The project list could not be read. Nothing was applied.",
           "apply-all": "Some views could not be updated.",
           "capture": "Could not read the current layout.",
-          "recall": "Part of the layout could not be restored."
+          "recall": "Part of the layout could not be restored.",
+          "take-over": "The General page's layout could not be copied. The cockpit is unchanged."
         }
       },
       "arrangements": {

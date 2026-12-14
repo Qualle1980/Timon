@@ -1164,6 +1164,9 @@
         "delete": "Excluir {name}",
         "overwritten": "{name} agora contém o layout atual",
         "deleted": "{name} excluído",
+        "takeOverGeneral": "Adotar o layout da página General",
+        "takeOverGeneralBackup": "Cockpit anterior {date}",
+        "takeOverGeneralDone": "O layout da página General agora está no cockpit; o anterior foi salvo como {name}.",
         "error": {
           "empty-name": "Dê um nome ao layout.",
           "duplicate-name": "Já existe um layout salvo com esse nome.",
@@ -1174,7 +1177,8 @@
           "projects": "Não foi possível ler a lista de projetos. Nada foi aplicado.",
           "apply-all": "Algumas visualizações não puderam ser atualizadas.",
           "capture": "Não foi possível ler o layout atual.",
-          "recall": "Parte do layout não pôde ser restaurada."
+          "recall": "Parte do layout não pôde ser restaurada.",
+          "take-over": "Não foi possível copiar o layout da página General. O cockpit não mudou."
         }
       },
       "arrangements": {

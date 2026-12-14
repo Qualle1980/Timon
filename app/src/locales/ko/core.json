@@ -1164,6 +1164,9 @@
         "delete": "{name} 삭제",
         "overwritten": "{name}에 현재 레이아웃이 저장되었습니다",
         "deleted": "{name} 삭제됨",
+        "takeOverGeneral": "General 페이지 레이아웃 가져오기",
+        "takeOverGeneralBackup": "가져오기 전 콕핏 {date}",
+        "takeOverGeneralDone": "General 페이지 레이아웃이 이제 콕핏에 있습니다. 이전 레이아웃은 {name}(으)로 저장되었습니다.",
         "error": {
           "empty-name": "레이아웃 이름을 입력하세요.",
           "duplicate-name": "같은 이름의 저장된 레이아웃이 이미 있습니다.",
@@ -1174,7 +1177,8 @@
           "projects": "프로젝트 목록을 읽을 수 없습니다. 아무것도 적용되지 않았습니다.",
           "apply-all": "일부 화면을 업데이트할 수 없습니다.",
           "capture": "현재 레이아웃을 읽을 수 없습니다.",
-          "recall": "레이아웃 일부를 복원할 수 없습니다."
+          "recall": "레이아웃 일부를 복원할 수 없습니다.",
+          "take-over": "General 페이지 레이아웃을 복사할 수 없습니다. 콕핏은 변경되지 않았습니다."
         }
       },
       "arrangements": {

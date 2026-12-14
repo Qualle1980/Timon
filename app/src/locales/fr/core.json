@@ -940,6 +940,9 @@
         "delete": "Supprimer {name}",
         "overwritten": "{name} porte désormais la disposition actuelle",
         "deleted": "{name} supprimée",
+        "takeOverGeneral": "Reprendre la disposition de la page General",
+        "takeOverGeneralBackup": "Cockpit avant reprise {date}",
+        "takeOverGeneralDone": "La disposition de la page General est maintenant sur le cockpit ; la précédente est enregistrée sous {name}.",
         "error": {
           "empty-name": "Donnez un nom à la disposition.",
           "duplicate-name": "Une disposition enregistrée porte déjà ce nom.",
@@ -950,7 +953,8 @@
           "projects": "La liste des projets n'a pas pu être lue. Rien n'a été appliqué.",
           "apply-all": "Certaines vues n'ont pas pu être mises à jour.",
           "capture": "La disposition actuelle n'a pas pu être lue.",
-          "recall": "Une partie de la disposition n'a pas pu être restaurée."
+          "recall": "Une partie de la disposition n'a pas pu être restaurée.",
+          "take-over": "La disposition de la page General n'a pas pu être copiée. Le cockpit n'a pas changé."
         }
       },
       "arrangements": {

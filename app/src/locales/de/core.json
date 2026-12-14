@@ -1199,6 +1199,9 @@
         "delete": "{name} löschen",
         "overwritten": "{name} enthält jetzt das aktuelle Layout",
         "deleted": "{name} gelöscht",
+        "takeOverGeneral": "Anordnung der General-Seite übernehmen",
+        "takeOverGeneralBackup": "Cockpit vor Übernahme {date}",
+        "takeOverGeneralDone": "Die Anordnung der General-Seite liegt jetzt auf dem Cockpit, die vorherige ist als {name} gesichert.",
         "error": {
           "empty-name": "Gib dem Layout einen Namen.",
           "duplicate-name": "Ein gespeichertes Layout trägt bereits diesen Namen.",
@@ -1209,7 +1212,8 @@
           "projects": "Die Projektliste konnte nicht gelesen werden. Nichts wurde angewendet.",
           "apply-all": "Einige Ansichten konnten nicht aktualisiert werden.",
           "capture": "Das aktuelle Layout konnte nicht gelesen werden.",
-          "recall": "Ein Teil des Layouts konnte nicht wiederhergestellt werden."
+          "recall": "Ein Teil des Layouts konnte nicht wiederhergestellt werden.",
+          "take-over": "Die Anordnung der General-Seite konnte nicht übernommen werden. Das Cockpit ist unverändert."
         }
       },
       "arrangements": {

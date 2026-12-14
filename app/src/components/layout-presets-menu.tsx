@@ -19,11 +19,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { Check, LayoutGrid, Pencil, Plus, Save, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { Check, Import, LayoutGrid, Pencil, Plus, Save, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { t } from '@/lib/i18n';
 import { useStoredLayout } from '@/hooks/use-stored-layout';
+import { loadLayout, saveLayout } from '@/lib/ui-layout-store';
+import { WIDGETS_SUFFIX, backupStamp, takeOverGeneralLayout } from '@/lib/general-layout-takeover';
 import { useWorkspaceLayout } from '@/components/workspace-layout-provider';
 import { usePresetCaptureHooks } from '@/components/islands/use-preset-capture-hooks';
 import {
@@ -36,6 +38,7 @@ import {
   viewKeysOfAllProjects,
 } from '@/lib/layout-presets-io';
 import {
+  LAYOUT_RECALLED_EVENT,
   MAX_NAME_LENGTH,
   PRESETS_SUFFIX,
   addPreset,
@@ -86,7 +89,7 @@ const ITEM = 'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-x
 const ICON_BUTTON = 'rounded p-1 text-muted-foreground/70 outline-none transition-colors hover:text-primary focus-visible:text-primary disabled:pointer-events-none disabled:opacity-50';
 
 export function LayoutPresetsSection() {
-  const { key, sharedKey, previousSharedKey, owner, view } = useWorkspaceLayout();
+  const { key, sharedKey, previousSharedKey, formerKey, owner, view } = useWorkspaceLayout();
   const { raw, update, ready } = useStoredLayout(sharedKey);
   const presets = useMemo(() => readPresets(raw), [raw]);
   // A chat's conversation and a terminal's shell stay out of a preset (§4 of
@@ -106,6 +109,11 @@ export function LayoutPresetsSection() {
   // the acting account (TIM-0137).
   const previousScope = previousPresetsSource(sharedKey, previousSharedKey, ready, folded.current);
   useFoldPresets(previousScope, previousScope, folded, presets, update);
+  // The cards of the former `/general` board (`FORMER_VIEWS`), read only: on
+  // the cockpit, the entry that copies them over is offered while they exist.
+  const generalScope = view === '/' && formerKey ? `${formerKey}.${WIDGETS_SUFFIX}` : null;
+  const general = useStoredLayout(generalScope);
+  const generalStored = generalScope !== null && general.ready && general.raw !== null && general.raw !== undefined;
 
   // `null` = no form open, `''` = saving a new one, an id = renaming that one.
   const [editing, setEditing] = useState<string | null>(null);
@@ -119,7 +127,7 @@ export function LayoutPresetsSection() {
   // Stays on screen until the next attempt, where a toast would have faded
   // while the form it belongs to is still open. Recall is the exception: it is
   // the only action that closes the menu, so its failure has to be a toast.
-  const [error, setError] = useState<PresetError | 'capture' | 'projects' | 'apply-all' | null>(null);
+  const [error, setError] = useState<PresetError | 'capture' | 'projects' | 'apply-all' | 'take-over' | null>(null);
 
   const capture = useCallback(
     () => (key ? captureView(key, hooks) : Promise.resolve(null)),
@@ -206,6 +214,28 @@ export function LayoutPresetsSection() {
       else toast.success(t('appearance.menu.presets.appliedAll', { name: preset.name, count: applied }));
     } finally { setBusy(false); }
   }, [hooks, owner, view]);
+
+  // Only on this click, and the cockpit is saved as a layout before anything
+  // is written over it (`lib/general-layout-takeover.ts`).
+  const onTakeOverGeneral = useCallback(async () => {
+    if (!key || !generalScope) return;
+    setBusy(true);
+    try {
+      const name = t('appearance.menu.presets.takeOverGeneralBackup', { date: backupStamp(new Date()) });
+      const out = await takeOverGeneralLayout({
+        readGeneral: () => loadLayout({ scope: generalScope, storage: null }),
+        captureHome: () => captureView(key, hooks),
+        commitBackup: (change) => commitPresets(presets, change, (op) => update(op, true, { undoOnFailure: true })),
+        writeHome: (layout) => saveLayout(layout, { scope: `${key}.${WIDGETS_SUFFIX}`, storage: null }),
+      }, presets, name);
+      if (!out.ok) { setError(out.error === 'nothing' ? 'take-over' : out.error); return; }
+      setError(null);
+      // The cockpit's cards were written out of band, like a recall: the
+      // mounted board re-reads them.
+      window.dispatchEvent(new CustomEvent(LAYOUT_RECALLED_EVENT));
+      toast.success(t('appearance.menu.presets.takeOverGeneralDone', { name: out.backup.name }));
+    } finally { setBusy(false); }
+  }, [generalScope, hooks, key, presets, update]);
 
   const onRename = useCallback(async (id: string) => {
     setBusy(true);
@@ -333,6 +363,17 @@ export function LayoutPresetsSection() {
       >
         <Plus className="size-4" />
         <span className="flex-1">{t('appearance.menu.presets.save')}</span>
+      </Dropdown.Item>
+    )}
+
+    {generalStored && editing !== '' && (
+      <Dropdown.Item
+        disabled={!ready || busy}
+        onSelect={(e) => { e.preventDefault(); setManaging(false); void onTakeOverGeneral(); }}
+        className={ITEM}
+      >
+        <Import className="size-4" />
+        <span className="flex-1">{t('appearance.menu.presets.takeOverGeneral')}</span>
       </Dropdown.Item>
     )}
   </>;

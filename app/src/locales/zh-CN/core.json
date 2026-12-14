@@ -1194,6 +1194,9 @@
         "delete": "删除 {name}",
         "overwritten": "已将当前布局保存到 {name}",
         "deleted": "已删除 {name}",
+        "takeOverGeneral": "采用 General 页面的布局",
+        "takeOverGeneralBackup": "接管前的控制台 {date}",
+        "takeOverGeneralDone": "General 页面的布局现已应用到控制台，之前的布局已保存为 {name}。",
         "error": {
           "empty-name": "请为布局命名。",
           "duplicate-name": "已有同名布局。",
@@ -1204,7 +1207,8 @@
           "projects": "无法读取项目列表，未应用任何更改。",
           "apply-all": "部分视图无法更新。",
           "capture": "无法读取当前布局。",
-          "recall": "部分布局无法恢复。"
+          "recall": "部分布局无法恢复。",
+          "take-over": "无法复制 General 页面的布局。控制台未改变。"
         }
       },
       "arrangements": {

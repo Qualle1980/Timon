@@ -1164,6 +1164,9 @@
         "delete": "Usuń {name}",
         "overwritten": "{name} zawiera teraz bieżący układ",
         "deleted": "Usunięto {name}",
+        "takeOverGeneral": "Przejmij układ strony General",
+        "takeOverGeneralBackup": "Kokpit przed przejęciem {date}",
+        "takeOverGeneralDone": "Układ strony General jest teraz na kokpicie; poprzedni zapisano jako {name}.",
         "error": {
           "empty-name": "Nadaj układowi nazwę.",
           "duplicate-name": "Zapisany układ o tej nazwie już istnieje.",
@@ -1174,7 +1177,8 @@
           "projects": "Nie udało się odczytać listy projektów. Nic nie zastosowano.",
           "apply-all": "Nie udało się zaktualizować niektórych widoków.",
           "capture": "Nie udało się odczytać bieżącego układu.",
-          "recall": "Nie udało się przywrócić części układu."
+          "recall": "Nie udało się przywrócić części układu.",
+          "take-over": "Nie udało się skopiować układu strony General. Kokpit się nie zmienił."
         }
       },
       "arrangements": {

@@ -1164,6 +1164,9 @@
         "delete": "{name} を削除",
         "overwritten": "{name} に現在のレイアウトを保存しました",
         "deleted": "{name} を削除しました",
+        "takeOverGeneral": "General ページのレイアウトを引き継ぐ",
+        "takeOverGeneralBackup": "引き継ぎ前のコックピット {date}",
+        "takeOverGeneralDone": "General ページのレイアウトがコックピットに適用されました。以前のレイアウトは {name} として保存されています。",
         "error": {
           "empty-name": "レイアウトに名前を付けてください。",
           "duplicate-name": "その名前の保存済みレイアウトがすでにあります。",
@@ -1174,7 +1177,8 @@
           "projects": "プロジェクト一覧を読み取れませんでした。何も適用されていません。",
           "apply-all": "一部の画面を更新できませんでした。",
           "capture": "現在のレイアウトを読み取れませんでした。",
-          "recall": "レイアウトの一部を復元できませんでした。"
+          "recall": "レイアウトの一部を復元できませんでした。",
+          "take-over": "General ページのレイアウトをコピーできませんでした。コックピットは変更されていません。"
         }
       },
       "arrangements": {
