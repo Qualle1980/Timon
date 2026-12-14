@@ -1193,6 +1193,14 @@ html[data-glass-bubbles] .chat-bubble[data-glass-surface='user'][data-glass-visi
 
 @layer base {
   button, input, select, textarea { accent-color: hsl(var(--primary)); }
+  /* The open list of a native <select> is drawn by the system, not by the page: without
+   * this it opened white on Windows while the options kept the theme's light text, so
+   * nothing could be read (the cockpit's project picker, 14/12/2026). The list takes the
+   * app's menu surface (Chromium honours an option's colours on Windows). */
+  select option, select optgroup {
+    background-color: hsl(var(--popover));
+    color: hsl(var(--popover-foreground));
+  }
   :where(button, a, input, textarea, select, [tabindex]):focus-visible {
     outline: 2px solid hsl(var(--ring));
     outline-offset: 2px;
