@@ -532,6 +532,7 @@ export function ProjectCard({
       {editOpen && (
         <ProjectEditDialog
           slug={project.slug}
+          initial={project}
           onSaved={onEdited}
           onClose={() => setEditOpen(false)}
         />

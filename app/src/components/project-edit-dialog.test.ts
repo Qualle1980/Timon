@@ -13,7 +13,15 @@ type Call = { url: string; method: string; body: unknown };
 
 const ACME = { slug: 'acme', name: 'Acme', color: '#112233', icon: '', workspace: 'work', cwd: '/srv/acme', speech: '' };
 
-async function mount(slug: string | null, opts: { agentsLeft?: string[] } = {}) {
+type MountOptions = {
+  agentsLeft?: string[];
+  /** The record the caller hands over, as a project card does. */
+  initial?: typeof ACME;
+  /** What the re-read answers for acme; `hold` never answers. */
+  reread?: typeof ACME | 'hold';
+};
+
+async function mount(slug: string | null, opts: MountOptions = {}) {
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
   const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -40,7 +48,8 @@ async function mount(slug: string | null, opts: { agentsLeft?: string[] } = {}) 
     const method = init.method ?? 'GET';
     calls.push({ url, method, body: init.body ? JSON.parse(String(init.body)) as unknown : null });
     if (url === '/api/ui/projects' && method === 'GET') {
-      return Response.json({ projects: [ACME, { slug: 'beta', name: 'Beta' }] });
+      if (opts.reread === 'hold') return new Promise<Response>(() => undefined);
+      return Response.json({ projects: [opts.reread ?? ACME, { slug: 'beta', name: 'Beta' }] });
     }
     if (url === '/api/ui/projects' && method === 'POST') return Response.json({ ok: true });
     if (url === '/api/ui/projects/acme/meta' && method === 'PUT') return Response.json({ ok: true });
@@ -68,7 +77,7 @@ async function mount(slug: string | null, opts: { agentsLeft?: string[] } = {}) 
   };
   await React.act(async () => {
     root.render(React.createElement(ProjectEditDialog, {
-      slug, onSaved: () => events.push('saved'), onClose: () => events.push('closed'),
+      slug, initial: opts.initial, onSaved: () => events.push('saved'), onClose: () => events.push('closed'),
     }));
   });
   await settle();
@@ -159,4 +168,33 @@ test('creation: no record is read and no deletion is offered', async () => {
   } finally {
     await view.unmount();
   }
+});
+
+test('a card hands its record over: the fields are filled before the re-read answers', async () => {
+  const view = await mount('acme', { initial: ACME, reread: 'hold' });
+  try {
+    assert.ok(view.document.querySelector('input[value="Acme"]'), 'the name, from the card');
+    assert.ok(view.document.querySelector('input[value="/srv/acme"]'), 'the working directory, from the card');
+    assert.ok(view.calls.some((c) => c.url === '/api/ui/projects' && c.method === 'GET'), 'the record is still read again');
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('the re-read replaces an untouched card copy, never what the user typed', async () => {
+  const renamed = { ...ACME, name: 'Acme Corp' };
+  const untouched = await mount('acme', { initial: ACME, reread: renamed });
+  try {
+    assert.ok(untouched.document.querySelector('input[value="Acme Corp"]'), 'the newer record wins over the card copy');
+  } finally {
+    await untouched.unmount();
+  }
+
+  const { reseedDraft, projectFields } = await import('./project-edit-dialog');
+  const card = projectFields(ACME);
+  const typed = { ...card, workspace: 'mine' };
+  assert.deepEqual(reseedDraft(typed, card, projectFields(renamed)), typed, 'typed input is kept');
+  assert.deepEqual(reseedDraft(card, card, projectFields(renamed)), projectFields(renamed));
+  const bare = { ...card, name: '', color: '', workspace: '', cwd: '' };
+  assert.deepEqual(reseedDraft(bare, null, card), card, 'a bare slug draft takes the first record');
 });
