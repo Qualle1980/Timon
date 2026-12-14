@@ -86,6 +86,15 @@ export function focusHref(slug: string | null): string {
   return slug ? `${BOARD_VIEW}?${FOCUS_PARAM}=${encodeURIComponent(slug)}` : BOARD_VIEW;
 }
 
+/**
+ * Where `/general` forwards to now that the General talks on the cockpit
+ * (13/12/2026): `/`, keeping the link's `?focus=` and nothing else.
+ */
+export function generalRedirectHref(params: Params | null | undefined): string {
+  const focus = params?.get(FOCUS_PARAM)?.trim();
+  return focus ? `/?${new URLSearchParams({ [FOCUS_PARAM]: focus }).toString()}` : '/';
+}
+
 export function readBoardFocus(storage: Pick<Storage, 'getItem'> | null): string | null {
   try { return storage?.getItem(BOARD_FOCUS_KEY) || null; } catch { return null; }
 }

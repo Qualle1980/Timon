@@ -2,24 +2,34 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { generalRedirectHref } from '../../lib/board-project';
 
 const dir = join(process.cwd(), 'src', 'plugins-client');
 
-test('/general registers the cockpit board, the former P13 page stays behind ?p13=1', () => {
+test('/general has no menu entry and forwards to the cockpit, the former P13 page stays behind ?p13=1', () => {
   const plugin = readFileSync(join(dir, 'general.tsx'), 'utf8');
-  assert.match(plugin, /import\('\.\/general\/general-cockpit'\)/, 'the route loads the cockpit on demand');
-  assert.match(plugin, /registerPage\(ctx, \{ route: '\/general', Component: GeneralCockpit \}\)/);
-  assert.doesNotMatch(plugin, /general-page/, 'the P13 page is reached through the cockpit only');
+  assert.doesNotMatch(plugin, /registerNavItem/, 'the General talks on the cockpit, no menu entry of its own');
+  assert.doesNotMatch(plugin, /nav\.general/);
+  assert.match(plugin, /import\('\.\/general\/general-cockpit'\)/, 'the route loads its redirect on demand');
+  assert.match(plugin, /registerPage\(ctx, \{ route: '\/general', Component: GeneralRedirect \}\)/, 'old links still land');
+  assert.doesNotMatch(plugin, /general-page/, 'the P13 page is reached through the redirect only');
 
-  const cockpit = readFileSync(join(dir, 'general', 'general-cockpit.tsx'), 'utf8');
-  assert.match(cockpit, /<CockpitBoard \/>/);
-  assert.match(cockpit, /get\('p13'\) === '1'/);
-  assert.match(cockpit, /import\('\.\/general-page'\)/);
-  // The project picker sits outside the board, above its two swipe panes, so
-  // the phone shows it on both (the phone risk of the concept).
-  const picker = cockpit.indexOf('<BoardProjectPicker focus={focus} />');
-  assert.ok(picker > 0 && picker < cockpit.indexOf('<CockpitBoard />'), 'the picker comes before the board');
+  const route = readFileSync(join(dir, 'general', 'general-cockpit.tsx'), 'utf8');
+  assert.doesNotMatch(route, /<CockpitBoard \/>/, 'no second board');
+  assert.match(route, /router\.replace\(href\)/);
+  assert.match(route, /get\('p13'\) === '1'/);
+  assert.match(route, /import\('\.\/general-page'\)/);
 
   // Kept as it was: `general-person-proxy.test.ts` reads its source.
   assert.ok(existsSync(join(dir, 'general', 'general-page.tsx')));
+});
+
+test('the redirect keeps the board focus of the link, nothing else', () => {
+  const params = (query: string) => new URLSearchParams(query);
+  assert.equal(generalRedirectHref(null), '/');
+  assert.equal(generalRedirectHref(params('')), '/');
+  assert.equal(generalRedirectHref(params('focus=')), '/');
+  assert.equal(generalRedirectHref(params('focus=%20%20')), '/');
+  assert.equal(generalRedirectHref(params('focus=trinkwasser')), '/?focus=trinkwasser');
+  assert.equal(generalRedirectHref(params('focus=a%20b&x=1')), '/?focus=a+b');
 });
