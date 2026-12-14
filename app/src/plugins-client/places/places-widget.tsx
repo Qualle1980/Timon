@@ -17,17 +17,18 @@ import {
 import { placesNow, refreshPlaces, usePlaces } from '@/lib/places-store';
 import { cn } from '@/lib/utils';
 
-/** Green free, blue working (pulsing unless the person asked for less motion), yellow idle, red unavailable;
- *  a silent worker takes the warning token instead (`STALLED_CLASS`). */
+/** Grey free (nothing to look at), green working (pulsing unless the person asked for less motion),
+ *  amber waiting, red unavailable: green no longer means "free", so a glance reads what runs.
+ *  A silent worker takes the warning token instead (`STALLED_CLASS`). */
 const STATE_CLASS: Record<PlaceState, string> = {
-  free: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-  working: 'bg-sky-500/20 text-sky-600 dark:text-sky-400',
+  free: 'bg-foreground/[0.06] text-muted-foreground',
+  working: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
   idle: 'bg-amber-500/20 text-amber-700 dark:text-amber-400',
   locked: 'bg-red-500/15 text-red-600 dark:text-red-400',
 };
 const DOT_CLASS: Record<PlaceState, string> = {
-  free: 'bg-emerald-500',
-  working: 'bg-sky-500 motion-safe:animate-pulse',
+  free: 'bg-muted-foreground/60',
+  working: 'bg-emerald-500 motion-safe:animate-pulse',
   idle: 'bg-amber-500',
   locked: 'bg-red-500',
 };
