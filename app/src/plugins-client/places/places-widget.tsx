@@ -16,18 +16,20 @@ import {
 } from '@/lib/places';
 import { placesNow, refreshPlaces, usePlaces } from '@/lib/places-store';
 import { cn } from '@/lib/utils';
+import { costIsPartial, costLabel, useRecentCost } from './recent-cost';
 
-/** Green free, blue working (pulsing unless the person asked for less motion), yellow idle, red unavailable;
- *  a silent worker takes the warning token instead (`STALLED_CLASS`). */
+/** Grey free (nothing to look at), green working (pulsing unless the person asked for less motion),
+ *  amber waiting, red unavailable: green no longer means "free", so a glance reads what runs.
+ *  A silent worker takes the warning token instead (`STALLED_CLASS`). */
 const STATE_CLASS: Record<PlaceState, string> = {
-  free: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-  working: 'bg-sky-500/20 text-sky-600 dark:text-sky-400',
+  free: 'bg-foreground/[0.06] text-muted-foreground',
+  working: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
   idle: 'bg-amber-500/20 text-amber-700 dark:text-amber-400',
   locked: 'bg-red-500/15 text-red-600 dark:text-red-400',
 };
 const DOT_CLASS: Record<PlaceState, string> = {
-  free: 'bg-emerald-500',
-  working: 'bg-sky-500 motion-safe:animate-pulse',
+  free: 'bg-muted-foreground/60',
+  working: 'bg-emerald-500 motion-safe:animate-pulse',
   idle: 'bg-amber-500',
   locked: 'bg-red-500',
 };
@@ -190,6 +192,23 @@ function PlaceMarker({ place, now, wide = false }: { place: Place; now: number; 
   );
 }
 
+/** Today's and the week's cost beside the markers; nothing until a figure is known. */
+function RecentCostLabel() {
+  const cost = useRecentCost();
+  const day = costLabel(cost?.day);
+  const week = costLabel(cost?.week);
+  if (!day && !week) return null;
+  const unknown = Math.max(cost?.week.unknown_cost_turns ?? 0, cost?.day.unknown_cost_turns ?? 0);
+  const title = [t('cockpit.places.cost.title'), costIsPartial(cost?.week) ? t('cockpit.places.cost.partial', { count: unknown }) : null]
+    .filter(Boolean).join(' ');
+  return (
+    <span className="flex shrink-0 items-center gap-2 self-center text-[11px] tabular-nums text-muted-foreground" title={title}>
+      {day && <span>{t('cockpit.places.cost.today', { cost: day })}</span>}
+      {week && <span>{t('cockpit.places.cost.week', { cost: week })}</span>}
+    </span>
+  );
+}
+
 /**
  * Places: who holds the General's place and the three worker places. On the top bar (a
  * compact zone) four markers in a line; anywhere wide (the cockpit), a card with one row per
@@ -204,6 +223,7 @@ export function PlacesWidget({ compact = false, handle, className }: WidgetProps
         <span className="flex shrink-0 items-center gap-1 self-center" role="group" aria-label={t('cockpit.places.title')}>
           {board?.places.map((p) => <PlaceMarker key={p.id} place={p} now={now} />)}
         </span>
+        <RecentCostLabel />
         {handle}
       </>
     );

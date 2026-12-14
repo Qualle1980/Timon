@@ -52,6 +52,12 @@
         "working": "It is working right now: its current turn is cut. The conversation stays and can be continued.",
         "waiting": "It is still waiting on work it started. The conversation stays and can be continued."
       },
+      "cost": {
+        "today": "Today {cost}",
+        "week": "7 days {cost}",
+        "title": "Cost of finished turns, all models together: today and the last seven days.",
+        "partial": "{count} turns reported no cost: the figure is a lower bound."
+      },
       "offer": {
         "endAndRetry": "The General's place is held by an older conversation that has been idle. End it and continue here?",
         "endAndRetryAction": "End it and continue here",

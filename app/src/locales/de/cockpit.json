@@ -52,6 +52,12 @@
         "working": "Es arbeitet gerade: der laufende Turn wird abgebrochen. Das Gespräch bleibt und kann fortgesetzt werden.",
         "waiting": "Es wartet noch auf Arbeit, die es gestartet hat. Das Gespräch bleibt und kann fortgesetzt werden."
       },
+      "cost": {
+        "today": "Heute {cost}",
+        "week": "7 Tage {cost}",
+        "title": "Kosten der fertigen Züge, alle Modelle zusammen: heute und die letzten sieben Tage.",
+        "partial": "{count} Züge haben keine Kosten gemeldet: der Wert ist eine Untergrenze."
+      },
       "offer": {
         "endAndRetry": "Der Platz des Generals ist von einem älteren, ruhenden Gespräch belegt. Beenden und hier weitermachen?",
         "endAndRetryAction": "Beenden und hier weitermachen",

@@ -52,6 +52,12 @@
         "working": "Il travaille en ce moment : son tour en cours est coupé. La conversation reste et peut être reprise.",
         "waiting": "Il attend encore un travail qu'il a lancé. La conversation reste et peut être reprise."
       },
+      "cost": {
+        "today": "Aujourd'hui {cost}",
+        "week": "7 jours {cost}",
+        "title": "Coût des tours terminés, tous modèles confondus : aujourd’hui et les sept derniers jours.",
+        "partial": "{count} tours sans coût indiqué : le montant est un minimum."
+      },
       "offer": {
         "endAndRetry": "La place du Général est occupée par une ancienne conversation au repos. La terminer et continuer ici ?",
         "endAndRetryAction": "La terminer et continuer ici",

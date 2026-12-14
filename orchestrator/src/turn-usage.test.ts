@@ -240,6 +240,26 @@ test('month: sums of the known, count of the unknown, only what the viewer sees'
   assert.deepEqual(seen('u-none'), []);
 });
 
+test('cost since a moment: known costs summed, unknown counted, only what the viewer sees', () => {
+  const since = Date.now() - 1000;
+  const before = dbApi.turnCostSince({ since });
+  const id = mission();
+  const other = mission();
+  db.prepare(`UPDATE missions SET owner_user_id = ? WHERE id = ?`).run('u-since', id);
+  db.prepare(`UPDATE missions SET owner_user_id = ? WHERE id = ?`).run('u-since-other', other);
+  turn(id, result(0.25), {}, undefined, 'since');
+  turn(id, { type: 'result' }, {}, undefined, 'since');
+  turn(other, result(1), {}, undefined, 'since');
+  const all = dbApi.turnCostSince({ since });
+  assert.equal(all.turns - before.turns, 3);
+  assert.equal(all.unknown_cost_turns - before.unknown_cost_turns, 1);
+  assert.ok(Math.abs((all.cost_usd ?? 0) - (before.cost_usd ?? 0) - 1.25) < 1e-9);
+  const own = dbApi.turnCostSince({ since, viewer: { id: 'u-since', isSuperadmin: false } });
+  assert.deepEqual(own, { turns: 2, cost_usd: 0.25, unknown_cost_turns: 1 });
+  assert.deepEqual(dbApi.turnCostSince({ since, viewer: { id: 'u-none', isSuperadmin: false } }), { turns: 0, cost_usd: null, unknown_cost_turns: 0 });
+  assert.equal(dbApi.turnCostSince({ since: Date.now() + 60_000 }).turns, 0);
+});
+
 test('a mission from before the table keeps its totals when its next turn is counted', () => {
   const id = mission();
   dbApi.updateMissionUsage(id, 5, 100, 50);
