@@ -41,6 +41,13 @@ export type TurnUsageRow = TurnUsage & {
   requested_model: string | null;
 };
 
+/** Turns since a moment, all backends: known cost summed, turns without one counted. */
+export type TurnCostTotal = {
+  turns: number;
+  cost_usd: number | null;
+  unknown_cost_turns: number;
+};
+
 export type MonthlyUsageBucket = {
   month: string;
   backend: string | null;

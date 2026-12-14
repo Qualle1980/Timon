@@ -377,6 +377,21 @@ export function registerRoutes(app: Router): void {
     res.json({ months: dbApi.monthlyTurnUsage({ month, backend, viewer }) });
   });
 
+  /**
+   * Cost of the finished turns today (since local midnight) and over the last
+   * seven days, all backends together: the figures beside the top bar's
+   * places. Same scope as `/api/usage/monthly`: a person sees their missions.
+   */
+  app.get('/api/usage/recent', (req, res) => {
+    const viewer = viewerFromRequest(req);
+    const now = new Date();
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    res.json({
+      day: dbApi.turnCostSince({ since: midnight, viewer }),
+      week: dbApi.turnCostSince({ since: now.getTime() - 7 * 24 * 60 * 60 * 1000, viewer }),
+    });
+  });
+
   app.get('/api/events/recent', (req, res) => {
     const viewer = viewerFromRequest(req);
     const scope = scopedDb(viewer);

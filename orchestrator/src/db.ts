@@ -80,7 +80,7 @@ import {
 } from './secrets/redact.js';
 import { daemonMessage, encodeDaemonMessage, type DaemonMessage } from './daemon-message.js';
 import {
-  initTurnUsage, turnUsageOf, type EarlierCost, type MonthlyUsageBucket, type SeenCost,
+  initTurnUsage, turnUsageOf, type EarlierCost, type MonthlyUsageBucket, type SeenCost, type TurnCostTotal,
   type ThreadTokenTotals, type TurnUsage, type TurnUsageRow,
 } from './turn-usage.js';
 import { baseBackendId, splitBackendInstance } from './backends/instance-id.js';
@@ -8491,6 +8491,21 @@ export const dbApi = {
           AND (? IS NULL OR t.backend = ?) AND ${owner.sql}
         GROUP BY 1, 2 ORDER BY 1 DESC, 2`,
     ).all(month, month, backend, backend, ...owner.params) as MonthlyUsageBucket[];
+  },
+  /**
+   * Finished turns since `since` (ms), all backends together: what the top
+   * bar shows for today and the last seven days. Sums only KNOWN costs, like
+   * `monthlyTurnUsage`; `unknown_cost_turns` counts the turns without one.
+   */
+  turnCostSince(opts: { since: number; viewer?: DbViewer | null }): TurnCostTotal {
+    const owner = ownerSql(opts.viewer ?? null, 'missions', 'm.owner_user_id');
+    const row = db.prepare(
+      `SELECT COALESCE(SUM(t.replayed = 0), 0) AS turns, SUM(t.cost_usd) AS cost_usd,
+              COALESCE(SUM(t.replayed = 0 AND t.cost_usd IS NULL), 0) AS unknown_cost_turns
+         FROM turn_usage t JOIN missions m ON m.id = t.mission_id
+        WHERE t.ts >= ? AND ${owner.sql}`,
+    ).get(opts.since, ...owner.params) as TurnCostTotal;
+    return { turns: Number(row.turns), cost_usd: row.cost_usd ?? null, unknown_cost_turns: Number(row.unknown_cost_turns) };
   },
   setMissionSession(id: string, sessionId: string): void {
     writeMissionSession(id, sessionId);
