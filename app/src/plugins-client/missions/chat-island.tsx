@@ -24,7 +24,7 @@ import dynamic from 'next/dynamic';
 import { MissionPicker } from '@/app/multichat/mission-picker';
 import { useIslandContent } from '@/components/islands/island-content';
 import { t } from '@/lib/i18n';
-import { chatIslandShown } from '@/lib/chat-island-params';
+import { chatIslandFresh, chatIslandShown } from '@/lib/chat-island-params';
 
 // Loaded on demand: statically imported, it weighed on every page of the app.
 const ChatClient = dynamic(() => import('@/app/chat/chat-client').then((m) => m.ChatClient), { ssr: false });
@@ -71,8 +71,9 @@ export function ChatIsland(): ReactElement {
           }}
           onNewConversation={() => {
             nonce.current += 1;
-            setStart({ agent, missionId: null, fresh: true, nonce: nonce.current });
-            setParams({ agent, missionId: null, fresh: true });
+            const fresh = chatIslandFresh(agent);
+            setStart({ ...fresh, nonce: nonce.current });
+            setParams(fresh);
           }}
         />
       </div>
@@ -89,6 +90,12 @@ export function ChatIsland(): ReactElement {
         inIsland
         primary={primary}
         focused={focused}
+        onFreshConversation={() => {
+          nonce.current += 1;
+          const fresh = chatIslandFresh(start.agent);
+          setStart({ ...fresh, nonce: nonce.current });
+          setParams(fresh);
+        }}
         onConversationShown={(id, owner) => {
           const next = chatIslandShown({ agent, missionId }, id, owner);
           if (!next) return;

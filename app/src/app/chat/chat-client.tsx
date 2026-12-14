@@ -1242,6 +1242,7 @@ export function ChatClient({
   contextPrefix,
   onMissionChange,
   onConversationShown,
+  onFreshConversation,
   keepInView,
   onAgentSpoke,
   onSetupTrouble,
@@ -1296,6 +1297,12 @@ export function ChatClient({
    *  belongs to: a mission picked from the rail may be another agent's
    *  (TODO #460). An island keeps both in its params (TIM-0140). */
   onConversationShown?: (missionId: string, agent: string) => void;
+  /**
+   * "New conversation" in an island or embedded host: drop the old mission from
+   * the host's params so a remount cannot rebind it (wrong: the old conversation
+   * is resumed). The page chat navigates to `newMissionHref` instead.
+   */
+  onFreshConversation?: () => void;
   /** The page's chat in a split view (`PageChat`): keeps a conversation of
    *  another agent in the page's panel, `true` when it did. The view then
    *  keeps its agent and the URL only names the mission (TIM-0140). */
@@ -3150,11 +3157,20 @@ export function ChatClient({
   /**
    * Clear everything and arm "fresh start": the next user message POSTs to
    * /api/ui/missions with resume_session_id: null so the orchestrator skips
-   * --resume and claude spawns a virgin session.
+   * --resume and claude spawns a virgin session. On the page chat, persist
+   * `fresh=1` in the address bar so ChatRoute remounts blank — leaving
+   * `?mission=` would rebind the old conversation (live install 14/12/2026).
    */
   // useCallback so the rail context keeps a stable reference and the cards
   // that read it skip re-renders on every keystroke.
   const newConversation = useCallback(() => {
+    const agent = hostAgentId || agentId;
+    // Page chat owns the address bar: navigate to a blank conversation so the
+    // key drops the old mission (ChatRoute keys on agent:mission).
+    if (!forcedAgent && !forcedMission && !compact && !inIsland && agent) {
+      openChat(newMissionHref(agent), router);
+      return;
+    }
     cacheShownMission();
     cacheEpoch.current = chatCacheEpoch();
     // A bind still in flight would otherwise land over the blank conversation.
@@ -3190,8 +3206,9 @@ export function ChatClient({
     setMissionAgent(null);
     setCurrentSessionId(null);
     freshStart.current = true;
+    onFreshConversation?.();
     taRef.current?.focus();
-  }, [resetStream]);
+  }, [resetStream, hostAgentId, agentId, forcedAgent, forcedMission, compact, inIsland, router, onFreshConversation]);
 
   // On mount (and whenever the agent or pinned mission changes), load the
   // mission list and bind either the URL-pinned mission or the most recent /

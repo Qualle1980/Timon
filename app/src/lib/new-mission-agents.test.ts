@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isFreshChatUrl, newMissionAgents, newMissionHref, type NewMissionCandidate } from './new-mission-agents';
+import { freshGeneralChatHref, isFreshChatUrl, newMissionAgents, newMissionHref, type NewMissionCandidate } from './new-mission-agents';
 
 const AGENTS: NewMissionCandidate[] = [
   { name: 'timon.reviewer', project: 'timon', role: 'reviewer' },
@@ -67,4 +67,13 @@ test('/chat reads the link back as a blank conversation, and a pinned mission wi
   assert.equal(isFreshChatUrl(new URL(newMissionHref('timon.reviewer'), 'http://localhost').searchParams), true);
   assert.equal(isFreshChatUrl(new URLSearchParams('agent=timon.reviewer')), false, 'a bare agent link binds its latest mission');
   assert.equal(isFreshChatUrl(new URLSearchParams('agent=a&fresh=1&mission=m1')), false);
+});
+
+test('freshGeneralChatHref after a new project drops any mission (wrong: the old conversation is resumed)', () => {
+  assert.equal(freshGeneralChatHref('Jarvis'), '/chat?agent=Jarvis&fresh=1');
+  assert.equal(freshGeneralChatHref(null), null);
+  assert.equal(freshGeneralChatHref(''), null);
+  const params = new URL(freshGeneralChatHref('Jarvis')!, 'http://localhost').searchParams;
+  assert.equal(params.get('mission'), null, 'wrong: the old conversation is resumed');
+  assert.equal(isFreshChatUrl(params), true);
 });

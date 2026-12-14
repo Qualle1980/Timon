@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { CHAT_ISLAND_TYPE, chatHref, chatIslandContent, chatIslandShown, chatMissionHref, parseChatIslandParams, routeChatOf, routeChatOfUrl, routeChatParams } from './chat-island-params';
+import { CHAT_ISLAND_TYPE, chatHref, chatIslandContent, chatIslandFresh, chatIslandShown, chatMissionHref, parseChatIslandParams, routeChatOf, routeChatOfUrl, routeChatParams } from './chat-island-params';
 import { collectLeaves, defaultIslandTree, insertAt, setRouteParams, type IslandTree } from './island-tree';
 
 test('the params always come out in one shape', () => {
@@ -26,6 +26,11 @@ test('what is not an agent or a mission id is refused', () => {
     { agent: 'a', missionId: 42 }, { agent: 'a', missionId: '../m' }, { agent: 'a', missionId: '' }]) {
     assert.equal(parseChatIslandParams(raw), null, JSON.stringify(raw));
   }
+});
+
+test('chatIslandFresh drops the old mission (wrong: the old conversation is resumed)', () => {
+  assert.deepEqual(chatIslandFresh('Jarvis'), { agent: 'Jarvis', missionId: null, fresh: true });
+  assert.deepEqual(parseChatIslandParams(chatIslandFresh('Jarvis')), { agent: 'Jarvis', missionId: null, fresh: true });
 });
 
 test('the type is registered exclusive, unmounted when inactive, with volatile conversations', () => {

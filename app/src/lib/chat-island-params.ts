@@ -106,6 +106,14 @@ export function chatIslandContent(agent: string, missionId?: string | null): Isl
   return { type: CHAT_ISLAND_TYPE, params: { agent, missionId: missionId || null, fresh: false } };
 }
 
+/**
+ * Params after "New conversation" in an island: drop the old mission and arm
+ * fresh so a remount cannot rebind it (wrong: the old conversation is resumed).
+ */
+export function chatIslandFresh(agent: string): { agent: string; missionId: null; fresh: true } {
+  return { agent, missionId: null, fresh: true };
+}
+
 /** The `/chat` page on an agent, on one of its missions when given: what a link opens instead of an island. */
 export function chatHref(agent: string, missionId?: string | null): string {
   const base = `/chat?agent=${encodeURIComponent(agent)}`;
