@@ -1,5 +1,5 @@
 /**
- * The one line on top of the General's board that says what runs right now
+ * The one line on top of the cockpit that says what runs right now
  * (the person, 13/12/2026: "I see only that the General thinks"). Pure: it
  * reads the same running missions the Jobs tab reads, so the line and the
  * tab never disagree, and it is tested headless.

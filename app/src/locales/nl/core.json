@@ -1164,6 +1164,9 @@
         "delete": "{name} verwijderen",
         "overwritten": "{name} bevat nu de huidige indeling",
         "deleted": "{name} verwijderd",
+        "takeOverGeneral": "Indeling van de General-pagina overnemen",
+        "takeOverGeneralBackup": "Cockpit vóór overname {date}",
+        "takeOverGeneralDone": "De indeling van de General-pagina staat nu op de cockpit; de vorige is bewaard als {name}.",
         "error": {
           "empty-name": "Geef de indeling een naam.",
           "duplicate-name": "Er is al een opgeslagen indeling met die naam.",
@@ -1174,7 +1177,8 @@
           "projects": "De projectlijst kon niet worden gelezen. Er is niets toegepast.",
           "apply-all": "Sommige weergaven konden niet worden bijgewerkt.",
           "capture": "De huidige indeling kon niet worden gelezen.",
-          "recall": "Een deel van de indeling kon niet worden hersteld."
+          "recall": "Een deel van de indeling kon niet worden hersteld.",
+          "take-over": "De indeling van de General-pagina kon niet worden gekopieerd. De cockpit is ongewijzigd."
         }
       },
       "arrangements": {

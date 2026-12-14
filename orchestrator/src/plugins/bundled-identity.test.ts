@@ -54,6 +54,10 @@ test('Agent chat is a widget, Settings a page, the kernel a backend', () => {
     assert.equal(bundledIdentity(id).route, null, id);
   }
   assert.deepEqual(bundledIdentity('@timon/agents').slots, ['nav.item', 'cockpit.widget', 'settings.agenttrash', 'agent.mascot', 'agent.lookstyler', 'agent.folders']);
+  // The General talks on the cockpit (13/12/2026): `/general` stays as a route
+  // that forwards to `/`, without a menu entry.
+  assert.equal(bundledIdentity('@timon/general').route, '/general');
+  assert.deepEqual(bundledIdentity('@timon/general').slots, ['cockpit.widget']);
   // A host module that also occupies the browser's chrome (TODO #461): still `behavior`, its slots named.
   assert.deepEqual(bundledIdentity('@timon/browser-recording').kind, ['behavior']);
   assert.deepEqual(bundledIdentity('@timon/browser-recording').slots, ['browser.toolbar', 'browser.drawer']);

@@ -253,7 +253,7 @@ export type BusEvent =
   // browsers only, on the global stream — never a mission's, which closes when
   // the chat unmounts.
   | { kind: 'ui_navigate'; ownerUserId: string; path: string; params: Record<string, string> }
-  // The project the owner's `/general` board shows, set by the main agent when it creates one: the
+  // The project the owner's cockpit board shows, set by the main agent when it creates one: the
   // owner's browsers only, global stream. Not a navigation: a browser elsewhere only remembers it.
   | { kind: 'board_focus'; ownerUserId: string; project: string }
   // The General's conversation moved to a new one (its handoff, a compaction, or a new chat the

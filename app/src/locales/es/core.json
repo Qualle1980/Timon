@@ -1164,6 +1164,9 @@
         "delete": "Eliminar {name}",
         "overwritten": "{name} contiene ahora el diseño actual",
         "deleted": "{name} eliminado",
+        "takeOverGeneral": "Adoptar el diseño de la página General",
+        "takeOverGeneralBackup": "Cockpit anterior {date}",
+        "takeOverGeneralDone": "El diseño de la página General ya está en el cockpit; el anterior se guardó como {name}.",
         "error": {
           "empty-name": "Ponle un nombre al diseño.",
           "duplicate-name": "Ya hay un diseño guardado con ese nombre.",
@@ -1174,7 +1177,8 @@
           "projects": "No se pudo leer la lista de proyectos. No se aplicó nada.",
           "apply-all": "No se pudieron actualizar algunas vistas.",
           "capture": "No se pudo leer el diseño actual.",
-          "recall": "No se pudo restaurar una parte del diseño."
+          "recall": "No se pudo restaurar una parte del diseño.",
+          "take-over": "No se pudo copiar el diseño de la página General. El cockpit no ha cambiado."
         }
       },
       "arrangements": {

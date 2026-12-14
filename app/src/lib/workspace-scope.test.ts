@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { leftoverNavScope, resolvedNavScope, sharedNavScope, sharedPresetsScope, workspaceKeys, workspaceScope } from './workspace-scope';
+import { FORMER_VIEWS, leftoverNavScope, resolvedNavScope, sharedNavScope, sharedPresetsScope, workspaceKeys, workspaceScope } from './workspace-scope';
 
 const VIEWS: Array<readonly [string, string | null]> = [
   ['/', null],
@@ -102,9 +102,22 @@ test('the previous keys are the same view and project hashed with the previous o
     sharedKey: await sharedPresetsScope('owner-a', '/chat'),
     previousKey: null,
     previousSharedKey: null,
+    formerKey: null,
   });
   const remote = await workspaceKeys('owner-remote', 'owner-a', '/chat', 'alpha');
   assert.equal(remote.key, await workspaceScope('owner-remote', '/chat', 'alpha'));
   assert.equal(remote.previousKey, local.key);
   assert.equal(remote.previousSharedKey, local.sharedKey);
+});
+
+// The General's board moved from `/general` to the cockpit (13/12/2026):
+// the page's own row is named so that `/` takes it over once, while empty.
+test('the cockpit names the key of the former /general page, no other view does', async () => {
+  assert.deepEqual(FORMER_VIEWS, { '/': '/general' });
+  const home = await workspaceKeys('owner-a', null, '/', null);
+  assert.equal(home.formerKey, await workspaceScope('owner-a', '/general', null));
+  assert.notEqual(home.formerKey, home.key);
+  for (const view of ['/chat', '/general', '/agents', '/kanban']) {
+    assert.equal((await workspaceKeys('owner-a', null, view, null)).formerKey, null, view);
+  }
 });

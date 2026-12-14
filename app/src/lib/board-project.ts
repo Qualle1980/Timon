@@ -1,8 +1,9 @@
 'use client';
 
 /**
- * The project the `/general` board is focused on, chosen once for the whole
- * board instead of once per widget.
+ * The project the cockpit's board is focused on, chosen once for the whole
+ * board instead of once per widget. The board was `/general`'s; the General
+ * talks on the cockpit `/` now (the maintainer, 13/12/2026).
  *
  * It lives in `?focus=<slug>`, not in `?project=`: the app already reads
  * `?project=` on every view and folds it into the layout key
@@ -18,22 +19,22 @@
 
 import { usePathname, useSearchParams } from 'next/navigation';
 
-/** The one view whose board has a project of its own. */
-export const BOARD_VIEW = '/general';
+/** The one view whose board has a project of its own: the cockpit. */
+export const BOARD_VIEW = '/';
 export const FOCUS_PARAM = 'focus';
 /** The last pick, per browser and per machine, so the menu entry returns to it. */
 export const BOARD_FOCUS_KEY = 'timon.general.focus';
 
 type Params = Pick<URLSearchParams, 'get'>;
 
-/** The board's project read from the address; null outside `/general` and without `?focus=`. */
+/** The board's project read from the address; null outside the cockpit and without `?focus=`. */
 export function boardFocus(view: string | null | undefined, params: Params | null | undefined): string | null {
   if (view !== BOARD_VIEW) return null;
   return params?.get(FOCUS_PARAM)?.trim() || null;
 }
 
 /**
- * Whether the widget sits on the `/general` board, and which project that
+ * Whether the widget sits on the cockpit's board, and which project that
  * board shows. `all` is distinct from "not on the board": with no `?focus=`
  * the board's "All projects" choice must win over a widget's own remembered
  * pick (the Tasks rail, Project TO DO, Pull requests).
@@ -67,7 +68,7 @@ export function effectiveProject<P>(
 
 /**
  * Project a board-aware widget shows. A chat with a project wins; on
- * `/general` the board's focus (or "all") wins over the widget's own pick;
+ * the cockpit the board's focus (or "all") wins over the widget's own pick;
  * elsewhere the pick stands.
  */
 export function resolveBoardProject<P>(
@@ -84,6 +85,14 @@ export function resolveBoardProject<P>(
 /** The address of the board focused on `slug`; the bare view for all projects. */
 export function focusHref(slug: string | null): string {
   return slug ? `${BOARD_VIEW}?${FOCUS_PARAM}=${encodeURIComponent(slug)}` : BOARD_VIEW;
+}
+
+/**
+ * Where `/general` forwards to now that the General talks on the cockpit
+ * (13/12/2026): `/`, keeping the link's `?focus=` and nothing else.
+ */
+export function generalRedirectHref(params: Params | null | undefined): string {
+  return focusHref(params?.get(FOCUS_PARAM)?.trim() || null);
 }
 
 export function readBoardFocus(storage: Pick<Storage, 'getItem'> | null): string | null {
@@ -116,14 +125,14 @@ export function applyBoardFocus(
   return view === BOARD_VIEW ? focusHref(project) : null;
 }
 
-/** The board's project, on `/general` only; null everywhere else (and on `/general` with "All projects"). */
+/** The board's project, on the cockpit only; null everywhere else (and on the cockpit with "All projects"). */
 export function useBoardProject(): string | null {
   const view = usePathname();
   const params = useSearchParams();
   return boardFocus(view, params);
 }
 
-/** Whether the widget is on `/general`, and which project that board shows. */
+/** Whether the widget is on the cockpit, and which project that board shows. */
 export function useBoardScope(): BoardScope {
   const view = usePathname();
   const params = useSearchParams();

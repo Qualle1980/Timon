@@ -66,7 +66,7 @@ export function QueueRail({ handle, className }: WidgetProps) {
   const [choice, setChoice] = useState<string>(ALL_FILTER);
   const catalog = useBackendCatalog();
 
-  // In a chat, the conversation's project decides; on `/general` the board's
+  // In a chat, the conversation's project decides; on the cockpit the board's
   // project (or "All projects") wins over this rail's own remembered pick;
   // elsewhere the person picks. Same split as Project TO DO / Pull requests.
   const chatSlug = useChatRail()?.slug ?? null;

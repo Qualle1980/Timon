@@ -6,7 +6,7 @@
  * The project comes from the context when there is one: in an agent chat's
  * rail, it is the conversation's project (`useChatRail().slug`, derived from
  * the agent's project, else from the prefix of a `<project>.<role>` name).
- * On the `/general` board focused on a project, it is that one. Elsewhere no
+ * On the cockpit's board focused on a project, it is that one. Elsewhere no
  * page shows ONE project — the tile then asks the question itself, with a
  * picker whose choice is remembered per browser.
  *
@@ -46,7 +46,7 @@ export function ProjectTodoWidget(props: WidgetProps & { realtime: ClientRealtim
   // reading it during the first client render would make hydration diverge.
   useEffect(() => { setChoix(lireChoix()); }, []);
 
-  // A chat with a project wins; on `/general` the board's focus (or "All
+  // A chat with a project wins; on the cockpit the board's focus (or "All
   // projects") wins over this widget's own pick; elsewhere the person picks.
   const chatSlug = chat?.slug ?? null;
   const decided = chatSlug !== null || board.kind !== 'off';

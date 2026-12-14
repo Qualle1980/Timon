@@ -345,20 +345,20 @@ test('the tab menu moves a pinned tab one step, the keyboard and touch form of t
   });
 });
 
-test("on /general focused on a project, only that project's agents; elsewhere and unfocused, all of them", async () => {
+test("on the cockpit focused on a project, only that project's agents; elsewhere and unfocused, all of them", async () => {
   const strip = { orientation: 'horizontal', compact: true };
   await mount(strip, null, async ({ host, until }) => {
     await until(() => !tabNames(host).includes('blog.coder'), "the other project's agent to leave");
     assert.deepEqual(tabNames(host), ['shop.coder', 'shop.orchestrator']);
-  }, FEED, { path: '/general', search: 'focus=shop' });
+  }, FEED, { path: '/', search: 'focus=shop' });
   await mount(strip, null, async ({ host }) => {
     assert.deepEqual(tabNames(host), ['shop.coder', 'shop.orchestrator', 'blog.coder'], 'no focus: as everywhere');
-  }, FEED, { path: '/general' });
+  }, FEED, { path: '/' });
   await mount(strip, null, async ({ host }) => {
-    assert.deepEqual(tabNames(host), ['shop.coder', 'shop.orchestrator', 'blog.coder'], '?focus= means nothing off /general');
+    assert.deepEqual(tabNames(host), ['shop.coder', 'shop.orchestrator', 'blog.coder'], '?focus= means nothing off the cockpit');
   }, FEED, { path: '/agents', search: 'focus=shop' });
   await mount({ orientation: 'vertical', compact: false }, null, async ({ host }) => {
     assert.equal(tabNames(host).length, 0);
     assert.match(host.textContent ?? '', /No agent at work/i, "the widget's own empty state");
-  }, FEED, { path: '/general', search: 'focus=docs', tabs: false });
+  }, FEED, { path: '/', search: 'focus=docs', tabs: false });
 });

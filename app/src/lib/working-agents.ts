@@ -204,7 +204,7 @@ export function groupWorkingTabs(tabs: readonly ActiveAgent[], pinnedProjects: r
 }
 
 /**
- * The agents of the `/general` board's project (`?focus=`), by the configured
+ * The agents of the cockpit board's project (`?focus=`), by the configured
  * agent's project, the rule the board's other widgets follow
  * (`queue-rail-filter.ts`): an agent absent from the map belongs to no project
  * and is hidden while a project is focused. No focus keeps everything.

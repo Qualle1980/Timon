@@ -9,7 +9,7 @@
  * recent worker missions instead: one directly, several behind a picker
  * (same shape as the repo picker), none with today's empty note.
  *
- * On the `/general` board focused on a project it is that one; with "All
+ * On the cockpit's board focused on a project it is that one; with "All
  * projects" the stack reports `all: true` so Pull requests can aggregate and
  * Jobs keep listing every landing. Elsewhere a picker asks, and the choice
  * is remembered per browser and per machine.
@@ -76,7 +76,7 @@ type Project = { slug: string; name?: string | null };
 export type StackProject = {
   /** The chat's project, when the widget sits in a chat's rail and the agent has one. */
   context: string | null;
-  /** The `/general` board's project, when the board is focused on one. */
+  /** The cockpit board's project, when the board is focused on one. */
   board: string | null;
   /** True on `/general` with "All projects": widgets that can aggregate do so. */
   all: boolean;

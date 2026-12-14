@@ -113,9 +113,9 @@ export async function resolveLayoutSeeds(
 ): Promise<Record<string, unknown>> {
   const wanted: Array<{ scope: string; legacy?: LayoutHandoverInput }> = accountScopes.map((entry) => (typeof entry === 'string' ? { scope: entry } : entry));
   if (workspace) {
-    wanted.push(...WORKSPACE_LAYOUT_ROWS.map(({ suffix, legacy }) => ({
+    wanted.push(...WORKSPACE_LAYOUT_ROWS.map(({ suffix, legacy, former }) => ({
       scope: `${workspace.key}.${suffix}`,
-      legacy: workspaceRowHandover(workspace.previousKey, suffix, legacy),
+      legacy: workspaceRowHandover(workspace.previousKey, suffix, legacy, former ? workspace.formerKey : null),
     })));
   }
   const entries = await Promise.all(wanted.map(async ({ scope, legacy }) => {

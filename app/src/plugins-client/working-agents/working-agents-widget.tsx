@@ -135,7 +135,7 @@ export function WorkingAgentsWidget({ orientation = 'vertical', compact = false,
   const currentAgent = pathname === '/chat' ? params?.get('agent') || undefined : undefined;
   const currentMission = currentAgent ? params?.get('mission') || undefined : undefined;
 
-  // On `/general` focused on a project, only its agents; anywhere else, all of them.
+  // On the cockpit focused on a project, only its agents; anywhere else, all of them.
   const boardProject = useBoardProject();
   const projectByAgent = new Map(configured.map((a) => [a.name, a.project ?? null] as const));
   const tabs = agentsOfBoardProject(

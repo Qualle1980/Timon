@@ -105,3 +105,25 @@ test('the first paint is seeded from the rows held under the previous keys, read
   assert.ok(methods.length > 0 && methods.every((method) => method === 'GET'), 'reads only');
   rows.clear();
 });
+
+// The former `/general` board hands its cards to `/` (`FORMER_VIEWS`) only
+// while `/` holds nothing: a stored cockpit is never replaced (the
+// maintainer, 13/12/2026).
+test('the former page\'s cards seed an empty cockpit, never a stored one', async () => {
+  const workspace = { route: 'r', key: 'v2.home', sharedKey: 'v2.home.shared-presets', formerKey: 'v2.general', owner: 'me', project: null, view: '/' };
+  rows.clear();
+  rows.set('v2.general.widgets', { cards: ['general'] });
+  rows.set('v2.general.columns', { left: 999 });
+  rows.set('cockpit', { cards: ['stock'] });
+  methods.length = 0;
+  const empty = await resolveLayoutSeeds(workspace, []);
+  assert.deepEqual(empty['v2.home.widgets'], { cards: ['general'] }, 'nothing stored on /: the former page\'s cards, before the shared row');
+  assert.equal(empty['v2.home.columns'], null, 'only the cards are handed over, not the rest of the page');
+
+  rows.set('v2.home.widgets', { cards: ['mine'] });
+  const stored = await resolveLayoutSeeds(workspace, []);
+  assert.deepEqual(stored['v2.home.widgets'], { cards: ['mine'] }, 'the stored cockpit wins, untouched');
+  assert.deepEqual(rows.get('v2.general.widgets'), { cards: ['general'] }, 'and the former row is left as it is');
+  assert.ok(methods.every((method) => method === 'GET'), 'reads only');
+  rows.clear();
+});
