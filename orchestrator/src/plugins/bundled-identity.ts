@@ -172,9 +172,10 @@ export const BUNDLED_IDENTITY: Readonly<Record<string, BundledIdentity>> = Objec
   '@timon/mcp-apps': identity('behavior', { slots: ['mcp.featured', 'apps.card'] }),
   '@timon/missions': identity(['page', 'widget'], { route: '/missions', slots: ['nav.item', 'cockpit.widget', 'chat.media', 'chat.fence'] }),
   '@timon/projects': identity(['page', 'widget'], { route: '/projects', slots: ['nav.item', 'cockpit.widget'] }),
-  // The General's own slim view (P13): a nav entry and the `/general` page; its routes answer only the owner.
-  // Its page, and the day's briefing as a card (`daily-briefing.ts`).
-  '@timon/general': identity(['page', 'widget'], { route: '/general', slots: ['nav.item', 'cockpit.widget'] }),
+  // The General talks on the cockpit (13/12/2026): no menu entry. The `/general` page stays,
+  // forwarding to `/` (and `?p13=1`, the former P13 view); its routes answer only the owner.
+  // The day's briefing and the lessons as cards (`daily-briefing.ts`).
+  '@timon/general': identity(['page', 'widget'], { route: '/general', slots: ['cockpit.widget'] }),
   // The bell (top bar) and the same list as a movable card.
   '@timon/notifications': identity(['page', 'widget'], { route: '/notifications', slots: ['cockpit.widget'] }),
   '@timon/web-push': identity('behavior'),
