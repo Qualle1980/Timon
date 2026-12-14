@@ -3222,7 +3222,18 @@
     "chooseProject": "プロジェクトを選択",
     "noProjectOption": "— 選択 —",
     "open": "未完了",
+    "inProgress": "進行中",
     "done": "完了",
+    "stage": {
+      "todo": "未着手",
+      "in_progress": "進行中",
+      "review": "レビュー",
+      "rework": "手直し",
+      "integrate": "統合中",
+      "done": "完了",
+      "stuck": "停滞",
+      "dropped": "破棄"
+    },
     "filter": "アイデアを表示",
     "filterType": "種類で絞り込む",
     "filterChip": "{type} — {count}",

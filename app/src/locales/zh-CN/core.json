@@ -3284,7 +3284,18 @@
     "chooseProject": "选择项目",
     "noProjectOption": "— 请选择 —",
     "open": "未关闭",
+    "inProgress": "进行中",
     "done": "已完成",
+    "stage": {
+      "todo": "待办",
+      "in_progress": "进行中",
+      "review": "评审",
+      "rework": "返工",
+      "integrate": "集成中",
+      "done": "完成",
+      "stuck": "卡住",
+      "dropped": "已放弃"
+    },
     "filter": "显示想法",
     "filterType": "按类型筛选",
     "filterChip": "{type} — {count}",

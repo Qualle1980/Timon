@@ -3233,7 +3233,18 @@
     "chooseProject": "Choose a project",
     "noProjectOption": "— choose —",
     "open": "Open",
+    "inProgress": "In progress",
     "done": "Done",
+    "stage": {
+      "todo": "To do",
+      "in_progress": "In progress",
+      "review": "Review",
+      "rework": "Rework",
+      "integrate": "Integrating",
+      "done": "Done",
+      "stuck": "Stuck",
+      "dropped": "Dropped"
+    },
     "filter": "Show ideas",
     "filterType": "Filter by type",
     "filterChip": "{type} — {count}",

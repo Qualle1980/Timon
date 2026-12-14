@@ -202,16 +202,23 @@ export type GeneralReleaseInput = {
   readonly openTasks: number;
   /** A permission card or a question to the person is open on it. */
   readonly pendingQuestion: boolean;
+  /** Sub-agents of its own CLI still running (`mission-helpers.ts`), background ones included. */
+  readonly helpers: number;
+  /** `TIMON_REAP_BG_MS`: how long running helpers hold the slot past the idle limit, as a ceiling for a lost notice. */
+  readonly helperCeilingMs: number;
 };
 
 /**
  * Ahmad's rule (05/12/2026): the General's slot is given back only once the General has had
  * no turn for the limit AND none of its work is still out. Workers running, even for an hour,
  * keep it: it is waiting on them, and their report wakes it in the same process.
+ * Ahmad 14/12/2026: the General builds through its own sub-agents in the background, as Claude Code
+ * does. Stopping its process would kill them, so a running helper holds the slot too, up to a ceiling.
  */
 export function generalReleaseDue(i: GeneralReleaseInput): boolean {
   if (!i.holdsGeneralSlot || i.limitMs <= 0) return false;
   if (i.turnActive || i.busy) return false;
   if (i.idleMs < i.limitMs) return false;
+  if (i.helpers > 0 && i.idleMs < i.helperCeilingMs) return false;
   return i.liveChildren === 0 && i.openTasks === 0 && !i.pendingQuestion;
 }

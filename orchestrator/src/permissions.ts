@@ -485,6 +485,8 @@ export const DENY_REASONS = {
 export const DECISION_ORIGINS = [
   /** ask_user form submitted by the human ("Send" button). */
   'ui_form_submit',
+  /** ask_user card answered by the human's own chat message, typed instead of in the form (L13-8). */
+  'chat_message',
   /** ask_user form cancelled by the human ("Cancel" button). */
   'ui_form_cancel',
   /** ask_user card displayed WITHOUT its payload → the human asked to re-ask. */
@@ -1937,6 +1939,42 @@ export function resolvePermission(
     );
   }
   return true;
+}
+
+/**
+ * L13-8 (live test 13/12/2026): the person typed their answer into the chat
+ * instead of the open question card. A chat card never times out and the
+ * message only reached the agent once the tool returned: a standstill until
+ * the text was typed again in the card. The person's own chat message now
+ * answers the oldest open `question` card of the mission, as the form would:
+ * the text answers the first question, the others go back skipped (`''`, `[]`
+ * on a multi-select, as `buildAskAnswers` in the app writes them).
+ *
+ * Only a `question` form the person answers themselves: no tool approval, no
+ * Kanban plan (a text is not a plan), no card a General decides. The caller
+ * makes sure the message is the person's own.
+ *
+ * @returns the id of the answered card, or `null` when none was open.
+ */
+export function answerOpenQuestionFromChat(missionId: string, text: string, resolvedBy?: QuestionActor): string | null {
+  const typed = text.trim();
+  if (!typed) return null;
+  let card: Pending | undefined;
+  for (const p of PENDING.values()) {
+    if (p.mission_id !== missionId || p.general || questionKindOf(p) !== 'question') continue;
+    if (!card || p.created_at < card.created_at) card = p;
+  }
+  if (!card) return null;
+  const questions = (card.input as { questions: Array<{ question: string; options?: unknown[]; multiSelect?: boolean }> }).questions;
+  const answers: Record<string, unknown> = {};
+  questions.forEach((q, i) => {
+    const free = !q.options || q.options.length === 0;
+    if (i === 0) answers[q.question] = free ? typed : { text: typed };
+    else answers[q.question] = !free && q.multiSelect ? [] : '';
+  });
+  return resolvePermission(card.id, { behavior: 'allow', updatedInput: { answers } }, 'chat_message', resolvedBy)
+    ? card.id
+    : null;
 }
 
 /**

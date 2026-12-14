@@ -172,7 +172,7 @@ import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
 import {
   clearMissionHelpers, generalHelperNoticeMs, helperOverrunNoticeText, helpersDueForNotice,
-  markHelperNoticed, noteHelperEvent,
+  markHelperNoticed, missionHelpers, noteHelperEvent,
 } from './mission-helpers.js';
 import {
   compactBoundaryOf, compactedKickoff, contextTokensOfAssistant, freshSessionKickoff, generalCompactInstruction,
@@ -910,7 +910,8 @@ export function placeBoard(canSee: (missionId: string) => boolean, now = Date.no
     let waitingOnWork = false;
     if (general) {
       const work = generalOwnWork(id);
-      waitingOnWork = work.liveChildren > 0 || work.openTasks > 0 || missionHasPendingPermission(id);
+      waitingOnWork = work.liveChildren > 0 || work.openTasks > 0 || missionHasPendingPermission(id)
+        || missionHelpers(id).length > 0;
     }
     const task = row.task_id ? dbApi.getTask(row.task_id) : null;
     const worker = !general && takesWorkerPlace(id, row, main);
@@ -7414,6 +7415,7 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
         holdsGeneralSlot: true, turnActive: live.turnActive,
         busy: !!live.followUpOwed || !!live.session?.hasQueuedTurn || !!live.switching || !!live.terminationIntent,
         idleMs, limitMs, ...work, pendingQuestion: ripe && missionHasPendingPermission(m.id),
+        helpers: ripe ? missionHelpers(m.id).length : 0, helperCeilingMs: REAP_BG_MS(),
       });
       if (due) {
         console.log(`[reaper] General ${m.id.slice(0, 8)} (${m.agent_name}) idle ${Math.round(idleMs / 60000)} min, no work out → slot ${GENERAL_SLOT_ID} released (session resumable)`);

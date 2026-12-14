@@ -94,7 +94,7 @@ test('count: nothing live leaves every allowed place free', () => {
 
 const idleGeneral = {
   holdsGeneralSlot: true, turnActive: false, busy: false, idleMs: 11 * MIN, limitMs: 10 * MIN,
-  liveChildren: 0, openTasks: 0, pendingQuestion: false,
+  liveChildren: 0, openTasks: 0, pendingQuestion: false, helpers: 0, helperCeilingMs: 60 * MIN,
 };
 
 test('the General\'s slot is released once idle past the limit with no work out', () => {
@@ -106,6 +106,14 @@ test('the General keeps its slot while its work is out, however long (wrong: rel
   assert.equal(generalReleaseDue({ ...idleGeneral, idleMs: 60 * MIN, liveChildren: 1 }), false);
   assert.equal(generalReleaseDue({ ...idleGeneral, idleMs: 60 * MIN, openTasks: 2 }), false);
   assert.equal(generalReleaseDue({ ...idleGeneral, pendingQuestion: true }), false);
+});
+
+test('its own background helpers hold the slot up to the ceiling (wrong: released mid-build, 14/12)', () => {
+  assert.equal(generalReleaseDue({ ...idleGeneral, idleMs: 30 * MIN, helpers: 1 }), false,
+    'wrong variant: a General whose bauer runs a long test suite is stopped and the bauer with it');
+  assert.equal(generalReleaseDue({ ...idleGeneral, idleMs: 60 * MIN, helpers: 1 }), true,
+    'wrong variant: a helper whose completion notice was lost holds the slot for good');
+  assert.equal(generalReleaseDue({ ...idleGeneral, idleMs: 30 * MIN, helpers: 0 }), true);
 });
 
 test('never during a turn, before the limit, while busy, outside wg, or with the setting at 0', () => {

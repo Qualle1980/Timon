@@ -3222,7 +3222,18 @@
     "chooseProject": "프로젝트 선택",
     "noProjectOption": "— 선택 —",
     "open": "열림",
+    "inProgress": "진행 중",
     "done": "완료",
+    "stage": {
+      "todo": "할 일",
+      "in_progress": "진행 중",
+      "review": "검토",
+      "rework": "재작업",
+      "integrate": "통합 중",
+      "done": "완료",
+      "stuck": "막힘",
+      "dropped": "폐기됨"
+    },
     "filter": "아이디어 표시",
     "filterType": "유형으로 필터",
     "filterChip": "{type} — {count}",

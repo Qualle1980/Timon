@@ -3,7 +3,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ClientRealtime } from './plugin-host/realtime';
 
-type Idea = { id: number; status: string; urgency: string | null; project?: string | null };
+type Idea = {
+  id: number;
+  status: string;
+  urgency: string | null;
+  project?: string | null;
+  text?: string;
+  author?: string | null;
+  notes?: string | null;
+  progress?: string | null;
+  stage?: string | null;
+};
 
 /**
  * The daemon's answer, as `GET /api/project-todo` writes it: rows of the
@@ -103,15 +113,18 @@ test('the general tile lists the whole notebook', async () => {
 
 test('realtime reloads the scoped tile and unsubscribes on unmount', async (t) => {
   let handler: ((payload: unknown) => void) | undefined;
-  let unsubscribed = false;
+  const unsubscribed = new Set<string>();
+  const topics: string[] = [];
   const calls: string[] = [];
   const { React, root } = await mountTile({ kind: 'project', slug: 'timon' }, calls, {
     subscribe(topic, listener) {
-      assert.equal(topic, 'project-todo.changed');
-      handler = listener;
-      return () => { unsubscribed = true; };
+      topics.push(topic);
+      // The notebook debounce shares one listener; plans.changed reloads at once.
+      if (topic === 'project-todo.changed') handler = listener;
+      return () => { unsubscribed.add(topic); };
     },
   });
+  assert.deepEqual(topics, ['project-todo.changed', 'plans.changed'], 'both notebook and plan stage signals');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   await React.act(async () => {
     handler?.({ id: 1 });
@@ -121,7 +134,7 @@ test('realtime reloads the scoped tile and unsubscribes on unmount', async (t) =
   assert.deepEqual(calls, Array(2).fill('/api/ui/project-todo?status=open&project=timon&limit=500'));
   handler?.({ id: 3 });
   await React.act(async () => { root.unmount(); });
-  assert.equal(unsubscribed, true);
+  assert.ok(unsubscribed.has('project-todo.changed') && unsubscribed.has('plans.changed'));
   t.mock.timers.tick(150);
   assert.equal(calls.length, 2);
 });
@@ -223,5 +236,84 @@ test('past one page of open ideas, Done still counts and opens the done ones', a
   assert.equal(document.querySelectorAll('li').length, 21);
   assert.match(button('Open').textContent!, /21$/);
   assert.match(button('Done').textContent!, /0$/);
+  await React.act(async () => { root.unmount(); });
+});
+
+async function settle(React: typeof import('react'), times = 2) {
+  for (let i = 0; i < times; i++) {
+    await React.act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  }
+}
+
+test('only promoted rows: In Arbeit tab is active, the row shows, no check control', async () => {
+  // Catches: missing In Arbeit tab, staying on empty Open, or still offering mark-done.
+  const idea = {
+    id: 83, text: 'running package', urgency: 'idea' as string | null, status: 'promoted',
+    project: 'timon', author: null, notes: null, progress: null, stage: 'in_progress',
+  };
+  const { React, root } = await mountTile({ kind: 'project', slug: 'timon' }, [], undefined, [idea]);
+  // First fetch is Open (empty); counts then flip the view to In Arbeit and reload.
+  await settle(React, 3);
+  const button = (label: string) => Array.from(document.querySelectorAll('[role=group] button'))
+    .find((b) => (b.getAttribute('aria-label') ?? b.textContent)?.startsWith(label)) as HTMLButtonElement | undefined;
+  // English source locale: "In progress"; German UI shows "In Arbeit".
+  const inArbeit = button('In progress');
+  assert.ok(inArbeit, 'expected In Arbeit tab when only promoted rows exist');
+  assert.equal(inArbeit!.getAttribute('aria-pressed'), 'true', 'In Arbeit must be the active tab for promoted-only notebooks');
+  assert.match(inArbeit!.textContent!, /1$/, 'In Arbeit count must show the promoted row');
+  assert.equal(document.querySelectorAll('li').length, 1, 'the promoted row must be listed under In Arbeit');
+  assert.match(document.body.textContent!, /running package/, 'the promoted package title must be visible');
+  assert.equal(
+    document.querySelector('[aria-label="Mark as done"]'),
+    null,
+    'promoted rows must hide the check control (daemon refuses PATCH to promoted)',
+  );
+  assert.equal(
+    document.querySelector('[aria-label="Reopen"]'),
+    null,
+    'promoted rows must hide reopen as well as mark-done',
+  );
+  await React.act(async () => { root.unmount(); });
+});
+
+test('In Arbeit count comes from counts.byStatus.promoted, not from the page length', async () => {
+  // Catches: counting visibles.length / items.length instead of byStatus.promoted.
+  const ideas: Idea[] = Array.from({ length: 3 }, (_, n) => ({
+    id: n + 1, status: 'promoted', urgency: null, project: 'timon',
+    text: `promoted ${n + 1}`, author: null, notes: null, progress: null, stage: 'review',
+  }));
+  const { React, root } = await mountTile({ kind: 'project', slug: 'timon' }, [], undefined, ideas);
+  await settle(React, 3);
+  const inArbeit = Array.from(document.querySelectorAll('[role=group] button'))
+    .find((b) => b.textContent?.startsWith('In progress')) as HTMLButtonElement;
+  assert.ok(inArbeit, 'expected In Arbeit tab driven by counts.byStatus.promoted');
+  assert.match(
+    inArbeit.textContent!,
+    /3$/,
+    'In Arbeit must show counts.byStatus.promoted (3), not a wrong page-length count',
+  );
+  await React.act(async () => { root.unmount(); });
+});
+
+test('under Done, a dropped stage is marked dropped (verworfen), not as finished', async () => {
+  // Catches: treating stage dropped like a normal done row with no stage label.
+  const ideas: Idea[] = [
+    {
+      id: 78, text: 'verworfenes Paket', urgency: null, status: 'done', project: 'timon',
+      author: null, notes: null, progress: 'todo', stage: 'dropped',
+    },
+  ];
+  const { React, root } = await mountTile({ kind: 'project', slug: 'timon' }, [], undefined, ideas);
+  await settle(React, 3);
+  const doneBtn = Array.from(document.querySelectorAll('[role=group] button'))
+    .find((b) => b.textContent?.startsWith('Done')) as HTMLButtonElement;
+  assert.ok(doneBtn, 'Done/Erledigt tab must exist for a dropped package counted as done');
+  await React.act(async () => { doneBtn.click(); });
+  await settle(React, 2);
+  const row = document.querySelector('li');
+  assert.ok(row, 'dropped package must appear under Done/Erledigt');
+  const stage = row!.querySelector('[data-todo-stage="dropped"]');
+  assert.ok(stage, 'stage dropped must render a stage badge under Erledigt');
+  assert.match(stage!.textContent!, /Dropped/i, 'dropped stage must be labelled dropped (verworfen), not as finished');
   await React.act(async () => { root.unmount(); });
 });
