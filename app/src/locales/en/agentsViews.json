@@ -6,6 +6,7 @@
   },
   "agentsList": {
     "general": "General",
-    "loading": "Loading agents"
+    "loading": "Loading agents",
+    "lastMission": "Mission {id} · {status}"
   }
 }

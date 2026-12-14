@@ -12,6 +12,7 @@
  *
  * Off by default (`TIMON_BRIEFING`): a person switches it on.
  */
+import { daemonMessage } from './daemon-message.js';
 import { db, dbApi } from './db.js';
 import { gitLog } from './git.js';
 import { upstreamReleases, validRepo } from './general-upstream.js';
@@ -258,9 +259,27 @@ const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
 };
 
+/**
+ * The sections the notification counts: the ones the card shows. Approvals and
+ * blocked tasks are a morning snapshot the live "Needs you" inbox contradicts
+ * hours later (the notification still said "waiting for you: 10" while nothing
+ * waited), so the notification leaves them to the inbox, as the card does.
+ */
+const SUMMARY_KEYS: readonly BriefingSectionKey[] = ['missions', 'projects', 'upstream', 'vault'];
+
+function summarySections(b: Briefing): BriefingSection[] {
+  return b.sections.filter((s) => SUMMARY_KEYS.includes(s.key));
+}
+
 /** One line per section, for the notification. The app shows the card in the person's language. */
 export function briefingSummary(b: Briefing): string {
-  return b.sections.map((s) => `${SUMMARY_LABEL[s.key]}: ${s.ok ? s.count : 'not available'}`).join(' · ');
+  return summarySections(b).map((s) => `${SUMMARY_LABEL[s.key]}: ${s.ok ? s.count : 'not available'}`).join(' · ');
+}
+
+/** A section's count for the translated notification: a dash when unread or not watched. */
+function summaryCount(b: Briefing, key: BriefingSectionKey): string | number {
+  const section = summarySections(b).find((s) => s.key === key);
+  return section?.ok ? section.count : '—';
 }
 
 let running = false;
@@ -294,6 +313,14 @@ export async function runDailyBriefing(
       type: 'report',
       title: `Daily briefing ${day}`,
       body: briefingSummary(briefing),
+      // The English above stays for the CLI and the agents; the app reads this.
+      message: daemonMessage('daily_briefing', {
+        day,
+        missions: summaryCount(briefing, 'missions'),
+        projects: summaryCount(briefing, 'projects'),
+        upstream: summaryCount(briefing, 'upstream'),
+        vault: summaryCount(briefing, 'vault'),
+      }),
       anchor: `briefing:${day}`,
       source: 'briefing',
     });

@@ -51,7 +51,8 @@ test('a source that fails reads "not available", never as nothing new', async ()
   assert.equal(vault?.ok, false);
   assert.equal(vault?.error, 'no vault configured');
   const summary = briefingSummary(b);
-  assert.match(summary, /blocked tasks: 2/);
+  // The live inbox counts what waits: the notification no longer does.
+  assert.doesNotMatch(summary, /blocked tasks/);
   assert.match(summary, /new vault notes: not available/);
   assert.doesNotMatch(summary, /new vault notes: 0/);
 });

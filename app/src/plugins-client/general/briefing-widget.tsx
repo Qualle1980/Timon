@@ -11,6 +11,7 @@
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { t } from '@/lib/i18n';
+import { missionStatusLabel } from '@/lib/mission-status-label';
 import { sseOn } from '@/lib/sse-stream';
 import { useCallback, useEffect, useState } from 'react';
 
@@ -63,9 +64,9 @@ function sectionLines(section: Section): string[] {
     return section.structuredItems.map((item) => {
       switch (item.type) {
         case 'mission_status':
-          return t('cockpit.briefing.line.missionStatus', { count: item.count, status: item.status });
+          return t('cockpit.briefing.line.missionStatus', { count: item.count, status: missionStatusLabel(item.status) });
         case 'mission_ended':
-          return t('cockpit.briefing.line.missionEnded', { status: item.status, name: item.name });
+          return t('cockpit.briefing.line.missionEnded', { status: missionStatusLabel(item.status), name: item.name });
         case 'project_activity':
           return t('cockpit.briefing.line.projectActivity', {
             slug: item.slug, commits: item.commits, subject: item.subject,

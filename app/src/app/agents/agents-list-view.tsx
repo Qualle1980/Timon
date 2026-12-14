@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ListTodo, ListTree, MessageSquare, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { AgentAvatar, agentIdentity } from '@/components/agent-avatar';
+import { usePlainBackdrop } from '@/components/background/plain-backdrop';
 import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
 import { DuplicateAgentDialog } from '@/components/duplicate-agent-dialog';
 import { Button } from '@/components/ui/button';
@@ -27,6 +28,7 @@ import { useProjectMeta } from '@/hooks/use-project-meta';
 import { t } from '@/lib/i18n';
 import { mainAgentOf, mainSeatCandidates } from '@/lib/main-agent';
 import { SlotRegion } from '@/lib/plugin-host/render';
+import { missionStatusLabel } from '@/lib/mission-status-label';
 import { cn } from '@/lib/utils';
 import { agentIsListLead, groupAgentsForList, type AgentListRow } from './agents-list-order';
 import { applyPlan, setProjectPole, setReportsTo, type MoveSnapshot } from './hierarchy-actions';
@@ -82,10 +84,11 @@ function truncateAction(text: string, max = 72): string {
 }
 
 export function AgentsListView() {
+  // A list of rows over a texture: the texture loses, as on the Projects page.
+  usePlainBackdrop();
   const router = useRouter();
   const projects = useProjectMeta();
   const [loading, setLoading] = useState(true);
-  const [rows, setRows] = useState<AgentListRow[]>([]);
   const [agentNames, setAgentNames] = useState<string[]>([]);
   const [graphAgents, setGraphAgents] = useState<LiveAgent[]>([]);
   const [poles, setPoles] = useState<PoleRecord[]>([]);
@@ -96,76 +99,32 @@ export function AgentsListView() {
   const [poleDialog, setPoleDialog] = useState<{ pole: PoleRecord | null } | null>(null);
   const [duplicateOf, setDuplicateOf] = useState<string | null>(null);
 
+  const [live, setLive] = useState<LiveAgent[]>([]);
+  const [activeByName, setActiveByName] = useState<Map<string, ActiveAgent>>(() => new Map());
+  const [missions, setMissions] = useState<MissionRow[]>([]);
+
+  // The agents, their live state and the poles are small and answer at once:
+  // the list paints from them. The last 500 missions (cost, last action) are
+  // the heavy read: they come after, and are read again far less often, so the
+  // page never waits ~10 s on them before showing a single row.
   const refresh = useCallback(async () => {
     try {
-      const [agentsRes, activeRes, missionsRes, polesRes] = await Promise.all([
+      const [agentsRes, activeRes, polesRes] = await Promise.all([
         fetch('/api/ui/agents', { cache: 'no-store' }),
         fetch('/api/ui/agents/active', { cache: 'no-store' }),
-        fetch('/api/ui/missions?limit=500', { cache: 'no-store' }),
         fetch('/api/ui/workspaces', { cache: 'no-store' }),
       ]);
       const agentsJson = agentsRes.ok ? await agentsRes.json() : { agents: [] };
       const activeJson = activeRes.ok ? await activeRes.json() : { agents: [] };
-      const missionsJson = missionsRes.ok ? await missionsRes.json() : { missions: [] };
       const polesJson = polesRes.ok ? await polesRes.json() : { workspaces: [] };
-
-      const live = (agentsJson.agents ?? []) as LiveAgent[];
+      const liveList = (agentsJson.agents ?? []) as LiveAgent[];
       const polesList = (polesJson.workspaces ?? []) as PoleRecord[];
-      const activeByName = new Map<string, ActiveAgent>(
-        ((activeJson.agents ?? []) as ActiveAgent[]).map((a) => [a.name, a]),
-      );
-      const missions = (missionsJson.missions ?? []) as MissionRow[];
-      const missionsByAgent = new Map<string, MissionRow[]>();
-      for (const m of missions) {
-        const name = m.agent_name;
-        if (!name) continue;
-        const list = missionsByAgent.get(name);
-        if (list) list.push(m);
-        else missionsByAgent.set(name, [m]);
-      }
-
-      const leadNames = new Set(
-        polesList.map((p) => p.lead_agent).filter((n): n is string => !!n).map((n) => n.toLowerCase()),
-      );
-      const principal = mainAgentOf(live, polesList.map((p) => p.lead_agent));
-
-      const next: AgentListRow[] = live.map((a) => {
-        const mine = missionsByAgent.get(a.name) ?? [];
-        const last = mine[0];
-        const cost = mine.reduce((sum, m) => sum + (m.total_cost_usd || 0), 0);
-        const lastActivityAt = mine.reduce((max, m) => Math.max(max, missionTime(m)), 0);
-        const liveState = activeByName.get(a.name);
-        const state: ActiveState = liveState?.state ?? 'idle';
-        const isLead = agentIsListLead({
-          main: a.name === principal || a.main === true,
-          role: a.role,
-          leadOfProject: leadNames.has(a.name.toLowerCase()),
-        });
-        return {
-          name: a.name,
-          role: a.role ?? null,
-          project: a.project ?? null,
-          model: a.model ?? null,
-          reports_to: a.reports_to ?? null,
-          emoji: a.emoji,
-          color: a.color,
-          icon_url: a.icon_url,
-          look: a.look,
-          avatar: a.avatar,
-          main: a.name === principal || a.main === true,
-          isLead,
-          status: state,
-          lastAction: last ? `mission ${last.id.slice(0, 8)} · ${last.status ?? '—'}` : '—',
-          lastActivityAt,
-          cost,
-        };
-      });
-
-      setRows(next);
-      setAgentNames(live.map((a) => a.name));
-      setGraphAgents(live);
+      setLive(liveList);
+      setActiveByName(new Map(((activeJson.agents ?? []) as ActiveAgent[]).map((a) => [a.name, a])));
+      setAgentNames(liveList.map((a) => a.name));
+      setGraphAgents(liveList);
       setPoles(polesList);
-      setMainAgent(principal);
+      setMainAgent(mainAgentOf(liveList, polesList.map((p) => p.lead_agent)));
     } catch {
       /* keep previous rows */
     } finally {
@@ -173,18 +132,75 @@ export function AgentsListView() {
     }
   }, []);
 
+  const refreshMissions = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ui/missions?limit=500', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = await res.json();
+      setMissions((json.missions ?? []) as MissionRow[]);
+    } catch {
+      /* keep previous missions */
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
+    void refreshMissions();
     const timer = setInterval(() => { void refresh(); }, 5000);
-    const stopState = onAgentStateEvent(() => { void refresh(); });
+    const missionTimer = setInterval(() => { void refreshMissions(); }, 30_000);
+    // A state change is a mission starting or ending: its cost and status move.
+    const stopState = onAgentStateEvent(() => { void refresh(); void refreshMissions(); });
     const onChanged = () => { void refresh(); };
     window.addEventListener(AGENTS_CHANGED_EVENT, onChanged);
     return () => {
       clearInterval(timer);
+      clearInterval(missionTimer);
       stopState();
       window.removeEventListener(AGENTS_CHANGED_EVENT, onChanged);
     };
-  }, [refresh]);
+  }, [refresh, refreshMissions]);
+
+  const rows = useMemo<AgentListRow[]>(() => {
+    const missionsByAgent = new Map<string, MissionRow[]>();
+    for (const m of missions) {
+      const name = m.agent_name;
+      if (!name) continue;
+      const list = missionsByAgent.get(name);
+      if (list) list.push(m);
+      else missionsByAgent.set(name, [m]);
+    }
+    const leadNames = new Set(
+      poles.map((p) => p.lead_agent).filter((n): n is string => !!n).map((n) => n.toLowerCase()),
+    );
+    return live.map((a) => {
+      const mine = missionsByAgent.get(a.name) ?? [];
+      const last = mine[0];
+      const cost = mine.reduce((sum, m) => sum + (m.total_cost_usd || 0), 0);
+      const lastActivityAt = mine.reduce((max, m) => Math.max(max, missionTime(m)), 0);
+      const state: ActiveState = activeByName.get(a.name)?.state ?? 'idle';
+      const isMain = a.name === mainAgent || a.main === true;
+      return {
+        name: a.name,
+        role: a.role ?? null,
+        project: a.project ?? null,
+        model: a.model ?? null,
+        reports_to: a.reports_to ?? null,
+        emoji: a.emoji,
+        color: a.color,
+        icon_url: a.icon_url,
+        look: a.look,
+        avatar: a.avatar,
+        main: isMain,
+        isLead: agentIsListLead({ main: isMain, role: a.role, leadOfProject: leadNames.has(a.name.toLowerCase()) }),
+        status: state,
+        lastAction: last
+          ? t('agentsList.lastMission', { id: last.id.slice(0, 8), status: last.status ? missionStatusLabel(last.status) : '—' })
+          : '—',
+        lastActivityAt,
+        cost,
+      };
+    });
+  }, [live, activeByName, missions, poles, mainAgent]);
 
   const groups = useMemo(() => groupAgentsForList(rows), [rows]);
   const hierarchy = useMemo(
@@ -294,7 +310,7 @@ export function AgentsListView() {
           <div className="mx-auto flex max-w-5xl flex-col gap-6 pt-1">
             {groups.map((group) => (
               <section key={group.project ?? '__general'} className="flex flex-col gap-1.5">
-                <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                <h2 className="px-1 text-[12.5px] font-semibold text-muted-foreground">
                   {group.project ?? t('agentsList.general')}
                 </h2>
                 <ul className="flex flex-col gap-1">
