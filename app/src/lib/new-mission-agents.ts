@@ -73,6 +73,16 @@ export function newMissionHref(agent: string): string {
   return `${chatHref(agent)}&${FRESH}=1`;
 }
 
+/**
+ * Where "New conversation" and a new project send the General's chat: a blank
+ * conversation. Leaving `?mission=` in the address bar lets ChatRoute remount
+ * on the old id and resume it (wrong: the old conversation is resumed).
+ */
+export function freshGeneralChatHref(mainAgent: string | null | undefined): string | null {
+  if (!mainAgent || !mainAgent.trim()) return null;
+  return newMissionHref(mainAgent.trim());
+}
+
 /** What `/chat` reads back from that link. A `mission` in the URL wins over it. */
 export function isFreshChatUrl(params: { get(name: string): string | null }): boolean {
   return params.get(FRESH) === '1' && !params.get('mission');

@@ -14,6 +14,7 @@ import {
   clearFreshOnProjectForTest,
   freshOnProjectDue,
   generalFreshOnProjectMinTokens,
+  idleFreshOnProjectDue,
   markProjectFreshFired,
   notePendingFreshOnProject,
   peekPendingFreshOnProject,
@@ -83,4 +84,11 @@ test('pending queue is once per project and taken at most once per mission', () 
     tokens: 99_000, minTokens: 30_000, hasSession: true,
     alreadyFiredForProject: projectFreshAlreadyFired('other'), handoffPending: false,
   }), false);
+});
+
+test('idleFreshOnProjectDue: when the General is released or idle, arm before the next message (wrong: the old conversation is resumed)', () => {
+  assert.equal(idleFreshOnProjectDue({ minTokens: 30_000, hasLiveGeneral: false, alreadyFiredForProject: false }), true);
+  assert.equal(idleFreshOnProjectDue({ minTokens: 30_000, hasLiveGeneral: true, alreadyFiredForProject: false }), false, 'live: end-of-turn handoff path');
+  assert.equal(idleFreshOnProjectDue({ minTokens: 0, hasLiveGeneral: false, alreadyFiredForProject: false }), false, '0 turns it off');
+  assert.equal(idleFreshOnProjectDue({ minTokens: 30_000, hasLiveGeneral: false, alreadyFiredForProject: true }), false, 'once per project');
 });
