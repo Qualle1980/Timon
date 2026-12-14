@@ -9,6 +9,7 @@ import { pictoSvg } from '@/lib/picto';
  */
 export const WIDGET_PICTOS: Readonly<Record<string, string>> = Object.freeze({
   briefing: '<path d="M4 17.5h16"/><path d="M7.5 17.5a4.5 4.5 0 0 1 9 0"/><path d="M12 6v3M5.6 9.6l2 2M18.4 9.6l-2 2"/><path d="M7 21h10"/>',
+  evaluation: '<circle cx="12" cy="9.5" r="6"/><path d="M9.4 9.6l1.8 1.8 3.4-3.6"/><path d="M8.6 14.6 7.5 21l4.5-2.4 4.5 2.4-1.1-6.4"/>',
   lessons: '<path d="M4 5.5h6.2A2.3 2.3 0 0 1 12.5 7.8v11.2A2.3 2.3 0 0 0 10.2 16.7H4z"/><path d="M20 5.5h-6.2A2.3 2.3 0 0 0 11.5 7.8v11.2a2.3 2.3 0 0 1 2.3-2.3H20z"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>',
   dreams: '<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/><path d="M16.5 3.5v3M15 5h3M20.2 8.5v2.4M19 9.7h2.4"/>',

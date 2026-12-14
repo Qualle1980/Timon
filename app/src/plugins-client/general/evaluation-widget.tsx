@@ -1,0 +1,240 @@
+'use client';
+
+/**
+ * "Evaluation": what the evaluator measured on the last jobs (daemon
+ * `GET /api/evaluations/summary`). The person places the card. A row opens in
+ * place to show each dimension with its points, weight and figures (daemon
+ * `GET /api/evaluations/chain/:id`). Every figure comes from the daemon; when
+ * it cannot answer, the card says so in one sentence and never fills in an
+ * example.
+ */
+
+import { Tile } from '@/components/tile';
+import type { WidgetProps } from '@/components/widget-host/widget-props';
+import { t } from '@/lib/i18n';
+import { cn } from '@/lib/utils';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  agreementPercent,
+  deductionSentence,
+  dimensionLabel,
+  dimensionLines,
+  dimensionScoreText,
+  parseEvaluationDetail,
+  parseEvaluationSummary,
+  RECENT_SHOWN,
+  scoreWordText,
+  type EvaluationDetail,
+  type EvaluationListItem,
+  type EvaluationSummary,
+} from './evaluation-view';
+
+const POLL_MS = 60_000;
+const K = 'cockpit.evaluation';
+
+/** The open row's detail: loading, read, or unreadable. */
+export type EvaluationDetailState =
+  | { status: 'loading' }
+  | { status: 'ready'; detail: EvaluationDetail }
+  | { status: 'failed' };
+
+/** Nothing evaluated: a zero table would look like made-up content. */
+export function evaluationIsEmpty(summary: EvaluationSummary): boolean {
+  return summary.evaluated === 0 && summary.recent.length === 0;
+}
+
+function DetailPanel({ state }: { state: EvaluationDetailState }) {
+  if (state.status === 'loading') {
+    return <p className="px-1 text-[11px] text-muted-foreground" role="status">{t(`${K}.detailLoading`)}</p>;
+  }
+  if (state.status === 'failed') {
+    return <p className="px-1 text-[11px] text-destructive">{t(`${K}.detailUnreadable`)}</p>;
+  }
+  const { detail } = state;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="text-[11px] text-muted-foreground">{t(detail.judged ? `${K}.judged` : `${K}.measuredOnly`)}</p>
+      <ul className="flex flex-col gap-1.5">
+        {detail.dimensions.map((dimension) => (
+          <li key={dimension.key} className="flex flex-col gap-0.5 rounded-lg bg-background/70 px-2 py-1.5">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <span className="font-medium">{dimensionLabel(dimension.key)}</span>
+              <span className="text-[11px] tabular-nums text-muted-foreground">{dimensionScoreText(dimension)}</span>
+            </div>
+            {dimensionLines(dimension, detail.facts).map((line) => (
+              <span key={line} className="text-[11px] tabular-nums text-muted-foreground">{line}</span>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function EvaluationRow({ item, open, detail, onToggle }: {
+  item: EvaluationListItem;
+  open: boolean;
+  detail: EvaluationDetailState | null;
+  onToggle?: (id: string) => void;
+}) {
+  const word = scoreWordText(item.word, item.score);
+  const deduction = deductionSentence(item.biggestDeduction, item.deductionDetail);
+  const head = (
+    <>
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <span className="min-w-0 truncate font-medium">{item.title ?? t(`${K}.untitled`)}</span>
+        {item.role === 'reviewer' ? (
+          <span className="text-[11px] text-muted-foreground">{t(`${K}.reviewerRole`)}</span>
+        ) : null}
+      </span>
+      <span className="text-[11px] tabular-nums text-muted-foreground">
+        {item.score === null ? t(`${K}.noScore`) : t(`${K}.points`, { score: Math.round(item.score) })}
+        {word ? ` · ${word}` : ''}
+      </span>
+      {deduction ? <span className="text-[11px] text-muted-foreground">{deduction}</span> : null}
+    </>
+  );
+  return (
+    <li className="flex flex-col gap-1.5 rounded-xl bg-card/70 px-3 py-2 text-[12px]">
+      {onToggle ? (
+        <button
+          type="button"
+          className="flex flex-col gap-0.5 text-left"
+          aria-expanded={open}
+          onClick={() => { onToggle(item.subjectId); }}
+        >
+          {head}
+        </button>
+      ) : (
+        <div className="flex flex-col gap-0.5">{head}</div>
+      )}
+      {open && detail ? <DetailPanel state={detail} /> : null}
+    </li>
+  );
+}
+
+export function EvaluationPanel({ summary, failed, openId = null, detail = null, onToggle }: {
+  summary: EvaluationSummary | null;
+  /** The daemon did not answer with a summary (no route yet, an error, another shape). */
+  failed: boolean;
+  openId?: string | null;
+  detail?: EvaluationDetailState | null;
+  /** Opens or closes a row. Without it the rows do not open. */
+  onToggle?: (id: string) => void;
+}) {
+  if (failed && !summary) {
+    return <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t(`${K}.unavailable`)}</p>;
+  }
+  if (!summary) return null;
+  if (!summary.enabled) {
+    return <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t(`${K}.off`)}</p>;
+  }
+  if (evaluationIsEmpty(summary)) {
+    return <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t(`${K}.empty`)}</p>;
+  }
+  const agreement = summary.agreementRate === null
+    ? t(`${K}.agreementNone`)
+    : t(`${K}.agreement`, { percent: agreementPercent(summary.agreementRate) });
+  return (
+    <div className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-none">
+      <div className="flex flex-col gap-0.5 rounded-xl bg-card/70 px-3 py-2 text-[12px]">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          {summary.averageScore !== null ? (
+            <span className="font-medium tabular-nums">
+              {t(`${K}.average`, { score: Math.round(summary.averageScore), days: summary.windowDays })}
+            </span>
+          ) : null}
+          {summary.trial ? (
+            <span className="rounded-md bg-amber-500/15 px-1.5 text-[10.5px] font-medium" title={t(`${K}.trialHint`)}>
+              {t(`${K}.trial`)}
+            </span>
+          ) : null}
+        </div>
+        <span className="text-[11px] tabular-nums text-muted-foreground">{t(`${K}.evaluated`, { count: summary.evaluated })}</span>
+      </div>
+      <ul className="flex flex-col gap-0.5 rounded-xl bg-card/70 px-3 py-2 text-[12px] tabular-nums">
+        <li>{t(`${K}.withoutRework`, { count: summary.withoutRework.count, of: summary.withoutRework.of })}</li>
+        <li>{t(`${K}.ciFirstGreen`, { count: summary.ciFirstGreen.count, of: summary.ciFirstGreen.of })}</li>
+        <li>{t(`${K}.corrections`, { n: summary.personCorrections })}</li>
+        <li>{agreement}</li>
+      </ul>
+      <ul className="flex flex-col gap-2">
+        {summary.recent.slice(0, RECENT_SHOWN).map((item) => (
+          <EvaluationRow
+            key={`${item.subjectId}-${item.role}-${item.revision}`}
+            item={item}
+            open={openId === item.subjectId}
+            detail={openId === item.subjectId ? detail : null}
+            onToggle={onToggle}
+          />
+        ))}
+      </ul>
+      <p className={cn('px-1 text-[11px]', summary.chainIntact ? 'text-muted-foreground' : 'text-destructive')}>
+        {t(summary.chainIntact ? `${K}.chainIntact` : `${K}.chainBroken`)}
+      </p>
+    </div>
+  );
+}
+
+export function EvaluationWidget({ handle, className }: WidgetProps) {
+  const [summary, setSummary] = useState<EvaluationSummary | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<EvaluationDetailState | null>(null);
+  // The row asked last: a slower answer for a row closed since is dropped.
+  const asked = useRef<string | null>(null);
+
+  const read = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ui/evaluations/summary', { cache: 'no-store' });
+      const body: unknown = await res.json().catch(() => null);
+      const parsed = res.ok ? parseEvaluationSummary(body) : null;
+      if (!parsed) { setFailed(true); return; }
+      setSummary(parsed);
+      setFailed(false);
+    } catch { setFailed(true); }
+  }, []);
+
+  useEffect(() => {
+    void read();
+    const timer = setInterval(() => { void read(); }, POLL_MS);
+    return () => { clearInterval(timer); };
+  }, [read]);
+
+  const toggle = useCallback(async (id: string) => {
+    if (asked.current === id) {
+      asked.current = null;
+      setOpenId(null);
+      setDetail(null);
+      return;
+    }
+    asked.current = id;
+    setOpenId(id);
+    setDetail({ status: 'loading' });
+    let next: EvaluationDetailState = { status: 'failed' };
+    try {
+      const res = await fetch(`/api/ui/evaluations/chain/${encodeURIComponent(id)}`, { cache: 'no-store' });
+      const body: unknown = await res.json().catch(() => null);
+      const parsed = res.ok ? parseEvaluationDetail(body) : null;
+      if (parsed) next = { status: 'ready', detail: parsed };
+    } catch { /* stays failed */ }
+    if (asked.current === id) setDetail(next);
+  }, []);
+
+  return (
+    <Tile
+      title={t(`${K}.title`)}
+      actions={handle}
+      className={className}
+      bodyClassName="p-3"
+    >
+      <EvaluationPanel
+        summary={summary}
+        failed={failed}
+        openId={openId}
+        detail={detail}
+        onToggle={(id) => { void toggle(id); }}
+      />
+    </Tile>
+  );
+}

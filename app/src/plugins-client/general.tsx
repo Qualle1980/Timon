@@ -10,6 +10,7 @@ import type { BundledClientPlugin } from './types';
 // Loaded on demand (docs/BUNDLE-SIZE.md): statically imported, every page of the app paid for it.
 const BriefingWidget = dynamic(() => import('./general/briefing-widget').then((m) => m.BriefingWidget), { ssr: false });
 const LessonsWidget = dynamic(() => import('./general/lessons-widget').then((m) => m.LessonsWidget), { ssr: false });
+const EvaluationWidget = dynamic(() => import('./general/evaluation-widget').then((m) => m.EvaluationWidget), { ssr: false });
 const GeneralRedirect = dynamic(() => import('./general/general-cockpit').then((m) => m.GeneralRedirect), { ssr: false });
 
 /**
@@ -45,6 +46,18 @@ export const generalClient: BundledClientPlugin = {
         frame: 'none',
       },
       Component: LessonsWidget,
+    });
+    // How the last jobs scored (`evaluation.ts`): waiting in the palette, the person places it.
+    registerWidget(ctx, {
+      key: 'evaluation',
+      widget: {
+        title: t('widgetCatalog.evaluation.title'), icon: widgetPicto('evaluation'), description: t('widgetCatalog.evaluation.description'),
+        zone: 'gauche',
+        height: 360,
+        minHeight: 160,
+        frame: 'none',
+      },
+      Component: EvaluationWidget,
     });
   },
 };
