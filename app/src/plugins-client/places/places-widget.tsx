@@ -16,6 +16,7 @@ import {
 } from '@/lib/places';
 import { placesNow, refreshPlaces, usePlaces } from '@/lib/places-store';
 import { cn } from '@/lib/utils';
+import { costIsPartial, costLabel, useRecentCost } from './recent-cost';
 
 /** Grey free (nothing to look at), green working (pulsing unless the person asked for less motion),
  *  amber waiting, red unavailable: green no longer means "free", so a glance reads what runs.
@@ -191,6 +192,23 @@ function PlaceMarker({ place, now, wide = false }: { place: Place; now: number; 
   );
 }
 
+/** Today's and the week's cost beside the markers; nothing until a figure is known. */
+function RecentCostLabel() {
+  const cost = useRecentCost();
+  const day = costLabel(cost?.day);
+  const week = costLabel(cost?.week);
+  if (!day && !week) return null;
+  const unknown = Math.max(cost?.week.unknown_cost_turns ?? 0, cost?.day.unknown_cost_turns ?? 0);
+  const title = [t('cockpit.places.cost.title'), costIsPartial(cost?.week) ? t('cockpit.places.cost.partial', { count: unknown }) : null]
+    .filter(Boolean).join(' ');
+  return (
+    <span className="flex shrink-0 items-center gap-2 self-center text-[11px] tabular-nums text-muted-foreground" title={title}>
+      {day && <span>{t('cockpit.places.cost.today', { cost: day })}</span>}
+      {week && <span>{t('cockpit.places.cost.week', { cost: week })}</span>}
+    </span>
+  );
+}
+
 /**
  * Places: who holds the General's place and the three worker places. On the top bar (a
  * compact zone) four markers in a line; anywhere wide (the cockpit), a card with one row per
@@ -205,6 +223,7 @@ export function PlacesWidget({ compact = false, handle, className }: WidgetProps
         <span className="flex shrink-0 items-center gap-1 self-center" role="group" aria-label={t('cockpit.places.title')}>
           {board?.places.map((p) => <PlaceMarker key={p.id} place={p} now={now} />)}
         </span>
+        <RecentCostLabel />
         {handle}
       </>
     );
