@@ -46,7 +46,14 @@
         "pending": "Interfaccia"
       },
       "failedTitle": "Timon non si è avviato.",
-      "failedDetail": "Leggi il messaggio mostrato, poi chiudi e riapri Timon."
+      "failedDetail": "Leggi il messaggio mostrato, poi chiudi e riapri Timon.",
+      "phase": {
+        "core": "Caricamento delle basi…",
+        "modules": "Caricamento dei moduli ({done} di {total})…",
+        "plugins": "Caricamento dei plugin…",
+        "providers": "Verifica dei fornitori di IA…",
+        "recovery": "Ripresa delle attività in corso…"
+      }
     },
     "startup": {
       "failed": "Avvio non riuscito.",

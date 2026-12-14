@@ -169,3 +169,34 @@ test('the handover page speaks the language and wears the mode chosen during the
   assert.match(html, /Timon redémarre…/); // french-ok: the French locale under test
   assert.match(html, /color-scheme:dark/);
 });
+
+test('the waiting page follows the boot step and stops once the service answers (wrong: one spinner for minutes)', async () => {
+  const loaded: string[] = [];
+  const steps = [null, { phase: 'core' as const }, { phase: 'core' as const }, { phase: 'modules' as const, done: 3, total: 10 }];
+  let reads = 0;
+  let ticks = 0;
+  let release: () => void = () => {};
+  const target: ViewTarget = { isDestroyed: () => false, loadURL: async (u) => { loaded.push(u); } };
+  const view = new StartupView(target, UI, {
+    locale: () => 'en', scheme: () => 'dark',
+    probe: async () => true,
+    sleep: async () => {
+      ticks++;
+      if (ticks > steps.length) await new Promise<void>((r) => { release = r; });
+    },
+    now: () => 0,
+    onGiveUp: () => {},
+    progress: () => steps[Math.min(reads++, steps.length - 1)] ?? null,
+  });
+  view.start();
+  for (let i = 0; i < 20 && ticks <= steps.length; i++) await new Promise((r) => setImmediate(r));
+  const pages = loaded.map((u) => decodeURIComponent(u));
+  assert.equal(pages.length, 3, 'first paint, core, then modules: the repeated core is not painted again');
+  assert.doesNotMatch(pages[0]!, /progressbar/);
+  assert.match(pages[1]!, /Loading the basics/);
+  assert.match(pages[2]!, /Loading modules \(3 of 10\)/);
+  await view.begin();
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(loaded.at(-1), UI, 'no waiting page painted over the interface');
+});

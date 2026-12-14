@@ -46,7 +46,14 @@
         "pending": "Interface"
       },
       "failedTitle": "Timon is niet gestart.",
-      "failedDetail": "Lees het getoonde bericht, sluit Timon af en open het opnieuw."
+      "failedDetail": "Lees het getoonde bericht, sluit Timon af en open het opnieuw.",
+      "phase": {
+        "core": "Basis wordt geladen…",
+        "modules": "Modules worden geladen ({done} van {total})…",
+        "plugins": "Plug-ins worden geladen…",
+        "providers": "AI-aanbieders worden gecontroleerd…",
+        "recovery": "Lopende taken worden hervat…"
+      }
     },
     "startup": {
       "failed": "Starten mislukt.",

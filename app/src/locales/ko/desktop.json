@@ -46,7 +46,14 @@
         "pending": "인터페이스"
       },
       "failedTitle": "Timon이 시작되지 않았습니다.",
-      "failedDetail": "표시된 메시지를 읽은 뒤 Timon을 종료하고 다시 여세요."
+      "failedDetail": "표시된 메시지를 읽은 뒤 Timon을 종료하고 다시 여세요.",
+      "phase": {
+        "core": "기본 구성 요소를 불러오는 중…",
+        "modules": "모듈을 불러오는 중({done}/{total})…",
+        "plugins": "플러그인을 불러오는 중…",
+        "providers": "AI 제공자를 확인하는 중…",
+        "recovery": "실행 중인 작업을 재개하는 중…"
+      }
     },
     "startup": {
       "failed": "시작에 실패했습니다.",

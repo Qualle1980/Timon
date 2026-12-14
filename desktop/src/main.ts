@@ -86,7 +86,8 @@ import {
 } from './data-restore.js';
 import { quitWhenLastWindowCloses } from './lifecycle.js';
 import { loadTrayIcon, trayIconDirOf } from './tray-icon.js';
-import { trayWanted } from './tray-wanted.js';
+import { daemonStartedOutside, OUTSIDE_BOOT_BUDGET_MS, trayWanted } from './tray-wanted.js';
+import { readBootProgress } from './boot-progress.js';
 import { reopenHint } from './reopen-hint.js';
 import { startupText } from './startup-text.js';
 import { NativeBrowserEngine } from './native-browser.js';
@@ -615,6 +616,7 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
     onGiveUp: () => {
       void settleGiveUp(startup, url).catch((error: unknown) => console.error('[desktop] startup give-up failed', error));
     },
+    progress: () => (desktopHome ? readBootProgress(desktopHome) : null),
   });
   const page: Page = { contentsId: id, machineId, view: { view, startup, closed: null, settle: null, route: routeOfUrl(url, record.origin) } };
   if (process.env.TIMON_RENDERER_DIAGNOSTICS === '1') {
@@ -1805,7 +1807,8 @@ async function main(): Promise<void> {
   if (!updateWindow && trayWanted()) buildTray(cfg, uiUrl);
 
   // Asked only when no daemon answers: an answering one is used whatever the task says.
-  const windowsVerdict = winService && !daemonUp && !health.ok && !serviceUnusable ? decideWindows() : null;
+  const outside = daemonStartedOutside();
+  const windowsVerdict = winService && !daemonUp && !health.ok && !serviceUnusable && !outside ? decideWindows() : null;
   if (daemonUp) {
     console.log('[desktop] branch: daemon already up');
     // Started again by other means (`timon service start`, a boot): the marker
@@ -1814,6 +1817,20 @@ async function main(): Promise<void> {
     await completeApprovedUpdate(cfg);
     rearmAppIfDown(cfg, uiUrl);
     showWindow(uiUrl);
+  } else if (outside && !health.ok) {
+    // The watcher that opened this window starts the daemon too: wait for it on the waiting page.
+    console.log('[desktop] branch: daemon started outside, waiting for it');
+    showStartingWindow(uiUrl);
+    const outsideHealth = await waitForHealth(daemonOrigin, OUTSIDE_BOOT_BUDGET_MS, 1000);
+    daemonUp = isTimon(outsideHealth, cfg.home);
+    console.log(`[desktop] daemon started outside: ${describeHealth(outsideHealth, cfg.home)}`);
+    if (daemonUp) {
+      noteDesktopOpened(cfg);
+      rearmAppIfDown(cfg, uiUrl);
+      showWindow(uiUrl);
+    } else {
+      failStartup();
+    }
   } else if (health.ok) {
     console.log('[desktop] branch: foreign daemon on the port');
     reportForeignDaemon(cfg);
@@ -1892,8 +1909,10 @@ async function main(): Promise<void> {
   }
 
   // Opening at login is what makes the tray useful; the user can undo it in
-  // their OS settings, and we never fight that choice back.
-  app.setLoginItemSettings({ openAtLogin: true });
+  // their OS settings, and we never fight that choice back. Packaged only: run
+  // from the sources, the login item names the bare Electron binary, which then
+  // opened Electron's own default window at every sign-in.
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: true });
 }
 
 // The Windows logon task's launch (`windows-service-shell.ts`): nothing of the application runs.

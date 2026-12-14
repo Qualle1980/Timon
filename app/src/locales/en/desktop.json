@@ -43,7 +43,14 @@
       "service": { "active": "Starting the service…", "done": "Service ready", "pending": "Service" },
       "interface": { "active": "Starting the interface…", "done": "Interface ready", "pending": "Interface" },
       "failedTitle": "Timon did not start.",
-      "failedDetail": "Read the message shown, then quit and reopen Timon."
+      "failedDetail": "Read the message shown, then quit and reopen Timon.",
+      "phase": {
+        "core": "Loading the basics…",
+        "modules": "Loading modules ({done} of {total})…",
+        "plugins": "Loading plugins…",
+        "providers": "Checking AI providers…",
+        "recovery": "Resuming running tasks…"
+      }
     },
     "startup": {
       "failed": "Startup failed.",

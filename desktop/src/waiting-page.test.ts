@@ -92,3 +92,15 @@ test('a later launch keeps its diagnostic, in its own palette', () => {
   assert.match(waitingPage('en', 'dark', 'interface'), /<li class="done">.*Service ready/);
   assert.ok(!waitingPage('en', 'dark', 'interface').includes(FIRST_RUN_THEME.dark.background));
 });
+
+test('while the service starts, the page says what the daemon loads, with a bar', () => {
+  const html = waitingPage('en', 'dark', 'service', false, false, { phase: 'modules', done: 12, total: 40 });
+  assert.match(html, /Loading modules \(12 of 40\)…/);
+  assert.match(html, /role="progressbar"[^>]*aria-valuenow="29"/);
+  assert.match(waitingPage('de', 'dark', 'service', false, false, { phase: 'providers' }), /KI-Anbieter werden geprüft…/);
+});
+
+test('the boot step is not shown once the service answers or without one', () => {
+  assert.doesNotMatch(waitingPage('en', 'dark', 'interface', false, false, { phase: 'plugins' }), /progressbar/);
+  assert.doesNotMatch(waitingPage('en', 'dark', 'service'), /progressbar/);
+});

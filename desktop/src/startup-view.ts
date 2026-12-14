@@ -1,6 +1,7 @@
 import { request } from 'node:http';
 import { RELOAD_BUDGET_MS, RELOAD_DELAY_MS } from './window-load.js';
 import { waitingUrl, type WaitingStep } from './waiting-page.js';
+import { sameStep, type BootStep } from './boot-progress.js';
 
 /** The slice of BrowserWindow the view drives. */
 export interface ViewTarget {
@@ -36,7 +37,12 @@ export type ViewDeps = {
   now: () => number;
   /** The interface never answered within the budget. */
   onGiveUp: () => void;
+  /** The step the daemon's boot has reached, null when unknown: shown while the service starts. */
+  progress?: () => BootStep | null;
 };
+
+/** How often the waiting page looks at the boot's step. */
+export const PROGRESS_POLL_MS = 1000;
 
 /**
  * What the window shows while Timon boots. The window used to open straight on
@@ -51,6 +57,7 @@ export class StartupView {
   private since: number | null = null;
   /** Set by `restart`: the waiting page says Timon restarts, and the interface reopens on this route. */
   private restarting: { route: string | null } | null = null;
+  private shownProgress: BootStep | null = null;
 
   constructor(private target: ViewTarget, private url: string, private deps: ViewDeps) {}
 
@@ -63,11 +70,34 @@ export class StartupView {
   private show(step: WaitingStep): void {
     this.state = step;
     if (this.target.isDestroyed()) return;
-    void this.target.loadURL(waitingUrl(this.deps.locale(), this.deps.scheme(), step, this.restarting !== null, this.deps.firstRun === true)).catch(() => { /* superseded navigation */ });
+    const progress = step === 'service' ? this.shownProgress : null;
+    void this.target.loadURL(waitingUrl(this.deps.locale(), this.deps.scheme(), step, this.restarting !== null, this.deps.firstRun === true, progress)).catch(() => { /* superseded navigation */ });
   }
 
   /** First paint: the service is being started. */
-  start(): void { this.run++; this.show('service'); }
+  start(): void {
+    const run = ++this.run;
+    this.shownProgress = this.readProgress();
+    this.show('service');
+    void this.followProgress(run);
+  }
+
+  private readProgress(): BootStep | null {
+    try { return this.deps.progress?.() ?? null; } catch { return null; }
+  }
+
+  /** Repaints the waiting page when the boot moves on, for as long as the service is awaited. */
+  private async followProgress(run: number): Promise<void> {
+    if (!this.deps.progress) return;
+    for (;;) {
+      await this.deps.sleep(PROGRESS_POLL_MS);
+      if (run !== this.run || this.state !== 'service' || this.target.isDestroyed()) return;
+      const next = this.readProgress();
+      if (sameStep(next, this.shownProgress)) continue;
+      this.shownProgress = next;
+      this.show('service');
+    }
+  }
 
   /**
    * The daemon serving the interface is about to be replaced (end of a first
@@ -77,6 +107,7 @@ export class StartupView {
   restart(route: string | null = null): void {
     this.run++;
     this.restarting = { route };
+    this.shownProgress = null;
     this.show('service');
   }
 

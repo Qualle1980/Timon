@@ -35,6 +35,11 @@ an external watcher already owns one. Without a tray, closing the last window
 quits the app; a daemon this shell started is still stopped on quit, and a
 foreign daemon keeps running.
 
+`TIMON_DESKTOP_DAEMON=external` (exact value only) says that the same watcher
+starts the daemon: the window may open before the daemon answers. It then shows
+the waiting page, with the step the boot has reached, and waits up to ten
+minutes instead of offering to install the service.
+
 
 ### « New Window » from the dock, from the sources (Linux)
 

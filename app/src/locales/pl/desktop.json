@@ -46,7 +46,14 @@
         "pending": "Interfejs"
       },
       "failedTitle": "Timon się nie uruchomił.",
-      "failedDetail": "Przeczytaj wyświetlony komunikat, potem zamknij i ponownie otwórz Timon."
+      "failedDetail": "Przeczytaj wyświetlony komunikat, potem zamknij i ponownie otwórz Timon.",
+      "phase": {
+        "core": "Ładowanie podstaw…",
+        "modules": "Ładowanie modułów ({done} z {total})…",
+        "plugins": "Ładowanie wtyczek…",
+        "providers": "Sprawdzanie dostawców AI…",
+        "recovery": "Wznawianie trwających zadań…"
+      }
     },
     "startup": {
       "failed": "Uruchamianie nie powiodło się.",

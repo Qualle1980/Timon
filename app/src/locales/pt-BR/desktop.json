@@ -46,7 +46,14 @@
         "pending": "Interface"
       },
       "failedTitle": "O Timon não iniciou.",
-      "failedDetail": "Leia a mensagem exibida, depois saia e abra o Timon novamente."
+      "failedDetail": "Leia a mensagem exibida, depois saia e abra o Timon novamente.",
+      "phase": {
+        "core": "Carregando o básico…",
+        "modules": "Carregando módulos ({done} de {total})…",
+        "plugins": "Carregando plugins…",
+        "providers": "Verificando provedores de IA…",
+        "recovery": "Retomando tarefas em andamento…"
+      }
     },
     "startup": {
       "failed": "Falha na inicialização.",
