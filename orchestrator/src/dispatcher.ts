@@ -2361,10 +2361,11 @@ export function blockOnFenceRefusal(task: TaskRow, err: MissionFenceBlockedError
       path: refusal.display,
       mechanism: fenceMechanismName(refusal.mechanism),
       // ICU select keys: `kept` is protection working; `timon_home` a defect of Timon; `too_wide` a disk
-      // or home no exception may open; `grantable` an exception to add.
+      // or home no exception may open; `account_rights` a Windows permission of the worker account, which
+      // no exception changes; `grantable` an exception to add.
       kind: (refusal.kept && (refusal.workerSlot || refusal.stage === 'run'))
         ? 'kept'
-        : refusal.timonHome ? 'timon_home' : refusal.tooWide ? 'too_wide' : refusal.grantable ? 'grantable' : 'protected',
+        : refusal.timonHome ? 'timon_home' : refusal.tooWide ? 'too_wide' : refusal.accountRights ? 'account_rights' : refusal.grantable ? 'grantable' : 'protected',
     }),
   });
 }

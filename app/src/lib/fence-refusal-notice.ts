@@ -24,6 +24,7 @@ export type FenceRefusedPayload = {
   workerSlot?: unknown;
   /** A whole disk or home folder, which no exception may open. Additive: older payloads omit it. */
   tooWide?: unknown;
+  accountRights?: unknown;
   grantable?: unknown;
 };
 
@@ -90,6 +91,8 @@ export function fenceRefusalNotice(payload: FenceRefusedPayload): string {
   }
   // A whole disk or home is never granted: suggesting an exception would send the person nowhere.
   if (payload.tooWide === true) return t('chatPage.fenceRefusedTooWide', vars);
+  // The Windows worker account fence follows Windows permissions, not exceptions (L13-10).
+  if (payload.accountRights === true) return t('chatPage.fenceRefusedAccountRights', vars);
   if (payload.grantable === true) return t('chatPage.fenceRefusedGrantable', vars);
   return t('chatPage.fenceRefusedProtected', vars);
 }

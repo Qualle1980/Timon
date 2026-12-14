@@ -77,6 +77,12 @@ export type FenceRefusal = {
    * work in a folder inside it. Additive: older readers ignore it.
    */
   tooWide?: boolean;
+  /**
+   * The Windows worker account fence met it: that fence opens what the worker
+   * account's Windows permissions open, and an exception in Settings changes
+   * nothing there, so no card may be offered. Additive: older readers ignore it.
+   */
+  accountRights?: boolean;
   /** Whether an exception may open it: never in the Timon home, a credential folder, a disk root or the whole home. */
   grantable: boolean;
   /** Why the fence dropped its own grant on this path (a folder not made before the launch), when it did. */
@@ -425,6 +431,9 @@ export function fenceRefusal(input: {
   const fold = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
   const tooWide = !inTimonHome && [path, real].some((candidate) =>
     candidate === parse(candidate).root || fold(candidate) === fold(userHome));
+  // The Windows worker account fence runs the mission as another Windows account and never
+  // reads the agent's exceptions (host.isolation extra dirs): a card would open nothing (L13-10).
+  const accountRights = input.mechanism === 'windows-account' && !inTimonHome && !credential && !workerSlot && !tooWide;
   return {
     path,
     display,
@@ -438,7 +447,8 @@ export function fenceRefusal(input: {
     kept,
     workerSlot,
     tooWide,
-    grantable: !inTimonHome && !credential && !workerSlot && !tooWide,
+    accountRights,
+    grantable: !inTimonHome && !credential && !workerSlot && !tooWide && !accountRights,
     dropped: input.dropped ?? null,
     setting: FENCE_SETTING,
   };
@@ -484,6 +494,11 @@ export function fenceRefusalMessage(refusal: FenceRefusal): string {
   if (refusal.tooWide) {
     return `${head}${dropped}. A whole disk or home folder is never opened to a mission: the agent has to work `
       + 'in a folder inside it (its project or working folder); nothing needs to change.';
+  }
+  if (refusal.accountRights) {
+    return `${head}${dropped}. The Windows worker account reaches only what its own Windows permissions allow: `
+      + 'an exception in Settings does not open it. Save the file in a folder the account can read, '
+      + 'or give the account access to this folder in Windows (the folder\'s Properties › Security).';
   }
   if (!refusal.grantable) {
     return `${head}${dropped}. The fence always keeps this folder from missions (credentials, or a path `

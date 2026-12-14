@@ -72,6 +72,18 @@ test('a whole disk or home: no exception suggested, the agent works inside it', 
   setLocale('en');
 });
 
+test('the Windows worker account: its Windows permissions, never an exception (L13-10)', () => {
+  setLocale('en');
+  const payload = { display: '~\\Videos\\clip.mp4', access: 'read', mechanism: 'windows-account', backend: 'claude', stage: 'run', timonHome: false, accountRights: true, grantable: false };
+  const notice = fenceRefusalNotice(payload);
+  assert.match(notice, /the Windows worker account/);
+  assert.match(notice, /its own Windows permissions/);
+  assert.doesNotMatch(notice, /writable exceptions|credentials|undefined/);
+  setLocale('de');
+  assert.match(fenceRefusalNotice(payload), /eigenen Windows-Rechte/);
+  setLocale('en');
+});
+
 test('a refusal naming no path: the words of the CLI, the fence as the likely cause, and where it is set', () => {
   setLocale('en');
   const notice = fenceSuspicionNotice({ said: 'Operation not permitted (os error 1)', mechanism: 'seatbelt', backend: 'codex' });

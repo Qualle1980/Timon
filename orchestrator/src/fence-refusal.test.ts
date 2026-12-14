@@ -232,10 +232,34 @@ test('a whole disk or the whole home is too wide: no exception is suggested for 
     assert.match(message, /nothing needs to change/);
     assert.doesNotMatch(message, /exceptions/, 'a disk or home cannot be granted, so none is offered');
   }
-  // A folder inside stays an ordinary refusal with its exception.
+  // A folder inside is no longer too wide; under the Windows worker account it is a matter of
+  // that account's Windows permissions, which no exception changes (L13-10).
   const inside = fenceRefusal({ ...base, path: join(HOME, '.cache', 'tool'), access: 'write' });
   assert.equal(inside.tooWide, false);
-  assert.equal(inside.grantable, true);
+  assert.equal(inside.accountRights, true);
+  assert.equal(inside.grantable, false);
+});
+
+test('the Windows worker account fence: no exception is offered, its Windows permissions are named (L13-10)', () => {
+  const base = { stage: 'run' as const, policy: policy(), missionId: MISSION, agent: 'a', backend: 'claude', timonHome: TH, home: HOME };
+  const path = join(HOME, 'Videos', 'clip.mp4');
+  const account = fenceRefusal({ ...base, mechanism: 'windows-account', path, access: 'read' });
+  assert.equal(account.accountRights, true);
+  assert.equal(account.grantable, false, 'an exception would open nothing: the fence never reads it');
+  const message = fenceRefusalMessage(account);
+  assert.match(message, /its own Windows permissions/);
+  assert.match(message, /Properties › Security/);
+  assert.doesNotMatch(message, /writable exceptions/);
+  // The same folder under another fence still takes an exception.
+  const seatbelt = fenceRefusal({ ...base, mechanism: 'seatbelt', path, access: 'read' });
+  assert.equal(seatbelt.accountRights, false);
+  assert.equal(seatbelt.grantable, true);
+  // What stays closed on purpose keeps its own sentence, whatever the fence.
+  const ssh = fenceRefusal({ ...base, mechanism: 'windows-account', path: join(HOME, '.ssh', 'id_ed25519'), access: 'read' });
+  assert.equal(ssh.accountRights, false);
+  assert.match(fenceRefusalMessage(ssh), /always keeps this folder from missions/);
+  const home = fenceRefusal({ ...base, mechanism: 'windows-account', path: join(TH, 'daemon-token'), access: 'read' });
+  assert.equal(home.accountRights, false);
 });
 
 test('a Windows slot broker folder (`<slot>\\in`) is kept on purpose: never a defect nor a grant', () => {
