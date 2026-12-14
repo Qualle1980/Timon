@@ -19,6 +19,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import {
@@ -136,7 +137,13 @@ export interface VaultIndex {
    * `gapMs` (2 s by default), unless `force`.
    */
   sync(opts?: { force?: boolean; gapMs?: number }): SyncReport;
-  /** Same work, yielding every 200 files so a daemon start does not hold the process. */
+  /**
+   * The same work without holding the thread: the walk and the reads await the
+   * disk and yield to the event loop. One runs at a time: a call while one runs
+   * gets the running one. Skipped, like `sync`, inside the gap unless `force`.
+   */
+  syncAsync(opts?: { force?: boolean; gapMs?: number }): Promise<SyncReport>;
+  /** `syncAsync` with the 2 s gap, run once after the daemon starts. */
   warm(): Promise<SyncReport>;
   query(q: IndexQuery): IndexCandidate[];
   /**
@@ -191,20 +198,106 @@ interface WalkOpts {
   listDir?: (dir: string) => Dirent[];
 }
 
+/** What the walk needs of a stat: both `fs.Stats` and the promise variant fit. */
+interface WalkStat {
+  isDirectory(): boolean;
+  isFile(): boolean;
+  size: number;
+  mtimeMs: number;
+}
+
+/** One file-system call the walk asks its driver to make. */
+type WalkOp =
+  | { kind: 'list'; dir: string }
+  | { kind: 'stat'; path: string }
+  | { kind: 'real'; path: string };
+
+/** The answer to a {@link WalkOp}: its value, or what it threw. */
+type WalkReply =
+  | { ok: false; error: unknown }
+  | { ok: true; kind: 'list'; entries: Dirent[] }
+  | { ok: true; kind: 'stat'; stat: WalkStat }
+  | { ok: true; kind: 'real'; path: string };
+
+/** File-system calls of the async walk between two yields to the event loop. */
+const WALK_OPS_PER_SLICE = 48;
+/** Notes read or classified between two yields of a background sync. */
+const NOTES_PER_SLICE = 50;
+
+const yieldToLoop = (): Promise<void> => new Promise((done) => { setImmediate(done); });
+
 /**
  * Markdown notes under `root`, directories sorted by name so a cap always
  * keeps the same set. Symlinks are not followed. A note whose real path
  * leaves the root is dropped.
+ *
+ * Synchronous: it holds the thread for the whole walk, which on a slow disk is
+ * seconds. Only the scan variant and the very first build of an index use it;
+ * everything that runs while the daemon serves requests uses
+ * {@link walkVaultNotesAsync}.
  */
 export function walkVaultNotes(root: string, opts: WalkOpts): WalkResult {
   const listDir = opts.listDir ?? ((dir: string) => readdirSync(dir, { withFileTypes: true }));
-  let rootStat: ReturnType<typeof statSync> | null = null;
-  try { rootStat = statSync(root); } catch { rootStat = null; }
-  if (!rootStat?.isDirectory()) {
-    return { files: [], capped: false, complete: false, skippedLarge: 0, unreadable: [], failed: [], rootMissing: true };
+  const steps = walkSteps(root, opts);
+  let step = steps.next();
+  while (!step.done) step = steps.next(runOpSync(step.value, listDir));
+  return step.value;
+}
+
+/**
+ * The same walk with `fs/promises`, yielding to the event loop every few dozen
+ * calls. A vault on a slow USB disk took 5 to 30 s to walk; done synchronously
+ * that froze every request of the daemon for as long.
+ */
+export async function walkVaultNotesAsync(root: string, opts: WalkOpts): Promise<WalkResult> {
+  const steps = walkSteps(root, opts);
+  let step = steps.next();
+  let ops = 0;
+  while (!step.done) {
+    const reply = await runOpAsync(step.value, opts.listDir);
+    ops += 1;
+    if (ops % WALK_OPS_PER_SLICE === 0) await yieldToLoop();
+    step = steps.next(reply);
   }
+  return step.value;
+}
+
+function runOpSync(op: WalkOp, listDir: (dir: string) => Dirent[]): WalkReply {
+  try {
+    if (op.kind === 'list') return { ok: true, kind: 'list', entries: listDir(op.dir) };
+    if (op.kind === 'stat') return { ok: true, kind: 'stat', stat: statSync(op.path) };
+    return { ok: true, kind: 'real', path: realpathSync(op.path) };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+async function runOpAsync(op: WalkOp, listDir: ((dir: string) => Dirent[]) | undefined): Promise<WalkReply> {
+  try {
+    if (op.kind === 'list') {
+      // An injected lister (tests) is synchronous; it still runs after the first await, never in the caller's turn.
+      const entries = listDir ? listDir(op.dir) : await readdir(op.dir, { withFileTypes: true });
+      return { ok: true, kind: 'list', entries };
+    }
+    if (op.kind === 'stat') return { ok: true, kind: 'stat', stat: await stat(op.path) };
+    return { ok: true, kind: 'real', path: await realpath(op.path) };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+/**
+ * The rules of the walk, written once. It yields each file-system call and
+ * receives the answer, so the synchronous and the asynchronous driver cannot
+ * drift apart.
+ */
+function* walkSteps(root: string, opts: WalkOpts): Generator<WalkOp, WalkResult, WalkReply> {
+  const missing = (): WalkResult => ({ files: [], capped: false, complete: false, skippedLarge: 0, unreadable: [], failed: [], rootMissing: true });
+  const rootStat = yield { kind: 'stat', path: root };
+  if (!rootStat.ok || rootStat.kind !== 'stat' || !rootStat.stat.isDirectory()) return missing();
   let rootReal = resolve(root);
-  try { rootReal = realpathSync(root); } catch { /* keep the resolved path */ }
+  const rootRealReply = yield { kind: 'real', path: root };
+  if (rootRealReply.ok && rootRealReply.kind === 'real') rootReal = rootRealReply.path;
 
   const files: NoteFile[] = [];
   let capped = false;
@@ -218,19 +311,16 @@ export function walkVaultNotes(root: string, opts: WalkOpts): WalkResult {
   while (stack.length > 0) {
     const frame = stack[stack.length - 1]!;
     if (!frame.entries) {
-      let entries: Dirent[];
-      try {
-        entries = listDir(frame.dir).slice();
-      } catch (err) {
+      const listed = yield { kind: 'list', dir: frame.dir };
+      if (!listed.ok || listed.kind !== 'list') {
         stack.pop();
-        const code = errorCode(err);
-        if (frame.rel === '' && (code === 'ENOENT' || code === 'ENOTDIR')) {
-          return { files: [], capped: false, complete: false, skippedLarge: 0, unreadable: [], failed: [], rootMissing: true };
-        }
+        const code = listed.ok ? '' : errorCode(listed.error);
+        if (frame.rel === '' && (code === 'ENOENT' || code === 'ENOTDIR')) return missing();
         complete = false;
         if (frame.rel) unreadable.push(frame.rel);
         continue;
       }
+      const entries = listed.entries.slice();
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       frame.entries = entries;
     }
@@ -253,24 +343,25 @@ export function walkVaultNotes(root: string, opts: WalkOpts): WalkResult {
       capped = true;
       break;
     }
-    let fileStat: ReturnType<typeof statSync>;
-    try { fileStat = statSync(abs); } catch {
+    const statReply = yield { kind: 'stat', path: abs };
+    if (!statReply.ok || statReply.kind !== 'stat') {
       complete = false;
       failed.push(rel);
       continue;
     }
+    const fileStat = statReply.stat;
     if (!fileStat.isFile()) continue;
     if (fileStat.size > opts.maxNoteBytes) {
       skippedLarge += 1;
       continue;
     }
-    let real = abs;
-    try { real = realpathSync(abs); } catch {
+    const realReply = yield { kind: 'real', path: abs };
+    if (!realReply.ok || realReply.kind !== 'real') {
       complete = false;
       failed.push(rel);
       continue;
     }
-    if (!staysInside(rootReal, real)) continue;
+    if (!staysInside(rootReal, realReply.path)) continue;
     files.push({ rel, abs, size: fileStat.size, mtimeMs: Math.round(fileStat.mtimeMs) });
   }
   return { files, capped, complete, skippedLarge, unreadable, failed, rootMissing: false };
@@ -307,7 +398,7 @@ interface StoredNote {
 
 interface Plan {
   seenIds: number[];
-  timeUpdates: Array<{ id: number; size: number; mtime: number }>;
+  timeUpdates: Array<{ id: number; rel: string; size: number; mtime: number }>;
   contentUpdates: Array<{ id: number; note: StoredNote }>;
   inserts: StoredNote[];
   added: number;
@@ -319,6 +410,16 @@ interface Plan {
   complete: boolean;
   unreadable: string[];
   failed: string[];
+  /** Rows refreshed while a background sync walked: newer than the walk, never removed by it. */
+  kept: ReadonlySet<string>;
+  /** Note rows a background sync already wrote in slices before the final transaction. */
+  prewritten: number;
+}
+
+/** One note row to write: an update of row `id`, or an insert when `id` is null. */
+interface ContentWrite {
+  id: number | null;
+  note: StoredNote;
 }
 
 interface NoteRow {
@@ -348,6 +449,10 @@ class VaultIndexImpl implements VaultIndex {
   private readonly maxNoteBytes: number;
   private readonly noteCap: number;
   private readonly clock: () => number;
+  /** The background sync in progress. A second caller gets this one instead of a second walk. */
+  private inflight: Promise<SyncReport> | null = null;
+  /** Rels a refresh wrote while `inflight` runs. Null when no background sync runs. */
+  private touched: Set<string> | null = null;
 
   constructor(private readonly opts: VaultIndexOptions) {
     this.maxNoteBytes = opts.maxNoteBytes ?? DEFAULT_MAX_NOTE_BYTES;
@@ -570,68 +675,123 @@ class VaultIndexImpl implements VaultIndex {
     const started = Date.now();
     const logical = this.clock();
     const last = readLastSync(db);
-    if (!force && last !== null && logical - last < gapMs) {
-      return {
-        scanned: 0, added: 0, updated: 0, removed: 0, unchanged: 0,
-        skippedLarge: 0, capped: readMeta(db, 'capped') === '1', complete: true, rebuilt: false,
-        ms: Date.now() - started,
-      };
-    }
-    const walk = walkVaultNotes(this.opts.root, {
-      skipDirs: this.opts.skipDirs,
-      maxNotes: this.noteCap,
-      maxNoteBytes: this.maxNoteBytes,
-      listDir: this.opts.listDir,
-    });
+    if (!force && last !== null && logical - last < gapMs) return skippedReport(db, started);
+    const walk = walkVaultNotes(this.opts.root, this.walkOpts());
     if (walk.rootMissing) throw new VaultIndexError('root_missing', 'the vault root is not a directory');
     const existing = loadExisting(db);
     const plan = emptyPlan(walk);
-    for (const file of walk.files) classify(file, existing, last, plan);
-    const removed = applyPlan(db, plan, logical);
-    // A time-only stamp change does not alter tokens. Content does.
-    if (plan.inserts.length > 0 || plan.contentUpdates.length > 0 || removed > 0) this.vocabCache = null;
-    return {
-      scanned: plan.scanned,
-      added: plan.added,
-      updated: plan.updated,
-      removed,
-      unchanged: plan.unchanged,
-      skippedLarge: plan.skippedLarge,
-      capped: plan.capped,
-      complete: plan.complete,
-      rebuilt: false,
-      ms: Date.now() - started,
-    };
+    for (const file of walk.files) classify(file, existing.get(file.rel), last, plan, readNoteText);
+    return this.finishSync(db, plan, logical, started);
   }
 
-  async warm(): Promise<SyncReport> {
+  warm(): Promise<SyncReport> {
+    return this.syncAsync({ gapMs: SYNC_GAP_MS });
+  }
+
+  syncAsync(opts?: { force?: boolean; gapMs?: number }): Promise<SyncReport> {
+    if (this.inflight) return this.inflight;
     const started = Date.now();
+    let db: Database.Database;
+    try { db = this.handle(); } catch (err) { return Promise.reject(err); }
     const logical = this.clock();
-    const last = readLastSync(this.handle());
-    if (last !== null && logical - last < SYNC_GAP_MS) {
-      return {
-        scanned: 0, added: 0, updated: 0, removed: 0, unchanged: 0,
-        skippedLarge: 0, capped: readMeta(this.handle(), 'capped') === '1', complete: true, rebuilt: false,
-        ms: Date.now() - started,
-      };
+    const last = readLastSync(db);
+    if (!opts?.force && last !== null && logical - last < (opts?.gapMs ?? SYNC_GAP_MS)) {
+      return Promise.resolve(skippedReport(db, started));
     }
-    const walk = walkVaultNotes(this.opts.root, {
+    this.touched = new Set();
+    const run: Promise<SyncReport> = this.syncInSlices(db, last, logical, started).finally(() => {
+      if (this.inflight !== run) return;
+      this.inflight = null;
+      this.touched = null;
+    });
+    this.inflight = run;
+    return run;
+  }
+
+  /**
+   * `sync` without holding the thread: the walk and the reads of changed notes
+   * await the disk, and a long batch of note writes is split with a yield
+   * between slices. Rows a search refreshes meanwhile (`touched`) are newer
+   * than what this walk read, so they are left as they are. A sync or a
+   * rebuild that finishes meanwhile wrote a newer picture of the disk: this
+   * one then stops without writing.
+   */
+  private async syncInSlices(db: Database.Database, last: number | null, logical: number, started: number): Promise<SyncReport> {
+    const generationAtStart = readMeta(db, 'generation');
+    const walk = await walkVaultNotesAsync(this.opts.root, this.walkOpts());
+    if (walk.rootMissing) throw new VaultIndexError('root_missing', 'the vault root is not a directory');
+    if (!this.stillCurrent(db, generationAtStart)) return skippedReport(this.handle(), started);
+
+    // On a cold start every note is new, so reading the changed ones is most of the work.
+    const snapshot = loadExisting(db);
+    const texts = new Map<string, string | null>();
+    let sinceYield = 0;
+    for (const file of walk.files) {
+      if (needsRead(file, snapshot.get(file.rel), last)) {
+        let text: string | null;
+        try { text = await readFile(file.abs, 'utf8'); } catch { text = null; }
+        texts.set(file.rel, text);
+      }
+      sinceYield += 1;
+      if (sinceYield >= NOTES_PER_SLICE) {
+        sinceYield = 0;
+        await yieldToLoop();
+      }
+    }
+    if (!this.stillCurrent(db, generationAtStart)) return skippedReport(this.handle(), started);
+
+    // From here to the first yield nothing else runs: the rows read now are the rows written.
+    const touched = this.touched ?? new Set<string>();
+    const existing = loadExisting(db);
+    const plan = emptyPlan(walk);
+    plan.kept = touched;
+    // A row whose stamp moved after the snapshot was not read above. Only a refresh moves one,
+    // and a refreshed rel is skipped, so the disk read here is a fallback that should not run.
+    const read = (file: NoteFile): string | null => {
+      const text = texts.get(file.rel);
+      return text === undefined ? readNoteText(file) : text;
+    };
+    for (const file of walk.files) {
+      if (touched.has(file.rel)) continue;
+      classify(file, existing.get(file.rel), last, plan, read);
+    }
+
+    const writes = contentWrites(plan);
+    if (writes.length > NOTES_PER_SLICE) {
+      const generation = nextGeneration(db);
+      for (let at = 0; at < writes.length; at += NOTES_PER_SLICE) {
+        await yieldToLoop();
+        if (!this.stillCurrent(db, generationAtStart)) return skippedReport(this.handle(), started);
+        const slice = writes.slice(at, at + NOTES_PER_SLICE).filter((write) => !touched.has(write.note.rel));
+        db.transaction(() => { writeContent(db, slice, generation); })();
+        plan.prewritten += slice.length;
+      }
+      plan.contentUpdates = [];
+      plan.inserts = [];
+      plan.timeUpdates = plan.timeUpdates.filter((row) => !touched.has(row.rel));
+      if (!this.stillCurrent(db, generationAtStart)) return skippedReport(this.handle(), started);
+    }
+    return this.finishSync(db, plan, logical, started);
+  }
+
+  private walkOpts(): WalkOpts {
+    return {
       skipDirs: this.opts.skipDirs,
       maxNotes: this.noteCap,
       maxNoteBytes: this.maxNoteBytes,
       listDir: this.opts.listDir,
-    });
-    if (walk.rootMissing) throw new VaultIndexError('root_missing', 'the vault root is not a directory');
-    const existing = loadExisting(this.handle());
-    const plan = emptyPlan(walk);
-    let seen = 0;
-    for (const file of walk.files) {
-      classify(file, existing, last, plan);
-      seen += 1;
-      if (seen % 200 === 0) await new Promise<void>((resolvePromise) => { setImmediate(resolvePromise); });
-    }
-    const removed = applyPlan(this.handle(), plan, logical);
-    if (plan.inserts.length > 0 || plan.contentUpdates.length > 0 || removed > 0) this.vocabCache = null;
+    };
+  }
+
+  /** False once the index was closed, rebuilt, or synced by someone else since `generation` was read. */
+  private stillCurrent(db: Database.Database, generation: string | null): boolean {
+    return this.db === db && db.open && readMeta(db, 'generation') === generation;
+  }
+
+  private finishSync(db: Database.Database, plan: Plan, logical: number, started: number): SyncReport {
+    const removed = applyPlan(db, plan, logical);
+    // A time-only stamp change does not alter tokens. Content does.
+    if (plan.inserts.length > 0 || plan.contentUpdates.length > 0 || plan.prewritten > 0 || removed > 0) this.vocabCache = null;
     return {
       scanned: plan.scanned,
       added: plan.added,
@@ -729,6 +889,7 @@ class VaultIndexImpl implements VaultIndex {
 
   private deleteRel(rel: string): void {
     const db = this.handle();
+    this.touched?.add(rel);
     db.transaction(() => {
       db.prepare('DELETE FROM notes WHERE rel = ?').run(rel);
       syncLinks(db);
@@ -739,6 +900,7 @@ class VaultIndexImpl implements VaultIndex {
   private upsert(note: StoredNote): void {
     this.vocabCache = null;
     const db = this.handle();
+    this.touched?.add(note.rel);
     db.transaction(() => {
       const existing = db.prepare('SELECT id FROM notes WHERE rel = ?').get(note.rel) as { id: number } | undefined;
       if (!existing) {
@@ -789,21 +951,46 @@ function emptyPlan(walk: WalkResult): Plan {
     complete: walk.complete,
     unreadable: walk.unreadable,
     failed: walk.failed,
+    kept: new Set<string>(),
+    prewritten: 0,
   };
 }
 
-function classify(file: NoteFile, existing: Map<string, ExistingRow>, last: number | null, plan: Plan): void {
-  const row = existing.get(file.rel);
+function skippedReport(db: Database.Database, started: number): SyncReport {
+  return {
+    scanned: 0, added: 0, updated: 0, removed: 0, unchanged: 0,
+    skippedLarge: 0, capped: readMeta(db, 'capped') === '1', complete: true, rebuilt: false,
+    ms: Date.now() - started,
+  };
+}
+
+function readNoteText(file: NoteFile): string | null {
+  try { return readFileSync(file.abs, 'utf8'); } catch { return null; }
+}
+
+/** Whether the bytes must be read: the row is missing, its stamp moved, or the stamp is too recent to trust. */
+function needsRead(file: NoteFile, row: ExistingRow | undefined, last: number | null): boolean {
   const sameStamp = !!row && row.size === file.size && row.mtime_ms === file.mtimeMs;
   // A stamp within 3 s of the previous sync is too coarse to trust: the bytes may have changed.
   const recent = last !== null && file.mtimeMs <= last && last - file.mtimeMs < STAMP_WINDOW_MS;
-  if (row && sameStamp && !recent) {
+  return !(row && sameStamp && !recent);
+}
+
+function classify(
+  file: NoteFile,
+  row: ExistingRow | undefined,
+  last: number | null,
+  plan: Plan,
+  read: (file: NoteFile) => string | null,
+): void {
+  if (row && !needsRead(file, row, last)) {
     plan.unchanged += 1;
     plan.seenIds.push(row.id);
     return;
   }
-  let text: string;
-  try { text = readFileSync(file.abs, 'utf8'); } catch {
+  const sameStamp = !!row && row.size === file.size && row.mtime_ms === file.mtimeMs;
+  const text = read(file);
+  if (text === null) {
     plan.complete = false;
     plan.failed.push(file.rel);
     if (row) plan.seenIds.push(row.id);
@@ -816,7 +1003,7 @@ function classify(file: NoteFile, existing: Map<string, ExistingRow>, last: numb
       plan.seenIds.push(row.id);
     } else {
       plan.updated += 1;
-      plan.timeUpdates.push({ id: row.id, size: note.size, mtime: note.mtimeMs });
+      plan.timeUpdates.push({ id: row.id, rel: file.rel, size: note.size, mtime: note.mtimeMs });
     }
     return;
   }
@@ -829,33 +1016,52 @@ function classify(file: NoteFile, existing: Map<string, ExistingRow>, last: numb
   }
 }
 
-function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): number {
+function nextGeneration(db: Database.Database): number {
   const previous = Number(readMeta(db, 'generation') ?? '0');
-  const generation = Number.isFinite(previous) ? previous + 1 : 1;
+  return Number.isFinite(previous) ? previous + 1 : 1;
+}
+
+function contentWrites(plan: Plan): ContentWrite[] {
+  return [
+    ...plan.contentUpdates.map((row) => ({ id: row.id, note: row.note })),
+    ...plan.inserts.map((note) => ({ id: null, note })),
+  ];
+}
+
+/** Writes note rows marked as seen by `generation`. The caller holds the transaction. */
+function writeContent(db: Database.Database, writes: readonly ContentWrite[], generation: number): void {
+  const content = db.prepare(`
+    UPDATE notes SET
+      size = ?, mtime_ms = ?, sha256 = ?, seen = ?,
+      title = ?, tags = ?, path_text = ?, headings = ?, body = ?,
+      title_raw = ?, claimed_tier = ?, superseded = ?, note_date = ?, applies_to = ?, note_type = ?, has_evidence = ?,
+      link_targets = ?
+    WHERE id = ?
+  `);
+  for (const write of writes) {
+    const note = write.note;
+    if (write.id === null) {
+      insertNote(db, note, generation);
+      continue;
+    }
+    content.run(
+      note.size, note.mtimeMs, note.sha256, generation,
+      note.title, note.tags, note.pathText, note.headings, note.body,
+      note.titleRaw, note.claimedTier, note.superseded, note.noteDate, note.appliesTo, note.noteType, note.hasEvidence,
+      note.linkTargets,
+      write.id,
+    );
+  }
+}
+
+function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): number {
+  const generation = nextGeneration(db);
   const removed = db.transaction(() => {
     const mark = db.prepare('UPDATE notes SET seen = ? WHERE id = ?');
     for (const id of plan.seenIds) mark.run(generation, id);
     const times = db.prepare('UPDATE notes SET size = ?, mtime_ms = ?, seen = ? WHERE id = ?');
     for (const row of plan.timeUpdates) times.run(row.size, row.mtime, generation, row.id);
-    const content = db.prepare(`
-      UPDATE notes SET
-        size = ?, mtime_ms = ?, sha256 = ?, seen = ?,
-        title = ?, tags = ?, path_text = ?, headings = ?, body = ?,
-        title_raw = ?, claimed_tier = ?, superseded = ?, note_date = ?, applies_to = ?, note_type = ?, has_evidence = ?,
-        link_targets = ?
-      WHERE id = ?
-    `);
-    for (const row of plan.contentUpdates) {
-      const note = row.note;
-      content.run(
-        note.size, note.mtimeMs, note.sha256, generation,
-        note.title, note.tags, note.pathText, note.headings, note.body,
-        note.titleRaw, note.claimedTier, note.superseded, note.noteDate, note.appliesTo, note.noteType, note.hasEvidence,
-        note.linkTargets,
-        row.id,
-      );
-    }
-    for (const note of plan.inserts) insertNote(db, note, generation);
+    writeContent(db, contentWrites(plan), generation);
     const stale = db.prepare('SELECT id, rel FROM notes WHERE seen != ?').all(generation) as Array<{ id: number; rel: string }>;
     const del = db.prepare('DELETE FROM notes WHERE id = ?');
     let gone = 0;
@@ -864,7 +1070,8 @@ function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): numbe
       del.run(row.id);
       gone += 1;
     }
-    if (plan.inserts.length > 0 || plan.contentUpdates.length > 0 || gone > 0) syncLinks(db);
+    const contentChanged = plan.inserts.length > 0 || plan.contentUpdates.length > 0 || plan.prewritten > 0;
+    if (contentChanged || gone > 0) syncLinks(db);
     writeMeta(db, 'generation', String(generation));
     writeMeta(db, 'last_sync_at', String(logicalNow));
     writeMeta(db, 'capped', plan.capped ? '1' : '0');
@@ -874,6 +1081,7 @@ function applyPlan(db: Database.Database, plan: Plan, logicalNow: number): numbe
 }
 
 function isKept(rel: string, plan: Plan): boolean {
+  if (plan.kept.has(rel)) return true;
   if (plan.failed.includes(rel)) return true;
   for (const prefix of plan.unreadable) {
     if (rel === prefix || rel.startsWith(`${prefix}/`)) return true; // portability: vault keys always use / as the separator

@@ -11,7 +11,7 @@
  * for a note that can be returned, or when that lstat says the bytes changed.
  */
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { type Dirent, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 import type { VaultHit, VaultSearchResult, VaultTrust } from './vault.js';
 import {
@@ -30,6 +30,7 @@ import {
   type IndexCandidate,
   type MatchStage,
   type NoteNeighbor,
+  type SyncReport,
   VAULT_INDEX_NOTE_CAP,
   type VaultIndex,
   VaultIndexError,
@@ -44,8 +45,17 @@ export interface VaultSearchOptions {
   limit?: number;
   includeSuperseded?: boolean;
   scope?: { project?: string };
-  /** Force a sync before this search. The 2 s gap is for the ordinary path. */
-  fresh?: boolean;
+  /**
+   * Notes Timon itself wrote since the last search (vault-relative). Indexed
+   * one by one before this search, so the very next search finds them without
+   * a walk of the whole vault.
+   */
+  written?: readonly string[];
+  /**
+   * Start the background sync now instead of after the one-minute gap: the
+   * caller lost track of some writes and `written` is not the full list.
+   */
+  syncNow?: boolean;
 }
 
 /** Additive: the four old fields stay, so today's callers keep working unchanged. */
@@ -111,11 +121,15 @@ export interface RetrieverDeps {
    * `neighbor` is a link read and stays outside that count.
    */
   onNoteRead?: (kind: 'candidate' | 'neighbor') => void;
+  /** Directory listing of the index walk. Tests count walks with it; the default reads the disk. */
+  listDir?: (dir: string) => Dirent[];
 }
 
 export interface VaultRetriever {
   search(query: string, opts?: VaultSearchOptions): VaultSearchResultV2;
   warm(): Promise<void>;
+  /** Resolves once no background sync of the index runs. */
+  idle(): Promise<void>;
   status(): { variant: VaultSearchVariant; degraded: boolean; notes: number | null; lastSyncAt: number | null };
   close(): void;
 }
@@ -197,8 +211,10 @@ export function effectiveTier(input: RankInput): VaultTier | null {
   return null;
 }
 
-/** How old the last walk of the whole vault may be before a search walks again. */
+/** How old the last walk of the whole vault may be before a search starts another in the background. */
 export const SEARCH_SYNC_GAP_MS = 60_000;
+/** A background sync slower than this is logged, so a slow disk shows in the daemon log. */
+const SLOW_SYNC_MS = 2_000;
 
 const LINK_SEED_CAP = 5;
 const LINK_NEIGHBOR_CAP = 5;
@@ -242,6 +258,8 @@ class Retriever implements VaultRetriever {
   /** The array `vocabulary()` returned. A new array means the index reloaded. */
   private vocabSource: readonly VocabTerm[] | null = null;
   private prepared: SearchVocabulary | null = null;
+  /** The background sync this retriever waits on, so a burst of searches starts one walk. */
+  private background: Promise<SyncReport> | null = null;
 
   constructor(
     private readonly root: string,
@@ -259,11 +277,17 @@ class Retriever implements VaultRetriever {
     if (knownVariant(this.deps.variant()) !== 'index') return;
     try {
       const index = this.ensureIndex();
-      await index.warm();
+      await this.syncInBackground(index, { warm: true });
       this.degraded = false;
     } catch (err) {
       this.dropIndex();
       if (!(err instanceof VaultIndexError && err.code === 'root_missing')) this.degraded = true;
+    }
+  }
+
+  async idle(): Promise<void> {
+    while (this.background) {
+      try { await this.background; } catch { /* reported where it was started */ }
     }
   }
 
@@ -347,19 +371,66 @@ class Retriever implements VaultRetriever {
 
   private indexResult(q: string, limit: number, opts: VaultSearchOptions | undefined): VaultSearchResultV2 {
     const index = this.ensureIndex();
-    // A full walk stats every note: on a slow disk that is most of a second, so
-    // an ordinary search runs it at most once a minute. A note already indexed
-    // and edited since is still caught at once: `screen` compares each
-    // candidate's size and modification time. Only a note that is new on disk
-    // waits for the next walk. `fresh` (a note Timon just wrote) walks now.
-    if (opts?.fresh) index.sync({ force: true });
-    else index.sync({ gapMs: SEARCH_SYNC_GAP_MS });
+    this.catchUp(index, opts);
     const built = queryTerms(q, this.deps.synonyms, this.searchVocabulary(index));
     const collected = this.collect(index, built.groups);
     this.degraded = false;
     const result = this.finish(q, 'index', false, collected.stage, collected.rows, built.groups, limit, opts);
     if (built.corrections.length === 0) return result;
     return { ...result, corrections: built.corrections };
+  }
+
+  /**
+   * Brings the index close enough to the disk for this search without walking
+   * the vault in the request. A full walk stats every note: on a slow USB disk
+   * it took 5 to 30 s and froze the daemon. So the search answers from the
+   * index as it is and, at most once a minute, starts one walk in the
+   * background. A note already indexed and edited since is still caught at
+   * once: `screen` compares each candidate's size and modification time. A
+   * note Timon just wrote is indexed on its own here (`written`), so the next
+   * search finds it. Only a note a person adds outside Timon waits for the
+   * background walk.
+   *
+   * An index that was never filled has nothing to answer from: its first build
+   * is synchronous, once per index file. The daemon's warm-up normally does it
+   * in the background before any search.
+   */
+  private catchUp(index: VaultIndex, opts: VaultSearchOptions | undefined): void {
+    if (index.status().lastSyncAt === null) {
+      index.sync({ force: true });
+      return;
+    }
+    for (const rel of new Set(opts?.written ?? [])) {
+      if (this.indexable(rel)) index.refresh(rel);
+    }
+    this.syncInBackground(index, { force: opts?.syncNow === true }).catch(() => {
+      // A failed background walk leaves the index as it was; the next search
+      // tries again, and a broken index fails that search, which falls back to scan.
+    });
+  }
+
+  /** A note the walk would index: a markdown file outside every skipped folder. */
+  private indexable(rel: string): boolean {
+    if (!plainRel(rel) || !/\.md$/i.test(rel)) return false;
+    return !rel.split('/').some((part) => this.deps.skipDirs.has(part));
+  }
+
+  private syncInBackground(index: VaultIndex, how: { force?: boolean; warm?: boolean }): Promise<SyncReport> {
+    if (this.background) return this.background;
+    const run = (how.warm ? index.warm() : index.syncAsync({ force: how.force, gapMs: SEARCH_SYNC_GAP_MS }))
+      .then((report) => {
+        if (report.ms > SLOW_SYNC_MS) {
+          (this.deps.log ?? console.log)(
+            `[vault] index sync ms=${report.ms} scanned=${report.scanned} added=${report.added} updated=${report.updated} removed=${report.removed}`,
+          );
+        }
+        return report;
+      })
+      .finally(() => {
+        if (this.background === run) this.background = null;
+      });
+    this.background = run;
+    return run;
   }
 
   private searchVocabulary(index: VaultIndex): SearchVocabulary {
@@ -781,6 +852,7 @@ class Retriever implements VaultRetriever {
       file: this.deps.indexFile,
       skipDirs: this.deps.skipDirs,
       now: this.deps.now,
+      listDir: this.deps.listDir,
     });
     return this.index;
   }

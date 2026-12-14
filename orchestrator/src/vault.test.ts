@@ -174,6 +174,18 @@ test('a new note is created, no snapshot is needed', () => {
   assert.equal(readFileSync(join(VAULT, 'Ideas/new-idea.md'), 'utf8'), '# Idea\nA fresh note.\n');
 });
 
+test('a note an agent just wrote is found by the very next search (wrong: the index walks the whole vault for it, or misses it for a minute)', () => {
+  assert.equal(vault.searchVault(realVault, 'orchestrator').hits.length > 0, true, 'the index is built and was just synced');
+  const rel = 'Inbox/agent-note.md';
+  const text = '# Agent note\nThe quasarlantern setting lives here.\n';
+  vault.recordAgentWrite(rel, text);
+  mkdirSync(join(VAULT, 'Inbox'), { recursive: true });
+  writeFileSync(join(VAULT, rel), text);
+  const r = vault.searchVault(realVault, 'quasarlantern');
+  assert.deepEqual(r.hits.map((h) => h.path), [rel]);
+  assert.equal(r.hits[0]!.trust, 'agent');
+});
+
 test('a note edited by a person after the proposal makes the approval stale', () => {
   const p = vault.proposeVaultChange(realVault, { path: 'Ops/backup-routine.md', content: 'x\n', rationale: 'r' }, null);
   writeFileSync(join(VAULT, 'Ops/backup-routine.md'), `${CORPUS['Ops/backup-routine.md']}person edit\n`);

@@ -44,6 +44,13 @@ export const inject = manifest.inject;
 /** How often the cleanup runs. An hour is plenty for a 30-day retention, and
  *  keeps the first pass close enough to a restart to be observable. */
 const PURGE_EVERY_MS = 3_600_000;
+/**
+ * The first purge waits until the daemon has started: run while the module activates, it held the
+ * boot for 5 to 9 s on a slow disk (14/12/2026), with the app's window waiting on it.
+ */
+const PURGE_FIRST_DELAY_MS = 5 * 60_000;
+/** A purge step slower than this is named in the log, to see which one costs the time. */
+const PURGE_STEP_SLOW_MS = 1000;
 
 /**
  * Deletes the chat attachments of missions finished long enough ago.
@@ -175,15 +182,26 @@ export function apply(ctx: Context): void {
   ctx.effect(() => startEgressProxy());
 
   ctx.effect(() => {
-    const purge = (): void => {
-      purgeOnce();
-      purgeProviderSessions();
-      purgeMissionTmp();
-      purgeSlotMissionFolders(missionLifetime);
-      pruneEgress();
+    const timed = (name: string, step: () => void): void => {
+      const began = Date.now();
+      step();
+      const ms = Date.now() - began;
+      if (ms >= PURGE_STEP_SLOW_MS) console.log(`[missions] slow purge step: ${name} ms=${ms}`);
     };
-    purge();
-    const timer = setInterval(purge, PURGE_EVERY_MS);
-    return () => clearInterval(timer);
+    const purge = (): void => {
+      timed('missions', () => purgeOnce());
+      timed('provider-sessions', () => purgeProviderSessions());
+      timed('mission-tmp', () => purgeMissionTmp());
+      timed('slot-folders', () => purgeSlotMissionFolders(missionLifetime));
+      timed('egress', () => pruneEgress());
+    };
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const first = setTimeout(() => {
+      purge();
+      timer = setInterval(purge, PURGE_EVERY_MS);
+      timer.unref?.();
+    }, PURGE_FIRST_DELAY_MS);
+    first.unref?.();
+    return () => { clearTimeout(first); if (timer) clearInterval(timer); };
   });
 }

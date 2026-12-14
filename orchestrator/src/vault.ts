@@ -194,7 +194,7 @@ export function recordAgentWrite(rel: string, text: string): void {
   if (!ledger) throw new VaultError('ledger_unreadable', 'the record of agent-written notes cannot be read; nothing was written');
   ledger[rel] = sha(text);
   atomicWrite(agentLedgerFile(), JSON.stringify(ledger, null, 2));
-  noteVaultWrite();
+  noteVaultWrite(rel);
 }
 
 /**
@@ -250,7 +250,7 @@ export function recordNoteTier(rel: string, text: string, tier: 'verified' | 'co
   if (!ledger) throw new VaultError('ledger_unreadable', 'the record of note tiers cannot be read; nothing was recorded');
   ledger[rel] = { sha256: sha(text), tier };
   atomicWrite(tierLedgerFile(), JSON.stringify(ledger, null, 2));
-  noteVaultWrite();
+  noteVaultWrite(rel);
 }
 
 /**
@@ -263,7 +263,7 @@ export function clearNoteTier(rel: string): boolean {
   if (!Object.hasOwn(ledger, rel) || ledger[rel]!.tier !== 'confirmed') return false;
   delete ledger[rel];
   atomicWrite(tierLedgerFile(), JSON.stringify(ledger, null, 2));
-  noteVaultWrite();
+  noteVaultWrite(rel);
   return true;
 }
 
@@ -345,11 +345,17 @@ export function* walkNotes(root: string): Generator<string> {
  * search: the scan answers and the result says `degraded`.
  */
 export function searchVault(root: string, rawQuery: string, opts: { limit?: number } = {}): VaultSearchResultV2 {
-  // The index catches up with the disk at most every few seconds. A note Timon itself just wrote
-  // (an approved proposal, an agent's note) must be found by the very next search, so the first
-  // search after such a write syncs in full.
-  const fresh = (searchedAtWrite.get(root) ?? 0) !== vaultWrites;
-  const result = retrieverFor(root).search(rawQuery, { limit: opts.limit, fresh });
+  // The index catches up with the disk in the background, at most once a minute. A note Timon
+  // itself just wrote (an approved proposal, an agent's note) must be found by the very next
+  // search, so the notes written since this root's last search are indexed one by one first.
+  // Walking the whole vault for that froze the daemon for seconds on a slow disk.
+  const seen = searchedAtWrite.get(root) ?? 0;
+  const result = retrieverFor(root).search(rawQuery, {
+    limit: opts.limit,
+    written: writtenSince(seen),
+    // The log of written notes was trimmed past this root's last search: a full walk is due.
+    syncNow: seen < writtenTrimmedThrough,
+  });
   searchedAtWrite.set(root, vaultWrites);
   return result;
 }
@@ -404,9 +410,25 @@ export function searchVaultWithAlternatives(
 /** Notes written by Timon since start; a vault root remembers the count its last search saw. */
 let vaultWrites = 0;
 const searchedAtWrite = new Map<string, number>();
+/** Which note each write touched, by write count. Bounded: a mission can record many notes at once. */
+const WRITTEN_LOG_CAP = 500;
+let writtenLog: Array<{ at: number; rel: string }> = [];
+/** The highest write count dropped from `writtenLog`. A search older than it cannot list its notes. */
+let writtenTrimmedThrough = 0;
 
-function noteVaultWrite(): void {
+function noteVaultWrite(rel: string): void {
   vaultWrites += 1;
+  writtenLog.push({ at: vaultWrites, rel });
+  if (writtenLog.length > WRITTEN_LOG_CAP) {
+    const dropped = writtenLog.length - WRITTEN_LOG_CAP;
+    writtenTrimmedThrough = writtenLog[dropped - 1]!.at;
+    writtenLog = writtenLog.slice(dropped);
+  }
+}
+
+/** The notes written after write count `seen`, each once. */
+function writtenSince(seen: number): string[] {
+  return [...new Set(writtenLog.filter((entry) => entry.at > seen).map((entry) => entry.rel))];
 }
 
 /**
@@ -481,6 +503,8 @@ export function closeVaultSearch(): void {
   for (const retriever of retrievers.values()) retriever.close();
   retrievers.clear();
   searchedAtWrite.clear();
+  writtenLog = [];
+  writtenTrimmedThrough = 0;
 }
 
 /** The search before slice 6: every note read, every word must occur. Kept as the `legacy` variant. */
@@ -777,7 +801,7 @@ export function approveVaultProposal(root: string, id: string, approver: string 
   const ledger = readLedger();
   ledger[rel] = sha(p.content);
   atomicWrite(ledgerFile(), JSON.stringify(ledger, null, 2));
-  noteVaultWrite();
+  noteVaultWrite(rel);
   const done: VaultProposal = { ...p, status: 'approved', decidedAt: Date.now(), decidedBy: approver, backup };
   saveProposal(done);
   return done;
