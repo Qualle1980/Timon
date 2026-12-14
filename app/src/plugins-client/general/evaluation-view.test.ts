@@ -147,11 +147,11 @@ test('points, weight, durations and the agreement share', () => {
 test('German wording of the plan', () => {
   setLocale('de');
   try {
-    assert.equal(deductionSentence('rework', { rounds: 2 }), 'Größter Abzug: 2 Review-Runden');
+    assert.equal(deductionSentence('rework', { rounds: 2 }), 'Größter Abzug: 2 Review-Runden'); // french-ok: the German locale under test
     assert.deepEqual(dimensionLines(dimension({ key: 'rework', detail: { rounds: 3 } })), ['Review-Runden: 3']);
     assert.deepEqual(
       dimensionLines(dimension({ key: 'speed', detail: { durationMs: 41 * 60_000, medianMs: 18 * 60_000 } })),
-      ['Dauer ganzer Lauf: 41 min, üblich 18 min'],
+      ['Dauer ganzer Lauf: 41 min, üblich 18 min'], // french-ok: the German locale under test
     );
   } finally {
     setLocale('en');
