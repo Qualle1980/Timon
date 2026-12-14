@@ -7,6 +7,7 @@ import { Check, ChevronRight, Compass, Focus, LayoutGrid, MessageSquare, Moon, P
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useColorScheme } from '@/components/theme-provider';
 import { useWidgetHost } from '@/components/widget-host/widget-host';
 import { ChatAppearanceItems, useChatAppearanceControls } from '@/components/chat/chat-appearance-menu';
@@ -36,6 +37,7 @@ export function ThemeToggle() {
   const { appearance, toggle } = useChatAppearanceControls();
   const inChat = pathname === '/chat' || pathname === '/multichat';
   const [saving, setSaving] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   // Set by "Add widget": the closing menu must not take focus back to its
   // trigger, the catalog's search field has it.
   const toPalette = useRef(false);
@@ -60,13 +62,20 @@ export function ThemeToggle() {
   // Non-modal: "Appearance settings" opens the Settings dialog. A modal menu
   // still closing while it mounts leaves `pointer-events: none` on <body>,
   // and the page stops answering (TIM-0035, TIM-0010).
-  return <Dropdown.Root modal={false}>
-    <Dropdown.Trigger asChild>
-      <Button variant="ghost" size="icon" aria-label={t('appearance.menu.title')} title={t('appearance.menu.title')} className={paletteOpen ? 'relative text-primary' : 'text-muted-foreground hover:text-foreground'}>
-        <Palette className="size-4" />
-        {paletteOpen && <span className="absolute bottom-1.5 right-1.5 size-1.5 rounded-full bg-primary" />}
-      </Button>
-    </Dropdown.Trigger>
+  // Tooltip stays closed while the menu is open so it cannot cover the panel.
+  return (
+  <TooltipProvider delayDuration={400}>
+  <Tooltip open={menuOpen ? false : undefined}>
+  <Dropdown.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+    <TooltipTrigger asChild>
+      <Dropdown.Trigger asChild>
+        <Button variant="ghost" size="icon" aria-label={t('appearance.menu.title')} className={paletteOpen ? 'relative text-primary' : 'text-muted-foreground hover:text-foreground'}>
+          <Palette className="size-4" />
+          {paletteOpen && <span className="absolute bottom-1.5 right-1.5 size-1.5 rounded-full bg-primary" />}
+        </Button>
+      </Dropdown.Trigger>
+    </TooltipTrigger>
+    <TooltipContent side="bottom">{t('appearance.menu.title')}</TooltipContent>
     <Dropdown.Portal>
       <Dropdown.Content align="end" sideOffset={8} onCloseAutoFocus={(e) => { if (toPalette.current) { e.preventDefault(); toPalette.current = false; } }} className="z-50 w-60 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-elev-2">
         <NativeViewCover />
@@ -119,5 +128,8 @@ export function ThemeToggle() {
         <IslandArrangementsSection />
       </Dropdown.Content>
     </Dropdown.Portal>
-  </Dropdown.Root>;
+  </Dropdown.Root>
+  </Tooltip>
+  </TooltipProvider>
+  );
 }

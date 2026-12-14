@@ -21,7 +21,7 @@
     "confirmCancel": "Abbrechen",
     "confirmApply": "Wechseln",
     "thinking": "Denken",
-    "auto": "auto",
+    "auto": "Denken: auto",
     "selfPermissions": "Eigene Berechtigungen",
     "selfPermissionsHint": "Dieser Agent verwaltet seine Berechtigungen selbst: keine Erlauben/Ablehnen-Karte von TIMON.",
     "account": {

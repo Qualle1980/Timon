@@ -81,7 +81,7 @@ export function CockpitVaultGraphTile({ handle, className }: WidgetProps) {
         <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
           {t('vault.heading')}
         </span>
-        <span className="text-[11px] text-muted-foreground/50">{t('vault.graph3d')}</span>
+        <span className="text-[11px] text-muted-foreground">{t('vault.graph3d')}</span>
         <div className="ml-auto flex items-center gap-1.5">
           {buttons}
           {handle}
@@ -90,7 +90,7 @@ export function CockpitVaultGraphTile({ handle, className }: WidgetProps) {
 
       <div className="min-h-0 flex-1">
         {fullscreen ? (
-          <div className="grid h-full w-full place-items-center px-4 text-center text-[11px] text-muted-foreground/60">
+          <div className="grid h-full w-full place-items-center px-4 text-center text-[11px] text-muted-foreground">
             {t('vault.openFullscreen')}
           </div>
         ) : (
@@ -109,7 +109,7 @@ export function CockpitVaultGraphTile({ handle, className }: WidgetProps) {
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               {t('vault.heading')}
             </span>
-            <span className="text-[11px] text-muted-foreground/50">{t('vault.graph3d')}</span>
+            <span className="text-[11px] text-muted-foreground">{t('vault.graph3d')}</span>
             <div className="ml-auto flex items-center gap-1.5">{buttons}</div>
           </header>
           <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-border">

@@ -1408,6 +1408,9 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
         ownerUserId,
         // Dropped when the mission is live: the start then counts as running, not twice.
         admissionSlot: releaseSlot,
+        // Short human title: without it the UI takes the first prompt line
+        // ("N inbox message(s) below…") as the mission name.
+        title: `New message for ${agent}`,
       },
     );
     if (resumesUserSession) dbApi.markMissionUserEngaged(missionId);

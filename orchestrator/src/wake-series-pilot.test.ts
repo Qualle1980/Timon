@@ -218,10 +218,13 @@ test('a pilot that cannot be resumed still hands the series to the wake mission'
     dbApi.updateTaskStatus(setup.taskId, 'BLOCKED', { blockedReason: 'vault offline' });
     await until(() => dbApi.listMissions(50, ['_main']).length > wakesBefore, 'a wake mission');
     await until(() => remaps.length > 0, 'the series to be adopted');
-    const wake = dbApi.listMissions(50, ['_main'])[0]!.id;
+    const wakeRow = dbApi.listMissions(50, ['_main'])[0]!;
+    const wake = wakeRow.id;
     assert.deepEqual(remaps, [wake]);
     assert.equal(dbApi.getTask(setup.sibling)?.creator_mission_id, wake);
     assert.ok(!deliveredInto(setup.pilot, 'vault offline'));
+    assert.equal(wakeRow.title, 'New message for _main');
+    assert.equal(wakeRow.title_source, 'preset');
   } finally {
     stop();
     dbApi.remapSeriesOrchestratorMission = realRemap;

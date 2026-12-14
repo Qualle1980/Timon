@@ -92,7 +92,7 @@ export function DashboardClient() {
         className="md:col-start-1 md:row-start-1"
       >
         {activeMissions.length === 0 ? (
-          <div className="grid flex-1 place-items-center text-[12px] text-muted-foreground/60">
+          <div className="grid flex-1 place-items-center text-[12px] text-muted-foreground">
             {t('missionsPage.dashboard.noActiveMissions')}
           </div>
         ) : (
@@ -224,7 +224,7 @@ export function DashboardClient() {
         className="md:col-start-2 md:row-start-2"
       >
         {activityByAgent.length === 0 ? (
-          <div className="grid flex-1 place-items-center text-[12px] text-muted-foreground/60">
+          <div className="grid flex-1 place-items-center text-[12px] text-muted-foreground">
             {t('missionsPage.dashboard.noEventsToday')}
           </div>
         ) : (

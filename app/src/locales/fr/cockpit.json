@@ -115,6 +115,16 @@
         "projects": "Projets actifs (5 jours)",
         "upstream": "Nouvelles versions",
         "vault": "Nouvelles notes du coffre"
+      },
+      "line": {
+        "missionStatus": "{count} {status}",
+        "missionEnded": "{status} : {name}",
+        "projectActivity": "{slug} : {commits} commit(s), dernier « {subject} »",
+        "approval": "{name}",
+        "blockedTask": "{title} ({reason})",
+        "blockedTaskNoReason": "{title}",
+        "upstreamRelease": "{repo} {tag} ({date})",
+        "vaultNote": "{title} ({path})"
       }
     },
     "lessons": {

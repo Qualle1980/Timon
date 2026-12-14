@@ -121,6 +121,16 @@
         "projects": "Active projects (5 days)",
         "upstream": "New releases",
         "vault": "New vault notes"
+      },
+      "line": {
+        "missionStatus": "{count} {status}",
+        "missionEnded": "{status}: {name}",
+        "projectActivity": "{slug}: {commits} commit(s), last \"{subject}\"",
+        "approval": "{name}",
+        "blockedTask": "{title} ({reason})",
+        "blockedTaskNoReason": "{title}",
+        "upstreamRelease": "{repo} {tag} ({date})",
+        "vaultNote": "{title} ({path})"
       }
     },
     "lessons": {

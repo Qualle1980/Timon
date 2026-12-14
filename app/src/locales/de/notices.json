@@ -48,18 +48,18 @@
         "action": "Mehr erfahren"
       },
       "refused": {
-        "title": "Ihre Lizenz ist nicht mehr aktiv",
-        "body": "{brand} läuft als Free weiter. Geben Sie einen Schlüssel ein, um die kostenpflichtigen Funktionen zurückzuerhalten."
+        "title": "Deine Lizenz ist nicht mehr aktiv",
+        "body": "{brand} läuft als Free weiter. Gib einen Schlüssel ein, um die kostenpflichtigen Funktionen zurückzuerhalten."
       },
       "pastDue": {
         "title": "Zahlung überfällig",
-        "body": "Verlängern Sie Ihr Abonnement, um die kostenpflichtigen Funktionen zu behalten.",
-        "bodyUntil": "Verlängern Sie Ihr Abonnement vor dem {date}, um die kostenpflichtigen Funktionen zu behalten.",
+        "body": "Verlängere dein Abonnement, um die kostenpflichtigen Funktionen zu behalten.",
+        "bodyUntil": "Verlängere dein Abonnement vor dem {date}, um die kostenpflichtigen Funktionen zu behalten.",
         "action": "Meine Lizenz ansehen"
       },
       "ends": {
-        "title": "Ihre Lizenz endet am {date}",
-        "body": "Geben Sie bis dahin einen neuen Schlüssel ein, um die kostenpflichtigen Funktionen zu behalten."
+        "title": "Deine Lizenz endet am {date}",
+        "body": "Gib bis dahin einen neuen Schlüssel ein, um die kostenpflichtigen Funktionen zu behalten."
       }
     }
   }

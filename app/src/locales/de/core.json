@@ -1945,7 +1945,7 @@
     "deleted": "Agent {name} gelöscht",
     "renameTriggersToCheck": "{old} heißt jetzt {name}. Prüfe {count, plural, one {den Trigger, dessen Filter} other {die # Trigger, deren Filter}} den alten Namen per Muster oder Teilzeichenkette trifft: {names}",
     "renameOpenTriggers": "Trigger öffnen",
-    "invalidName": "Ungültiger Name. Verwenden Sie Buchstaben und Ziffern in beliebiger Sprache sowie . _ -, ohne Leerzeichen oder Emoji, beginnend mit einem Buchstaben oder einer Ziffer (höchstens 80 Byte, etwa 26 chinesische Zeichen).",
+    "invalidName": "Ungültiger Name. Verwende Buchstaben und Ziffern in beliebiger Sprache sowie . _ -, ohne Leerzeichen oder Emoji, beginnend mit einem Buchstaben oder einer Ziffer (höchstens 80 Byte, etwa 26 chinesische Zeichen).",
     "autoFitView": "Ansicht automatisch einpassen",
     "poleProjects": "{count, plural, one {# Projekt} other {# Projekte}}",
     "newPole": "Neuer Pol",
@@ -1994,7 +1994,7 @@
     "orgRootDrop": "Hier ablegen, um einen Agenten wieder unter seinen Standardvorgesetzten zu stellen",
     "mainSeatEmpty": "Kein Haupt-Orchestrator",
     "mainSeatEmptyHint": "Agenten ohne Vorgesetzten bleiben auf oberster Ebene, bis ein Agent diese Rolle übernimmt. Im Terminal: `timon agent set-main <name>`.",
-    "mainSeatNoCandidate": "Kein Agent kann diese Rolle übernehmen: Geben Sie einem Agenten ohne Projekt die Orchestrator-Rolle.",
+    "mainSeatNoCandidate": "Kein Agent kann diese Rolle übernehmen: Gib einem Agenten ohne Projekt die Orchestrator-Rolle.",
     "mainSeatSet": "{name} als Haupt-Orchestrator festlegen"
   },
   "chatPage": {
@@ -2217,7 +2217,7 @@
         "plan": "Planen",
         "default": "Fragen",
         "acceptEdits": "Änderungen annehmen",
-        "auto": "Auto",
+        "auto": "Rechte: Auto",
         "bypassPermissions": "Umgehen",
         "dontAsk": "Nicht fragen"
       },
@@ -4462,7 +4462,7 @@
     "assignedTo": "Zugewiesen an {names}",
     "grants": {
       "title": "Wer dieses Konto sonst noch nutzen darf",
-      "hint": "Sie wählen es in den Modellauswahlfeldern und führen Missionen darauf aus. Sie können es nicht anmelden, umbenennen oder löschen.",
+      "hint": "Zugewiesene Personen wählen es in den Modellauswahlfeldern und führen Missionen darauf aus. Anmelden, umbenennen oder löschen können sie nicht.",
       "empty": "Auf dieser Instanz gibt es noch keinen anderen Benutzer.",
       "save": "Speichern",
       "cancel": "Abbrechen",
@@ -4610,7 +4610,7 @@
   },
   "missionRemoval": {
     "archiveTitle": "Diese Mission archivieren?",
-    "archiveBody": "Sie verschwindet aus Ihrer Liste. Sonst ändert sich nichts.",
+    "archiveBody": "Sie verschwindet aus deiner Liste. Sonst ändert sich nichts.",
     "keptDatabase": "Sie bleibt in der Datenbank",
     "keptMemory": "Was Agenten daraus gelernt haben, bleibt im Gedächtnis",
     "keptSearch": "Agenten finden sie bei der Suche weiterhin",
@@ -5497,7 +5497,7 @@
         "target": "{base} behalten",
         "text": "bearbeitet"
       },
-      "keepContributor": "Ihre Version behalten",
+      "keepContributor": "Deren Version behalten",
       "keepTarget": "{base} behalten",
       "edit": "Von Hand bearbeiten",
       "suggest": "Vorschlagen (Agent ohne Werkzeuge)",

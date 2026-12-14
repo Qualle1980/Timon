@@ -59,7 +59,7 @@ export function DelegationsWidget({ handle, className, editing }: WidgetProps) {
           ))}
         </ul>
       ) : (
-        <p className="px-3 py-4 text-center text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground/50">
+        <p className="px-3 py-4 text-center text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
           {t('delegations.none')}
         </p>
       )}

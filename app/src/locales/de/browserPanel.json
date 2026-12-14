@@ -161,7 +161,7 @@
       "paramBadge": "Parameter: {name}",
       "flagged": "Mögliches Geheimnis",
       "frameUnknownOrigin": "Manueller Schritt: eingebetteter Rahmen",
-      "frameNotice": "Timon sieht nicht, was Sie in einem eingebetteten Rahmen tun (Zahlungsformular, Captcha, Anmeldefeld). Der gelernte Skill hält hier an und bittet Sie, diesen Teil selbst zu erledigen; er braucht also jemanden vor dem Bildschirm.",
+      "frameNotice": "Timon sieht nicht, was du in einem eingebetteten Rahmen tust (Zahlungsformular, Captcha, Anmeldefeld). Der gelernte Skill hält hier an und bittet dich, diesen Teil selbst zu erledigen; er braucht also jemanden vor dem Bildschirm.",
       "paramName": "Parametername",
       "stepName": "Schrittname",
       "save": "Speichern",

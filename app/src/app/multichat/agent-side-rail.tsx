@@ -416,7 +416,10 @@ export function AgentSideRail({
                       className={cn('size-3 shrink-0 text-muted-foreground/70 transition-transform duration-150', expanded && 'rotate-90')}
                     />
                     <span className="inline-block size-1.5 shrink-0 rounded-full" style={{ background: color }} />
-                    <span className="min-w-0 flex-1 truncate text-[10.5px] font-medium uppercase tracking-[0.06em] text-foreground/85">
+                    <span
+                      className="min-w-0 flex-1 truncate text-[10.5px] font-medium uppercase tracking-[0.06em] text-foreground/85"
+                      title={label}
+                    >
                       {label}
                     </span>
                     {inGrid > 0 && (

@@ -181,3 +181,57 @@ test('the watch list keeps valid owner/name entries only, once each, at most ten
     invalidateSettingsCache();
   }
 });
+
+test('structured briefing items pass through collectBriefing next to the English prose', async () => {
+  const b = await collectBriefing(at(8) - 1000, at(8), sources({
+    missions: async () => ({
+      count: 10,
+      items: ['10 terminated', 'terminated: review iter:2 —'],
+      structuredItems: [
+        { type: 'mission_status', count: 10, status: 'terminated' },
+        { type: 'mission_ended', status: 'terminated', name: 'review iter:2 —' },
+      ],
+    }),
+    projects: async () => ({
+      count: 1,
+      items: ['demo: 20 commit(s), last "wire briefing"'],
+      structuredItems: [
+        { type: 'project_activity', slug: 'demo', commits: '20', subject: 'wire briefing' },
+      ],
+    }),
+  }));
+  const missions = b.sections.find((s) => s.key === 'missions');
+  const projects = b.sections.find((s) => s.key === 'projects');
+  assert.deepEqual(missions?.items, ['10 terminated', 'terminated: review iter:2 —']);
+  assert.deepEqual(missions?.structuredItems, [
+    { type: 'mission_status', count: 10, status: 'terminated' },
+    { type: 'mission_ended', status: 'terminated', name: 'review iter:2 —' },
+  ]);
+  assert.deepEqual(projects?.structuredItems, [
+    { type: 'project_activity', slug: 'demo', commits: '20', subject: 'wire briefing' },
+  ]);
+  assert.equal(projects?.items[0], 'demo: 20 commit(s), last "wire briefing"');
+});
+
+test('default mission and project sources emit structured fields beside English prose', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { defaultBriefingSources } = await import('./daily-briefing.js');
+  const id = randomUUID();
+  dbApi.createMission(id, 'briefing.agent', 'review iter:2 —');
+  dbApi.setMissionTitle(id, 'review iter:2 —');
+  dbApi.finishMission(id, 'failed', 1);
+  const since = Date.now() - 60_000;
+  const missions = await defaultBriefingSources.missions(since, Date.now());
+  assert.ok(missions);
+  assert.ok(missions.items.some((line) => line.includes('failed')));
+  assert.ok(missions.items.some((line) => line.includes('review iter:2 —')));
+  assert.ok(missions.structuredItems?.some((item) => item.type === 'mission_status' && item.status === 'failed'));
+  assert.ok(missions.structuredItems?.some((item) => item.type === 'mission_ended' && item.name === 'review iter:2 —'));
+
+  const projects = await defaultBriefingSources.projects(since, Date.now());
+  assert.ok(projects);
+  // No project cwd in this temp home: empty is fine; shape still carries both fields.
+  assert.equal(projects.count, 0);
+  assert.deepEqual(projects.items, []);
+  assert.deepEqual(projects.structuredItems, []);
+});
