@@ -236,7 +236,7 @@ test('names with spaces, umlauts, an apostrophe and a dollar sign go through who
   const calls: Calls = { preflight: 0, trash: [] };
   fakeTrash(calls);
   const g = general();
-  const odd = join(ROOT, `Ünï cöde's $HOME ${randomUUID().slice(0, 4)}`);
+  const odd = join(ROOT, `Ünï cöde's $HOME ${randomUUID().slice(0, 4)}`); // french-ok: umlauts in a path are the case under test
   mkdirSync(odd);
   writeFileSync(join(odd, "it's.txt"), 'x');
   await requestPathDelete(g, [odd], '');

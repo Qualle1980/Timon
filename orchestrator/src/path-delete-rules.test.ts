@@ -32,7 +32,7 @@ test('syntax: roots, UNC, device, relative, streams and wildcards are refused (W
   const bad = ['', 'D:\\', 'D:/', 'D:', 'D:foo', '\\\\server\\share\\x', '\\\\?\\D:\\x', '//server/x', 'foo\\bar', '.\\x', 'D:\\a:stream', 'D:\\a\\*', 'D:\\a\\?.txt',
     'D:\\a\\b.', 'D:\\a\\b ', 'D:\\CON', 'D:\\x\\nul.txt', 'D:\\a\\<b>', 'D:\\a\u0000b'];
   for (const raw of bad) assert.notEqual(syntaxRefusal(raw, 'win32'), null, JSON.stringify(raw));
-  for (const raw of ['D:\\a', 'd:/a/b c', "D:\\Dëlta's $HOME\\ü"]) assert.equal(syntaxRefusal(raw, 'win32'), null, raw);
+  for (const raw of ['D:\\a', 'd:/a/b c', "D:\\Dëlta's $HOME\\ü"]) assert.equal(syntaxRefusal(raw, 'win32'), null, raw); // french-ok: umlauts in a path are the case under test
   assert.notEqual(syntaxRefusal('/', 'linux'), null);
   assert.notEqual(syntaxRefusal('rel/path', 'linux'), null);
   assert.equal(syntaxRefusal('/srv/x y', 'linux'), null);
@@ -101,7 +101,7 @@ test('inspect: a folder is counted, a missing path and a relative one are refuse
 });
 
 test('inspect: a path with spaces, umlauts, an apostrophe and a dollar sign is handled as the name it is (Wrong: shell-quoting eats it)', () => {
-  const odd = join(ROOT, "Ünï cöde's $HOME dir");
+  const odd = join(ROOT, "Ünï cöde's $HOME dir"); // french-ok: umlauts in a path are the case under test
   mkdirSync(odd);
   writeFileSync(join(odd, "it's $x.txt"), 'x');
   const r = inspectPath(odd, HERE());

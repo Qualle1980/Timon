@@ -25,7 +25,7 @@ function scratchRoot(): string {
 
 test('a folder with an odd name goes to the real Recycle Bin: gone, and recorded in the bin (Wrong: deleted for good or never moved)', { skip }, async () => {
   const root = scratchRoot();
-  const dir = join(root, "Ünï cöde's $HOME dir");
+  const dir = join(root, "Ünï cöde's $HOME dir"); // french-ok: umlauts in a path are the case under test
   mkdirSync(join(dir, 'sub'), { recursive: true });
   writeFileSync(join(dir, 'a.txt'), 'hello');
   writeFileSync(join(dir, 'sub', "it's b.txt"), 'world');
