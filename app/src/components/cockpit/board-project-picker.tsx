@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { ChevronDown } from 'lucide-react';
 import { focusHref, readBoardFocus, writeBoardFocus } from '@/lib/board-project';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
+import { boardPickerChoice, NEW_PROJECT_CHOICE, openFreshGeneralChat } from '@/lib/fresh-general-chat';
 import { sharedGet } from '@/lib/shared-read';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -56,7 +57,16 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
   }, [known, projects.length]);
 
   const onChange = (e: ChangeEvent<HTMLSelectElement>) => {
-    const slug = e.target.value || null;
+    const choice = boardPickerChoice(e.target.value);
+    if (choice.kind === 'new-project') {
+      // An action, not a pick: forget the project (so it is not restored), go to the bare
+      // view and open a blank General chat. The select stays on what the address says.
+      writeBoardFocus(boardStorage(), null);
+      if (focus) router.replace(focusHref(null), { scroll: false });
+      void openFreshGeneralChat();
+      return;
+    }
+    const slug = choice.slug;
     writeBoardFocus(boardStorage(), slug);
     router.replace(focusHref(slug), { scroll: false });
   };
@@ -85,6 +95,7 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
           <option value="">{t('cockpit.board.allProjects')}</option>
           {unknown && <option value={focus}>{focus}</option>}
           {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name || p.slug}</option>)}
+          <option value={NEW_PROJECT_CHOICE}>{t('cockpit.board.newProject')}</option>
         </select>
         <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
       </div>

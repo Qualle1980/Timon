@@ -86,6 +86,7 @@
       "rightRail": "Right cockpit rail",
       "project": "Project",
       "allProjects": "All projects",
+      "newProject": "New project",
       "projectPicker": "Project shown on this board",
       "activity": {
         "idle": "Nothing is running right now",

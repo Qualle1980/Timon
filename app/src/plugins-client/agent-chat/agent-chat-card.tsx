@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import dynamic from 'next/dynamic';
@@ -8,7 +8,9 @@ import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { apiErrorMessage } from '@/lib/api-error';
+import { onFreshGeneralChat } from '@/lib/fresh-general-chat';
 import { t } from '@/lib/i18n';
+import { MAIN_AGENT_CARD_ID } from '@/lib/main-agent-card';
 import { cn } from '@/lib/utils';
 import { AgentAdd } from './agent-add';
 import { AgentShortcuts } from './agent-shortcuts';
@@ -128,6 +130,18 @@ export function AgentChatCard({
   const onCard = useMemo(() => new Set(modes.map((m) => m.value.toLowerCase())), [modes]);
   const agent = shownAgent(instance, selection);
 
+  // "New project" in the cockpit's picker: the General's card remounts blank on its own
+  // agent, like New conversation. A running mission is not stopped, only no longer shown.
+  const [blank, setBlank] = useState(0);
+  const isMainCard = instance.id === MAIN_AGENT_CARD_ID;
+  useEffect(() => {
+    if (!isMainCard) return;
+    return onFreshGeneralChat(window, () => {
+      setSelection(instance.agent);
+      setBlank((n) => n + 1);
+    });
+  }, [isMainCard, instance.agent]);
+
   const changerAgent = useCallback((nom: string) => {
     setSelection(nom);
   }, []);
@@ -173,8 +187,9 @@ export function AgentChatCard({
         <div className="min-h-0 flex-1">
           <Suspense fallback={null}>
             <ChatClient
-              key={agent}
+              key={`${agent}:${blank}`}
               forcedAgent={agent}
+              initialFresh={blank > 0}
               compact
               chromeComplet
             />

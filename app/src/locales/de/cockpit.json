@@ -91,6 +91,7 @@
       "rightRail": "Rechte Cockpit-Leiste",
       "project": "Projekt",
       "allProjects": "Alle Projekte",
+      "newProject": "Neues Projekt",
       "projectPicker": "Projekt, das dieses Board zeigt",
       "activity": {
         "idle": "Gerade läuft nichts",
