@@ -69,6 +69,8 @@ function outcomeOfChain(tasks: TaskRow[]): ChainOutcome {
   if (tasks.some((t) => t.status === 'PENDING' || t.status === 'IN_PROGRESS')) {
     return 'waiting';
   }
+  // Never merged and no longer wanted: what is left half done is nobody's result.
+  if (packageStruck(tasks)) return 'cancelled';
   const blocked = tasks.filter((t) => t.status === 'BLOCKED');
   const failed = blocked.some(
     (t) => t.interrupted_reason != null && !HUMAN_STOP.has(t.interrupted_reason),
@@ -84,11 +86,26 @@ function outcomeOfChain(tasks: TaskRow[]): ChainOutcome {
   return 'waiting';
 }
 
-function firstReviewTask(tasks: TaskRow[]): TaskRow | null {
-  const reviews = tasks
+/** The chain's reviews, the first round first. */
+function reviewTasks(tasks: TaskRow[]): TaskRow[] {
+  return tasks
     .filter((t) => t.type === 'review')
-    .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
-  return reviews[0] ?? null;
+    .sort((a, b) => (a.iteration ?? 1) - (b.iteration ?? 1) || a.created_at - b.created_at || a.id.localeCompare(b.id));
+}
+
+type ReviewFigures = { verdict: FirstReview; met: number | null; total: number | null };
+
+/** The reviewer's own words, never the General's override: `settledBy` carries that separately. */
+function reviewFigures(review: TaskRow | null | undefined): ReviewFigures {
+  if (!review) return { verdict: 'none', met: null, total: null };
+  const { verdict, criteria } = parseReviewVerdict(review.done_comment);
+  if (!criteria || criteria.length === 0) return { verdict, met: null, total: null };
+  return { verdict, met: criteria.filter((c) => c.met).length, total: criteria.length };
+}
+
+/** A person, or the General, struck the plan package this chain was for. */
+function packageStruck(tasks: readonly TaskRow[]): boolean {
+  return tasks.some((t) => t.todo_id != null && Boolean(dbApi.getProjectTodo(t.todo_id)?.drop_reason));
 }
 
 function settledByOf(review: TaskRow | null): ChainFacts['settledBy'] {
@@ -106,7 +123,7 @@ function experienceOf(taskIds: readonly string[]): ExperienceAgg {
   ).all(...taskIds) as { outcome: string }[];
   let failedRuns = 0;
   for (const row of rows) {
-    if (row.outcome !== 'done') failedRuns += 1;
+    if (row.outcome === 'failed') failedRuns += 1;
   }
   return { runs: rows.length, failedRuns };
 }
@@ -324,20 +341,10 @@ export function readChainFacts(rootTaskId: string, opts: ReadChainFactsOpts = {}
   const taskIds = tasks.map((t) => t.id);
   const now = opts.now ?? Date.now();
 
-  const review = firstReviewTask(tasks);
-  let firstReview: FirstReview = 'none';
-  let criteriaMet: number | null = null;
-  let criteriaTotal: number | null = null;
-  if (review) {
-    // firstReview follows parseReviewVerdict (the reviewer's own words), not
-    // the General's override — settledBy carries that separately.
-    const parsed = parseReviewVerdict(review.done_comment);
-    firstReview = parsed.verdict;
-    if (parsed.criteria && parsed.criteria.length > 0) {
-      criteriaTotal = parsed.criteria.length;
-      criteriaMet = parsed.criteria.filter((c) => c.met).length;
-    }
-  }
+  const reviews = reviewTasks(tasks);
+  const review = reviews[0] ?? null;
+  const first = reviewFigures(review);
+  const final = reviewFigures(reviews.filter((r) => r.done_comment?.trim()).at(-1));
 
   const reviewRounds = tasks.reduce((max, t) => Math.max(max, t.iteration ?? 1), 1);
   const requeues = tasks.reduce((sum, t) => sum + (t.requeue_count ?? 0), 0);
@@ -373,10 +380,13 @@ export function readChainFacts(rootTaskId: string, opts: ReadChainFactsOpts = {}
     reviewerAgent: review?.agent_name ?? null,
     outcome: outcomeOfChain(tasks),
     reviewRounds,
-    firstReview,
-    criteriaMet,
-    criteriaTotal,
+    firstReview: first.verdict,
+    criteriaMet: first.met,
+    criteriaTotal: first.total,
     settledBy: settledByOf(review),
+    finalReview: final.verdict,
+    finalCriteriaMet: final.met,
+    finalCriteriaTotal: final.total,
     runs: exp.runs,
     failedRuns: exp.failedRuns,
     requeues,

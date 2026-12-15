@@ -44,6 +44,39 @@ function normalizeVerdict(raw: unknown): Verdict {
   return 'unknown';
 }
 
+const FINDING_FIELD = /"([A-Za-z_]+)"\s*:\s*(?:"((?:[^"\\]|\\.)*)|(-?\d+(?:\.\d+)?))/g;
+const FINDING_WHERE = ['file', 'path', 'location', 'line'];
+const FINDING_WHAT = ['title', 'issue', 'problem', 'finding', 'message', 'description', 'evidence'];
+const FINDING_FIX = ['fix', 'suggested_fix', 'suggestion', 'recommendation'];
+
+/**
+ * One finding as a sentence: `src/a.js:12 (medium): what is wrong. Fix: what to do`. A reviewer
+ * writes it as a JSON object; the coder and the rule book read words. `raw` may be the object's
+ * text cut short (a stored rule). Null when no known field holds a word.
+ */
+export function findingText(raw: unknown): string | null {
+  const fields = new Map<string, string>();
+  const put = (key: string, value: unknown): void => {
+    const text = typeof value === 'string' || typeof value === 'number' ? String(value).replace(/\s+/g, ' ').trim() : '';
+    if (text) fields.set(key.toLowerCase(), text);
+  };
+  if (typeof raw === 'string') {
+    for (const m of raw.matchAll(FINDING_FIELD)) {
+      let value = m[2] ?? m[3] ?? '';
+      try { value = JSON.parse(`"${value}"`) as string; } catch { /* cut inside an escape: as it stands */ }
+      put(m[1]!, value);
+    }
+  } else if (typeof raw === 'object' && raw !== null) {
+    for (const [key, value] of Object.entries(raw)) put(key, value);
+  }
+  const of = (keys: readonly string[]): string[] => keys.map((k) => fields.get(k)).filter((v): v is string => v !== undefined);
+  const what = of(FINDING_WHAT).join(' ');
+  const fix = of(FINDING_FIX).join(' ');
+  if (!what && !fix) return null;
+  const where = [of(FINDING_WHERE).join(':'), fields.has('severity') ? `(${fields.get('severity')!})` : ''].filter(Boolean).join(' ');
+  return [where ? `${where}:` : '', what, fix ? `Fix: ${fix}` : ''].filter(Boolean).join(' ');
+}
+
 /** Tries to extract structured feedback (`suggested_fixes`/`findings`) from a
  *  JSON block present in the comment, even if the JSON is truncated: first a
  *  strict parse, then a minimal repair (closing the open
@@ -59,7 +92,7 @@ function extractJsonFeedback(comment: string): string | null {
       const fix = typeof j.suggested_fixes === 'string' && j.suggested_fixes.trim()
         ? j.suggested_fixes.trim() : null;
       const find = Array.isArray(j.findings)
-        ? j.findings.map((f) => `- ${typeof f === 'string' ? f : JSON.stringify(f)}`).join('\n')
+        ? j.findings.map((f) => `- ${typeof f === 'string' ? f : findingText(f) ?? JSON.stringify(f)}`).join('\n')
         : null;
       if (fix ?? find) return fix ?? find;
     } catch { /* try the repaired variant, then give up */ }

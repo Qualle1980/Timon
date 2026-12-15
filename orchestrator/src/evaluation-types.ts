@@ -11,7 +11,7 @@
 import type { PlanFacts } from './evaluation-plan-rubric.js';
 
 /** Version of the scoring rules. A change of weights is a new version; old rows keep theirs. */
-export const RUBRIC_VERSION = 1;
+export const RUBRIC_VERSION = 2;
 
 /** How a chain ended. `waiting` and `cancelled` are not the agent's failure. */
 export type ChainOutcome = 'merged' | 'done' | 'failed' | 'waiting' | 'cancelled';
@@ -45,7 +45,14 @@ export interface ChainFacts {
   criteriaTotal: number | null;
   /** `general` when the General overrode the reviewer (`settleReviewAsGeneral`). */
   settledBy: 'reviewer' | 'general' | null;
-  /** Rows of `task_experience` for the chain's tasks, and how many of them did not end done. */
+  /** The last review that answered: what its reviewer said of the work as it was delivered. */
+  finalReview: FirstReview;
+  finalCriteriaMet: number | null;
+  finalCriteriaTotal: number | null;
+  /**
+   * Rows of `task_experience` for the chain's tasks, and how many of them failed. A run a person
+   * stopped, or one that waited for a decision, is no failed run.
+   */
   runs: number;
   failedRuns: number;
   requeues: number;
@@ -89,6 +96,7 @@ export type PlanDimensionKey = 'steps' | 'orders' | 'planCorrections' | 'planSpe
 /** Builder dimensions, the reviewer's two, then the General's. */
 export type DimensionKey =
   | 'outcome'
+  | 'review'
   | 'rework'
   | 'ci'
   | 'corrections'

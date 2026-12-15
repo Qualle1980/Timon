@@ -1,5 +1,8 @@
 /**
- * Pure scoring rules for a finished or failed job chain (plan §4.5, rubric v1).
+ * Pure scoring rules for a finished or failed job chain (plan §4.5, rubric v2).
+ *
+ * v2 (15/12/2026): the last review's verdict and its criteria count. Under v1 a
+ * job whose reviewer still refused it, with one criterion of three met, got 100.
  *
  * No database, no clock, no I/O: `scoreChain` only reads the figures in
  * `ChainFacts`. Ideas adapted from Reef (Apache-2.0), ACE (arXiv 2510.04618)
@@ -26,6 +29,11 @@ const BUILDER_WEIGHTS = {
   speed: 10,
   cost: 5,
 } as const satisfies Record<string, number>;
+
+/** The last review, on top of the builder's 100 like the opinion below. */
+const REVIEW_WEIGHT = 25;
+/** Share of the points left when the reviewer still refused what was delivered. */
+const REFUSED_SHARE = 0.5;
 
 /** A model's opinion, on top of the builder's 100: the other weights shrink in proportion. */
 const JUDGEMENT_WEIGHT = 15;
@@ -85,6 +93,17 @@ function ciScore(ci: ChainFacts['ci']): { score: number | null; detail: Record<s
   return { score: 50, detail };
 }
 
+/**
+ * What the last reviewer said of the work as delivered: the share of its criteria met, half of it
+ * when the verdict is a refusal (the General may have overruled it). Repair rounds are `rework`'s.
+ */
+function reviewScore(facts: ChainFacts): number | null {
+  if (facts.finalReview !== 'pass' && facts.finalReview !== 'changes_requested') return null;
+  const { finalCriteriaMet: met, finalCriteriaTotal: total } = facts;
+  const share = met !== null && total !== null && total > 0 ? met / total : 1;
+  return 100 * share * (facts.finalReview === 'pass' ? 1 : REFUSED_SHARE);
+}
+
 function builderRaw(facts: ChainFacts): RawDimension[] {
   const outcomeScore =
     facts.outcome === 'merged' || facts.outcome === 'done' ? 100
@@ -114,6 +133,17 @@ function builderRaw(facts: ChainFacts): RawDimension[] {
       score: outcomeScore,
       detail: { outcome: facts.outcome },
     },
+    // A job nobody reviewed has no such line.
+    ...(facts.finalReview === 'none' ? [] : [{
+      key: 'review' as const,
+      weight: REVIEW_WEIGHT,
+      score: reviewScore(facts),
+      detail: {
+        verdict: facts.finalReview,
+        ...(facts.finalCriteriaMet !== null && facts.finalCriteriaTotal !== null
+          ? { criteriaMet: facts.finalCriteriaMet, criteriaTotal: facts.finalCriteriaTotal } : {}),
+      },
+    }]),
     {
       key: 'rework',
       weight: BUILDER_WEIGHTS.rework,
@@ -204,7 +234,7 @@ function reviewerRaw(facts: ChainFacts): RawDimension[] {
  * Scales nominal weights of scorable dimensions up to 100, fills `lost`, and
  * returns the role total (null when nothing was scorable). Exported so the
  * empty-set edge case (every dimension null → score null) is testable under
- * v1, where the builder always has rework + corrections.
+ * the rules, where the builder always has rework + corrections.
  */
 export function scoreRoleDimensions(role: RoleScore['role'], raw: RawDimension[]): RoleScore {
   const scorableWeight = raw.reduce((sum, d) => (d.score != null ? sum + d.weight : sum), 0);

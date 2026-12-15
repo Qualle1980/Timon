@@ -12,6 +12,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { db } from './db.js';
+import { findingText } from './review-verdict.js';
 import { cap, rank } from './playbook.js';
 
 /** Occurrences that make a rule. The owner's decision, 2026-12-03: an error may happen twice, not a third time. */
@@ -147,6 +148,12 @@ export function ensureLessonPatternSchema(): void {
     db.exec(`ALTER TABLE lesson_patterns ADD COLUMN dormant_reason TEXT`);
     // Until then a rule could go quiet for one reason only.
     db.exec(`UPDATE lesson_patterns SET dormant_reason = 'unhelped' WHERE dormant_at IS NOT NULL`);
+  }
+  // Findings were stored as the reviewer's raw JSON until 15/12/2026: the same words, as a sentence.
+  const raw = db.prepare(`SELECT id, advice FROM lesson_patterns WHERE advice LIKE '{"%'`).all() as { id: string; advice: string }[];
+  for (const { id, advice } of raw) {
+    const text = findingText(advice);
+    if (text) db.prepare(`UPDATE lesson_patterns SET advice = ? WHERE id = ?`).run(text, id);
   }
 }
 
