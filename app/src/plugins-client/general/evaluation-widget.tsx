@@ -48,6 +48,20 @@ export type EvaluationDetailState =
   | { status: 'ready'; detail: EvaluationDetail }
   | { status: 'failed' };
 
+/**
+ * What the model's judgement is doing, in one line. An older daemon sends neither `running` nor
+ * `open`: then there is nothing to say while it is allowed, and "off" still says so when it is not.
+ */
+export function judgeProgress(judgements: NonNullable<EvaluationSummary['judgements']>): string | null {
+  if (!judgements.allowed) return t(`${K}.judgeProgress.off`);
+  const open = judgements.open ?? 0;
+  const model = judgements.model || t(`${K}.judgeProgress.modelFallback`);
+  if (judgements.running) {
+    return open > 0 ? t(`${K}.judgeProgress.running`, { model, open }) : t(`${K}.judgeProgress.runningLast`, { model });
+  }
+  return open > 0 ? t(`${K}.judgeProgress.waiting`, { open }) : null;
+}
+
 /** Nothing evaluated: a zero table would look like made-up content. */
 export function evaluationIsEmpty(summary: EvaluationSummary): boolean {
   return summary.evaluated === 0 && summary.recent.length === 0 && (summary.plans?.evaluated ?? 0) === 0;
@@ -271,6 +285,7 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
         <li>{t(`${K}.ciFirstGreen`, { count: summary.ciFirstGreen.count, of: summary.ciFirstGreen.of })}</li>
         <li>{t(`${K}.corrections`, { n: summary.personCorrections })}</li>
         <li>{agreement}</li>
+        {summary.judgements ? <li>{judgeProgress(summary.judgements)}</li> : null}
         {summary.judgements?.allowed ? (
           <li>{t(`${K}.judgementsToday`, { today: summary.judgements.today, cap: summary.judgements.cap })}</li>
         ) : null}
