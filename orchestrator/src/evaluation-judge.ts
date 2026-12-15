@@ -373,7 +373,14 @@ const take = db.transaction((facts: ChainFacts, question: Question, answer: Judg
 /* ---- asking ---- */
 
 export type JudgeAsk = { agent: string; system: string; message: string };
-export type JudgeDeps = { askModel: (ask: JudgeAsk) => Promise<string>; now: () => number };
+export type JudgeDeps = {
+  askModel: (ask: JudgeAsk) => Promise<string>;
+  now: () => number;
+  /** Told after every job taken up (asked, withheld or failed): how many of how many are through. */
+  onProgress?: (done: number, total: number) => void;
+  /** True once the caller wants no further question asked (a cancel, a time limit). */
+  stopped?: () => boolean;
+};
 
 /**
  * Where the evaluator runs: on the provider the set model belongs to, when that one can serve the
@@ -410,37 +417,49 @@ export function judgeRunning(): boolean {
 export async function judgeJobs(jobs: readonly ChainFacts[], deps: Partial<JudgeDeps> = {}): Promise<string[]> {
   if (running) return [];
   running = true;
-  const { askModel, now }: JudgeDeps = { askModel: askEvaluator, now: () => Date.now(), ...deps };
+  const { askModel, now, onProgress, stopped }: JudgeDeps = { askModel: askEvaluator, now: () => Date.now(), ...deps };
   const judged: string[] = [];
   try {
-    for (const facts of jobsToJudge(jobs, now())) {
+    const queue = jobsToJudge(jobs, now());
+    onProgress?.(0, queue.length);
+    // Returns false when the pass must end (cap reached, window closed); true to go on with the next job.
+    const takeUp = async (facts: ChainFacts): Promise<boolean> => {
       const at = now();
       const { today, cap } = judgeUsage(at);
-      if (!(cap > 0) || today >= cap) break;
-      if (!facts.agent) continue;
-      if (!backgroundCallAllowed('evaluation_judge', at)) break;
+      if (!(cap > 0) || today >= cap) return false;
+      if (!facts.agent) return true;
+      if (!backgroundCallAllowed('evaluation_judge', at)) return false;
       const question = judgeQuestion(facts);
       const started = insertAsked.run(
         facts.rootTaskId, aboutOf(facts), question ? 'asked' : 'withheld', question ? evaluatorTarget().model ?? null : null,
         backgroundCallDay(at), at,
       ).changes === 1;
-      if (!started || !question) continue;
+      if (!started || !question) return true;
       let out: string;
       try {
         out = await askModel({ agent: facts.agent, system: JUDGE_SYSTEM_PROMPT, message: question.message });
       } catch (err) {
         close.run('failed', facts.rootTaskId);
         console.warn(`[evaluation] no judgement on job ${facts.rootTaskId} (${(err as Error).message})`);
-        continue;
+        return true;
       }
       const answer = parseJudgeAnswer(out);
       if (!answer) {
         close.run('rejected', facts.rootTaskId);
         console.warn(`[evaluation] the judgement on job ${facts.rootTaskId} was not the agreed JSON: dropped`);
-        continue;
+        return true;
       }
       take(facts, question, answer, now());
       judged.push(facts.rootTaskId);
+      return true;
+    };
+    let taken = 0;
+    for (const facts of queue) {
+      // Checked before every question, so a cancel or a time limit never costs one more call.
+      if (stopped?.()) break;
+      if (!(await takeUp(facts))) break;
+      taken += 1;
+      onProgress?.(taken, queue.length);
     }
   } finally {
     running = false;

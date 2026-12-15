@@ -77,6 +77,12 @@ function stillBusy(state: number | null): boolean {
   return state === STATE_RUNNING || state === STATE_QUEUED;
 }
 
+/** A finished task ends well with result 0; a known other result is a failure, an unknown one is not held against it. */
+function finishedOutcome(result: number | null): { ok: boolean; detail: string; timedOut: boolean } {
+  if (result !== null && result !== 0) return { ok: false, detail: `failed (result ${result})`, timedOut: false };
+  return { ok: true, detail: `finished (result ${result ?? 'unknown'})`, timedOut: false };
+}
+
 /**
  * Starts a task and waits until it is no longer Running/Queued, or until deadline.
  * Uses numeric State only. Poll interval is injectable for tests.
@@ -114,7 +120,7 @@ export async function runScheduledTaskAndWait(
     if (stillBusy(cur.snap.state)) {
       sawBusy = true;
     } else if (sawBusy) {
-      return { ok: true, detail: `finished (result ${cur.snap.lastTaskResult ?? 'unknown'})`, timedOut: false };
+      return finishedOutcome(cur.snap.lastTaskResult);
     }
     // Quick tasks may finish before we observe Running: a newer LastRunTime while Ready is enough.
     if (
@@ -122,7 +128,7 @@ export async function runScheduledTaskAndWait(
       && cur.snap.lastRunTime
       && cur.snap.lastRunTime !== beforeRun
     ) {
-      return { ok: true, detail: `finished (result ${cur.snap.lastTaskResult ?? 'unknown'})`, timedOut: false };
+      return finishedOutcome(cur.snap.lastTaskResult);
     }
     await sleep(Math.min(pollMs, Math.max(50, opts.deadlineAt - now())));
   }

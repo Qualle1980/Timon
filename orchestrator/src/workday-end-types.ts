@@ -61,13 +61,6 @@ export type WorkdayGuardState = {
   at: string;
 };
 
-/** Optional progress hook for the judge step; left unwired by the orchestrator. */
-export type JudgeProgressCallback = (counts: {
-  done: number;
-  total: number;
-  detail?: string;
-}) => void;
-
 export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   missions: 30 * 60_000,
   judge: 45 * 60_000,

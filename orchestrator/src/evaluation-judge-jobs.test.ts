@@ -243,3 +243,27 @@ test('the summary tells whether a pass runs and how many jobs are open, and the 
   const off = evaluationSummary(owner.id).judgements;
   assert.deepEqual([off.allowed, off.open, off.running], [false, 0, false]);
 });
+
+test('progress is told per job, and no further job is asked once the caller says stop', async () => {
+  wholeJob();
+  wholeJob();
+  wholeJob();
+  const progress: Array<[number, number]> = [];
+  const asked: string[] = [];
+  let stop = false;
+  await judgeFinishedJobs({
+    askModel: async (ask) => { asked.push(ask.message); stop = true; return answer(); },
+    onProgress: (done, total) => progress.push([done, total]),
+    stopped: () => stop,
+  });
+  assert.equal(asked.length, 1, 'the stop came after the first question: no second one');
+  assert.deepEqual(progress, [[0, 3], [1, 3]]);
+});
+
+test('every job is counted through to the end when nothing stops the pass', async () => {
+  wholeJob();
+  wholeJob();
+  const progress: Array<[number, number]> = [];
+  await judgeFinishedJobs({ askModel: async () => answer(), onProgress: (done, total) => progress.push([done, total]) });
+  assert.deepEqual(progress, [[0, 2], [1, 2], [2, 2]]);
+});

@@ -49,8 +49,9 @@ import {
 } from './evaluation-types.js';
 import { canRememberCorrection, rememberCorrection } from './lessons.js';
 import { redactText } from './secrets/redact.js';
-import { settingBool } from './settings.js';
+import { settingBool, settingStr } from './settings.js';
 import { scanForSecrets } from './vault.js';
+import { WORKDAY_END_TASK_SETTING } from './workday-end-types.js';
 
 export type EvaluationTrigger = 'chain_end' | 'blocked' | 'ci' | 'sweep' | 'feedback' | 'judge';
 
@@ -404,18 +405,22 @@ const selectLastBuilder = db.prepare(
 );
 
 /** The model's part of a sweep: the finished jobs, then what they left waiting for the rule book. */
-export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<void> {
-  await judgeFinishedJobs(deps);
+export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<{ judged: number; lessons: number }> {
+  const judged = await judgeFinishedJobs(deps);
+  // A cancel or a time limit during the jobs ends the pass: the day's one look at the rules waits.
+  if (deps.stopped?.()) return { judged, lessons: 0 };
   // The question is about no job: it runs under the agent last scored, whose settings are known to load.
   const agent = (selectLastBuilder.get() as { agent: string } | undefined)?.agent;
-  if (agent) await reviewWaitingLessons(agent, deps);
+  const lessons = agent ? await reviewWaitingLessons(agent, deps) : 0;
+  return { judged, lessons };
 }
 
 /**
  * Follows blocks and CI readings, and sweeps on start and every ten minutes.
  * The switch is read on each event, so turning it on needs no restart.
  */
-export function watchEvaluations(): () => void {
+export function watchEvaluations(opts: { ask?: () => Promise<unknown> } = {}): () => void {
+  const ask = opts.ask ?? askTheModel;
   let lastSweep: number | null = null;
   const sweep = (): void => {
     try {
@@ -424,7 +429,9 @@ export function watchEvaluations(): () => void {
       const since = lastSweep === null ? now - FIRST_SWEEP_DAYS * DAY_MS : lastSweep - SWEEP_OVERLAP_MS;
       sweepEvaluations(since, now);
       lastSweep = now;
-      askTheModel().catch((err: unknown) => {
+      // With the end-of-workday run set up, the model is asked there and only there; the figures above go on.
+      if (settingStr(WORKDAY_END_TASK_SETTING).trim().length > 0) return;
+      ask().catch((err: unknown) => {
         console.error(`[evaluation] the model's opinions failed: ${(err as Error).message}`);
       });
     } catch (err) {

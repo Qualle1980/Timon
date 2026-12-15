@@ -1,15 +1,11 @@
 /**
  * End-of-workday run (German UI: Feierabend): one button, ordered background
  * steps, guard contract file. Never issues a shutdown or power-off command.
- *
- * Judge progress: `JudgeProgressCallback` is accepted on the deps shape for
- * future wiring into judgeFinishedJobs; this module leaves it unwired.
  */
 import { existsSync, statSync } from 'node:fs';
 import { backgroundCallStillAllowed } from './background-model-calls.js';
-import { db, dbApi } from './db.js';
-import { evaluationEnabled, judgeFinishedJobs } from './evaluation.js';
-import { reviewWaitingLessons } from './evaluation-lessons.js';
+import { dbApi } from './db.js';
+import { askTheModel, evaluationEnabled } from './evaluation.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
 import {
   BACKUP_ROUTINE_ID,
@@ -44,7 +40,6 @@ import {
   WORKDAY_CLI_UPDATE_TASK_SETTING,
   WORKDAY_END_STEPS,
   WORKDAY_END_TASK_SETTING,
-  type JudgeProgressCallback,
   type WorkdayContractState,
   type WorkdayEndContract,
   type WorkdayGuardState,
@@ -58,13 +53,7 @@ export {
   workdayEndAllowsDispatch,
 } from './workday-end-hold.js';
 
-const selectLastBuilder = db.prepare(
-  `SELECT agent_name AS agent FROM evaluations WHERE subject_kind = 'chain' AND role = 'builder' AND agent_name IS NOT NULL
-    ORDER BY rowid DESC LIMIT 1`,
-);
-
 export type {
-  JudgeProgressCallback,
   WorkdayEndContract,
   WorkdayGuardState,
   WorkdayRun,
@@ -91,8 +80,17 @@ export {
   workdayEndGuardPath,
 } from './workday-end-contract.js';
 
+/**
+ * The run this process drives. A run is stopped the moment this is no longer its id (cancel, restart,
+ * a newer run): a loop that finds itself stopped touches nothing, so it cannot overwrite a newer state.
+ */
 let activeRunId: string | null = null;
-let cancelRequested = false;
+/** When this process booted, to tell a live guard from one left over from before. */
+let bootAtMs = Date.now();
+/** Frees the hold and the active run once a finished run has had its chance to power the PC off. */
+let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+/** After "ready" the PC should go off: if it does not (trial run, guard gone), the hold is released after this. */
+const RELEASE_AFTER_READY_MS = { trial: 3 * 60_000, real: 10 * 60_000 } as const;
 /** Generation so a late step result cannot mutate a finished step. */
 let stepEpoch = 0;
 
@@ -105,14 +103,17 @@ export type WorkdayEndDeps = {
     name: string,
     opts: { deadlineAt: number; cancelled: () => boolean },
   ) => Promise<{ ok: boolean; detail: string; timedOut: boolean }>;
-  runJudge?: (progress?: JudgeProgressCallback) => Promise<{ detail: string; done: number | null; total: number | null }>;
+  runJudge?: (hooks: {
+    onProgress: (done: number, total: number) => void;
+    stopped: () => boolean;
+  }) => Promise<{ detail: string; done: number | null; total: number | null }>;
   runCleanup?: () => Promise<{ detail: string }>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
   evaluationOn?: () => boolean;
   judgeOn?: () => boolean;
   advanceBackupNextRun?: () => void;
-  /** Accepted for the judge; the default path leaves it unwired. */
-  judgeProgress?: JudgeProgressCallback;
+  /** Delay between "ready" and releasing the hold; tests shorten it. */
+  releaseAfterMs?: (probe: boolean) => number;
 };
 
 let testDeps: WorkdayEndDeps | null = null;
@@ -127,6 +128,29 @@ function clearHold(): void {
 
 function setHold(): void {
   setWorkdayEndDispatchHold(true);
+}
+
+function disarmRelease(): void {
+  if (releaseTimer) clearTimeout(releaseTimer);
+  releaseTimer = null;
+}
+
+function armRelease(run: WorkdayRun): void {
+  disarmRelease();
+  const ms = deps().releaseAfterMs?.(run.probe)
+    ?? (run.probe ? RELEASE_AFTER_READY_MS.trial : RELEASE_AFTER_READY_MS.real);
+  releaseTimer = setTimeout(() => {
+    releaseTimer = null;
+    if (activeRunId !== run.id) return;
+    clearHold();
+    activeRunId = null;
+  }, ms);
+  releaseTimer.unref?.();
+}
+
+/** True once this process no longer drives the run (cancelled, replaced, or the process restarted). */
+function stopped(run: WorkdayRun): boolean {
+  return activeRunId !== run.id;
 }
 
 function deps(): WorkdayEndDeps {
@@ -194,6 +218,7 @@ function stepById(run: WorkdayRun, id: WorkdayStepId): WorkdayStep {
 }
 
 function beginStep(run: WorkdayRun, id: WorkdayStepId, detail = ''): number {
+  if (stopped(run)) return stepEpoch;
   const step = stepById(run, id);
   step.state = 'running';
   step.startedAt = new Date(nowMs()).toISOString();
@@ -212,7 +237,7 @@ function finishStep(
   detail: string,
   counts?: { done: number | null; total: number | null },
 ): void {
-  if (epoch !== stepEpoch) return;
+  if (epoch !== stepEpoch || stopped(run)) return;
   const step = stepById(run, id);
   if (step.state !== 'running' && step.state !== 'waiting') return;
   step.state = state;
@@ -233,7 +258,7 @@ function patchStepCounts(
   total: number,
   detail?: string,
 ): void {
-  if (epoch !== stepEpoch) return;
+  if (epoch !== stepEpoch || stopped(run)) return;
   const step = stepById(run, id);
   if (step.state !== 'running') return;
   step.done = done;
@@ -282,7 +307,7 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   const limit = STEP_LIMIT_MS.missions;
   const outcome = await withStepTimeout(limit, runDeadline, async (deadline) => {
     while (nowMs() < deadline) {
-      if (cancelRequested) return 'cancelled' as const;
+      if (stopped(run)) return 'cancelled' as const;
       const still = list().filter((m) => ids.has(m.id));
       patchStepCounts(run, 'missions', epoch, total - still.length, total,
         still.length ? `${still.length} still running` : 'missions finished');
@@ -291,12 +316,7 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
     }
     return 'timeout' as const;
   });
-  if (cancelRequested) {
-    finishStep(run, 'missions', epoch, 'failed', 'cancelled', {
-      done: stepById(run, 'missions').done, total,
-    });
-    return;
-  }
+  if (stopped(run)) return;
   if (outcome.timedOut || outcome.value === 'timeout') {
     const still = list().filter((m) => ids.has(m.id)).length;
     finishStep(run, 'missions', epoch, 'timeout',
@@ -307,15 +327,11 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   finishStep(run, 'missions', epoch, 'done', 'running missions finished', { done: total, total });
 }
 
-async function defaultJudge(progress?: JudgeProgressCallback): Promise<{
-  detail: string; done: number | null; total: number | null;
-}> {
-  // progress is accepted and left unwired: evaluation*.ts is owned by another worker.
-  void progress;
-  const judged = await judgeFinishedJobs();
-  const row = selectLastBuilder.get() as { agent: string } | undefined;
-  let lessons = 0;
-  if (row?.agent) lessons = await reviewWaitingLessons(row.agent);
+async function defaultJudge(hooks: {
+  onProgress: (done: number, total: number) => void;
+  stopped: () => boolean;
+}): Promise<{ detail: string; done: number | null; total: number | null }> {
+  const { judged, lessons } = await askTheModel({ onProgress: hooks.onProgress, stopped: hooks.stopped });
   return {
     detail: `judged ${judged} job(s), reviewed ${lessons} lesson(s)`,
     done: judged + lessons,
@@ -335,12 +351,13 @@ async function stepJudge(run: WorkdayRun, epoch: number, runDeadline: number): P
     return;
   }
   const runJudge = deps().runJudge ?? defaultJudge;
-  const outcome = await withStepTimeout(STEP_LIMIT_MS.judge, runDeadline, async () =>
-    runJudge(deps().judgeProgress));
-  if (cancelRequested) {
-    finishStep(run, 'judge', epoch, 'failed', 'cancelled');
-    return;
-  }
+  const outcome = await withStepTimeout(STEP_LIMIT_MS.judge, runDeadline, async (deadline) =>
+    runJudge({
+      onProgress: (done, total) => patchStepCounts(run, 'judge', epoch, done, total),
+      // The time limit stops the work too: the race alone would leave it asking in the background.
+      stopped: () => stopped(run) || nowMs() >= deadline,
+    }));
+  if (stopped(run)) return;
   if (outcome.timedOut) {
     finishStep(run, 'judge', epoch, 'timeout', 'judge step reached its time limit');
     return;
@@ -365,10 +382,7 @@ async function defaultCleanup(): Promise<{ detail: string }> {
 async function stepCleanup(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
   const runCleanup = deps().runCleanup ?? defaultCleanup;
   const outcome = await withStepTimeout(STEP_LIMIT_MS.cleanup, runDeadline, () => runCleanup());
-  if (cancelRequested) {
-    finishStep(run, 'cleanup', epoch, 'failed', 'cancelled');
-    return;
-  }
+  if (stopped(run)) return;
   if (outcome.timedOut) {
     finishStep(run, 'cleanup', epoch, 'timeout', 'cleanup step reached its time limit');
     return;
@@ -394,11 +408,8 @@ async function stepCliUpdate(run: WorkdayRun, epoch: number, runDeadline: number
       cancelled: opts.cancelled,
     }));
   const outcome = await withStepTimeout(STEP_LIMIT_MS['cli-update'], runDeadline, async (deadline) =>
-    runCli(task, { deadlineAt: deadline, cancelled: () => cancelRequested }));
-  if (cancelRequested) {
-    finishStep(run, 'cli-update', epoch, 'failed', 'cancelled');
-    return;
-  }
+    runCli(task, { deadlineAt: deadline, cancelled: () => stopped(run) }));
+  if (stopped(run)) return;
   if (outcome.timedOut || outcome.value?.timedOut) {
     finishStep(run, 'cli-update', epoch, 'timeout', outcome.value?.detail || 'cli-update reached its time limit');
     return;
@@ -410,7 +421,8 @@ async function stepCliUpdate(run: WorkdayRun, epoch: number, runDeadline: number
   finishStep(run, 'cli-update', epoch, 'done', outcome.value.detail);
 }
 
-function defaultAdvanceBackupNextRun(): void {
+/** Moves the nightly backup past the coming night: the one just made covers it. */
+export function defaultAdvanceBackupNextRun(): void {
   const row = dbApi.getRoutine(BACKUP_ROUTINE_ID);
   if (!row || row.enabled !== 1) return;
   let nextAt: number;
@@ -419,8 +431,8 @@ function defaultAdvanceBackupNextRun(): void {
   } catch {
     nextAt = nowMs() + 24 * 60 * 60_000;
   }
-  // Past the coming night: if next is still tonight relative to now, skip once more.
-  const tomorrow = nowMs() + 12 * 60 * 60_000;
+  // The backup just made covers the next 24 hours: pressed at 14:00, 03:30 is 13.5 h away and would run again.
+  const tomorrow = nowMs() + 24 * 60 * 60_000;
   if (nextAt < tomorrow) {
     try {
       nextAt = nextRunFromCron(row.cron_expr, new Date(nextAt + 60_000));
@@ -440,10 +452,7 @@ async function stepBackup(run: WorkdayRun, epoch: number, runDeadline: number): 
   const runBackup = deps().runBackup ?? defaultBackup;
   const advance = deps().advanceBackupNextRun ?? defaultAdvanceBackupNextRun;
   const outcome = await withStepTimeout(STEP_LIMIT_MS.backup, runDeadline, () => runBackup());
-  if (cancelRequested) {
-    finishStep(run, 'backup', epoch, 'failed', 'cancelled');
-    return;
-  }
+  if (stopped(run)) return;
   if (outcome.timedOut) {
     finishStep(run, 'backup', epoch, 'timeout', 'backup step reached its time limit');
     return;
@@ -472,8 +481,10 @@ async function stepBackup(run: WorkdayRun, epoch: number, runDeadline: number): 
 
 async function runSteps(run: WorkdayRun): Promise<void> {
   const runDeadline = Date.parse(run.deadlineAt);
+  // Every step before the backup stops early enough that the backup, the most important one, still gets its turn.
+  const beforeBackup = runDeadline - STEP_LIMIT_MS.backup;
   const heartbeat = setInterval(() => {
-    if (activeRunId !== run.id) return;
+    if (stopped(run)) return;
     const live = getWorkdayRun(run.id);
     if (live && (live.state === 'running' || live.state === 'ready')) publishContract(live);
   }, CONTRACT_HEARTBEAT_MS);
@@ -481,7 +492,8 @@ async function runSteps(run: WorkdayRun): Promise<void> {
 
   try {
     for (const id of WORKDAY_END_STEPS) {
-      if (cancelRequested) break;
+      if (stopped(run)) break;
+      const bound = id === 'backup' ? runDeadline : beforeBackup;
       if (nowMs() >= runDeadline) {
         // Mark remaining waiting steps as timeout/skipped under the run limit.
         for (const step of run.steps) {
@@ -494,32 +506,33 @@ async function runSteps(run: WorkdayRun): Promise<void> {
         persist(run);
         break;
       }
+      if (nowMs() >= bound) {
+        const step = stepById(run, id);
+        step.state = 'timeout';
+        step.detail = 'left out: the time is kept for the backup';
+        step.endedAt = new Date(nowMs()).toISOString();
+        persist(run);
+        continue;
+      }
       const epoch = beginStep(run, id);
-      if (id === 'missions') await stepMissions(run, epoch, runDeadline);
-      else if (id === 'judge') await stepJudge(run, epoch, runDeadline);
-      else if (id === 'cleanup') await stepCleanup(run, epoch, runDeadline);
-      else if (id === 'cli-update') await stepCliUpdate(run, epoch, runDeadline);
-      else if (id === 'backup') await stepBackup(run, epoch, runDeadline);
+      if (id === 'missions') await stepMissions(run, epoch, bound);
+      else if (id === 'judge') await stepJudge(run, epoch, bound);
+      else if (id === 'cleanup') await stepCleanup(run, epoch, bound);
+      else if (id === 'cli-update') await stepCliUpdate(run, epoch, bound);
+      else if (id === 'backup') await stepBackup(run, epoch, bound);
     }
   } finally {
     clearInterval(heartbeat);
   }
 
+  // Cancelled, replaced or restarted meanwhile: the row, the contract and the hold belong to someone else now.
+  if (stopped(run)) return;
   const live = getWorkdayRun(run.id) ?? run;
-  if (cancelRequested || live.state === 'cancelled') {
-    live.state = 'cancelled';
-    live.endedAt = live.endedAt ?? new Date(nowMs()).toISOString();
-    clearHold();
-    activeRunId = null;
-    persist(live);
-    return;
-  }
   live.state = 'ready';
   live.endedAt = new Date(nowMs()).toISOString();
-  // Hold stays until cancel or process end: ready means power-off may proceed.
-  // Dispatch stay blocked until cancel/restart so nothing new starts during countdown.
+  // Ready means the power-off may proceed; dispatch stays held through the countdown, then the timer lets go.
   persist(live);
-  activeRunId = live.id;
+  armRelease(live);
 }
 
 export type StartWorkdayEndResult =
@@ -554,12 +567,16 @@ export async function startWorkdayEnd(opts: { probe: boolean }): Promise<StartWo
     startedAt: new Date(startedAtMs).toISOString(),
     deadlineAt,
   });
-  cancelRequested = false;
+  disarmRelease();
+  // Active from the start, so a cancel while the guard task starts is seen and the run can be stopped.
+  activeRunId = run.id;
   // Contract first, then the guard task (exact start order).
   publishContract(run);
 
   const startGuard = deps().startGuardTask ?? startScheduledTask;
   const started = await startGuard(task);
+  // Cancelled (or replaced) while the guard task started: stop here, set no hold, save nothing.
+  if (stopped(run)) return { ok: true, run: getWorkdayRun(run.id) ?? run };
   if (!started.ok) {
     run.state = 'cancelled';
     run.endedAt = new Date(nowMs()).toISOString();
@@ -590,17 +607,25 @@ export async function startWorkdayEnd(opts: { probe: boolean }): Promise<StartWo
   }
 
   setHold();
-  activeRunId = run.id;
   void runSteps(run).catch((err) => {
     console.error(`[workday-end] run failed: ${(err as Error).message}`);
+    if (stopped(run)) return;
     const live = getWorkdayRun(run.id);
     if (live && live.state === 'running') {
       live.state = 'ready';
       live.endedAt = new Date(nowMs()).toISOString();
       persist(live);
+      armRelease(live);
     }
   });
   return { ok: true, run: getWorkdayRun(run.id) ?? run };
+}
+
+/** Tells the guard to stand down for a run this process no longer drives: only the contract changes. */
+function cancelContractOf(run: WorkdayRun): void {
+  const contract = readWorkdayEndContract();
+  if (!contract || contract.runId !== run.id || contract.state === 'cancelled') return;
+  writeWorkdayEndContract({ ...contract, state: 'cancelled', updatedAt: new Date(nowMs()).toISOString() });
 }
 
 export function cancelWorkdayEnd(): { ok: true; run: WorkdayRun | null } | { ok: false; code: string; message: string } {
@@ -608,11 +633,14 @@ export function cancelWorkdayEnd(): { ok: true; run: WorkdayRun | null } | { ok:
   if (!id) return { ok: false, code: 'workday_end_idle', message: 'no workday-end run to cancel' };
   const run = getWorkdayRun(id);
   if (!run) return { ok: false, code: 'workday_end_idle', message: 'no workday-end run to cancel' };
-  if (run.state === 'cancelled' || run.state === 'interrupted') {
-    clearHold();
+  if (run.state === 'cancelled') return { ok: true, run };
+  if (activeRunId !== run.id) {
+    // Not driven by this process. An interrupted run keeps its row (it is what happened), but the guard may
+    // still be counting down for it. A finished one is no false report either: only the contract changes.
+    cancelContractOf(run);
     return { ok: true, run };
   }
-  cancelRequested = true;
+  disarmRelease();
   run.state = 'cancelled';
   run.endedAt = new Date(nowMs()).toISOString();
   for (const step of run.steps) {
@@ -635,13 +663,15 @@ export function cancelWorkdayEnd(): { ok: true; run: WorkdayRun | null } | { ok:
 
 /**
  * On daemon start: unfinished runs become `interrupted`, and the dispatch hold
- * is never restored.
+ * is never restored. The contract is left alone: a restart after a crash must not
+ * tell the guard to stand down, it sees the stale file and powers the PC off.
  */
 export function recoverWorkdayEndOnBoot(): WorkdayRun[] {
   clearHold();
+  disarmRelease();
   activeRunId = null;
-  cancelRequested = false;
   stepEpoch += 1;
+  bootAtMs = nowMs();
   const unfinished = listUnfinishedWorkdayRuns();
   const out: WorkdayRun[] = [];
   for (const run of unfinished) {
@@ -659,15 +689,6 @@ export function recoverWorkdayEndOnBoot(): WorkdayRun[] {
       }
     }
     saveWorkdayRun(run);
-    // Do not leave a stale "running" contract after restart.
-    writeWorkdayEndContract({
-      runId: run.id,
-      state: 'cancelled',
-      probe: run.probe,
-      step: currentStepId(run),
-      updatedAt: new Date(nowMs()).toISOString(),
-      deadlineAt: run.deadlineAt,
-    });
     out.push(run);
   }
   return out;
@@ -678,15 +699,31 @@ export type WorkdayEndStatus = {
   guardTask: string | null;
   cliUpdateTask: string | null;
   hold: boolean;
+  /** The latest run, only while this process drives it. */
   current: WorkdayRun | null;
   last: WorkdayRun | null;
   guard: WorkdayGuardState | null;
   contract: WorkdayEndContract | null;
+  /** True when a cancel still does something: the active run, or a guard that is still counting for an earlier one. */
+  cancellable: boolean;
 };
+
+function guardStillCountsFor(run: WorkdayRun, guard: WorkdayGuardState | null, contract: WorkdayEndContract | null): boolean {
+  if (!guard || guard.runId !== run.id) return false;
+  if (guard.state !== 'watching' && guard.state !== 'countdown') return false;
+  if (contract && contract.runId === run.id && contract.state === 'cancelled') return false;
+  const at = Date.parse(guard.at);
+  const fresh = Number.isFinite(at) && at >= bootAtMs;
+  return fresh || nowMs() < Date.parse(run.deadlineAt);
+}
 
 export function workdayEndStatus(): WorkdayEndStatus {
   const last = latestWorkdayRun();
-  const current = last && (last.state === 'running' || last.state === 'ready') ? last : null;
+  const active = last !== null && activeRunId === last.id;
+  const current = active && last && (last.state === 'running' || last.state === 'ready') ? last : null;
+  const guard = readWorkdayGuardState();
+  const contract = readWorkdayEndContract();
+  const orphan = last !== null && !active && last.state !== 'cancelled' && guardStillCountsFor(last, guard, contract);
   return {
     configured: workdayEndConfigured(),
     guardTask: workdayEndGuardTaskName() || null,
@@ -694,16 +731,18 @@ export function workdayEndStatus(): WorkdayEndStatus {
     hold: isWorkdayEndDispatchHeld(),
     current,
     last,
-    guard: readWorkdayGuardState(),
-    contract: readWorkdayEndContract(),
+    guard,
+    contract,
+    cancellable: current !== null || orphan,
   };
 }
 
 /** Test-only: reset in-memory orchestration state. */
 export function resetWorkdayEndForTest(): void {
   clearHold();
+  disarmRelease();
   activeRunId = null;
-  cancelRequested = false;
   stepEpoch = 0;
+  bootAtMs = Date.now();
   testDeps = null;
 }
