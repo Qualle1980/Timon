@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  changedSince, inspectPath, parseProtectedPaths, protectionRefusal, syntaxRefusal, type PathSnapshot, type ProtectionContext,
+  changedSince, inspectPath, nodeDisk, parseProtectedPaths, protectionRefusal, syntaxRefusal, type DiskApi, type PathSnapshot, type ProtectionContext,
 } from './path-delete-rules.js';
 
 const WIN: ProtectionContext = {
@@ -90,7 +90,6 @@ test('inspect: a folder is counted, a missing path and a relative one are refuse
     assert.equal(r.snapshot.dirs, 1);
     assert.equal(r.snapshot.bytes, 11);
     assert.equal(r.snapshot.empty, false);
-    assert.equal(r.snapshot.bounded, false);
   }
   assert.equal(inspectPath(join(ROOT, 'nope'), HERE()).ok, false);
   assert.equal(inspectPath('data', HERE()).ok, false);
@@ -138,22 +137,49 @@ test('inspect: a git repository, a registered project, a mission folder and a li
   assert.equal(viaLink.ok, false);
 });
 
-test('inspect: counting stops at its limit and says so (Wrong: a huge folder is walked for minutes)', () => {
+test('inspect: a folder too big to count whole is refused, never carded with a lower bound (Wrong: size, long paths and repositories stay unchecked)', () => {
   const big = join(ROOT, 'big');
   mkdirSync(big);
   for (let i = 0; i < 12; i++) writeFileSync(join(big, `f${i}.txt`), 'x');
   const r = inspectPath(big, HERE(), undefined, { maxEntries: 5, maxMs: 4000 });
-  assert.ok(r.ok && r.snapshot.bounded);
+  assert.equal(r.ok, false);
+  assert.match((r as { reason: string }).reason, /too many files to check safely/);
+  // The time limit refuses the same way.
+  let t = 0;
+  const slow = inspectPath(big, HERE(), { ...nodeDisk, now: () => (t += 5000) });
+  assert.equal(slow.ok, false);
+  // Within the limit it passes.
+  assert.ok(inspectPath(big, HERE(), undefined, { maxEntries: 50, maxMs: 4000 }).ok);
+});
+
+test('inspect: an entry that cannot be read refuses the folder; one that vanished is skipped (Wrong: a hidden link or repository is skipped silently)', () => {
+  const dir = join(ROOT, 'unreadable');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'a.txt'), 'x');
+  writeFileSync(join(dir, 'b.txt'), 'x');
+  const failing = (code: string): DiskApi => ({
+    ...nodeDisk,
+    lstat: (p) => {
+      if (p.endsWith('b.txt')) throw Object.assign(new Error(code), { code });
+      return nodeDisk.lstat(p);
+    },
+  });
+  const denied = inspectPath(dir, HERE(), failing('EACCES'));
+  assert.equal(denied.ok, false);
+  assert.match((denied as { reason: string }).reason, /cannot be read/);
+  const gone = inspectPath(dir, HERE(), failing('ENOENT'));
+  assert.ok(gone.ok && gone.snapshot.files === 1);
 });
 
 test('changedSince: a replaced, grown or no longer empty path is not the one shown (Wrong: the yes covers other contents)', () => {
-  const base: PathSnapshot = { path: 'D:\\x', name: 'x', kind: 'directory', files: 5, dirs: 1, bytes: 1000, empty: false, bounded: false, longestPath: 20, identity: '1:2:3' };
+  const base: PathSnapshot = { path: 'D:\\x', name: 'x', kind: 'directory', files: 5, dirs: 1, bytes: 1000, empty: false, longestPath: 20, identity: '1:2:3' };
   assert.equal(changedSince(base, { ...base }), null);
-  assert.equal(changedSince(base, { ...base, files: 8 }), null, 'a few files more is the same folder');
+  assert.equal(changedSince(base, { ...base, files: 3, bytes: 500 }), null, 'less is fine');
   assert.match(changedSince(base, { ...base, identity: '1:9:3' }) ?? '', /not the same/);
   assert.match(changedSince(base, { ...base, kind: 'file' }) ?? '', /file/);
-  assert.match(changedSince(base, { ...base, files: 100 }) ?? '', /more files/);
-  assert.match(changedSince(base, { ...base, bytes: 50_000_000 }) ?? '', /bigger/);
+  assert.match(changedSince(base, { ...base, files: 6 }) ?? '', /more files/, 'one file more asks again');
+  assert.match(changedSince(base, { ...base, dirs: 2 }) ?? '', /more folders/);
+  assert.match(changedSince(base, { ...base, bytes: 1001 }) ?? '', /bigger/, 'one byte more asks again');
   const empty = { ...base, files: 0, dirs: 0, bytes: 0, empty: true };
   assert.match(changedSince(empty, { ...empty, files: 1, empty: false }) ?? '', /was empty/);
   assert.match(changedSince(base, { ...base, path: 'D:\\y' }) ?? '', /somewhere else/);

@@ -81,19 +81,29 @@ function Get-BinRefusal($it) {
   if ([int]$it.longestPath -gt ${WINDOWS_RECYCLE_MAX_PATH}) { return 'a path inside it is too long for the Recycle Bin: Windows would delete it for good' }
   if ((Get-PolicyValue 'HKLM' 'NoRecycleFiles') -eq 1 -or (Get-PolicyValue 'HKCU' 'NoRecycleFiles') -eq 1) { return 'a policy of this computer turns the Recycle Bin off' }
   $capacity = [double]$drive.TotalSize * 0.05
+  # The bin's own settings. Which volume this is must be known: without it "delete at once" cannot
+  # be ruled out, and the shell would then delete for good.
+  $bb = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket'
+  $letter = $root.Substring(0, 2)
   try {
-    $letter = $root.Substring(0, 2)
     $vol = Get-CimInstance Win32_Volume -Filter ("DriveLetter='" + $letter + "'") -ErrorAction Stop
-    if ($vol -and $vol.DeviceID -match '(\\{[0-9A-Fa-f-]+\\})') {
-      $key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volumes\\' + $Matches[1]
-      if (-not (Test-Path -LiteralPath $key)) { $key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\' + $Matches[1] }
-      if (Test-Path -LiteralPath $key) {
-        $props = Get-ItemProperty -LiteralPath $key
-        if ($props.NukeOnDelete -eq 1) { return 'the Recycle Bin of this drive is set to delete at once' }
-        if ($props.MaxCapacity -gt 0) { $capacity = [double]$props.MaxCapacity * 1MB }
-      }
+    $id = if ($vol -and $vol.DeviceID -match '(\\{[0-9A-Fa-f-]+\\})') { $Matches[1] } else { $null }
+  } catch { $id = $null }
+  if (-not $id) { return 'the volume of this drive could not be identified, so its Recycle Bin settings cannot be checked' }
+  # A global "delete at once" setting, where one exists.
+  foreach ($k in @($bb, ($bb + '\\Volume'))) {
+    if (Test-Path -LiteralPath $k) {
+      $g = Get-ItemProperty -LiteralPath $k
+      if ($g.NukeOnDelete -eq 1) { return 'the Recycle Bin is set to delete at once' }
     }
-  } catch { }
+  }
+  # The key of this drive is missing when its bin was never used: the defaults then stand.
+  $key = $bb + '\\Volume\\' + $id
+  if (Test-Path -LiteralPath $key) {
+    $props = Get-ItemProperty -LiteralPath $key
+    if ($props.NukeOnDelete -eq 1) { return 'the Recycle Bin of this drive is set to delete at once' }
+    if ($props.MaxCapacity -gt 0) { $capacity = [double]$props.MaxCapacity * 1MB }
+  }
   $limit = [math]::Floor($capacity / 4)
   if ([double]$it.bytes -gt $limit) { return ('too big for the Recycle Bin of this drive (' + [math]::Round([double]$it.bytes / 1MB) + ' MB, at most ' + [math]::Round($limit / 1MB) + ' MB): Windows would delete it for good') }
   return $null
@@ -132,7 +142,8 @@ foreach ($it in $items) {
     if (Test-BinRecord $path $since) { [void]$results.Add(@{ path = $path; ok = $true }) }
     else { [void]$results.Add(@{ path = $path; ok = $false; error = 'the path is gone but the Recycle Bin holds no record of it: it may have been deleted for good' }) }
   } catch {
-    [void]$results.Add(@{ path = $path; ok = $false; error = [string]$_.Exception.Message })
+    $left = if (Test-Path -LiteralPath $path) { ' (it is still there)' } else { '' }
+    [void]$results.Add(@{ path = $path; ok = $false; error = ([string]$_.Exception.Message + $left) })
   }
 }
 $json = ConvertTo-Json -InputObject @($results) -Compress -Depth 4
@@ -147,6 +158,8 @@ export type TrashDeps = {
   env?: NodeJS.ProcessEnv;
   /** Whether a path still exists (a link counts as existing). */
   exists?: (path: string) => boolean;
+  /** How long a move may run before it is stopped; the tests shorten it. */
+  timeoutMs?: number;
 };
 
 function lexists(path: string): boolean {
@@ -180,7 +193,7 @@ async function windowsRun(items: TrashItem[], mode: 'check' | 'run', deps: Trash
   const out = await run(
     exec, 'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-    env, mode === 'run' ? TRASH_TIMEOUT_MS : PREFLIGHT_TIMEOUT_MS,
+    env, mode === 'run' ? (deps.timeoutMs ?? TRASH_TIMEOUT_MS) : PREFLIGHT_TIMEOUT_MS,
   );
   const exists = deps.exists ?? lexists;
   const answer = parseAnswer(out.stdout);
@@ -239,7 +252,7 @@ export async function moveToTrash(items: TrashItem[], deps: TrashDeps = {}): Pro
     const args = platform === 'darwin'
       ? ['osascript', ['-e', 'on run argv', '-e', 'set p to item 1 of argv', '-e', 'tell application "Finder" to delete (POSIX file p as alias)', '-e', 'end run', it.path]] as const
       : ['gio', ['trash', '--', it.path]] as const;
-    const out = await run(exec, args[0], [...args[1]], env, TRASH_TIMEOUT_MS);
+    const out = await run(exec, args[0], [...args[1]], env, deps.timeoutMs ?? TRASH_TIMEOUT_MS);
     // The disk decides, not the exit code: a tool that is missing leaves the path where it was.
     if (!exists(it.path)) outcomes.push({ path: it.path, ok: true });
     else outcomes.push({ path: it.path, ok: false, error: out.code === 0 ? 'it is still there after the move' : `${args[0]} could not move it to the trash${args[0] === 'gio' ? ' (is gio installed?)' : ''}` });

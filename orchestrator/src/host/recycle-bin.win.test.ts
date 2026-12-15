@@ -10,6 +10,7 @@
 import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,4 +66,52 @@ test('the script carries no path: paths travel in the environment (Wrong: a path
   assert.match(WINDOWS_TRASH_SCRIPT, /\$env:TIMON_TRASH_ITEMS/);
   assert.match(WINDOWS_TRASH_SCRIPT, /SendToRecycleBin/);
   assert.doesNotMatch(WINDOWS_TRASH_SCRIPT, /Remove-Item|\.Delete\(|rmdir|\bdel\b/i);
+});
+
+/** Holds `file` open without sharing for deleting, in another process, until it is killed. */
+async function holdOpen(file: string): Promise<{ stop: () => void }> {
+  const script = `$f = [IO.File]::Open($env:HOLD_PATH, 'Open', 'ReadWrite', 'None'); [Console]::Out.WriteLine('held'); Start-Sleep -Seconds 120`;
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, HOLD_PATH: file }, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the holder did not start')), 20_000);
+    child.stdout.on('data', (d: Buffer) => { if (String(d).includes('held')) { clearTimeout(timer); resolve(); } });
+    child.on('error', reject);
+  });
+  return { stop: () => { child.kill(); } };
+}
+
+test('a folder holding a locked file stays whole, is reported as still there, and ends within the time limit (Wrong: half moved, or a dialog that never ends)', { skip }, async () => {
+  const root = scratchRoot();
+  const dir = join(root, 'locked folder');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'a-free.txt'), 'free');
+  writeFileSync(join(dir, 'z-locked.txt'), 'locked');
+  const holder = await holdOpen(join(dir, 'z-locked.txt'));
+  try {
+    const started = Date.now();
+    const out = await moveToTrash([{ path: dir, kind: 'directory', bytes: 20, longestPath: dir.length + 20 }], { timeoutMs: 15_000 });
+    const took = Date.now() - started;
+    assert.equal(out[0]!.ok, false, JSON.stringify(out));
+    assert.match(out[0]!.error ?? '', /still there/);
+    assert.ok(took < 25_000, `ended within the limit plus the shell start (${took} ms)`);
+    assert.ok(existsSync(dir), 'the folder is still there');
+    assert.ok(existsSync(join(dir, 'a-free.txt')), 'nothing was partly removed');
+    assert.ok(existsSync(join(dir, 'z-locked.txt')));
+    console.log(`[locked-file] took ${took} ms, answer: ${JSON.stringify(out)}`);
+  } finally {
+    holder.stop();
+  }
+});
+
+test('a move that outlives its time limit is stopped and the state is read from the disk (Wrong: a hung shell is waited for forever)', { skip }, async () => {
+  const root = scratchRoot();
+  const dir = join(root, 'slow folder');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'a.txt'), 'x');
+  const out = await moveToTrash([{ path: dir, kind: 'directory', bytes: 1, longestPath: dir.length + 6 }], { timeoutMs: 1 });
+  assert.equal(out[0]!.ok, false);
+  assert.match(out[0]!.error ?? '', /took too long/);
+  assert.ok(existsSync(join(dir, 'a.txt')));
 });

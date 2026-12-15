@@ -311,3 +311,20 @@ test('route: anonymous 401, the daemon token 403, a worker 403, only the General
   resolvePermission(cardOf(g.missionId)!.id, { behavior: 'deny', message: 'test over' }, 'user');
   await answerOf(g.missionId);
 });
+
+test('one single file added after the card asks again (Wrong: a tolerance lets unseen files go with the yes)', async () => {
+  const calls: Calls = { preflight: 0, trash: [] };
+  fakeTrash(calls);
+  const g = general();
+  const a = makeDir('a', 3);
+  await requestPathDelete(g, [a], '');
+  writeFileSync(join(a, 'one-more.txt'), 'x');
+  resolvePermission(cardOf(g.missionId)!.id, { behavior: 'allow' }, 'user');
+  const message = await answerOf(g.missionId);
+  assert.match(message, /more files than the person was shown \(3, now 4\)/);
+  assert.equal(calls.trash.length, 0);
+  assert.ok(existsSync(a));
+  const again = cardOf(g.missionId);
+  assert.ok(again, 'a new card is open');
+  resolvePermission(again!.id, { behavior: 'deny', message: 'no' }, 'user');
+});

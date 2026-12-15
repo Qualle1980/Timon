@@ -184,8 +184,6 @@ export type PathSnapshot = {
   bytes: number;
   /** True when the folder has nothing inside it. */
   empty: boolean;
-  /** True when counting stopped at its limit: the figures are lower bounds. */
-  bounded: boolean;
   longestPath: number;
   /** Which object it is on disk (volume, file id, creation time). */
   identity: string;
@@ -248,12 +246,12 @@ export function inspectPath(
   let dirs = 0;
   let bytes = kind === 'file' ? st.size : 0;
   let longest = real.length;
-  let bounded = false;
+  let tooMany = false;
   if (kind === 'directory') {
     const started = disk.now();
     const stack: string[] = [real];
     let seen = 0;
-    while (stack.length > 0 && !bounded) {
+    while (stack.length > 0 && !tooMany) {
       const dir = stack.pop()!;
       let names: string[];
       try { names = disk.readdir(dir); } catch { return { ok: false, reason: `a folder inside it cannot be read: ${dir}` }; }
@@ -261,15 +259,23 @@ export function inspectPath(
         if (name === '.git') return { ok: false, reason: `it is or holds a git repository (${api.join(dir, name)}): repositories are never deleted this way` };
         const full = api.join(dir, name);
         let s: Stats;
-        try { s = disk.lstat(full); } catch { continue; }
+        try { s = disk.lstat(full); } catch (err) {
+          // Gone since the listing: nothing to count. Anything else (access denied, a broken name)
+          // hides what is inside, and a hidden entry could be a link or a repository.
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          return { ok: false, reason: `an entry inside it cannot be read (${full}): it cannot be checked safely` };
+        }
         if (s.isSymbolicLink()) return { ok: false, reason: `it holds a link or junction (${full}): a link is never followed or deleted` };
         seen += 1;
         if (full.length > longest) longest = full.length;
         if (s.isDirectory()) { dirs += 1; stack.push(full); } else { files += 1; bytes += s.size; }
-        if (seen >= limits.maxEntries || disk.now() - started > limits.maxMs) { bounded = true; break; }
+        if (seen >= limits.maxEntries || disk.now() - started > limits.maxMs) { tooMany = true; break; }
       }
     }
   }
+  // A count that stopped early leaves size, longest path, repositories and links unchecked:
+  // never a card for it, on any system.
+  if (tooMany) return { ok: false, reason: `it holds too many files to check safely (more than ${limits.maxEntries} entries, or counting took too long): delete it by hand or in smaller parts` };
   const snapshot: PathSnapshot = {
     path: real,
     ...(compareKey(real, ctx.platform) !== compareKey(given, ctx.platform) ? { resolvedFrom: raw } : {}),
@@ -279,7 +285,6 @@ export function inspectPath(
     dirs,
     bytes,
     empty: kind === 'directory' && files === 0 && dirs === 0,
-    bounded,
     longestPath: longest,
     identity: identityOf(real),
   };
@@ -288,15 +293,16 @@ export function inspectPath(
 
 /**
  * Why a click on an older card no longer covers the path, or null when what is there is still
- * what the person was shown. "Still": the same object, the same kind, empty stays empty, and
- * no real growth (more than a tenth, and more than ten files or a megabyte).
+ * what the person was shown: the same object, the same kind, and nothing added (no more files,
+ * folders or bytes than on the card; less is fine).
  */
 export function changedSince(before: PathSnapshot, now: PathSnapshot): string | null {
   if (before.path !== now.path) return 'the path resolves somewhere else now';
   if (before.identity !== now.identity) return 'it is not the same folder or file any more (it was replaced)';
   if (before.kind !== now.kind) return 'it changed from a file to a folder or back';
   if (before.empty && !now.empty) return 'it was empty when the person was asked and holds something now';
-  if (now.files > before.files + Math.max(10, before.files * 0.1)) return `it holds more files than the person was shown (${before.files}, now ${now.files})`;
-  if (now.bytes > before.bytes + Math.max(1_048_576, before.bytes * 0.1)) return 'it is much bigger than when the person was asked';
+  if (now.files > before.files) return `it holds more files than the person was shown (${before.files}, now ${now.files})`;
+  if (now.dirs > before.dirs) return `it holds more folders than the person was shown (${before.dirs}, now ${now.dirs})`;
+  if (now.bytes > before.bytes) return 'it is bigger than when the person was asked';
   return null;
 }
