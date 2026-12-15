@@ -109,3 +109,8 @@ test('a quiet rule says why it is quiet', () => {
   assert.match(quiet('harmful'), /Marked harmful several times/);
   assert.match(quiet('unhelped'), /Did not prevent its error 2 times/);
 });
+
+test('the rule book says how many of its places are taken, when the daemon bounds it', () => {
+  assert.match(html(summary({ rules: 25, bookUsed: 23, bookMax: 40 })), /Rule book: 23 of 40 places/);
+  assert.doesNotMatch(html(summary({ rules: 25 })), /Rule book/);
+});

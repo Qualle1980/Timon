@@ -166,6 +166,8 @@
       "harmsHint": "No task is shown this rule any more until you keep it.",
       "pin": "Pin",
       "unpin": "Unpin",
+      "pinHint": "A pinned rule never loses its place, and the General is told it too, from the next day on.",
+      "book": "Rule book: {used} of {max} places",
       "ruleFailed": "Could not save it.",
       "dormantReason": {
         "harmful": "Marked harmful several times, no longer shown: {advice}",

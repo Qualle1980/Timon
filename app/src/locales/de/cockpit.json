@@ -171,6 +171,8 @@
       "harmsHint": "Die Regel wird keiner Aufgabe mehr gezeigt, bis du sie wieder einschaltest.",
       "pin": "Festhalten",
       "unpin": "Loslassen",
+      "pinHint": "Eine festgehaltene Regel verliert ihren Platz nie, und auch der General bekommt sie, ab dem nächsten Tag.",
+      "book": "Regelbuch: {used} von {max} Plätzen",
       "ruleFailed": "Speichern fehlgeschlagen.",
       "dormantReason": {
         "harmful": "Mehrfach als schädlich markiert, wird nicht mehr gezeigt: {advice}",

@@ -33,6 +33,7 @@ import { generalKeepsBackend } from './general-fallback.js';
 import { workerPlaces } from './worker-places.js';
 import { GENERAL_REMEMBER_BLOCK } from './general/remember.js';
 import { coreCardBlock } from './core-card.js';
+import { playbookCardBlock } from './playbook-card.js';
 import { configuredVaultRoot as writableVaultRoot } from './vault.js';
 import {
   clearSteerSendStarted, generalEventField, generalGate, GeneralTurnError, linkQueuedSteer, recordLaunchStarted,
@@ -3500,7 +3501,8 @@ async function spawnTurn(args: {
   const rememberBlock = keepsMemory && !readOnlyTools && writableVaultRoot() ? GENERAL_REMEMBER_BLOCK : '';
   // The rules the person confirmed, for the same two (`core-card.ts`): made once a day so
   // the prefix stays identical for the cache, and empty when nothing is confirmed.
-  const coreCard = keepsMemory ? coreCardBlock() : '';
+  // The learned rules they pinned follow (`playbook-card.ts`), under the same terms.
+  const coreCard = keepsMemory ? coreCardBlock() + playbookCardBlock() : '';
   const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '') + rememberBlock + coreCard
     + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj, leanGeneralPrompt);
 

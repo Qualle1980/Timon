@@ -5,7 +5,7 @@
  *
  * Two sources, both from Timon's own database and never from the text of a vault note:
  * - every rule (an error recorded at least twice, in any project) that occurred in this kind of
- *   task; a review is also told the rules of the code it reviews;
+ *   task, the most useful first (`playbook.ts`); a review is also told the rules of the code it reviews;
  * - up to three verified lessons of the task's own project.
  * A candidate that is only observed never gets here: what an agent says about its own work is no
  * evidence. Each line is masked and scanned again, and the block is bounded.
