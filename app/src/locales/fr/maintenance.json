@@ -70,6 +70,14 @@
         "failed": "Échoué",
         "skipped": "Ignoré",
         "timeout": "Délai dépassé"
+      },
+      "reasons": {
+        "judgeOff": "L’évaluation par le modèle est désactivée",
+        "updateTaskNotSet": "Aucune tâche de mise à jour configurée",
+        "interrupted": "Exécution interrompue (TIMON a redémarré)",
+        "cancelled": "Annulé",
+        "keptForBackup": "Ignoré pour laisser du temps à la sauvegarde",
+        "runLimit": "L’exécution a atteint sa limite de temps"
       }
     }
   }

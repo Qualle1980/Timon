@@ -70,6 +70,14 @@
         "failed": "Failed",
         "skipped": "Skipped",
         "timeout": "Timed out"
+      },
+      "reasons": {
+        "judgeOff": "Model judgement is switched off",
+        "updateTaskNotSet": "No update task set up",
+        "interrupted": "Run interrupted (TIMON restarted)",
+        "cancelled": "Cancelled",
+        "keptForBackup": "Left out so the backup has time",
+        "runLimit": "The run reached its time limit"
       }
     }
   }

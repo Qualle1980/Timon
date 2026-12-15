@@ -10,6 +10,8 @@ import {
   formatDuration,
   isActiveRun,
   orderReportSteps,
+  panelRun,
+  stepReasonKey,
   runDurationMs,
   shouldShowMorningReport,
   stepCountLabel,
@@ -62,6 +64,7 @@ test('shouldShowMorningReport hides dismissed, running, and incomplete rows', ()
   assert.equal(shouldShowMorningReport(run({ reportDismissed: true }), now), false);
   assert.equal(shouldShowMorningReport(run({ state: 'ready' }), now), true);
   assert.equal(shouldShowMorningReport(run({ state: 'interrupted' }), now), true);
+  assert.equal(shouldShowMorningReport(run({ state: 'cancelled' }), now), false, 'stopped on purpose: no report');
 });
 
 test('runDurationMs and formatDuration', () => {
@@ -86,4 +89,26 @@ test('stepCountLabel and isActiveRun', () => {
   assert.equal(isActiveRun(run({ state: 'running' })), true);
   assert.equal(isActiveRun(run({ state: 'ready' })), true);
   assert.equal(isActiveRun(run({ state: 'cancelled' })), false);
+});
+
+const baseStatus = {
+  configured: true, guardTask: 'g', cliUpdateTask: null, hold: false, current: null, last: null, guard: null, contract: null,
+};
+
+test('panelRun shows the active run, or an earlier one only while a cancel still does something', () => {
+  const old = run({ state: 'interrupted' });
+  assert.equal(panelRun(null), null);
+  assert.equal(panelRun({ ...baseStatus, last: old }), null, 'a stale interrupted run is a report, not a panel');
+  assert.equal(panelRun({ ...baseStatus, last: old, cancellable: true }), old, 'its guard still counts down');
+  const live = run({ id: 'r2', state: 'running' });
+  assert.equal(panelRun({ ...baseStatus, current: live, last: live, cancellable: true }), live);
+});
+
+test('stepReasonKey knows the daemon reasons and nothing else', () => {
+  const key = (detail: string) => stepReasonKey(step({ id: 'judge', state: 'skipped', detail }));
+  assert.equal(key('evaluator is off (TIMON_EVALUATION_ENABLED)'), 'judgeOff');
+  assert.equal(key('evaluation_judge is not in TIMON_BACKGROUND_MODEL_CALLS'), 'judgeOff');
+  assert.equal(key('TIMON_WORKDAY_CLI_UPDATE_TASK is empty'), 'updateTaskNotSet');
+  assert.equal(key('interrupted by daemon restart'), 'interrupted');
+  assert.equal(key('Exited with code 1: boom'), null);
 });

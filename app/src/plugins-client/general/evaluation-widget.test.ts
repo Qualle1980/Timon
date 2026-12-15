@@ -260,3 +260,8 @@ test('the judgement line has its German wording, with the model named or not', (
     setLocale('en');
   }
 });
+
+test('no judgement line, no empty list item, when there is nothing to say', () => {
+  const text = html({ summary: summary({ judgements: { today: 1, cap: 5, allowed: true, running: false, open: 0, model: 'Opus' } }), failed: false });
+  assert.doesNotMatch(text, /<li><\/li>/);
+});

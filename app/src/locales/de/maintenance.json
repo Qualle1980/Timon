@@ -70,6 +70,14 @@
         "failed": "Fehlgeschlagen",
         "skipped": "Übersprungen",
         "timeout": "Zeitüberschreitung"
+      },
+      "reasons": {
+        "judgeOff": "Bewertung durch das Modell ist aus",
+        "updateTaskNotSet": "Keine Update-Aufgabe eingerichtet",
+        "interrupted": "Lauf unterbrochen (TIMON wurde neu gestartet)",
+        "cancelled": "Abgebrochen",
+        "keptForBackup": "Ausgelassen, damit die Sicherung Zeit hat",
+        "runLimit": "Zeitgrenze des Laufs erreicht"
       }
     }
   }

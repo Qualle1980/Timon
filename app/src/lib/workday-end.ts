@@ -44,6 +44,8 @@ export type WorkdayEndStatus = {
   last: WorkdayRun | null;
   guard: WorkdayGuardState | null;
   contract: { runId: string; state: string; probe: boolean; step: string | null; updatedAt: string; deadlineAt: string } | null;
+  /** True while a cancel still does something: the active run, or a guard still counting for an earlier one. */
+  cancellable?: boolean;
 };
 
 const FAIL_STATES = new Set<WorkdayStepState>(['failed', 'timeout']);
@@ -62,7 +64,8 @@ export function orderReportSteps(steps: readonly WorkdayStep[]): WorkdayStep[] {
 export function shouldShowMorningReport(run: WorkdayRun | null | undefined, nowMs: number = Date.now()): boolean {
   if (!run || run.reportDismissed) return false;
   if (run.state === 'running') return false;
-  if (run.state !== 'ready' && run.state !== 'interrupted' && run.state !== 'cancelled') return false;
+  // A cancelled run was stopped on purpose: it needs no report.
+  if (run.state !== 'ready' && run.state !== 'interrupted') return false;
   // Show after the run ended (morning or later the same night once ready is past).
   const ended = run.endedAt ? Date.parse(run.endedAt) : NaN;
   if (!Number.isFinite(ended)) return false;
@@ -98,4 +101,27 @@ export function stepCountLabel(step: WorkdayStep): { done: number; total: number
 
 export function isActiveRun(run: WorkdayRun | null | undefined): boolean {
   return !!run && (run.state === 'running' || run.state === 'ready');
+}
+
+/** The run the panel shows: the one this daemon drives, else an earlier one whose guard still counts down. */
+export function panelRun(status: WorkdayEndStatus | null | undefined): WorkdayRun | null {
+  if (!status) return null;
+  if (isActiveRun(status.current)) return status.current;
+  return status.cancellable && status.last ? status.last : null;
+}
+
+/** Locale keys (under `maintenance.workdayEnd.reasons`) for the daemon's English step details we know. */
+const REASONS: ReadonlyArray<[RegExp, string]> = [
+  [/TIMON_EVALUATION_ENABLED|evaluation_judge is not in/, 'judgeOff'],
+  [/TIMON_WORKDAY_CLI_UPDATE_TASK is empty/, 'updateTaskNotSet'],
+  [/interrupted by daemon restart/, 'interrupted'],
+  [/^cancelled$/, 'cancelled'],
+  [/time is kept for the backup/, 'keptForBackup'],
+  [/2-hour limit/, 'runLimit'],
+];
+
+/** Short reason key for a step's detail, or null when the detail is not one we know. */
+export function stepReasonKey(step: WorkdayStep): string | null {
+  for (const [pattern, key] of REASONS) if (pattern.test(step.detail)) return key;
+  return null;
 }

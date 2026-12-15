@@ -260,6 +260,7 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
       onVote={onVote}
     />
   );
+  const judgeLine = summary.judgements ? judgeProgress(summary.judgements) : null;
   const agreement = summary.agreementRate === null
     ? t(`${K}.agreementNone`)
     : t(`${K}.agreement`, { percent: agreementPercent(summary.agreementRate) });
@@ -285,7 +286,7 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
         <li>{t(`${K}.ciFirstGreen`, { count: summary.ciFirstGreen.count, of: summary.ciFirstGreen.of })}</li>
         <li>{t(`${K}.corrections`, { n: summary.personCorrections })}</li>
         <li>{agreement}</li>
-        {summary.judgements ? <li>{judgeProgress(summary.judgements)}</li> : null}
+        {judgeLine ? <li>{judgeLine}</li> : null}
         {summary.judgements?.allowed ? (
           <li>{t(`${K}.judgementsToday`, { today: summary.judgements.today, cap: summary.judgements.cap })}</li>
         ) : null}

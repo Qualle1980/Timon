@@ -14,16 +14,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { responseErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { useMe } from '@/hooks/use-me';
 import {
   countdownSeconds,
   formatDuration,
-  isActiveRun,
   orderReportSteps,
+  panelRun,
   runDurationMs,
   shouldShowMorningReport,
   stepCountLabel,
+  stepReasonKey,
   type WorkdayEndStatus,
   type WorkdayRun,
   type WorkdayStep,
@@ -61,12 +63,15 @@ async function fetchStatus(): Promise<WorkdayEndStatus | null> {
 
 function StepRow({ step }: { step: WorkdayStep }): ReactElement {
   const counts = stepCountLabel(step);
+  const reason = stepReasonKey(step);
+  // The daemon's own English detail is only a hint on a step that went wrong, never printed in the UI.
+  const raw = (step.state === 'failed' || step.state === 'timeout') && step.detail ? step.detail : undefined;
   return (
-    <div className="flex items-start justify-between gap-3 py-1.5" data-testid={`workday-step-${step.id}`}>
+    <div className="flex items-start justify-between gap-3 py-1.5" data-testid={`workday-step-${step.id}`} title={raw}>
       <div className="min-w-0">
         <div className="text-sm font-medium">{t(STEP_LABEL[step.id])}</div>
-        {step.detail ? (
-          <div className="text-xs text-muted-foreground">{step.detail}</div>
+        {reason ? (
+          <div className="text-xs text-muted-foreground">{t(`maintenance.workdayEnd.reasons.${reason}`)}</div>
         ) : null}
       </div>
       <div className="shrink-0 text-right text-sm text-muted-foreground">
@@ -87,6 +92,7 @@ export function WorkdayEndControls(): ReactElement | null {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [probe, setProbe] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {
@@ -101,20 +107,21 @@ export function WorkdayEndControls(): ReactElement | null {
 
   useEffect(() => {
     if (!status?.configured) return;
-    const active = isActiveRun(status.current);
+    const active = panelRun(status) !== null;
     if (!active && !shouldShowMorningReport(status.last)) return;
     const timer = setInterval(() => {
       setNow(Date.now());
       void refresh();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [status?.configured, status?.current, status?.last, refresh]);
+  }, [status, refresh]);
 
   if (!me?.user?.is_superadmin) return null;
   if (!status?.configured) return null;
 
-  const current = status.current;
-  const active = isActiveRun(current);
+  // The run being shown: ours, or an earlier one whose guard still counts down and can be stopped.
+  const current = panelRun(status);
+  const active = current !== null;
   const guard = status.guard;
   const inCountdown = active && guard?.state === 'countdown' && guard.runId === current?.id;
   const seconds = inCountdown ? countdownSeconds(guard?.shutdownAt, now) : null;
@@ -122,6 +129,7 @@ export function WorkdayEndControls(): ReactElement | null {
 
   async function start(): Promise<void> {
     setBusy(true);
+    setError(null);
     try {
       const res = await fetch('/api/ui/workday-end', {
         method: 'POST',
@@ -132,7 +140,11 @@ export function WorkdayEndControls(): ReactElement | null {
         setConfirmOpen(false);
         setProbe(false);
         await refresh();
+      } else {
+        setError(await responseErrorMessage(res));
       }
+    } catch {
+      setError(t('apiErrors.unknown'));
     } finally {
       setBusy(false);
     }
@@ -168,7 +180,7 @@ export function WorkdayEndControls(): ReactElement | null {
           type="button"
           variant="secondary"
           size="sm"
-          onClick={() => setConfirmOpen(true)}
+          onClick={() => { setError(null); setConfirmOpen(true); }}
           data-testid="workday-end-button"
         >
           {t('maintenance.workdayEnd.button')}
@@ -196,6 +208,9 @@ export function WorkdayEndControls(): ReactElement | null {
             />
             <span>{t('maintenance.workdayEnd.probe')}</span>
           </label>
+          {error ? (
+            <p className="text-sm text-destructive" role="alert" data-testid="workday-end-error">{error}</p>
+          ) : null}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => setConfirmOpen(false)}>
               {t('maintenance.workdayEnd.cancel')}
