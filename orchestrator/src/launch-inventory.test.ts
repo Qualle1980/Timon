@@ -135,6 +135,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/host/windows-landing.ts': 'S', // the daemon's own git (fetch/update-ref/merge) with the neutral -c, never mission code
   'src/host/windows-acceptance-live.ts': 'S', // the operator's acceptance: the hull with fixed arguments, canary commands it writes itself
   'src/host/maintenance.ts': 'O', // person-only: schtasks /Run and the owner's configured publish/merge argv; never a mission
+  'src/workday-end-tasks.ts': 'O', // person-only: a read-only Get-ScheduledTask query and the owner's configured scheduled task, fixed arguments; never a mission
 
   // ── R: refused for fenced missions ─────────────────────────────────────
   'src/host-tools/tools/git-run.ts': 'R', // refused for windows-account missions before any exec (P16d-7, fenceMechanism)
