@@ -381,7 +381,7 @@ const selectCurrent = db.prepare(
 );
 const selectFirstAt = db.prepare(`SELECT MIN(created_at) AS at FROM evaluations`);
 
-type Current<F = ChainFacts | PlanFacts> = { row: EvaluationRow; facts: F; dimensions: Dimension[]; endedAt: number };
+export type Current<F = ChainFacts | PlanFacts> = { row: EvaluationRow; facts: F; dimensions: Dimension[]; endedAt: number };
 
 function parseCurrent(row: EvaluationRow): Current | null {
   try {
@@ -393,17 +393,17 @@ function parseCurrent(row: EvaluationRow): Current | null {
   }
 }
 
-function currentRows(viewerId: string): Current[] {
+export function currentRows(viewerId: string): Current[] {
   return (selectCurrent.all(viewerId) as EvaluationRow[])
     .map(parseCurrent)
     .filter((c): c is Current => c !== null);
 }
 
-function isBuilder(c: Current): c is Current<ChainFacts> {
+export function isBuilder(c: Current): c is Current<ChainFacts> {
   return c.row.subject_kind === 'chain' && c.row.role === 'builder';
 }
 
-function averageOf(rows: readonly Current[]): number | null {
+export function averageOf(rows: readonly Current[]): number | null {
   const scores = rows.map((c) => c.row.score).filter((score): score is number => score !== null);
   return scores.length === 0 ? null : Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length);
 }
@@ -438,8 +438,14 @@ function itemOf(c: Current): EvaluationListItem {
   };
 }
 
-function hadRework(f: ChainFacts): boolean {
+export function hadRework(f: ChainFacts): boolean {
   return f.reviewRounds > 1 || f.failedRuns - f.quotaDeaths > 0;
+}
+
+/** True in the first days after the first evaluation. */
+export function evaluationTrial(now: number): boolean {
+  const firstAt = (selectFirstAt.get() as { at: number | null }).at;
+  return firstAt !== null && now - firstAt < TRIAL_DAYS * DAY_MS;
 }
 
 /** The tile's figures over the last days, for one person. */
@@ -451,10 +457,9 @@ export function evaluationSummary(viewerId: string, now: number = Date.now()): E
   const builders = ended.filter(isBuilder);
   const plans = ended.filter((c) => c.row.subject_kind === 'plan');
   const withCi = builders.filter((c) => c.facts.ci?.first != null);
-  const firstAt = (selectFirstAt.get() as { at: number | null }).at;
   return {
     enabled: evaluationEnabled(),
-    trial: firstAt !== null && now - firstAt < TRIAL_DAYS * DAY_MS,
+    trial: evaluationTrial(now),
     windowDays: SUMMARY_WINDOW_DAYS,
     averageScore: averageOf(builders),
     evaluated: builders.length,
