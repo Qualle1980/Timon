@@ -1,6 +1,7 @@
 /**
  * Gate for model calls nobody asked for in that moment (nightly dreaming,
- * memory jobs, librarian spawn, mission titles, closure re-ask, lesson drafts).
+ * memory jobs, librarian spawn, mission titles, closure re-ask, lesson drafts,
+ * the evaluator's opinion).
  *
  * `TIMON_BACKGROUND_MODEL_CALLS` is a comma-separated allow list of reason
  * ids. Default empty = none. An unreadable value allows nothing. Each
@@ -23,6 +24,7 @@ export const BACKGROUND_MODEL_REASONS = [
   'mission_title',
   'closure_question',
   'lesson_draft',
+  'evaluation_judge',
 ] as const;
 
 export type BackgroundModelReason = (typeof BACKGROUND_MODEL_REASONS)[number];

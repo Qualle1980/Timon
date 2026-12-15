@@ -70,6 +70,13 @@ export interface ChainFacts {
   endedAt: number | null;
 }
 
+/** A model's opinion on a job (`evaluation-judge.ts`). The criteria are null when the job listed none. */
+export interface Judgement {
+  outcome: 'success' | 'failure';
+  criteriaMet: number | null;
+  criteriaTotal: number | null;
+}
+
 /** Builder and reviewer of a job; the General of a work plan. */
 export type EvaluationRole = 'builder' | 'reviewer' | 'general';
 
@@ -87,6 +94,7 @@ export type DimensionKey =
   | 'corrections'
   | 'speed'
   | 'cost'
+  | 'judgement'
   | 'verdictReadable'
   | 'verdictHeld'
   | PlanDimensionKey;
@@ -159,6 +167,8 @@ export interface EvaluationSummary {
   recent: EvaluationListItem[];
   /** The General's work plans that ended in the window. */
   plans: { averageScore: number | null; evaluated: number; recent: EvaluationListItem[] };
+  /** Jobs a model was asked about today (UTC). `allowed`: the setting lets it be asked at all. */
+  judgements: { today: number; cap: number; allowed: boolean };
   /** The digest chain verifies. */
   chainIntact: boolean;
 }
@@ -167,7 +177,10 @@ export interface EvaluationDetail {
   item: EvaluationListItem;
   dimensions: Dimension[];
   facts: ChainFacts | PlanFacts;
+  /** A model's opinion is part of this score. */
   judged: boolean;
+  /** The model's reason, masked; null without an opinion. */
+  judgeReason: string | null;
   /** The reader's own vote on this job; null until they gave one. Absent on a plan, which takes none. */
   feedback?: EvaluationFeedback | null;
 }

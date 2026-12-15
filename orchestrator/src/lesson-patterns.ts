@@ -10,7 +10,7 @@
  *
  * The tables are created on first use, like `lesson_candidates`.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { cap, rank } from './playbook.js';
 
@@ -26,6 +26,9 @@ export const DORMANT_AFTER = 2;
 
 /** A rule marked harmful this many times more than helpful goes quiet. A person's own mark does it alone. */
 export const HARMFUL_MARGIN = 2;
+
+/** Insights of the evaluator's model that may wait at once; a new one pushes the oldest out. */
+export const PROPOSALS_MAX = 10;
 
 /** Rules a person may pin at once. */
 export const PINNED_MAX = 10;
@@ -177,6 +180,16 @@ const proposeAdvice = db.prepare(`UPDATE lesson_patterns SET model_advice = ? WH
 const takeOverAdvice = db.prepare(
   `UPDATE lesson_patterns SET advice = model_advice, model_advice = NULL, advice_confirmed_at = ?
     WHERE id = ? AND model_advice IS NOT NULL`,
+);
+// A proposal is the one pattern without an occurrence: every other is opened with its first.
+const insertProposal = db.prepare(
+  `INSERT INTO lesson_patterns (id, label, advice, model_advice, task_types, projects, first_at, last_at)
+   VALUES (@id, 'insight', @text, @text, @task_types, @projects, @at, @at)`,
+);
+const trimProposals = db.prepare(
+  `DELETE FROM lesson_patterns WHERE id IN (
+     SELECT id FROM lesson_patterns WHERE state = 'seen' AND occurrences = 0 AND model_advice IS NOT NULL
+      ORDER BY first_at DESC, id DESC LIMIT -1 OFFSET ?)`,
 );
 const insertShown = db.prepare(`INSERT OR IGNORE INTO lesson_rule_shown (task_id, pattern_id, at) VALUES (?, ?, ?)`);
 const selectShown = db.prepare(`SELECT 1 FROM lesson_rule_shown WHERE task_id = ? AND pattern_id = ?`);
@@ -371,9 +384,34 @@ export function improveAdvice(candidateKey: string, advice: string): void {
   if (own.length === 1) proposeAdvice.run(advice, own[0]!.pattern_id, advice);
 }
 
+const propose = db.transaction((text: string, scope: { taskType: string | null; project: string | null }, now: number): boolean => {
+  const words = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const id = randomUUID();
+  // The mark outlives the proposal: an insight pushed out or taken over is not proposed again.
+  if (insertMark.run(`insight:${createHash('sha256').update(words).digest('hex')}`, id).changes === 0) return false;
+  insertProposal.run({ id, text, task_types: withItem('[]', scope.taskType), projects: withItem('[]', scope.project), at: now });
+  trimProposals.run(PROPOSALS_MAX);
+  return true;
+});
+
+/**
+ * An insight of the evaluator's model, waiting like a model's wording (`model_advice`). It is no
+ * rule and reaches no task until a person takes it over. False when the same words came before.
+ */
+export function proposeRule(text: string, scope: { taskType: string | null; project: string | null }, now: number = Date.now()): boolean {
+  return propose(text, scope, now);
+}
+
+const confirmOne = db.transaction((patternId: string, now: number): boolean => {
+  if (takeOverAdvice.run(now, patternId).changes === 0) return false;
+  // A proposal has no error to count to two: the person's yes makes it a rule.
+  if (getPattern(patternId)!.occurrences === 0 && promote.run(now, patternId).changes > 0) makeRoom(patternId, now);
+  return true;
+});
+
 /** A person takes a model's waiting wording over. False when none waits on this pattern. */
 export function confirmAdvice(patternId: string, now: number = Date.now()): boolean {
-  return takeOverAdvice.run(now, patternId).changes > 0;
+  return confirmOne(patternId, now);
 }
 
 /** Patterns whose model wording waits for a person, rules first, the one seen last first. */

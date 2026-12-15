@@ -92,7 +92,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Modellaufrufe im Hintergrund",
-      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
+      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Ausweich-Backend (letzte Möglichkeit)",
@@ -371,7 +371,15 @@
     },
     "TIMON_EVALUATION_ENABLED": {
       "label": "Fertige Aufträge bewerten",
-      "description": "Wenn ein Auftrag endet (fertig, gemergt oder gescheitert), bewertet Timon ihn mit 0 bis 100 Punkten aus Messwerten, die es selbst aufgezeichnet hat: Ergebnis, Review-Runden und gescheiterte Läufe, die Prüfungen des Pull Requests, deine Korrekturen sowie Dauer und Kosten im Vergleich zu üblichen Aufträgen derselben Art. Was ein Agent über seine eigene Arbeit schreibt, zählt nicht, und kein Modell wird gefragt. Die Kachel „Bewertung“ zeigt die Punkte; die Aufzeichnung wächst nur und meldet, wenn eine Zeile verändert wurde. Aus (Standard) = es wird nichts bewertet."
+      "description": "Wenn ein Auftrag endet (fertig, gemergt oder gescheitert), bewertet Timon ihn mit 0 bis 100 Punkten aus Messwerten, die es selbst aufgezeichnet hat: Ergebnis, Review-Runden und gescheiterte Läufe, die Prüfungen des Pull Requests, deine Korrekturen sowie Dauer und Kosten im Vergleich zu üblichen Aufträgen derselben Art. Was ein Agent über seine eigene Arbeit schreibt, zählt nicht. Wo diese Messwerte Zweifel lassen, darf ein kleines Modell ein Urteil ergänzen, aber nur, solange der Grund evaluation_judge bei den Hintergrund-Modellaufrufen erlaubt ist. Die Kachel „Bewertung“ zeigt die Punkte; die Aufzeichnung wächst nur und meldet, wenn eine Zeile verändert wurde. Aus (Standard) = es wird nichts bewertet."
+    },
+    "TIMON_EVALUATION_MODEL": {
+      "label": "Bewertungsmodell",
+      "description": "Kleines Modell, das ein Urteil über fertige Aufträge abgibt, die die Messwerte nicht klären: wenn ein Review, der General oder du etwas beanstandet hat, wenn dem Auftrag Regeln gezeigt wurden, und jeden zehnten anderen. Es läuft nur, solange der Grund evaluation_judge bei den Hintergrund-Modellaufrufen erlaubt ist, und ohne Werkzeuge. Ein Auftrag, den es als gescheitert beurteilt, bekommt höchstens 59 Punkte; einen gescheiterten Auftrag wertet es nie auf. Eine Regel, die es vorschlägt, wartet auf dich."
+    },
+    "TIMON_EVALUATION_DAILY_MODEL_CALLS": {
+      "label": "Bewertungs-Modellaufrufe pro Tag",
+      "description": "Höchstzahl der Aufträge, zu denen das Bewertungsmodell an einem Tag (UTC) gefragt werden darf. 0 = nie ein Modell."
     },
     "TIMON_VAULT_DUPES_WEEKLY": {
       "label": "Wöchentliche Prüfung des Vaults auf doppelte Notizen",
