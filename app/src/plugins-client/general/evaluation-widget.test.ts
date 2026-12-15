@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { setLocale } from '@/lib/i18n';
-import { EvaluationPanel, type EvaluationDetailState } from './evaluation-widget';
-import type { EvaluationListItem, EvaluationSummary } from './evaluation-view';
+import { EvaluationPanel, FeedbackSection, type EvaluationDetailState } from './evaluation-widget';
+import { disagreeBody, parseEvaluationDetail, type EvaluationFeedback, type EvaluationListItem, type EvaluationSummary } from './evaluation-view';
 
 setLocale('en');
 
@@ -116,7 +116,7 @@ test('an open row lists each dimension with points, weight and figures', () => {
   assert.match(text, /Review rounds: 3/);
   assert.match(text, /Whole run: 41 min, usually 18 min/);
   assert.match(text, /Not scorable, weight 5/);
-  assert.doesNotMatch(text, /Agree|Disagree/, 'no feedback buttons before package 2');
+  assert.doesNotMatch(text, /Agree|Disagree/, 'a daemon without votes gets no buttons');
 });
 
 test('an unreadable detail is one sentence, a closed row shows none', () => {
@@ -134,4 +134,40 @@ test('the proxies forward to the daemon evaluation routes', () => {
     readFileSync(join(dir, 'chain', '[id]', 'route.ts'), 'utf8'),
     /proxyJson\('GET', `\/api\/evaluations\/chain\/\$\{encodeURIComponent\(params\.id\)\}`\)/,
   );
+});
+
+test('an open row takes a vote only when the daemon knows votes', () => {
+  const ready = (feedback?: EvaluationFeedback | null): EvaluationDetailState => ({
+    status: 'ready',
+    detail: { item: item(), judged: false, facts: {}, dimensions: [], ...(feedback === undefined ? {} : { feedback }) },
+  });
+  const open = (detail: EvaluationDetailState) =>
+    html({ summary: summary(), failed: false, openId: 'root-1', detail, onToggle: () => {}, onVote: async () => null });
+  assert.doesNotMatch(open(ready()), /Is this score right/);
+  const fresh = open(ready(null));
+  assert.match(fresh, /Is this score right\?/);
+  assert.match(fresh, />Right</);
+  assert.match(fresh, />Not right</);
+  assert.doesNotMatch(fresh, /Too slow/, 'the reasons wait for "Not right"');
+  const voted = open(ready({ vote: 'disagree', reasonCode: 'too_slow', note: null, remembered: true, at: 1 }));
+  assert.match(voted, /Your vote: not right \(Too slow\), kept as a rule/);
+});
+
+test('"not right" asks for a reason; nothing can be sent or kept as a rule before one is picked', () => {
+  const text = renderToStaticMarkup(React.createElement(FeedbackSection, { feedback: null, onVote: async () => null, defaultOpen: true }));
+  for (const reason of ['Wrong result', 'Too expensive', 'Score too low', 'Other']) assert.match(text, new RegExp(`>${reason}<`));
+  assert.match(text, /disabled=""[^>]*>Send</);
+  assert.match(text, /disabled=""[^>]*>Remember as a rule</);
+});
+
+test('the body of a disagreement leaves an empty note out, and remembers nothing without one', () => {
+  assert.deepEqual(disagreeBody('other', '  ', true), { vote: 'disagree', reasonCode: 'other' });
+  assert.deepEqual(disagreeBody('other', ' Ask first ', true), { vote: 'disagree', reasonCode: 'other', note: 'Ask first', remember: true });
+  assert.deepEqual(disagreeBody('other', 'Ask first', false), { vote: 'disagree', reasonCode: 'other', note: 'Ask first' });
+});
+
+test('a detail with a vote this app does not know is unreadable, not guessed', () => {
+  const body = { item: item(), judged: false, facts: {}, dimensions: [] };
+  assert.ok(parseEvaluationDetail({ ...body, feedback: null }));
+  assert.equal(parseEvaluationDetail({ ...body, feedback: { vote: 'maybe' } }), null);
 });

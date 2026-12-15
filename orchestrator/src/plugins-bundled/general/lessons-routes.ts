@@ -10,9 +10,11 @@
  * GET  /api/lessons/summary
  * POST /api/lessons/patterns/:id/confirm-wording
  * POST /api/lessons/patterns/:id/keep
+ * POST /api/lessons/patterns/:id/mark   { tag: 'helpful' | 'harmful' }
+ * POST /api/lessons/patterns/:id/pin    { pinned }
  *
- * The two POSTs are the only writes: the person takes a model's wording over, or keeps showing a
- * rule that went quiet. Same gate, because either line reaches every task of every project: never
+ * The POSTs are the only writes: the person takes a model's wording over, keeps showing a rule that
+ * went quiet, says whether a rule helps or does harm (harm switches it off at once), or pins it. Same gate, because either line reaches every task of every project: never
  * an agent, a mission or the daemon token, which could otherwise approve what a model wrote from a
  * page, or bring back a rule the person let go.
  *
@@ -28,7 +30,7 @@
 import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
-import { confirmAdvice, keepRule } from '../../lesson-patterns.js';
+import { confirmAdvice, keepRule, markRule, PINNED_MAX, pinRule } from '../../lesson-patterns.js';
 import {
   approveLearnedSkill, LEARNED_SKILL_MAX_CHARS, listLearnedSkills, revokeLearnedSkill, setLearnedSkillContent,
   type LearnedSkillErrorCode, type LearnedSkillResult,
@@ -37,6 +39,9 @@ import { lessonSummary } from '../../lesson-summary.js';
 import { isPersonAuth } from '../../users/identity.js';
 
 const PatternIdSchema = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9-]+$/);
+
+const MarkSchema = z.object({ tag: z.enum(['helpful', 'harmful']) }).strict();
+const PinSchema = z.object({ pinned: z.boolean() }).strict();
 
 function personOnly(req: Request, res: Response): boolean {
   if (!req.auth) {
@@ -103,6 +108,42 @@ export function registerLessonRoutes(app: Router): void {
       return;
     }
     res.json({ kept: true });
+  });
+
+  app.post('/api/lessons/patterns/:id/mark', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const id = PatternIdSchema.safeParse(req.params.id);
+    const body = MarkSchema.safeParse(req.body ?? {});
+    if (!id.success || !body.success) {
+      res.status(400).json(apiError('lessons_bad_pattern', "expected a pattern id and { tag: 'helpful' | 'harmful' }"));
+      return;
+    }
+    const rule = markRule(id.data, { subject: 'person', source: 'person', tag: body.data.tag });
+    if (!rule) {
+      res.status(404).json(apiError('lessons_no_rule', 'no such rule'));
+      return;
+    }
+    res.json({ helpful: rule.helpful, harmful: rule.harmful, quiet: rule.dormant_at !== null });
+  });
+
+  app.post('/api/lessons/patterns/:id/pin', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const id = PatternIdSchema.safeParse(req.params.id);
+    const body = PinSchema.safeParse(req.body ?? {});
+    if (!id.success || !body.success) {
+      res.status(400).json(apiError('lessons_bad_pattern', 'expected a pattern id and { pinned: boolean }'));
+      return;
+    }
+    const result = pinRule(id.data, body.data.pinned);
+    if (result === 'limit') {
+      res.status(409).json(apiError('lessons_pin_limit', `at most ${PINNED_MAX} rules can be pinned`));
+      return;
+    }
+    if (result === 'not_shown') {
+      res.status(404).json(apiError('lessons_no_rule', 'no such rule, or it is quiet'));
+      return;
+    }
+    res.json({ pinned: body.data.pinned });
   });
 
   app.get('/api/lessons/skills', (req, res) => {

@@ -1,21 +1,23 @@
 /**
- * The Evaluation tile's read routes (`evaluation.ts`) and the experience ledger's summary.
+ * The Evaluation tile's routes (`evaluation.ts`) and the experience ledger's summary.
  *
  * Only a signed-in person (a session, or a paired device) may read them: 401
  * without an identity, 403 for a daemon token, a mission token or any other
  * caller. An agent never reads its own scores (plan §4.10): the General sees
- * the rules it learned, not the marks it got. Every route only reads; nothing
- * here writes an evaluation.
+ * the rules it learned, not the marks it got. The one write is the person's own
+ * vote: it names no score, and the store decides what follows from it.
  *
  * GET /api/evaluations/summary
  * GET /api/evaluations?limit=
  * GET /api/evaluations/:kind/:id?role=builder|reviewer
+ * POST /api/evaluations/:kind/:id/feedback  { vote, reasonCode?, note?, remember? }
  * GET /api/experience/summary?sinceDays=
  */
 import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { apiError } from '../../api-error.js';
-import { evaluationSummary, getEvaluation, listEvaluations } from '../../evaluation.js';
+import { evaluationSummary, getEvaluation, giveFeedback, listEvaluations } from '../../evaluation.js';
+import { FEEDBACK_NOTE_MAX, FEEDBACK_REASONS } from '../../evaluation-types.js';
 import { summarizeExperience } from '../../experience.js';
 import { isPersonAuth, viewerFromRequest } from '../../users/identity.js';
 
@@ -29,6 +31,16 @@ const DetailParams = z.object({
 const DetailQuery = z.object({ role: z.enum(['builder', 'reviewer']).optional() }).passthrough();
 const ExperienceQuery = z.object({ sinceDays: z.coerce.number().int().min(1).max(365).optional() }).passthrough();
 
+const FeedbackBody = z.discriminatedUnion('vote', [
+  z.object({ vote: z.literal('agree') }).strict(),
+  z.object({
+    vote: z.literal('disagree'),
+    reasonCode: z.enum(FEEDBACK_REASONS),
+    note: z.string().trim().min(1).max(FEEDBACK_NOTE_MAX).optional(),
+    remember: z.boolean().optional(),
+  }).strict(),
+]);
+
 /** The person's id, or null once the refusal is sent. */
 function personOnly(req: Request, res: Response): string | null {
   if (!req.auth) {
@@ -36,7 +48,7 @@ function personOnly(req: Request, res: Response): string | null {
     return null;
   }
   if (isPersonAuth(req.auth) && req.auth.user) return req.auth.user.id;
-  res.status(403).json(apiError('evaluation_not_person', 'only the signed-in person may read the evaluations'));
+  res.status(403).json(apiError('evaluation_not_person', 'only the signed-in person may read or answer the evaluations'));
   return null;
 }
 
@@ -73,6 +85,35 @@ export function registerEvaluationRoutes(app: Router): void {
       return;
     }
     res.json(detail);
+  });
+
+  app.post('/api/evaluations/:kind/:id/feedback', (req, res) => {
+    const userId = personOnly(req, res);
+    if (userId === null) return;
+    const params = DetailParams.safeParse(req.params);
+    const body = FeedbackBody.safeParse(req.body ?? {});
+    if (!params.success || !body.success) {
+      res.status(400).json(apiError('evaluation_bad_request', 'expected { vote: "agree" } or { vote: "disagree", reasonCode, note?, remember? }'));
+      return;
+    }
+    const given = body.data;
+    const result = giveFeedback(userId, params.data.id, given.vote === 'agree'
+      ? { vote: 'agree', reasonCode: null, note: null, remember: false }
+      : { vote: 'disagree', reasonCode: given.reasonCode, note: given.note ?? null, remember: given.remember ?? false });
+    if (result.ok) {
+      res.json(result.detail);
+      return;
+    }
+    switch (result.why) {
+      case 'not_found':
+        res.status(404).json(apiError('evaluation_not_found', 'this job has no evaluation'));
+        return;
+      case 'secret_note':
+        res.status(400).json(apiError('evaluation_note_secret', 'the note looks like it holds a secret: nothing was stored'));
+        return;
+      case 'cannot_remember':
+        res.status(409).json(apiError('evaluation_cannot_remember', 'a rule needs a note, and learning switched on with a vault: nothing was stored'));
+    }
   });
 
   app.get('/api/experience/summary', (req, res) => {

@@ -6,11 +6,13 @@
  * place to show each dimension with its points, weight and figures (daemon
  * `GET /api/evaluations/chain/:id`). Every figure comes from the daemon; when
  * it cannot answer, the card says so in one sentence and never fills in an
- * example.
+ * example. In an open row the person says whether the score is right (daemon
+ * `POST /api/evaluations/chain/:id/feedback`) and may keep their words as a rule.
  */
 
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
+import { apiErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -20,13 +22,20 @@ import {
   dimensionLabel,
   dimensionLines,
   dimensionScoreText,
+  disagreeBody,
+  FEEDBACK_NOTE_MAX,
+  FEEDBACK_REASONS,
+  feedbackSentence,
   parseEvaluationDetail,
   parseEvaluationSummary,
   RECENT_SHOWN,
   scoreWordText,
   type EvaluationDetail,
+  type EvaluationFeedback,
   type EvaluationListItem,
   type EvaluationSummary,
+  type FeedbackReason,
+  type VoteBody,
 } from './evaluation-view';
 
 const POLL_MS = 60_000;
@@ -43,7 +52,93 @@ export function evaluationIsEmpty(summary: EvaluationSummary): boolean {
   return summary.evaluated === 0 && summary.recent.length === 0;
 }
 
-function DetailPanel({ state }: { state: EvaluationDetailState }) {
+const BUTTON = 'rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20 disabled:opacity-50';
+
+/** Sends a vote; the sentence of the refusal, or null once it is stored. */
+export type VoteHandler = (id: string, body: VoteBody) => Promise<string | null>;
+
+/** "Right" in one click, "Not right" with a reason and, if the person wants, their words as a rule. */
+export function FeedbackSection({ feedback, onVote, defaultOpen = false }: {
+  feedback: EvaluationFeedback | null;
+  onVote: (body: VoteBody) => Promise<string | null>;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [reason, setReason] = useState<FeedbackReason | null>(null);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const send = async (body: VoteBody) => {
+    setBusy(true);
+    const refusal = await onVote(body);
+    setBusy(false);
+    setError(refusal);
+    if (refusal === null) { setOpen(false); setReason(null); setNote(''); }
+  };
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg bg-background/70 px-2 py-1.5">
+      <span className="text-[11px] text-muted-foreground">
+        {feedback ? feedbackSentence(feedback) : t(`${K}.feedback.question`)}
+      </span>
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" className={BUTTON} disabled={busy} onClick={() => { void send({ vote: 'agree' }); }}>
+          {t(`${K}.feedback.agree`)}
+        </button>
+        <button type="button" className={BUTTON} disabled={busy} aria-expanded={open} onClick={() => { setOpen(!open); }}>
+          {t(`${K}.feedback.disagree`)}
+        </button>
+      </div>
+      {open ? (
+        <>
+          <div className="flex flex-wrap gap-1" role="group" aria-label={t(`${K}.feedback.reasonLabel`)}>
+            {FEEDBACK_REASONS.map((code) => (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={reason === code}
+                className={cn('rounded-md px-1.5 py-0.5 text-[11px]', reason === code ? 'bg-primary/25 font-medium' : 'bg-muted hover:bg-muted/80')}
+                onClick={() => { setReason(code); }}
+              >
+                {t(`${K}.feedback.reason.${code}`)}
+              </button>
+            ))}
+          </div>
+          <textarea
+            value={note}
+            rows={2}
+            maxLength={FEEDBACK_NOTE_MAX}
+            placeholder={t(`${K}.feedback.notePlaceholder`)}
+            aria-label={t(`${K}.feedback.notePlaceholder`)}
+            onChange={(event) => { setNote(event.target.value); }}
+            className="w-full resize-y rounded-lg bg-background/80 px-2 py-1.5 text-[12px] leading-snug outline-none focus:ring-1 focus:ring-primary/40"
+          />
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={busy || reason === null}
+              onClick={() => { if (reason) void send(disagreeBody(reason, note, false)); }}
+            >
+              {t(`${K}.feedback.send`)}
+            </button>
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={busy || reason === null || note.trim() === ''}
+              title={t(`${K}.feedback.rememberHint`)}
+              onClick={() => { if (reason) void send(disagreeBody(reason, note, true)); }}
+            >
+              {t(`${K}.feedback.remember`)}
+            </button>
+          </div>
+        </>
+      ) : null}
+      {error ? <span className="text-[11px] text-destructive" role="alert">{error}</span> : null}
+    </div>
+  );
+}
+
+function DetailPanel({ state, onVote }: { state: EvaluationDetailState; onVote?: VoteHandler }) {
   if (state.status === 'loading') {
     return <p className="px-1 text-[11px] text-muted-foreground" role="status">{t(`${K}.detailLoading`)}</p>;
   }
@@ -67,15 +162,19 @@ function DetailPanel({ state }: { state: EvaluationDetailState }) {
           </li>
         ))}
       </ul>
+      {onVote && detail.feedback !== undefined ? (
+        <FeedbackSection feedback={detail.feedback} onVote={(body) => onVote(detail.item.subjectId, body)} />
+      ) : null}
     </div>
   );
 }
 
-function EvaluationRow({ item, open, detail, onToggle }: {
+function EvaluationRow({ item, open, detail, onToggle, onVote }: {
   item: EvaluationListItem;
   open: boolean;
   detail: EvaluationDetailState | null;
   onToggle?: (id: string) => void;
+  onVote?: VoteHandler;
 }) {
   const word = scoreWordText(item.word, item.score);
   const deduction = deductionSentence(item.biggestDeduction, item.deductionDetail);
@@ -108,12 +207,12 @@ function EvaluationRow({ item, open, detail, onToggle }: {
       ) : (
         <div className="flex flex-col gap-0.5">{head}</div>
       )}
-      {open && detail ? <DetailPanel state={detail} /> : null}
+      {open && detail ? <DetailPanel state={detail} onVote={onVote} /> : null}
     </li>
   );
 }
 
-export function EvaluationPanel({ summary, failed, openId = null, detail = null, onToggle }: {
+export function EvaluationPanel({ summary, failed, openId = null, detail = null, onToggle, onVote }: {
   summary: EvaluationSummary | null;
   /** The daemon did not answer with a summary (no route yet, an error, another shape). */
   failed: boolean;
@@ -121,6 +220,8 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
   detail?: EvaluationDetailState | null;
   /** Opens or closes a row. Without it the rows do not open. */
   onToggle?: (id: string) => void;
+  /** Sends the person's vote. Without it an open row has no buttons. */
+  onVote?: VoteHandler;
 }) {
   if (failed && !summary) {
     return <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t(`${K}.unavailable`)}</p>;
@@ -161,11 +262,13 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
       <ul className="flex flex-col gap-2">
         {summary.recent.slice(0, RECENT_SHOWN).map((item) => (
           <EvaluationRow
-            key={`${item.subjectId}-${item.role}-${item.revision}`}
+            // Without the revision: a late CI result must not wipe a note being typed.
+            key={`${item.subjectId}-${item.role}`}
             item={item}
             open={openId === item.subjectId}
             detail={openId === item.subjectId ? detail : null}
             onToggle={onToggle}
+            onVote={onVote}
           />
         ))}
       </ul>
@@ -221,6 +324,22 @@ export function EvaluationWidget({ handle, className }: WidgetProps) {
     if (asked.current === id) setDetail(next);
   }, []);
 
+  const vote = useCallback<VoteHandler>(async (id, body) => {
+    try {
+      const res = await fetch(`/api/ui/evaluations/chain/${encodeURIComponent(id)}/feedback`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const answer: unknown = await res.json().catch(() => null);
+      if (!res.ok) return apiErrorMessage(answer, { status: res.status });
+      const parsed = parseEvaluationDetail(answer);
+      if (parsed && asked.current === id) setDetail({ status: 'ready', detail: parsed });
+    } catch { return t(`${K}.feedback.failed`); }
+    void read();
+    return null;
+  }, [read]);
+
   return (
     <Tile
       title={t(`${K}.title`)}
@@ -234,6 +353,7 @@ export function EvaluationWidget({ handle, className }: WidgetProps) {
         openId={openId}
         detail={detail}
         onToggle={(id) => { void toggle(id); }}
+        onVote={vote}
       />
     </Tile>
   );

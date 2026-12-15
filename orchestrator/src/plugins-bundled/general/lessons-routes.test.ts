@@ -136,10 +136,16 @@ test('a signed-in person reads zeros from an empty database, then the stored row
   assert.equal(filled.body.modelCallCap, 7);
   assert.equal(filled.body.failed, 1);
   assert.equal(filled.body.queued, 1);
-  assert.deepEqual(filled.body.recentRules, [5, 4, 3, 2, 1].map((i) => ({
+  assert.deepEqual(filled.body.recentRules, [5, 4, 3, 2, 1, 0].map((i) => ({
+    id: `rule-${i}`,
     advice: `Avoid mistake ${i}`,
     count: i + 1,
     lastSeen: 1_000 + i,
+    helpful: 0,
+    harmful: 0,
+    shown: 0,
+    misses: 0,
+    pinned: false,
   })));
 });
 
@@ -205,12 +211,51 @@ test('a quiet rule is listed, and only the signed-in person keeps it (wrong: an 
   const cookie = issueSessionToken();
   dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: person.id, expiresAt: Date.now() + 600_000 });
   const headers = { cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' };
-  assert.deepEqual((await get(headers)).body.dormantRules, [{ id: 'quiet-rule', advice: 'Quiet advice', misses: 2, since: at }]);
+  assert.deepEqual((await get(headers)).body.dormantRules, [{ id: 'quiet-rule', advice: 'Quiet advice', misses: 2, since: at, reason: 'unhelped' }]);
   const ok = await keep(headers);
   assert.equal(ok.status, 200);
   assert.deepEqual(ok.body, { kept: true });
   assert.deepEqual((await get(headers)).body.dormantRules, []);
   assert.equal((await keep(headers)).status, 404, 'it is not quiet any more');
+});
+
+test('only the signed-in person marks and pins a rule; "does harm" switches it off at once', async () => {
+  clearRows();
+  const at = Date.now();
+  db.prepare(
+    `INSERT INTO lesson_patterns (id, label, advice, occurrences, state, rule_at, first_at, last_at)
+     VALUES ('marked-rule', 'label', 'Marked advice', 2, 'rule', ?, ?, ?)`,
+  ).run(at, at, at);
+  const post = async (path: string, body: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}/api/lessons/patterns/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() as Body };
+  };
+  const raw = 'mission-token-for-lessons-mark';
+  dbApi.createApiToken({ tokenHash: hashSessionToken(raw), userId: dbApi.getActiveSuperadmin()!.id, scope: 'mission', label: 'test' });
+  for (const [path, body] of [['marked-rule/mark', { tag: 'harmful' }], ['marked-rule/pin', { pinned: true }]] as const) {
+    assert.equal((await post(path, body)).status, 401, path);
+    assert.equal((await post(path, body, { authorization: `Bearer ${TOKEN}` })).status, 403, path);
+    assert.equal((await post(path, body, { authorization: `Bearer ${raw}` })).status, 403, path);
+  }
+
+  const cookie = issueSessionToken();
+  dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: dbApi.getActiveSuperadmin()!.id, expiresAt: Date.now() + 600_000 });
+  const headers = { cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' };
+  assert.equal((await post('marked-rule/mark', { tag: 'great' }, headers)).status, 400);
+  assert.equal((await post('no-such-rule/mark', { tag: 'helpful' }, headers)).status, 404);
+  assert.deepEqual((await post('marked-rule/pin', { pinned: true }, headers)).body, { pinned: true });
+  assert.deepEqual((await post('marked-rule/mark', { tag: 'helpful' }, headers)).body, { helpful: 1, harmful: 0, quiet: false });
+  const listed = (await get(headers)).body.recentRules as Body[];
+  assert.equal(listed[0]!.helpful, 1);
+  assert.equal(listed[0]!.pinned, true);
+
+  assert.deepEqual((await post('marked-rule/mark', { tag: 'harmful' }, headers)).body, { helpful: 0, harmful: 1, quiet: true });
+  const after = (await get(headers)).body;
+  assert.deepEqual(after.recentRules, []);
+  assert.equal((after.dormantRules as Body[])[0]!.reason, 'person');
+  assert.equal((await post('marked-rule/pin', { pinned: true }, headers)).status, 404, 'a quiet rule is kept first');
 });
 
 test('missing lesson tables answer with zeros, not an error', async () => {

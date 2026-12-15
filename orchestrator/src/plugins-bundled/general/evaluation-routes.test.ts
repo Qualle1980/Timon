@@ -111,3 +111,35 @@ test('a signed-in person reads an empty summary, then a stored evaluation', asyn
   assert.equal(exp.status, 200);
   assert.ok(Array.isArray(exp.body.summary));
 });
+
+test('only the signed-in person votes, and the vote comes back with the evaluation', async () => {
+  const owner = dbApi.getActiveSuperadmin()!;
+  const root = randomUUID();
+  dbApi.createTask(root, 'Vote on me', 'coder', { type: 'code', ownerUserId: owner.id });
+  dbApi.updateTaskStatus(root, 'DONE', { doneComment: 'done' });
+  evaluateChain(root, 'chain_end');
+  const vote = async (body: unknown, headers: Record<string, string> = {}, id = root) => {
+    const res = await fetch(`${base}/api/evaluations/chain/${id}/feedback`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() as Body };
+  };
+  const raw = 'mission-token-for-a-vote';
+  dbApi.createApiToken({ tokenHash: hashSessionToken(raw), userId: owner.id, scope: 'mission', label: 'test' });
+  assert.equal((await vote({ vote: 'agree' })).status, 401);
+  assert.equal((await vote({ vote: 'agree' }, { authorization: `Bearer ${TOKEN}` })).status, 403);
+  assert.equal((await vote({ vote: 'agree' }, { authorization: `Bearer ${raw}` })).status, 403);
+
+  const headers = personHeaders();
+  assert.equal((await get(`/api/evaluations/chain/${root}`, headers)).body.feedback, null, 'a refused vote stored nothing');
+  assert.equal((await vote({ vote: 'disagree' }, headers)).status, 400, 'a disagreement needs its reason');
+  assert.equal((await vote({ vote: 'agree', score: 100 }, headers)).status, 400, 'a vote names no score');
+  assert.equal((await vote({ vote: 'agree' }, headers, 'missing-1')).status, 404);
+  const ok = await vote({ vote: 'disagree', reasonCode: 'too_slow' }, headers);
+  assert.equal(ok.status, 200);
+  assert.equal((ok.body.feedback as Body).reasonCode, 'too_slow');
+  const off = await vote({ vote: 'disagree', reasonCode: 'other', note: 'Ask before a new dependency', remember: true }, headers);
+  assert.equal(off.status, 409, 'learning is off');
+  assert.equal(off.body.code, 'evaluation_cannot_remember');
+  assert.equal(((await get(`/api/evaluations/chain/${root}`, headers)).body.feedback as Body).reasonCode, 'too_slow');
+});

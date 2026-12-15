@@ -1,6 +1,7 @@
 /**
  * Write guard of the evaluator (plan §4.10): only `evaluation.ts` writes the
- * `evaluations` table and only `evaluation-ci.ts` writes `evaluation_ci`, no
+ * `evaluations` table and only `evaluation-ci.ts` writes `evaluation_ci`,
+ * only `evaluation-feedback.ts` writes the person's votes, no
  * route module imports a function that writes them, and no agent tool
  * (`bin/mcp-tools-*.mjs`) names them. An agent could otherwise raise its own score.
  */
@@ -22,8 +23,8 @@ function sources(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-const WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|DROP\s+TABLE|ALTER\s+TABLE)\s+(evaluations|evaluation_ci)\b/i;
-const OWNER: Record<string, string> = { evaluations: 'evaluation.ts', evaluation_ci: 'evaluation-ci.ts' };
+const WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|DROP\s+TABLE|ALTER\s+TABLE)\s+(evaluations|evaluation_ci|evaluation_feedback)\b/i;
+const OWNER: Record<string, string> = { evaluations: 'evaluation.ts', evaluation_ci: 'evaluation-ci.ts', evaluation_feedback: 'evaluation-feedback.ts' };
 
 test('only the evaluator modules write their tables', () => {
   const offenders: string[] = [];
@@ -38,7 +39,7 @@ test('only the evaluator modules write their tables', () => {
 });
 
 test('no route imports a writing function of the evaluator', () => {
-  const writers = /\b(evaluateChain|evaluateChainSafely|sweepEvaluations|recordIntegrationCi|watchEvaluations)\b/;
+  const writers = /\b(evaluateChain|evaluateChainSafely|sweepEvaluations|recordIntegrationCi|recordVote|watchEvaluations)\b/;
   const offenders: string[] = [];
   for (const file of sources(join(src, 'plugins-bundled'))) {
     const rel = relative(src, file).split(sep).join('/');
@@ -51,6 +52,6 @@ test('no route imports a writing function of the evaluator', () => {
 test('no agent tool names the evaluator', () => {
   const offenders = readdirSync(bin)
     .filter((name) => name.startsWith('mcp-tools-') && name.endsWith('.mjs'))
-    .filter((name) => /evaluations?\b|evaluation_ci|\/api\/evaluations/.test(readFileSync(join(bin, name), 'utf8')));
+    .filter((name) => /evaluations?\b|evaluation_ci|evaluation_feedback|\/api\/evaluations/.test(readFileSync(join(bin, name), 'utf8')));
   assert.deepEqual(offenders, []);
 });

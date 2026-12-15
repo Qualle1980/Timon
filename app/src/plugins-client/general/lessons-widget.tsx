@@ -23,13 +23,27 @@ import {
   type LearnedSkill,
 } from './learned-skills-view';
 
-export type LessonRuleLine = { advice: string; count: number; lastSeen: number };
+export type LessonRuleLine = {
+  advice: string;
+  count: number;
+  lastSeen: number;
+  /** Absent, like the figures below, from a daemon older than marks: the line then has no buttons. */
+  id?: string;
+  helpful?: number;
+  harmful?: number;
+  shown?: number;
+  misses?: number;
+  pinned?: boolean;
+};
+
+const DORMANT_REASONS = ['unhelped', 'harmful', 'capped', 'person'] as const;
+type DormantReason = (typeof DORMANT_REASONS)[number];
 
 /** A model's wording that no task is shown until the person takes it over. */
 export type LessonWordingLine = { id: string; current: string; proposed: string; count: number; rule: boolean };
 
-/** A rule that did not prevent its error twice, shown to no task until the person keeps it. */
-export type LessonDormantLine = { id: string; advice: string; misses: number; since: number };
+/** A quiet rule, shown to no task until the person keeps it. An older daemon gives no reason. */
+export type LessonDormantLine = { id: string; advice: string; misses: number; since: number; reason?: DormantReason };
 
 export type LessonSummary = {
   enabled: boolean;
@@ -52,7 +66,8 @@ function isDormant(value: unknown): value is LessonDormantLine {
   if (!value || typeof value !== 'object') return false;
   const row = value as Record<string, unknown>;
   return typeof row.id === 'string' && typeof row.advice === 'string'
-    && typeof row.misses === 'number' && typeof row.since === 'number';
+    && typeof row.misses === 'number' && typeof row.since === 'number'
+    && (row.reason === undefined || (DORMANT_REASONS as readonly unknown[]).includes(row.reason));
 }
 
 const POLL_MS = 60_000;
@@ -67,7 +82,48 @@ function isWording(value: unknown): value is LessonWordingLine {
 function isRule(value: unknown): value is LessonRuleLine {
   if (!value || typeof value !== 'object') return false;
   const row = value as Record<string, unknown>;
-  return typeof row.advice === 'string' && typeof row.count === 'number' && typeof row.lastSeen === 'number';
+  const figures = ['helpful', 'harmful', 'shown', 'misses'] as const;
+  return typeof row.advice === 'string' && typeof row.count === 'number' && typeof row.lastSeen === 'number'
+    && (row.id === undefined || typeof row.id === 'string')
+    && (row.pinned === undefined || typeof row.pinned === 'boolean')
+    && figures.every((key) => row[key] === undefined || typeof row[key] === 'number');
+}
+
+function dormantText(rule: LessonDormantLine): string {
+  if (rule.reason === undefined || rule.reason === 'unhelped') {
+    return t('cockpit.lessons.dormantLine', { misses: rule.misses, advice: rule.advice });
+  }
+  return t(`cockpit.lessons.dormantReason.${rule.reason}`, { advice: rule.advice });
+}
+
+const RULE_BUTTON = 'rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20';
+
+/** What the person does with one shown rule. */
+export type RuleAction = 'helpful' | 'harmful' | 'pin' | 'unpin';
+
+function RuleItem({ rule, onRule }: { rule: LessonRuleLine; onRule?: (id: string, action: RuleAction) => void }) {
+  const { id } = rule;
+  return (
+    <li className="flex flex-col gap-1 rounded-xl bg-card/70 px-3 py-2 text-[12px]">
+      <span>{t('cockpit.lessons.ruleLine', { advice: rule.advice, count: rule.count, when: day(rule.lastSeen) })}</span>
+      {id !== undefined ? (
+        <span className="text-[11px] tabular-nums text-muted-foreground">
+          {t('cockpit.lessons.ruleFigures', {
+            helpful: rule.helpful ?? 0, harmful: rule.harmful ?? 0, shown: rule.shown ?? 0, misses: rule.misses ?? 0,
+          })}
+        </span>
+      ) : null}
+      {id !== undefined && onRule ? (
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" className={RULE_BUTTON} onClick={() => { onRule(id, 'helpful'); }}>{t('cockpit.lessons.helps')}</button>
+          <button type="button" className={RULE_BUTTON} title={t('cockpit.lessons.harmsHint')} onClick={() => { onRule(id, 'harmful'); }}>{t('cockpit.lessons.harms')}</button>
+          <button type="button" className={RULE_BUTTON} aria-pressed={rule.pinned === true} onClick={() => { onRule(id, rule.pinned ? 'unpin' : 'pin'); }}>
+            {t(rule.pinned ? 'cockpit.lessons.unpin' : 'cockpit.lessons.pin')}
+          </button>
+        </div>
+      ) : null}
+    </li>
+  );
 }
 
 function isSummary(value: unknown): value is LessonSummary {
@@ -181,7 +237,7 @@ function LearnedSkillsSection({
   );
 }
 
-export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = false, onKeep, keepFailed = false, skills = null, skillDrafts = {}, onSkillDraftChange, onSkillSave, onSkillApprove, onSkillRevoke, skillActionError = null }: {
+export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = false, onKeep, keepFailed = false, onRule, ruleError = null, skills = null, skillDrafts = {}, onSkillDraftChange, onSkillSave, onSkillApprove, onSkillRevoke, skillActionError = null }: {
   summary: LessonSummary | null;
   failed: boolean;
   /** Takes a waiting wording over. Without it the wording is shown, with no button. */
@@ -190,6 +246,9 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
   /** Keeps showing a quiet rule. Without it the rule is listed, with no button. */
   onKeep?: (id: string) => void;
   keepFailed?: boolean;
+  /** Marks or pins a rule. Without it the rules are listed, with no buttons. */
+  onRule?: (id: string, action: RuleAction) => void;
+  ruleError?: string | null;
   skills?: LearnedSkill[] | null;
   skillDrafts?: Record<string, string>;
   onSkillDraftChange?: (id: string, content: string) => void;
@@ -239,10 +298,9 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
         {t('cockpit.lessons.queue', { failed: summary.failed, queued: summary.queued })}
       </li>
       {summary.recentRules.map((rule, index) => (
-        <li key={`${rule.lastSeen}-${index}`} className="rounded-xl bg-card/70 px-3 py-2 text-[12px]">
-          {t('cockpit.lessons.ruleLine', { advice: rule.advice, count: rule.count, when: day(rule.lastSeen) })}
-        </li>
+        <RuleItem key={rule.id ?? `${rule.lastSeen}-${index}`} rule={rule} onRule={onRule} />
       ))}
+      {ruleError ? <li className="px-1 text-[11px] text-destructive" role="alert">{ruleError}</li> : null}
       {(summary.awaitingWording ?? []).map((wording) => (
         <li key={wording.id} className="flex flex-col gap-1 rounded-xl bg-amber-500/10 px-3 py-2 text-[12px]">
           <span>{t('cockpit.lessons.wordingProposed', { proposed: wording.proposed })}</span>
@@ -263,7 +321,7 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
       ) : null}
       {(summary.dormantRules ?? []).map((rule) => (
         <li key={rule.id} className="flex flex-col gap-1 rounded-xl bg-muted/60 px-3 py-2 text-[12px]">
-          <span>{t('cockpit.lessons.dormantLine', { misses: rule.misses, advice: rule.advice })}</span>
+          <span>{dormantText(rule)}</span>
           {onKeep ? (
             <button
               type="button"
@@ -352,6 +410,21 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
     await read();
   }, [read]);
 
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const actOnRule = useCallback(async (id: string, action: RuleAction) => {
+    const pins = action === 'pin' || action === 'unpin';
+    try {
+      const res = await fetch(`/api/ui/lessons/patterns/${encodeURIComponent(id)}/${pins ? 'pin' : 'mark'}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(pins ? { pinned: action === 'pin' } : { tag: action }),
+      });
+      const body: unknown = await res.json().catch(() => null);
+      setRuleError(res.ok ? null : apiErrorMessage(body, { status: res.status }));
+    } catch { setRuleError(t('cockpit.lessons.ruleFailed')); }
+    await read();
+  }, [read]);
+
   const skillSave = useCallback(async (id: string) => {
     const content = skillDrafts[id];
     if (content === undefined) return;
@@ -408,6 +481,8 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
         takeOverFailed={takeOverFailed}
         onKeep={(id) => { void keep(id); }}
         keepFailed={keepFailed}
+        onRule={(id, action) => { void actOnRule(id, action); }}
+        ruleError={ruleError}
         skills={skills}
         skillDrafts={skillDrafts}
         onSkillDraftChange={(id, content) => {

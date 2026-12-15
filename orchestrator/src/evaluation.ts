@@ -18,6 +18,7 @@ import { db, dbApi } from './db.js';
 import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
 import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
 import { scoreChain } from './evaluation-rubric.js';
+import { agreementRate, recordVote, voteOf } from './evaluation-feedback.js';
 import {
   RUBRIC_VERSION,
   scoreWord,
@@ -25,14 +26,18 @@ import {
   type Dimension,
   type DimensionKey,
   type EvaluationDetail,
+  type EvaluationFeedback,
   type EvaluationListItem,
   type EvaluationRole,
   type EvaluationSummary,
   type RoleScore,
 } from './evaluation-types.js';
+import { canRememberCorrection, rememberCorrection } from './lessons.js';
+import { redactText } from './secrets/redact.js';
 import { settingBool } from './settings.js';
+import { scanForSecrets } from './vault.js';
 
-export type EvaluationTrigger = 'chain_end' | 'blocked' | 'ci' | 'sweep';
+export type EvaluationTrigger = 'chain_end' | 'blocked' | 'ci' | 'sweep' | 'feedback';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Window of the tile's figures. */
@@ -368,8 +373,7 @@ export function evaluationSummary(viewerId: string, now: number = Date.now()): E
     withoutRework: { count: builders.filter((c) => !hadRework(c.facts)).length, of: builders.length },
     ciFirstGreen: { count: withCi.filter((c) => c.facts.ci?.first === 'success').length, of: withCi.length },
     personCorrections: builders.reduce((sum, c) => sum + c.facts.personCorrections, 0),
-    // Package 2 brings the person's vote; until then there is nothing to compare.
-    agreementRate: null,
+    agreementRate: agreementRate(viewerId, since),
     recent: builders.slice(0, RECENT).map(itemOf),
     chainIntact: verifyEvaluationChain(),
   };
@@ -390,5 +394,30 @@ export function getEvaluation(viewerId: string, subjectId: string, role: Evaluat
   if (row.owner_user_id !== null && row.owner_user_id !== viewerId) return null;
   const c = parseCurrent(row);
   if (!c) return null;
-  return { item: itemOf(c), dimensions: c.dimensions, facts: c.facts, judged: row.judged === 1 };
+  return { item: itemOf(c), dimensions: c.dimensions, facts: c.facts, judged: row.judged === 1, feedback: voteOf(subjectId, viewerId) };
+}
+
+export type FeedbackInput = Pick<EvaluationFeedback, 'vote' | 'reasonCode'> & { note: string | null; remember: boolean };
+export type FeedbackOutcome =
+  | { ok: true; detail: EvaluationDetail }
+  | { ok: false; why: 'not_found' | 'secret_note' | 'cannot_remember' };
+
+/**
+ * The person's vote on a job's evaluation, and its note as a rule when they ask for one. All or
+ * nothing: a refused note or rule leaves the earlier vote as it was. A vote that changes the
+ * figures is a new revision, like a late CI result; the rows already written stay.
+ */
+export function giveFeedback(viewerId: string, subjectId: string, input: FeedbackInput, now: number = Date.now()): FeedbackOutcome {
+  if (!getEvaluation(viewerId, subjectId)) return { ok: false, why: 'not_found' };
+  if (input.note !== null && scanForSecrets(input.note).length > 0) return { ok: false, why: 'secret_note' };
+  const note = input.note === null ? null : redactText(input.note).replace(/\s+/g, ' ').trim() || null;
+  if (input.remember && (note === null || !canRememberCorrection(subjectId))) return { ok: false, why: 'cannot_remember' };
+  const stored = db.transaction((): boolean => {
+    if (input.remember && !rememberCorrection(subjectId, note!, now)) return false;
+    recordVote(subjectId, viewerId, { vote: input.vote, reasonCode: input.reasonCode, note, remembered: input.remember, at: now });
+    return true;
+  })();
+  if (!stored) return { ok: false, why: 'cannot_remember' };
+  evaluateChainSafely(subjectId, 'feedback');
+  return { ok: true, detail: getEvaluation(viewerId, subjectId)! };
 }

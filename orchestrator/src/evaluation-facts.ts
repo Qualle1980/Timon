@@ -8,9 +8,10 @@
  * (Apache-2.0), ACE (arXiv 2510.04618) and ReasoningBank (arXiv 2509.25140).
  */
 import { db, dbApi, type TaskRow } from './db.js';
+import { voteCorrections } from './evaluation-feedback.js';
 import type { ChainFacts, ChainOutcome, FirstReview } from './evaluation-types.js';
 import { effectiveReviewVerdict, parseReviewVerdict } from './review-verdict.js';
-import { ensureLessonSchema } from './lessons.js';
+import { ensureLessonSchema, VOTE_CORRECTION_LIKE } from './lessons.js';
 import { ensureLessonPatternSchema } from './lesson-patterns.js';
 
 // The rule and correction counts read these tables: make sure they exist even
@@ -244,14 +245,15 @@ function baselineOf(taskType: string | null, excludeTaskIds: readonly string[]):
   };
 }
 
-function personCorrectionsOf(taskIds: readonly string[]): number {
+/** Blocks with a reason, plus votes that disagree. A vote kept as a rule is one correction, not two. */
+function personCorrectionsOf(rootTaskId: string, taskIds: readonly string[]): number {
   if (taskIds.length === 0) return 0;
   const placeholders = taskIds.map(() => '?').join(',');
   const row = db.prepare(
     `SELECT COUNT(*) AS n FROM lesson_candidates
-      WHERE event = 'correction' AND task_id IN (${placeholders})`,
-  ).get(...taskIds) as { n: number };
-  return row.n;
+      WHERE event = 'correction' AND key NOT LIKE ? AND task_id IN (${placeholders})`,
+  ).get(VOTE_CORRECTION_LIKE, ...taskIds) as { n: number };
+  return row.n + voteCorrections(rootTaskId);
 }
 
 function rulesOf(taskIds: readonly string[]): { shown: number; missed: number } {
@@ -386,7 +388,7 @@ export function readChainFacts(rootTaskId: string, opts: ReadChainFactsOpts = {}
     tokensIn,
     tokensOut,
     ci,
-    personCorrections: personCorrectionsOf(taskIds),
+    personCorrections: personCorrectionsOf(root.id, taskIds),
     rulesShown: rules.shown,
     rulesMissed: rules.missed,
     baseline: baselineOf(root.type, taskIds),

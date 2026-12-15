@@ -12,16 +12,26 @@
  */
 import { backgroundCallDay } from './background-model-calls.js';
 import { db } from './db.js';
-import { dormantRules, ensureLessonPatternSchema, patternsAwaitingWording } from './lesson-patterns.js';
+import { dormantRules, ensureLessonPatternSchema, patternsAwaitingWording, type DormantReason } from './lesson-patterns.js';
 import { ensureLessonSchema } from './lessons.js';
 import { settingBool, settingInt } from './settings.js';
 
 export type LessonRuleLine = {
+  id: string;
   /** Already masked when the pattern was stored. */
   advice: string;
   count: number;
   lastSeen: number;
+  helpful: number;
+  harmful: number;
+  /** Tasks that were shown the rule, and errors it did not prevent in one of them. */
+  shown: number;
+  misses: number;
+  pinned: boolean;
 };
+
+/** Pinned rules come first, so that none of them (`PINNED_MAX`) falls out of the list. */
+const RULES_LISTED = 15;
 
 /** A model's wording for a pattern, waiting for the person to take it over (`lesson-patterns.ts`). */
 export type LessonWordingLine = {
@@ -34,12 +44,13 @@ export type LessonWordingLine = {
   rule: boolean;
 };
 
-/** A rule that did not prevent its error twice and is shown to no task until the person keeps it. */
+/** A quiet rule, shown to no task until the person keeps it, and why it went quiet. */
 export type LessonDormantLine = {
   id: string;
   advice: string;
   misses: number;
   since: number;
+  reason: DormantReason;
 };
 
 export type LessonSummary = {
@@ -81,11 +92,13 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
     `SELECT COUNT(*) AS n FROM lesson_patterns WHERE state = 'rule'`,
   ).get() as { n: unknown };
   const recent = db.prepare(
-    `SELECT advice, occurrences, last_at FROM lesson_patterns
-      WHERE state = 'rule'
-      ORDER BY last_at DESC, id ASC
-      LIMIT 5`,
-  ).all() as { advice: unknown; occurrences: unknown; last_at: unknown }[];
+    `SELECT id, advice, occurrences, last_at, helpful, harmful, unhelped, pinned_at,
+            (SELECT COUNT(*) FROM lesson_rule_shown s WHERE s.pattern_id = lesson_patterns.id) AS shown
+       FROM lesson_patterns
+      WHERE state = 'rule' AND dormant_at IS NULL
+      ORDER BY (pinned_at IS NULL) ASC, last_at DESC, id ASC
+      LIMIT ?`,
+  ).all(RULES_LISTED) as Record<string, unknown>[];
   return {
     enabled: settingBool('TIMON_LESSONS_ENABLED'),
     lessons: num(counts.lessons),
@@ -97,9 +110,15 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
     failed: num(counts.failed),
     queued: num(counts.queued),
     recentRules: recent.map((row) => ({
+      id: String(row.id),
       advice: typeof row.advice === 'string' ? row.advice : '',
       count: num(row.occurrences),
       lastSeen: num(row.last_at),
+      helpful: num(row.helpful),
+      harmful: num(row.harmful),
+      shown: num(row.shown),
+      misses: num(row.unhelped),
+      pinned: row.pinned_at !== null,
     })),
     awaitingWording: patternsAwaitingWording(5).map((row) => ({
       id: row.id,
@@ -113,6 +132,7 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
       advice: row.advice,
       misses: num(row.unhelped),
       since: num(row.dormant_at),
+      reason: row.dormant_reason ?? 'unhelped',
     })),
   };
 }

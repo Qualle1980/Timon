@@ -58,7 +58,7 @@ export interface ChainFacts {
   tokensOut: number | null;
   /** Null when the chain has no pull request with checks. */
   ci: { first: CiResult | null; last: CiResult | null; redRounds: number } | null;
-  /** Person corrections: `correction` lessons on the chain's tasks (+ disagree votes, package 2). */
+  /** Person corrections: `correction` lessons on the chain's tasks + votes that disagree (`evaluation-feedback.ts`). */
   personCorrections: number;
   rulesShown: number;
   rulesMissed: number;
@@ -144,7 +144,7 @@ export interface EvaluationSummary {
   withoutRework: { count: number; of: number };
   ciFirstGreen: { count: number; of: number };
   personCorrections: number;
-  /** Share of the person's "agree" votes; null until there is a vote (package 2). */
+  /** Share of the person's "agree" votes; null until there is a vote. */
   agreementRate: number | null;
   recent: EvaluationListItem[];
   /** The digest chain verifies. */
@@ -156,4 +156,26 @@ export interface EvaluationDetail {
   dimensions: Dimension[];
   facts: ChainFacts;
   judged: boolean;
+  /** The reader's own vote on this job; null until they gave one. */
+  feedback: EvaluationFeedback | null;
+}
+
+export type FeedbackVote = 'agree' | 'disagree';
+
+/** Why a person disagrees with a score. `score_too_low` is the evaluator's mistake, the others the job's. */
+export const FEEDBACK_REASONS = [
+  'wrong_result', 'too_slow', 'too_expensive', 'asked_too_much', 'ignored_instruction', 'score_too_low', 'other',
+] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+export const FEEDBACK_NOTE_MAX = 280;
+
+export interface EvaluationFeedback {
+  vote: FeedbackVote;
+  reasonCode: FeedbackReason | null;
+  /** One line in the person's words, masked; null without one. */
+  note: string | null;
+  /** The note became a rule ("Remember as a rule"). */
+  remembered: boolean;
+  at: number;
 }
