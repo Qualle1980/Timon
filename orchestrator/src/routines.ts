@@ -368,8 +368,8 @@ export function applyBackupDefault(): 'created' | 'kept' | 'already' {
  * Archive under `backupFolder()`, by default `$TIMON_HOME/backups/` (never a test's real `~/.timon`:
  * `TIMON_HOME` is the process's). Secrets excluded, like `timon export`.
  */
-function backupInChild(when: number, occurrence: number | null): Promise<BackupReply> {
-  const request: BackupRequest = { dir: backupFolder(), when, occurrence, retention: backupRetention(), tarPin: config().host.binaries.tar ?? null };
+function backupInChild(when: number, occurrence: number | null, replace = false): Promise<BackupReply> {
+  const request: BackupRequest = { dir: backupFolder(), when, occurrence, retention: backupRetention(), tarPin: config().host.binaries.tar ?? null, replace };
   const sourceMode = import.meta.url.endsWith('.ts');
   return new Promise((accept, reject) => {
     const child = fork(new URL(sourceMode ? './backup-worker.ts' : './backup-worker.js', import.meta.url), [], {
@@ -393,8 +393,9 @@ function backupError(reply: { message: string; space?: { needed: number; free: n
   return reply.space ? new BackupSpaceError(reply.space.needed, reply.space.free, backupFolder()) : new Error(reply.message);
 }
 
-export async function runNightlyBackup(when = new Date()): Promise<ExportResult> {
-  const reply = await backupInChild(when.getTime(), null);
+/** `replace`: a second run on one day replaces that day's archive instead of being refused. */
+export async function runNightlyBackup(when = new Date(), opts: { replace?: boolean } = {}): Promise<ExportResult> {
+  const reply = await backupInChild(when.getTime(), null, opts.replace);
   if (reply.state === 'verified' && reply.result) {
     noteBackupSuccess();
     return reply.result;

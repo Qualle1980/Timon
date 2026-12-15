@@ -16,12 +16,14 @@ import {
 } from '@/components/ui/dialog';
 import { responseErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
+import { formatDate, formatTime } from '@/lib/intl';
 import { useMe } from '@/hooks/use-me';
 import {
   countdownSeconds,
   formatDuration,
   orderReportSteps,
   panelRun,
+  reportDay,
   runDurationMs,
   shouldShowMorningReport,
   stepCountLabel,
@@ -224,7 +226,7 @@ export function WorkdayEndControls(): ReactElement | null {
 
       {active && current ? (
         <div
-          className="fixed inset-x-4 bottom-4 z-40 mx-auto max-w-lg rounded-2xl bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
+          className="fixed inset-x-4 bottom-4 z-40 mx-auto max-w-lg rounded-2xl border border-primary/60 bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
           data-testid="workday-end-panel"
           role="status"
           aria-live="polite"
@@ -258,24 +260,33 @@ export function WorkdayEndControls(): ReactElement | null {
       ) : null}
 
       {showReport && status.last ? (
-        <MorningReport run={status.last} onDismiss={() => { void dismiss(status.last!); }} />
+        <MorningReport run={status.last} now={now} onDismiss={() => { void dismiss(status.last!); }} />
       ) : null}
     </div>
   );
 }
 
-function MorningReport({ run, onDismiss }: { run: WorkdayRun; onDismiss: () => void }): ReactElement {
+/** "End of day today at 17:21": two runs on one day tell themselves apart by their time. */
+function reportTitle(run: WorkdayRun, now: number): string {
+  const time = formatTime(run.startedAt);
+  const day = reportDay(run, now);
+  if (day === 'today') return t('maintenance.workdayEnd.reportToday', { time });
+  if (day === 'yesterday') return t('maintenance.workdayEnd.reportYesterday', { time });
+  return t('maintenance.workdayEnd.reportOn', { date: formatDate(run.startedAt), time });
+}
+
+function MorningReport({ run, now, onDismiss }: { run: WorkdayRun; now: number; onDismiss: () => void }): ReactElement {
   const steps = orderReportSteps(run.steps);
   const duration = runDurationMs(run);
   const formatted = duration != null ? formatDuration(duration) : null;
   return (
     <div
-      className="fixed inset-x-4 bottom-4 z-30 mx-auto max-w-lg rounded-2xl bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
+      className="fixed inset-x-4 bottom-4 z-30 mx-auto max-w-lg rounded-2xl border border-primary/60 bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
       data-testid="workday-end-report"
       role="status"
     >
       <div className="mb-2 flex items-center justify-between gap-3">
-        <h2 className="text-base font-medium">{t('maintenance.workdayEnd.reportTitle')}</h2>
+        <h2 className="text-base font-medium">{reportTitle(run, now)}</h2>
         <Button type="button" variant="ghost" size="sm" onClick={onDismiss} data-testid="workday-end-dismiss">
           {t('maintenance.workdayEnd.dismiss')}
         </Button>
@@ -290,6 +301,9 @@ function MorningReport({ run, onDismiss }: { run: WorkdayRun; onDismiss: () => v
           <StepRow key={step.id} step={step} />
         ))}
       </div>
+      {run.probe ? (
+        <p className="mt-2 text-xs text-muted-foreground">{t('maintenance.workdayEnd.reportTrial')}</p>
+      ) : null}
     </div>
   );
 }
