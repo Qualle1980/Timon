@@ -61,10 +61,14 @@ export function registerWorkdayEndRoutes(app: IRouter): void {
     }
     const started = await startWorkdayEnd({ probe: body.data.probe });
     if (!started.ok) {
-      const status = started.code === 'workday_end_busy' ? 409
-        : started.code === 'workday_end_not_configured' ? 409
-          : 500;
-      res.status(status).json(apiError(started.code, started.message, started.detail ? { detail: started.detail } : undefined));
+      // Literal codes: the app's translation check reads them from the source.
+      if (started.code === 'workday_end_busy') {
+        res.status(409).json(apiError('workday_end_busy', started.message));
+      } else if (started.code === 'workday_end_not_configured') {
+        res.status(409).json(apiError('workday_end_not_configured', started.message));
+      } else {
+        res.status(500).json(apiError('workday_end_guard_failed', started.message, { detail: started.detail ?? '' }));
+      }
       return;
     }
     auditRequest(req, 'workday_end.start', started.run.id);
@@ -76,7 +80,7 @@ export function registerWorkdayEndRoutes(app: IRouter): void {
     if (rejectUnlessSameOriginMutation(req, res)) return;
     const cancelled = cancelWorkdayEnd();
     if (!cancelled.ok) {
-      res.status(409).json(apiError(cancelled.code, cancelled.message));
+      res.status(409).json(apiError('workday_end_idle', cancelled.message));
       return;
     }
     auditRequest(req, 'workday_end.cancel', cancelled.run?.id ?? '');
