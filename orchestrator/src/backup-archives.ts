@@ -12,6 +12,7 @@ const DAY_MS = 86_400_000;
 
 export type BackupRetention = { keep: number; maxAgeDays: number };
 
+/** Where archives go unless `TIMON_BACKUP_DIR` names a folder (`backupFolder` in routines.ts). */
 export function backupsDir(home = TIMON_HOME): string {
   return join(home, 'backups');
 }

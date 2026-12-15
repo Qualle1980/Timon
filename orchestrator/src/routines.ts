@@ -17,7 +17,7 @@ import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { CronExpressionParser } from 'cron-parser';
 import { db, dbApi, type RoutineExtras, type RoutineRow, type TaskType } from './db.js';
 import type { ExportResult } from './export.js';
@@ -27,7 +27,7 @@ import { config } from './config/load.js';
 import { bus } from './bus.js';
 import { closePushForAnchor, createNotification } from './notifications.js';
 import { TIMON_HOME } from './paths.js';
-import { settingInt } from './settings.js';
+import { settingInt, settingStr } from './settings.js';
 import { scheduleCadenceProblem } from './triggers/schema.js';
 import { recordDelivery } from './triggers/store.js';
 import { assertSpawnAllowed } from './plugins/policy.js';
@@ -191,6 +191,16 @@ export function backupRetention(): BackupRetention {
 }
 
 /**
+ * Where the nightly archives go: `TIMON_BACKUP_DIR`, else the home's `backups/`. Read at each use,
+ * like the retention. A relative path, only possible through the environment, is not followed: it
+ * would depend on the folder the daemon was started from.
+ */
+export function backupFolder(): string {
+  const chosen = settingStr('TIMON_BACKUP_DIR')?.trim();
+  return chosen && isAbsolute(chosen) ? resolve(chosen) : backupsDir();
+}
+
+/**
  * Keeps the `keep` newest archives (name order = date order) and drops those
  * older than `maxAgeDays`. The newest archive survives both rules: a clock set
  * wrong, or a max age shorter than the gap since the last backup, must never
@@ -203,7 +213,7 @@ export function backupRetention(): BackupRetention {
  * Returns the names removed.
  */
 export function pruneBackupArchives(
-  dir: string = backupsDir(),
+  dir: string = backupFolder(),
   retention: number | BackupRetention = backupRetention(),
   now: Date = new Date(),
 ): string[] {
@@ -289,10 +299,10 @@ export function backupStatus(): BackupStatus {
     cron: row?.cron_expr ?? BACKUP_CRON,
     keep: retention.keep,
     max_age_days: retention.maxAgeDays,
-    dir: backupsDir(),
+    dir: backupFolder(),
     last_run_at: row?.last_run_at ?? null,
     next_run_at: row?.next_run_at ?? null,
-    archives: listBackupArchives(),
+    archives: listBackupArchives(backupFolder()),
     routine: row,
   };
 }
@@ -328,7 +338,7 @@ export function enableBackupRoutine(): BackupStatus {
       throw new Error('backup routine vanished post-insert');
     }
   }
-  mkdirSync(backupsDir(), { recursive: true });
+  mkdirSync(backupFolder(), { recursive: true });
   return backupStatus();
 }
 
@@ -355,11 +365,11 @@ export function applyBackupDefault(): 'created' | 'kept' | 'already' {
 }
 
 /**
- * Archive under `$TIMON_HOME/backups/` (never a test's real `~/.timon`:
+ * Archive under `backupFolder()`, by default `$TIMON_HOME/backups/` (never a test's real `~/.timon`:
  * `TIMON_HOME` is the process's). Secrets excluded, like `timon export`.
  */
 function backupInChild(when: number, occurrence: number | null): Promise<BackupReply> {
-  const request: BackupRequest = { when, occurrence, retention: backupRetention(), tarPin: config().host.binaries.tar ?? null };
+  const request: BackupRequest = { dir: backupFolder(), when, occurrence, retention: backupRetention(), tarPin: config().host.binaries.tar ?? null };
   const sourceMode = import.meta.url.endsWith('.ts');
   return new Promise((accept, reject) => {
     const child = fork(new URL(sourceMode ? './backup-worker.ts' : './backup-worker.js', import.meta.url), [], {
@@ -380,7 +390,7 @@ function backupInChild(when: number, occurrence: number | null): Promise<BackupR
 }
 
 function backupError(reply: { message: string; space?: { needed: number; free: number } }): Error {
-  return reply.space ? new BackupSpaceError(reply.space.needed, reply.space.free, backupsDir()) : new Error(reply.message);
+  return reply.space ? new BackupSpaceError(reply.space.needed, reply.space.free, backupFolder()) : new Error(reply.message);
 }
 
 export async function runNightlyBackup(when = new Date()): Promise<ExportResult> {

@@ -23,6 +23,7 @@
  * orchestrator URL): they are needed to find and open the database, so
  * reading them from the database would be circular. They stay in the env.
  */
+import { isAbsolute } from 'node:path';
 import { dbApi } from './db.js';
 import { config } from './config/load.js';
 import { memoryPresetSettings, resourceMemoryInfo } from './resource-memory-presets.js';
@@ -67,6 +68,8 @@ export type SettingDef = {
    * know be stored and silently ignored (Gemini voice "Orbit", 2026-12-02).
    */
   choices?: readonly string[];
+  /** A folder on this machine: a value that is no absolute path is refused on write. Empty stays allowed. */
+  absolutePath?: boolean;
   /**
    * When true, an empty environment value is a real value (it can lift a
    * non-empty default). Every other setting still treats an empty env as
@@ -708,10 +711,16 @@ export const SETTINGS: SettingDef[] = [
 
   // ── Backup ────────────────────────────────────────────────────────────
   // Read by the nightly backup (routines.ts) right after each archive.
+  { key: 'TIMON_BACKUP_DIR', type: 'string', default: '', group: 'Backup', owner: '@timon/routines', absolutePath: true,
+    label: 'Backup folder',
+    description: "Folder the nightly archives are written to, as a full path, best on another disk than the Timon home. It is created when missing. "
+      + "Archives already written stay where they are, and the limits below count only those in this folder. "
+      + "The archives hold your conversations: choose a folder only your account can read. Only a signed-in person may change this setting. "
+      + "Empty (default) = the backups folder of the Timon home." },
   { key: 'TIMON_BACKUP_KEEP', type: 'int', default: 7, group: 'Backup', owner: '@timon/routines', unit: 'archives',
     min: 1, max: 3650,
     label: 'Backups kept',
-    description: "Number of nightly archives kept in the backups folder of the Timon home. "
+    description: "Number of nightly archives kept in the backup folder. "
       + "Right after each backup, the oldest ones beyond this number are deleted." },
   { key: 'TIMON_BACKUP_MAX_AGE_DAYS', type: 'int', default: 0, group: 'Backup', owner: '@timon/routines', unit: 'days',
     min: 0, max: 3650,
@@ -1050,6 +1059,9 @@ export function setSetting(key: string, raw: string | null): { ok: true } | { ok
   if (range) return { ok: false, error: range };
   if (def.choices && raw !== '' && !def.choices.includes(raw)) {
     return { ok: false, error: `${def.label} (${def.key}) must be one of: ${def.choices.join(', ')}` };
+  }
+  if (def.absolutePath && raw.trim() !== '' && !isAbsolute(raw.trim())) {
+    return { ok: false, error: `${def.label} (${def.key}) must be a full path` };
   }
   dbApi.setSetting(key, raw);
   invalidateSettingsCache();

@@ -241,3 +241,28 @@ test('a pre-rebuild snapshot past the age limit leaves only behind a newer archi
   pruneBackupArchives(dir, { keep: 7, maxAgeDays: 5 }, now);
   assert.ok(!existsSync(join(dir, 'pre-rebuild-2026-08-01.db')));
 });
+
+test('a chosen folder takes the archives, keeps its own three, and the home ones stay as they are', async () => {
+  const chosen = join(mkdtempSync(join(tmpdir(), 'timon-backup-dir-')), 'TIMON-Backup');
+  assert.equal(setSetting('TIMON_BACKUP_DIR', 'backups/here').ok, false, 'no full path');
+  const home = join(HOME, 'backups');
+  seedDays(home, '03', 1, 6);
+  const before = archivesIn(home);
+  try {
+    assert.equal(setSetting('TIMON_BACKUP_DIR', chosen).ok, true);
+    assert.equal(setSetting('TIMON_BACKUP_KEEP', '3').ok, true);
+    for (const day of [1, 2, 3, 4]) {
+      const result = await runNightlyBackup(new Date(2027, 0, day, 3, 30));
+      assert.equal(result.out, join(chosen, `timon-2027-01-0${day}.tar.gz`));
+    }
+    assert.deepEqual(archivesIn(chosen), ['timon-2027-01-02.tar.gz', 'timon-2027-01-03.tar.gz', 'timon-2027-01-04.tar.gz']);
+    assert.deepEqual(archivesIn(home), before);
+    const status = backupStatus();
+    assert.equal(status.dir, chosen);
+    assert.equal(status.archives.length, 3);
+  } finally {
+    setSetting('TIMON_BACKUP_DIR', null);
+    setSetting('TIMON_BACKUP_KEEP', null);
+  }
+  assert.equal(backupStatus().dir, backupsDir());
+});

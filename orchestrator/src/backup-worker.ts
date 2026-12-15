@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   assertBackupSpace, BACKUP_ARCHIVE_RE, BACKUP_PARTIAL_SUFFIX, backupArchiveName,
-  backupsDir, BackupSpaceError, listBackupArchives, pruneArchives, type BackupRetention,
+  BackupSpaceError, listBackupArchives, pruneArchives, type BackupRetention,
 } from './backup-archives.js';
 import { loadConfig, setConfig } from './config/load.js';
 import { exportTimon, type ExportResult } from './export.js';
@@ -16,6 +16,8 @@ import { instanceId } from './host/packaged-service.js';
 import { TIMON_HOME } from './paths.js';
 
 export type BackupRequest = {
+  /** The daemon resolved it: this process reads no settings. */
+  dir: string;
   when: number;
   occurrence: number | null;
   retention: BackupRetention;
@@ -228,7 +230,7 @@ function performBackup(dir: string, request: BackupRequest): BackupReply {
 }
 
 function run(request: BackupRequest): BackupReply {
-  const dir = backupsDir();
+  const { dir } = request;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new Error('Backup path is not a directory');
   const path = join(dir, LOCK);
