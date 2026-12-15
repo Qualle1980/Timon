@@ -44,7 +44,10 @@ test.after(() => { server.close(); });
 
 type Body = Record<string, unknown>;
 
-const PATHS = ['/api/evaluations/summary', '/api/evaluations', '/api/evaluations/chain/x-1', '/api/evaluations/plan/x-1', '/api/experience/summary'];
+const PATHS = [
+  '/api/evaluations/summary', '/api/evaluations/ranking', '/api/evaluations/trend', '/api/evaluations',
+  '/api/evaluations/chain/x-1', '/api/evaluations/plan/x-1', '/api/experience/summary',
+];
 
 async function get(path: string, headers: Record<string, string> = {}): Promise<{ status: number; body: Body }> {
   const res = await fetch(`${base}${path}`, { headers });
@@ -111,6 +114,25 @@ test('a signed-in person reads an empty summary, then a stored evaluation', asyn
   const exp = await get('/api/experience/summary?sinceDays=7', headers);
   assert.equal(exp.status, 200);
   assert.ok(Array.isArray(exp.body.summary));
+});
+
+test('a signed-in person reads the ranking and the trend; a bad window is refused', async () => {
+  const headers = personHeaders();
+  const ranking = await get('/api/evaluations/ranking?sinceDays=7', headers);
+  assert.equal(ranking.status, 200);
+  assert.equal(ranking.body.windowDays, 7);
+  const [builder] = ranking.body.roles as { role: string; groups: Body[] }[];
+  assert.equal(builder!.role, 'builder');
+  assert.equal(builder!.groups.length, 1);
+  assert.equal(builder!.groups[0]!.tooLittleData, true);
+  const trend = await get('/api/evaluations/trend?weeks=3', headers);
+  assert.equal(trend.status, 200);
+  assert.equal((trend.body.roles as { buckets: unknown[] }[])[0]!.buckets.length, 3);
+  for (const bad of ['ranking?sinceDays=0', 'ranking?sinceDays=all', 'trend?weeks=0', 'trend?weeks=53']) {
+    const res = await get(`/api/evaluations/${bad}`, headers);
+    assert.equal(res.status, 400, bad);
+    assert.equal(res.body.code, 'evaluation_bad_request');
+  }
 });
 
 test('a person reads the evaluation of a work plan, which takes no vote', async () => {

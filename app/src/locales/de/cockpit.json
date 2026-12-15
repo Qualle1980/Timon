@@ -198,6 +198,27 @@
       "skillApprove": "Freigeben",
       "skillRevoke": "Zurücknehmen"
     },
+    "ranking": {
+      "title": "Rangliste",
+      "unavailable": "Rangliste nicht verfügbar.",
+      "window": "{days, plural, one {Letzter Tag} other {Letzte # Tage}}",
+      "average": "Ø {score} Punkte",
+      "jobs": "{count, plural, one {# Auftrag} other {# Aufträge}}",
+      "plans": "{count, plural, one {# Plan} other {# Pläne}}",
+      "tooLittle": "zu wenig Daten (ab {min})",
+      "duration": "Dauer ganzer Lauf im Schnitt: {duration}",
+      "cost": "Kosten im Schnitt: {cost}",
+      "unknownAgent": "Agent unbekannt",
+      "unknownModel": "Modell unbekannt",
+      "trend": "Verlauf nach Wochen",
+      "weekFrom": "Ab {date}",
+      "noneThatWeek": "nichts bewertet",
+      "role": {
+        "builder": "Ausführende",
+        "reviewer": "Prüfer",
+        "general": "General"
+      }
+    },
     "evaluation": {
       "title": "Bewertung",
       "unavailable": "Bewertung nicht verfügbar.",
