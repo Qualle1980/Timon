@@ -261,6 +261,8 @@ When you invoke a skill with `/skill` in a follow-up message to an agent on Code
 
 Agents that expose their reasoning (opencode, Hermes, Codex, Copilot) show it as a collapsed **Reasoning** block above the answer.
 
+**Tidy up read** on the Inbox page hides every read or expired message for the agent selected there, or for all of them. Waiting and held messages stay. Nothing is deleted and the agents' own inboxes do not change; **Show tidied** lists the hidden messages again.
+
 Images written inside a message, a note or an inbox item (Markdown `![…](…)`) are not loaded: their caption is shown instead, marked "Image not shown".
 
 ## Previewing files in the Files widget

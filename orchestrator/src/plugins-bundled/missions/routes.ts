@@ -219,6 +219,8 @@ function communicationAllowed(req: Request, res: Response): boolean {
 /** Cards whose Allow only a signed-in person gives (P24.3, P24.4). */
 const PERSON_ONLY_CARDS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start']);
 
+const InboxTidySchema = z.object({ to: z.string().trim().min(1).max(200) }).strict();
+
 const SPAN_CURSOR = z.string().regex(SPAN_CURSOR_PATTERN);
 const SpansQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(200),
@@ -2040,12 +2042,14 @@ export function registerRoutes(
       : undefined;
     const fromAgent = req.query.from ? String(req.query.from) : undefined;
     const limit = Math.min(Number(req.query.limit ?? 50), 200);
+    // The Inbox page leaves out what its person tidied away; an agent reads its whole inbox.
+    const untidied = req.query.untidied === '1';
     const scope = scopedDb(viewerFromRequest(req));
     // `to=*` → inbox of ALL agents at once (cross-agent pending view).
     const rows =
       to === '*'
-        ? scope.listAllInbox({ status, limit })
-        : scope.listInbox(to, { status, fromAgent, limit });
+        ? scope.listAllInbox({ status, limit, untidied })
+        : scope.listInbox(to, { status, fromAgent, limit, untidied });
     // The inbox UI badges each message by origin; the sender mission tells a
     // routine-driven message apart from a hand-written one. Missions are
     // resolved once per distinct id, not once per row.
@@ -2055,6 +2059,22 @@ export function registerRoutes(
       return { ...row, origin: messageOrigin(row, senders.get(row.from_mission)) };
     });
     res.json({ messages });
+  });
+
+  // The person tidies their Inbox page. Never an agent: it would hide mail from the person.
+  app.post('/api/messages/tidy', (req, res) => {
+    if (!isPersonAuth(req.auth) || !req.auth.user) {
+      forbidden(req, res, { kind: 'permission', permission: 'messages:send' });
+      return;
+    }
+    if (!communicationAllowed(req, res)) return;
+    const body = InboxTidySchema.safeParse(req.body ?? {});
+    if (!body.success) {
+      res.status(400).json(apiError('recipient_required', 'to (agent name, or *) required'));
+      return;
+    }
+    const { to } = body.data;
+    res.json({ tidied: scopedDb(viewerFromRequest(req)).tidyInbox(to === '*' ? null : to) });
   });
 
   app.post('/api/messages/:id/pick', (req, res) => {
