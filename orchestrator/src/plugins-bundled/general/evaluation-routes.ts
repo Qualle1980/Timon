@@ -9,8 +9,9 @@
  *
  * GET /api/evaluations/summary
  * GET /api/evaluations?limit=
- * GET /api/evaluations/:kind/:id?role=builder|reviewer
- * POST /api/evaluations/:kind/:id/feedback  { vote, reasonCode?, note?, remember? }
+ * GET /api/evaluations/chain/:id?role=builder|reviewer
+ * GET /api/evaluations/plan/:id
+ * POST /api/evaluations/chain/:id/feedback  { vote, reasonCode?, note?, remember? }
  * GET /api/experience/summary?sinceDays=
  */
 import type { Request, Response, Router } from 'express';
@@ -24,10 +25,10 @@ import { isPersonAuth, viewerFromRequest } from '../../users/identity.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const ListQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).optional() }).passthrough();
-const DetailParams = z.object({
-  kind: z.literal('chain'),
-  id: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9-]+$/),
-});
+const SubjectId = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9-]+$/);
+const DetailParams = z.object({ kind: z.enum(['chain', 'plan']), id: SubjectId });
+/** A vote answers a job: its note can become a rule for tasks of that kind. */
+const FeedbackParams = z.object({ kind: z.literal('chain'), id: SubjectId });
 const DetailQuery = z.object({ role: z.enum(['builder', 'reviewer']).optional() }).passthrough();
 const ExperienceQuery = z.object({ sinceDays: z.coerce.number().int().min(1).max(365).optional() }).passthrough();
 
@@ -76,10 +77,10 @@ export function registerEvaluationRoutes(app: Router): void {
     const params = DetailParams.safeParse(req.params);
     const query = DetailQuery.safeParse(req.query);
     if (!params.success || !query.success) {
-      res.status(400).json(apiError('evaluation_bad_request', 'expected /api/evaluations/chain/<task id>'));
+      res.status(400).json(apiError('evaluation_bad_request', 'expected /api/evaluations/chain/<task id> or /api/evaluations/plan/<plan id>'));
       return;
     }
-    const detail = getEvaluation(userId, params.data.id, query.data.role);
+    const detail = getEvaluation(userId, params.data.id, params.data.kind === 'plan' ? 'general' : query.data.role);
     if (!detail) {
       res.status(404).json(apiError('evaluation_not_found', 'this job has no evaluation'));
       return;
@@ -90,7 +91,7 @@ export function registerEvaluationRoutes(app: Router): void {
   app.post('/api/evaluations/:kind/:id/feedback', (req, res) => {
     const userId = personOnly(req, res);
     if (userId === null) return;
-    const params = DetailParams.safeParse(req.params);
+    const params = FeedbackParams.safeParse(req.params);
     const body = FeedbackBody.safeParse(req.body ?? {});
     if (!params.success || !body.success) {
       res.status(400).json(apiError('evaluation_bad_request', 'expected { vote: "agree" } or { vote: "disagree", reasonCode, note?, remember? }'));

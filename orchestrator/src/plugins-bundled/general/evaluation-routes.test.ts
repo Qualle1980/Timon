@@ -26,10 +26,10 @@ removeHomeOnExit(home);
 
 const { authIsRequired, createDaemonAuthMiddleware } = await import('../http/auth.js');
 const { config } = await import('../../config/load.js');
-const { dbApi } = await import('../../db.js');
+const { db, dbApi } = await import('../../db.js');
 const { createTestAccount } = await import('../../../tests/helpers/accounts.js');
 const { hashSessionToken, issueSessionToken, SESSION_COOKIE } = await import('../../users/session.js');
-const { evaluateChain } = await import('../../evaluation.js');
+const { evaluateChain, evaluatePlan } = await import('../../evaluation.js');
 const { registerEvaluationRoutes } = await import('./evaluation-routes.js');
 
 const TOKEN = 'witness-daemon-token';
@@ -44,7 +44,7 @@ test.after(() => { server.close(); });
 
 type Body = Record<string, unknown>;
 
-const PATHS = ['/api/evaluations/summary', '/api/evaluations', '/api/evaluations/chain/x-1', '/api/experience/summary'];
+const PATHS = ['/api/evaluations/summary', '/api/evaluations', '/api/evaluations/chain/x-1', '/api/evaluations/plan/x-1', '/api/experience/summary'];
 
 async function get(path: string, headers: Record<string, string> = {}): Promise<{ status: number; body: Body }> {
   const res = await fetch(`${base}${path}`, { headers });
@@ -105,11 +105,35 @@ test('a signed-in person reads an empty summary, then a stored evaluation', asyn
   assert.equal((list.body.evaluations as unknown[]).length, 1);
 
   assert.equal((await get('/api/evaluations/chain/missing-1', headers)).status, 404);
-  assert.equal((await get('/api/evaluations/plan/x-1', headers)).status, 400);
+  assert.equal((await get('/api/evaluations/plan/missing-1', headers)).status, 404);
+  assert.equal((await get('/api/evaluations/other/x-1', headers)).status, 400);
   assert.equal((await get('/api/evaluations?limit=0', headers)).status, 400);
   const exp = await get('/api/experience/summary?sinceDays=7', headers);
   assert.equal(exp.status, 200);
   assert.ok(Array.isArray(exp.body.summary));
+});
+
+test('a person reads the evaluation of a work plan, which takes no vote', async () => {
+  const owner = dbApi.getActiveSuperadmin()!;
+  const general = randomUUID();
+  dbApi.createMission(general, 'general-x', 'conversation', undefined, owner.id);
+  const { plan, items } = dbApi.createPlanWithItems({
+    project: 'demo', title: 'Ship it', createdByMission: general, ownerUserId: owner.id,
+    items: [{ text: 'one', kind: 'code', acceptance: ['works'] }],
+  });
+  db.prepare(`UPDATE project_todo SET status = 'done', done_at = ? WHERE id = ?`).run(Date.now(), items[0]!.id);
+  dbApi.setPlanReport(plan.id, 'report');
+  assert.equal(evaluatePlan(plan.id, 'sweep'), 1);
+
+  const headers = personHeaders();
+  const detail = await get(`/api/evaluations/plan/${plan.id}`, headers);
+  assert.equal(detail.status, 200);
+  assert.equal((detail.body.item as Body).role, 'general');
+  assert.equal('feedback' in detail.body, false);
+  const res = await fetch(`${base}/api/evaluations/plan/${plan.id}/feedback`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ vote: 'agree' }),
+  });
+  assert.equal(res.status, 400);
 });
 
 test('only the signed-in person votes, and the vote comes back with the evaluation', async () => {

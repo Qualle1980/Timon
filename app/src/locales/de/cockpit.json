@@ -218,6 +218,10 @@
       "points": "{score} Punkte",
       "noScore": "Nicht bewertbar",
       "reviewerRole": "Prüfer",
+      "plans": {
+        "title": "Pläne des Generals",
+        "evaluated": "{count, plural, one {# Plan bewertet} other {# Pläne bewertet}}"
+      },
       "detailLoading": "Bewertung wird gelesen…",
       "detailUnreadable": "Diese Bewertung konnte nicht gelesen werden.",
       "judged": "Mit Modell-Urteil",
@@ -264,7 +268,12 @@
         "speed": "Tempo (ganzer Lauf)",
         "cost": "Kosten",
         "verdictReadable": "Urteil lesbar",
-        "verdictHeld": "Urteil hielt"
+        "verdictHeld": "Urteil hielt",
+        "steps": "Pakete erledigt",
+        "orders": "Qualität der Aufträge",
+        "planCorrections": "Änderungen am Plan",
+        "planSpeed": "Tempo",
+        "context": "Kontext"
       },
       "outcome": {
         "merged": "zusammengeführt",
@@ -299,7 +308,17 @@
         "samples": "Vergleichsläufe: {n}",
         "costUsual": "Kosten: {cost}, üblich {usual}",
         "cost": "Kosten: {cost}",
-        "verdict": "Erstes Review: {verdict}"
+        "verdict": "Erstes Review: {verdict}",
+        "steps": "Pakete erledigt: {done} von {total}",
+        "stepsStuck": "Pakete hängen: {n}",
+        "stepsDropped": "Gestrichene Pakete (nicht gezählt): {n}",
+        "orders": "Mittel aus {n} bewerteten Aufträgen",
+        "planChanges": "Plan nachträglich geändert: {n}",
+        "sentBack": "Zurückgeschickte Arbeit: {n}",
+        "firstWorker": "Dauer bis Worker-Start: {duration}",
+        "firstWorkerUsual": "Dauer bis Worker-Start: {duration}, üblich {usual}",
+        "planSamples": "Vergleichspläne: {n}",
+        "contextPeak": "Größter Kontext: {n}k Token (volle Punkte bis 100k)"
       },
       "deduction": {
         "sentence": "Größter Abzug: {what}",
@@ -312,7 +331,10 @@
         "slow": "Dauer ganzer Lauf {duration}, üblich {usual}",
         "costly": "Kosten {cost}, üblich {usual}",
         "verdictUnreadable": "Urteil nicht lesbar",
-        "verdictBroke": "Urteil hielt nicht"
+        "verdictBroke": "Urteil hielt nicht",
+        "steps": "{count, plural, one {# Paket nicht erledigt} other {# Pakete nicht erledigt}}",
+        "planCorrections": "{count, plural, one {# Änderung am Plan} other {# Änderungen am Plan}}",
+        "context": "Kontext bis {n}k Token"
       }
     }
   }

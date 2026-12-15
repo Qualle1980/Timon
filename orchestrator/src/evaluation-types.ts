@@ -8,6 +8,8 @@
  * (`evaluation-rubric.ts`), the store (`evaluation.ts`) and the routes.
  */
 
+import type { PlanFacts } from './evaluation-plan-rubric.js';
+
 /** Version of the scoring rules. A change of weights is a new version; old rows keep theirs. */
 export const RUBRIC_VERSION = 1;
 
@@ -68,9 +70,16 @@ export interface ChainFacts {
   endedAt: number | null;
 }
 
-export type EvaluationRole = 'builder' | 'reviewer';
+/** Builder and reviewer of a job; the General of a work plan. */
+export type EvaluationRole = 'builder' | 'reviewer' | 'general';
 
-/** Builder dimensions, then the reviewer's two. */
+/** What is evaluated: a job (its chain's root task) or a work plan (`plans`). */
+export type SubjectKind = 'chain' | 'plan';
+
+/** The General's dimensions (`evaluation-plan-rubric.ts`). */
+export type PlanDimensionKey = 'steps' | 'orders' | 'planCorrections' | 'planSpeed' | 'context';
+
+/** Builder dimensions, the reviewer's two, then the General's. */
 export type DimensionKey =
   | 'outcome'
   | 'rework'
@@ -79,7 +88,8 @@ export type DimensionKey =
   | 'speed'
   | 'cost'
   | 'verdictReadable'
-  | 'verdictHeld';
+  | 'verdictHeld'
+  | PlanDimensionKey;
 
 /**
  * One scored dimension. `score` null = not scorable (left out, the other
@@ -117,7 +127,7 @@ export function scoreWord(score: number | null): ScoreWord | null {
 /* ---- HTTP shapes (GET /api/evaluations/...) ---- */
 
 export interface EvaluationListItem {
-  subjectKind: 'chain';
+  subjectKind: SubjectKind;
   subjectId: string;
   revision: number;
   role: EvaluationRole;
@@ -147,6 +157,8 @@ export interface EvaluationSummary {
   /** Share of the person's "agree" votes; null until there is a vote. */
   agreementRate: number | null;
   recent: EvaluationListItem[];
+  /** The General's work plans that ended in the window. */
+  plans: { averageScore: number | null; evaluated: number; recent: EvaluationListItem[] };
   /** The digest chain verifies. */
   chainIntact: boolean;
 }
@@ -154,10 +166,10 @@ export interface EvaluationSummary {
 export interface EvaluationDetail {
   item: EvaluationListItem;
   dimensions: Dimension[];
-  facts: ChainFacts;
+  facts: ChainFacts | PlanFacts;
   judged: boolean;
-  /** The reader's own vote on this job; null until they gave one. */
-  feedback: EvaluationFeedback | null;
+  /** The reader's own vote on this job; null until they gave one. Absent on a plan, which takes none. */
+  feedback?: EvaluationFeedback | null;
 }
 
 export type FeedbackVote = 'agree' | 'disagree';

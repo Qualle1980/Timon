@@ -11,7 +11,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { setLocale } from '@/lib/i18n';
 import { EvaluationPanel, FeedbackSection, type EvaluationDetailState } from './evaluation-widget';
-import { disagreeBody, parseEvaluationDetail, type EvaluationFeedback, type EvaluationListItem, type EvaluationSummary } from './evaluation-view';
+import { disagreeBody, parseEvaluationDetail, parseEvaluationSummary, type EvaluationFeedback, type EvaluationListItem, type EvaluationSummary } from './evaluation-view';
 
 setLocale('en');
 
@@ -119,6 +119,41 @@ test('an open row lists each dimension with points, weight and figures', () => {
   assert.doesNotMatch(text, /Agree|Disagree/, 'a daemon without votes gets no buttons');
 });
 
+test('the General\'s plans have their own list, which opens without a vote; an older daemon sends none', () => {
+  const plan = item({
+    subjectKind: 'plan', subjectId: 'plan-1', role: 'general', title: 'Reading list', score: 67,
+    biggestDeduction: 'context', deductionDetail: { peak: 140_207 },
+  });
+  const plans = { averageScore: 67, evaluated: 1, recent: [plan] };
+  assert.doesNotMatch(html({ summary: summary(), failed: false }), /General/);
+  const detail: EvaluationDetailState = {
+    status: 'ready',
+    detail: {
+      item: plan, judged: false, facts: {},
+      dimensions: [
+        { key: 'steps', weight: 30, score: 100, lost: 0, detail: { stepsTotal: 2, stepsDone: 2, stepsStuck: 0, stepsDropped: 1 } },
+        { key: 'planSpeed', weight: 15, score: 65, lost: 5, detail: { msToFirstWorker: 60_000, medianMsToFirstWorker: 60_000, msTotal: 47 * 60_000, medianMsTotal: 18 * 60_000, samplesTotal: 22 } },
+        { key: 'context', weight: 15, score: 60, lost: 6, detail: { peak: 140_207 } },
+      ],
+    },
+  };
+  const text = html({
+    summary: summary({ evaluated: 0, recent: [], plans }), failed: false,
+    openId: 'plan-1', detail, onToggle: () => {}, onVote: async () => null,
+  });
+  assert.match(text, /1 plan evaluated · Ø 67 points/);
+  assert.match(text, /Biggest deduction: context up to 140k tokens/);
+  assert.match(text, /Packages done: 2 of 2/);
+  assert.match(text, /Struck packages \(not counted\): 1/);
+  assert.match(text, /Until the first worker: 1 min, usually 1 min/);
+  assert.match(text, /Whole run: 47 min, usually 18 min/);
+  assert.match(text, /Compared plans: 22/);
+  assert.doesNotMatch(text, /Is this score right/);
+  assert.ok(parseEvaluationDetail(detail.detail));
+  assert.ok(parseEvaluationSummary(summary({ plans })));
+  assert.ok(parseEvaluationSummary(summary()));
+});
+
 test('an unreadable detail is one sentence, a closed row shows none', () => {
   const failedDetail = html({ summary: summary(), failed: false, openId: 'root-1', detail: { status: 'failed' }, onToggle: () => {} });
   assert.match(failedDetail, /This evaluation could not be read/);
@@ -134,6 +169,11 @@ test('the proxies forward to the daemon evaluation routes', () => {
     readFileSync(join(dir, 'chain', '[id]', 'route.ts'), 'utf8'),
     /proxyJson\('GET', `\/api\/evaluations\/chain\/\$\{encodeURIComponent\(params\.id\)\}`\)/,
   );
+});
+
+test('the plan proxy forwards to the daemon\'s plan evaluation', () => {
+  const route = join(process.cwd(), 'src', 'app', 'api', 'ui', 'evaluations', 'plan', '[id]', 'route.ts');
+  assert.match(readFileSync(route, 'utf8'), /\/api\/evaluations\/plan\/\$\{encodeURIComponent\(params\.id\)\}/);
 });
 
 test('an open row takes a vote only when the daemon knows votes', () => {

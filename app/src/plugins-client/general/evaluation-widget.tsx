@@ -8,6 +8,7 @@
  * it cannot answer, the card says so in one sentence and never fills in an
  * example. In an open row the person says whether the score is right (daemon
  * `POST /api/evaluations/chain/:id/feedback`) and may keep their words as a rule.
+ * The General's work plans have their own list (`GET /api/evaluations/plan/:id`).
  */
 
 import { Tile } from '@/components/tile';
@@ -49,7 +50,7 @@ export type EvaluationDetailState =
 
 /** Nothing evaluated: a zero table would look like made-up content. */
 export function evaluationIsEmpty(summary: EvaluationSummary): boolean {
-  return summary.evaluated === 0 && summary.recent.length === 0;
+  return summary.evaluated === 0 && summary.recent.length === 0 && (summary.plans?.evaluated ?? 0) === 0;
 }
 
 const BUTTON = 'rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20 disabled:opacity-50';
@@ -173,7 +174,7 @@ function EvaluationRow({ item, open, detail, onToggle, onVote }: {
   item: EvaluationListItem;
   open: boolean;
   detail: EvaluationDetailState | null;
-  onToggle?: (id: string) => void;
+  onToggle?: (item: EvaluationListItem) => void;
   onVote?: VoteHandler;
 }) {
   const word = scoreWordText(item.word, item.score);
@@ -200,7 +201,7 @@ function EvaluationRow({ item, open, detail, onToggle, onVote }: {
           type="button"
           className="flex flex-col gap-0.5 text-left"
           aria-expanded={open}
-          onClick={() => { onToggle(item.subjectId); }}
+          onClick={() => { onToggle(item); }}
         >
           {head}
         </button>
@@ -219,7 +220,7 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
   openId?: string | null;
   detail?: EvaluationDetailState | null;
   /** Opens or closes a row. Without it the rows do not open. */
-  onToggle?: (id: string) => void;
+  onToggle?: (item: EvaluationListItem) => void;
   /** Sends the person's vote. Without it an open row has no buttons. */
   onVote?: VoteHandler;
 }) {
@@ -233,6 +234,17 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
   if (evaluationIsEmpty(summary)) {
     return <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t(`${K}.empty`)}</p>;
   }
+  const row = (item: EvaluationListItem) => (
+    <EvaluationRow
+      // Without the revision: a late CI result must not wipe a note being typed.
+      key={`${item.subjectId}-${item.role}`}
+      item={item}
+      open={openId === item.subjectId}
+      detail={openId === item.subjectId ? detail : null}
+      onToggle={onToggle}
+      onVote={onVote}
+    />
+  );
   const agreement = summary.agreementRate === null
     ? t(`${K}.agreementNone`)
     : t(`${K}.agreement`, { percent: agreementPercent(summary.agreementRate) });
@@ -260,18 +272,22 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
         <li>{agreement}</li>
       </ul>
       <ul className="flex flex-col gap-2">
-        {summary.recent.slice(0, RECENT_SHOWN).map((item) => (
-          <EvaluationRow
-            // Without the revision: a late CI result must not wipe a note being typed.
-            key={`${item.subjectId}-${item.role}`}
-            item={item}
-            open={openId === item.subjectId}
-            detail={openId === item.subjectId ? detail : null}
-            onToggle={onToggle}
-            onVote={onVote}
-          />
-        ))}
+        {summary.recent.slice(0, RECENT_SHOWN).map(row)}
       </ul>
+      {summary.plans && summary.plans.evaluated > 0 ? (
+        <section className="flex flex-col gap-2">
+          <div className="flex flex-col gap-0.5 px-1">
+            <h3 className="text-[12px] font-medium">{t(`${K}.plans.title`)}</h3>
+            <span className="text-[11px] tabular-nums text-muted-foreground">
+              {t(`${K}.plans.evaluated`, { count: summary.plans.evaluated })}
+              {summary.plans.averageScore !== null
+                ? ` · ${t(`${K}.average`, { score: Math.round(summary.plans.averageScore), days: summary.windowDays })}`
+                : ''}
+            </span>
+          </div>
+          <ul className="flex flex-col gap-2">{summary.plans.recent.slice(0, RECENT_SHOWN).map(row)}</ul>
+        </section>
+      ) : null}
       <p className={cn('px-1 text-[11px]', summary.chainIntact ? 'text-muted-foreground' : 'text-destructive')}>
         {t(summary.chainIntact ? `${K}.chainIntact` : `${K}.chainBroken`)}
       </p>
@@ -304,7 +320,7 @@ export function EvaluationWidget({ handle, className }: WidgetProps) {
     return () => { clearInterval(timer); };
   }, [read]);
 
-  const toggle = useCallback(async (id: string) => {
+  const toggle = useCallback(async ({ subjectId: id, subjectKind }: EvaluationListItem) => {
     if (asked.current === id) {
       asked.current = null;
       setOpenId(null);
@@ -316,7 +332,7 @@ export function EvaluationWidget({ handle, className }: WidgetProps) {
     setDetail({ status: 'loading' });
     let next: EvaluationDetailState = { status: 'failed' };
     try {
-      const res = await fetch(`/api/ui/evaluations/chain/${encodeURIComponent(id)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/ui/evaluations/${subjectKind}/${encodeURIComponent(id)}`, { cache: 'no-store' });
       const body: unknown = await res.json().catch(() => null);
       const parsed = res.ok ? parseEvaluationDetail(body) : null;
       if (parsed) next = { status: 'ready', detail: parsed };
@@ -352,7 +368,7 @@ export function EvaluationWidget({ handle, className }: WidgetProps) {
         failed={failed}
         openId={openId}
         detail={detail}
-        onToggle={(id) => { void toggle(id); }}
+        onToggle={(item) => { void toggle(item); }}
         onVote={vote}
       />
     </Tile>

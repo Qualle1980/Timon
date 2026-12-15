@@ -213,6 +213,10 @@
       "points": "{score} points",
       "noScore": "Not scorable",
       "reviewerRole": "Reviewer",
+      "plans": {
+        "title": "The General's plans",
+        "evaluated": "{count, plural, one {# plan evaluated} other {# plans evaluated}}"
+      },
       "detailLoading": "Reading the evaluation…",
       "detailUnreadable": "This evaluation could not be read.",
       "judged": "With model judgement",
@@ -259,7 +263,12 @@
         "speed": "Speed (whole run)",
         "cost": "Cost",
         "verdictReadable": "Verdict readable",
-        "verdictHeld": "Verdict held"
+        "verdictHeld": "Verdict held",
+        "steps": "Packages done",
+        "orders": "Quality of the jobs",
+        "planCorrections": "Changes to the plan",
+        "planSpeed": "Speed",
+        "context": "Context"
       },
       "outcome": {
         "merged": "merged",
@@ -294,7 +303,17 @@
         "samples": "Compared runs: {n}",
         "costUsual": "Cost: {cost}, usually {usual}",
         "cost": "Cost: {cost}",
-        "verdict": "First review: {verdict}"
+        "verdict": "First review: {verdict}",
+        "steps": "Packages done: {done} of {total}",
+        "stepsStuck": "Stuck packages: {n}",
+        "stepsDropped": "Struck packages (not counted): {n}",
+        "orders": "Average of {n} scored jobs",
+        "planChanges": "Plan changed afterwards: {n}",
+        "sentBack": "Work sent back: {n}",
+        "firstWorker": "Until the first worker: {duration}",
+        "firstWorkerUsual": "Until the first worker: {duration}, usually {usual}",
+        "planSamples": "Compared plans: {n}",
+        "contextPeak": "Largest context: {n}k tokens (full points up to 100k)"
       },
       "deduction": {
         "sentence": "Biggest deduction: {what}",
@@ -307,7 +326,10 @@
         "slow": "whole run {duration}, usually {usual}",
         "costly": "cost {cost}, usually {usual}",
         "verdictUnreadable": "verdict not readable",
-        "verdictBroke": "verdict did not hold"
+        "verdictBroke": "verdict did not hold",
+        "steps": "{count, plural, one {# package not done} other {# packages not done}}",
+        "planCorrections": "{count, plural, one {# change to the plan} other {# changes to the plan}}",
+        "context": "context up to {n}k tokens"
       }
     }
   }

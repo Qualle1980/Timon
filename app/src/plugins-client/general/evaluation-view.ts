@@ -12,7 +12,9 @@ import { t } from '@/lib/i18n';
 export type ChainOutcome = 'merged' | 'done' | 'failed' | 'waiting' | 'cancelled';
 export type FirstReview = 'pass' | 'changes_requested' | 'cannot_review' | 'unknown' | 'none';
 export type CiResult = 'success' | 'failure' | 'pending';
-export type EvaluationRole = 'builder' | 'reviewer';
+export type EvaluationRole = 'builder' | 'reviewer' | 'general';
+/** A job, or a work plan of the General. */
+export type SubjectKind = 'chain' | 'plan';
 export type ScoreWord = 'good' | 'medium' | 'weak';
 
 export type DimensionKey =
@@ -23,10 +25,16 @@ export type DimensionKey =
   | 'speed'
   | 'cost'
   | 'verdictReadable'
-  | 'verdictHeld';
+  | 'verdictHeld'
+  | 'steps'
+  | 'orders'
+  | 'planCorrections'
+  | 'planSpeed'
+  | 'context';
 
 export const DIMENSION_KEYS: readonly DimensionKey[] = [
   'outcome', 'rework', 'ci', 'corrections', 'speed', 'cost', 'verdictReadable', 'verdictHeld',
+  'steps', 'orders', 'planCorrections', 'planSpeed', 'context',
 ];
 
 export type DimensionDetail = Record<string, number | string>;
@@ -74,7 +82,7 @@ export interface ChainFacts {
 }
 
 export interface EvaluationListItem {
-  subjectKind: 'chain';
+  subjectKind: SubjectKind;
   subjectId: string;
   revision: number;
   role: EvaluationRole;
@@ -86,6 +94,12 @@ export interface EvaluationListItem {
   biggestDeduction: DimensionKey | null;
   deductionDetail: DimensionDetail | null;
   createdAt: number;
+}
+
+export interface PlanEvaluations {
+  averageScore: number | null;
+  evaluated: number;
+  recent: EvaluationListItem[];
 }
 
 export interface EvaluationSummary {
@@ -100,6 +114,8 @@ export interface EvaluationSummary {
   /** Share of "agree" votes, 0 to 1; null until there is a vote. */
   agreementRate: number | null;
   recent: EvaluationListItem[];
+  /** The General's work plans; absent from a daemon that does not score them. */
+  plans?: PlanEvaluations;
   chainIntact: boolean;
 }
 
@@ -179,10 +195,10 @@ function isCount(value: unknown): value is { count: number; of: number } {
 
 export function isEvaluationListItem(value: unknown): value is EvaluationListItem {
   if (!isRecord(value)) return false;
-  return value.subjectKind === 'chain'
+  return (value.subjectKind === 'chain' || value.subjectKind === 'plan')
     && typeof value.subjectId === 'string'
     && typeof value.revision === 'number'
-    && (value.role === 'builder' || value.role === 'reviewer')
+    && (value.role === 'builder' || value.role === 'reviewer' || value.role === 'general')
     && isStringOrNull(value.title)
     && isStringOrNull(value.agentName)
     && isStringOrNull(value.project)
@@ -211,6 +227,14 @@ function isDimension(value: unknown): value is Dimension {
     && isDetail(value.detail);
 }
 
+function isPlanEvaluations(value: unknown): value is PlanEvaluations {
+  return isRecord(value)
+    && isNumberOrNull(value.averageScore)
+    && typeof value.evaluated === 'number'
+    && Array.isArray(value.recent)
+    && value.recent.every(isEvaluationListItem);
+}
+
 /** The summary, or null when the body is not one (an older or a broken daemon). */
 export function parseEvaluationSummary(value: unknown): EvaluationSummary | null {
   if (!isRecord(value)) return null;
@@ -225,6 +249,7 @@ export function parseEvaluationSummary(value: unknown): EvaluationSummary | null
     && isNumberOrNull(value.agreementRate)
     && Array.isArray(value.recent)
     && value.recent.every(isEvaluationListItem)
+    && (value.plans === undefined || isPlanEvaluations(value.plans))
     && typeof value.chainIntact === 'boolean';
   return ok ? (value as unknown as EvaluationSummary) : null;
 }
@@ -357,6 +382,13 @@ function dimensionFigures(key: DimensionKey, detail: DimensionDetail, facts: Par
     case 'verdictHeld':
       put('verdict', str(detail, 'verdict', 'firstReview') ?? facts.firstReview);
       break;
+    // A plan's detail carries all its figures.
+    case 'steps':
+    case 'orders':
+    case 'planCorrections':
+    case 'planSpeed':
+    case 'context':
+      return detail;
   }
   return merged;
 }
@@ -422,6 +454,52 @@ export function dimensionLines(dimension: Dimension, facts: Partial<ChainFacts> 
       if (verdict && REVIEWS.includes(verdict)) lines.push(t(`${K}.line.verdict`, { verdict: t(`${K}.review.${verdict}`) }));
       break;
     }
+    case 'steps': {
+      const total = num(f, 'stepsTotal');
+      const done = num(f, 'stepsDone');
+      if (total !== null && done !== null) lines.push(t(`${K}.line.steps`, { done, total }));
+      const stuck = num(f, 'stepsStuck');
+      if (stuck !== null && stuck > 0) lines.push(t(`${K}.line.stepsStuck`, { n: stuck }));
+      const dropped = num(f, 'stepsDropped');
+      if (dropped !== null && dropped > 0) lines.push(t(`${K}.line.stepsDropped`, { n: dropped }));
+      break;
+    }
+    case 'orders': {
+      const chains = num(f, 'chains');
+      if (chains !== null) lines.push(t(`${K}.line.orders`, { n: chains }));
+      break;
+    }
+    case 'planCorrections': {
+      const changes = num(f, 'planChanges');
+      if (changes !== null) lines.push(t(`${K}.line.planChanges`, { n: changes }));
+      const sentBack = num(f, 'sentBack');
+      if (sentBack !== null) lines.push(t(`${K}.line.sentBack`, { n: sentBack }));
+      break;
+    }
+    case 'planSpeed': {
+      const first = num(f, 'msToFirstWorker');
+      const firstUsual = num(f, 'medianMsToFirstWorker');
+      if (first !== null && firstUsual !== null) {
+        lines.push(t(`${K}.line.firstWorkerUsual`, { duration: durationText(first), usual: durationText(firstUsual) }));
+      } else if (first !== null) {
+        lines.push(t(`${K}.line.firstWorker`, { duration: durationText(first) }));
+      }
+      const total = num(f, 'msTotal');
+      const totalUsual = num(f, 'medianMsTotal');
+      if (total !== null && totalUsual !== null) {
+        lines.push(t(`${K}.line.durationUsual`, { duration: durationText(total), usual: durationText(totalUsual) }));
+      } else if (total !== null) {
+        lines.push(t(`${K}.line.duration`, { duration: durationText(total) }));
+      }
+      const samples = num(f, 'samplesTotal');
+      if (samples !== null) lines.push(t(`${K}.line.planSamples`, { n: samples }));
+      break;
+    }
+    case 'context': {
+      const peak = num(f, 'peak');
+      if (peak !== null) lines.push(t(`${K}.line.contextPeak`, { n: Math.round(peak / 1000) }));
+      break;
+    }
   }
   return lines;
 }
@@ -484,6 +562,26 @@ export function deductionSentence(key: DimensionKey | null, detail: DimensionDet
       break;
     case 'verdictHeld':
       what = t(`${K}.deduction.verdictBroke`);
+      break;
+    case 'steps': {
+      const total = num(f, 'stepsTotal');
+      const done = num(f, 'stepsDone');
+      if (total !== null && done !== null) what = t(`${K}.deduction.steps`, { count: total - done });
+      break;
+    }
+    case 'planCorrections': {
+      const n = num(f, 'corrections');
+      if (n !== null && n > 0) what = t(`${K}.deduction.planCorrections`, { count: n });
+      break;
+    }
+    case 'context': {
+      const peak = num(f, 'peak');
+      if (peak !== null) what = t(`${K}.deduction.context`, { n: Math.round(peak / 1000) });
+      break;
+    }
+    // Their own name says it: one figure alone would not explain the loss.
+    case 'orders':
+    case 'planSpeed':
       break;
   }
   return t(`${K}.deduction.sentence`, { what: what ?? dimensionLabel(key) });
