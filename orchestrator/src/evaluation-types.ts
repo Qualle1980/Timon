@@ -1,0 +1,159 @@
+/**
+ * Shapes shared by the evaluator (plan: Timon-Build/reviews/PLAN-bewertungsinstanz-2026-12-14.md).
+ *
+ * The evaluator scores every finished or failed job (a code -> review -> merge
+ * chain, keyed by its root task) from figures the daemon itself recorded, never
+ * from what an agent wrote about its own work. These types are the contract
+ * between the facts reader (`evaluation-facts.ts`), the pure rubric
+ * (`evaluation-rubric.ts`), the store (`evaluation.ts`) and the routes.
+ */
+
+/** Version of the scoring rules. A change of weights is a new version; old rows keep theirs. */
+export const RUBRIC_VERSION = 1;
+
+/** How a chain ended. `waiting` and `cancelled` are not the agent's failure. */
+export type ChainOutcome = 'merged' | 'done' | 'failed' | 'waiting' | 'cancelled';
+
+/** The first review's verdict, as `parseReviewVerdict` reads it; `none` when there was no review. */
+export type FirstReview = 'pass' | 'changes_requested' | 'cannot_review' | 'unknown' | 'none';
+
+/** One CI reading of a pull request head. */
+export type CiResult = 'success' | 'failure' | 'pending';
+
+/**
+ * Everything measured about one chain. Numbers, ids and fixed words only: no
+ * free text from a model or a person (the title is the task's own title).
+ */
+export interface ChainFacts {
+  rootTaskId: string;
+  title: string | null;
+  /** The builder: agent of the chain's code task. */
+  agent: string | null;
+  backend: string | null;
+  model: string | null;
+  project: string | null;
+  taskType: string | null;
+  /** The agent of the first review task, when there was one. */
+  reviewerAgent: string | null;
+  outcome: ChainOutcome;
+  /** Highest `tasks.iteration` in the chain; 1 = no repair round. */
+  reviewRounds: number;
+  firstReview: FirstReview;
+  criteriaMet: number | null;
+  criteriaTotal: number | null;
+  /** `general` when the General overrode the reviewer (`settleReviewAsGeneral`). */
+  settledBy: 'reviewer' | 'general' | null;
+  /** Rows of `task_experience` for the chain's tasks, and how many of them did not end done. */
+  runs: number;
+  failedRuns: number;
+  requeues: number;
+  /** Quota deaths are shown but never counted as the agent's error. */
+  quotaDeaths: number;
+  toolCalls: number | null;
+  toolErrors: number | null;
+  /** First started task to the chain's end: always the whole run. */
+  durationMs: number | null;
+  costUsd: number | null;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  /** Null when the chain has no pull request with checks. */
+  ci: { first: CiResult | null; last: CiResult | null; redRounds: number } | null;
+  /** Person corrections: `correction` lessons on the chain's tasks (+ disagree votes, package 2). */
+  personCorrections: number;
+  rulesShown: number;
+  rulesMissed: number;
+  /** Medians of the last 30 experience rows of the same task type. */
+  baseline: { medianDurationMs: number | null; medianCostUsd: number | null; samples: number };
+  /** When the chain ended (ms), the evaluator's clock for "last 7 days". */
+  endedAt: number | null;
+}
+
+export type EvaluationRole = 'builder' | 'reviewer';
+
+/** Builder dimensions, then the reviewer's two. */
+export type DimensionKey =
+  | 'outcome'
+  | 'rework'
+  | 'ci'
+  | 'corrections'
+  | 'speed'
+  | 'cost'
+  | 'verdictReadable'
+  | 'verdictHeld';
+
+/**
+ * One scored dimension. `score` null = not scorable (left out, the other
+ * weights scale up). `detail` holds the figures the screen shows next to the
+ * rule, e.g. `{ rounds: 3 }` or `{ ratio: 2.1, durationMs, medianMs }`.
+ */
+export interface Dimension {
+  key: DimensionKey;
+  weight: number;
+  score: number | null;
+  /** Points lost against 100, weighted; 0 when nothing was lost or not scorable. */
+  lost: number;
+  detail: Record<string, number | string>;
+}
+
+export interface RoleScore {
+  role: EvaluationRole;
+  /** 0-100, null when no dimension was scorable. */
+  score: number | null;
+  dimensions: Dimension[];
+  /** The dimension that lost the most points, null when none lost any. */
+  biggestDeduction: DimensionKey | null;
+}
+
+/** Display word: from 80 good, 60-79 medium, below weak. */
+export type ScoreWord = 'good' | 'medium' | 'weak';
+
+export function scoreWord(score: number | null): ScoreWord | null {
+  if (score === null) return null;
+  if (score >= 80) return 'good';
+  if (score >= 60) return 'medium';
+  return 'weak';
+}
+
+/* ---- HTTP shapes (GET /api/evaluations/...) ---- */
+
+export interface EvaluationListItem {
+  subjectKind: 'chain';
+  subjectId: string;
+  revision: number;
+  role: EvaluationRole;
+  title: string | null;
+  agentName: string | null;
+  project: string | null;
+  score: number | null;
+  word: ScoreWord | null;
+  biggestDeduction: DimensionKey | null;
+  /** `detail` of the biggest deduction, for its sentence. */
+  deductionDetail: Record<string, number | string> | null;
+  createdAt: number;
+}
+
+export interface EvaluationSummary {
+  /** TIMON_EVALUATION_ENABLED. */
+  enabled: boolean;
+  /** First 14 days after the first evaluation: every figure is marked "trial". */
+  trial: boolean;
+  windowDays: number;
+  /** Builder scores in the window. */
+  averageScore: number | null;
+  evaluated: number;
+  withoutRework: { count: number; of: number };
+  ciFirstGreen: { count: number; of: number };
+  personCorrections: number;
+  /** Share of the person's "agree" votes; null until there is a vote (package 2). */
+  agreementRate: number | null;
+  recent: EvaluationListItem[];
+  /** The digest chain verifies. */
+  chainIntact: boolean;
+}
+
+export interface EvaluationDetail {
+  item: EvaluationListItem;
+  dimensions: Dimension[];
+  facts: ChainFacts;
+  judged: boolean;
+}

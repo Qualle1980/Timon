@@ -15,6 +15,8 @@ import { registerBriefingRoutes } from './briefing-routes.js';
 import { registerPreviewRoutes } from './preview-routes.js';
 import { registerLessonRoutes } from './lessons-routes.js';
 import { startDailyBriefing } from '../../daily-briefing.js';
+import { watchEvaluations } from '../../evaluation.js';
+import { registerEvaluationRoutes } from './evaluation-routes.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/general',
@@ -32,7 +34,10 @@ export function apply(ctx: Context): void {
   registerBriefingRoutes(ctx.http.router());
   registerPreviewRoutes(ctx.http.router());
   registerLessonRoutes(ctx.http.router());
+  registerEvaluationRoutes(ctx.http.router());
   ctx.effect(() => startGeneralQueue());
   // The daily briefing reads Timon's own state, never a model; off until `TIMON_BRIEFING`.
   ctx.effect(() => startDailyBriefing());
+  // Scores finished jobs from recorded figures; off until `TIMON_EVALUATION_ENABLED`.
+  ctx.effect(() => watchEvaluations());
 }

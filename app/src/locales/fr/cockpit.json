@@ -172,6 +172,100 @@
       "skillSave": "Enregistrer",
       "skillApprove": "Approuver",
       "skillRevoke": "Révoquer"
+    },
+    "evaluation": {
+      "title": "Évaluation",
+      "unavailable": "Évaluation indisponible.",
+      "off": "L'évaluation est désactivée.",
+      "empty": "Rien n'a encore été évalué.",
+      "trial": "Essai",
+      "trialHint": "Les 14 premiers jours sont un essai : les règles sont encore vérifiées.",
+      "average": "Ø {score} points ({days, plural, one {# jour} other {# jours}})",
+      "evaluated": "{count, plural, one {# tâche évaluée} other {# tâches évaluées}}",
+      "withoutRework": "Sans reprise : {count} sur {of}",
+      "ciFirstGreen": "CI vert du premier coup : {count} sur {of}",
+      "corrections": "Corrections de votre part : {n}",
+      "agreement": "Taux de justesse de l'évaluateur : {percent} %",
+      "agreementNone": "Taux de justesse de l'évaluateur : pas encore de vote",
+      "chainIntact": "Enregistrement intact",
+      "chainBroken": "L'enregistrement a été modifié",
+      "untitled": "Tâche sans titre",
+      "points": "{score} points",
+      "noScore": "Non évaluable",
+      "reviewerRole": "Relecteur",
+      "detailLoading": "Lecture de l'évaluation…",
+      "detailUnreadable": "Cette évaluation n'a pas pu être lue.",
+      "judged": "Avec jugement du modèle",
+      "measuredOnly": "Mesures seulement",
+      "dimensionScore": "{score} points, poids {weight}",
+      "notScorable": "Non évaluable, poids {weight}",
+      "seconds": "{n} s",
+      "minutes": "{n} min",
+      "hoursMinutes": "{h} h {m} min",
+      "cost": "{amount} $",
+      "word": {
+        "good": "bon",
+        "medium": "moyen",
+        "weak": "faible"
+      },
+      "dimension": {
+        "outcome": "Résultat",
+        "rework": "Reprise",
+        "ci": "CI",
+        "corrections": "Corrections de votre part",
+        "speed": "Rapidité (passage complet)",
+        "cost": "Coût",
+        "verdictReadable": "Verdict lisible",
+        "verdictHeld": "Verdict confirmé"
+      },
+      "outcome": {
+        "merged": "fusionnée",
+        "done": "terminée",
+        "failed": "échouée",
+        "waiting": "en attente",
+        "cancelled": "annulée"
+      },
+      "ci": {
+        "success": "vert",
+        "failure": "rouge",
+        "pending": "en cours"
+      },
+      "review": {
+        "pass": "validée",
+        "changes_requested": "modifications demandées",
+        "cannot_review": "impossible à relire",
+        "unknown": "illisible",
+        "none": "pas de relecture"
+      },
+      "line": {
+        "outcome": "Résultat : {outcome}",
+        "rounds": "Tours de relecture : {n}",
+        "failedRuns": "Passages échoués : {n}",
+        "quotaDeaths": "Arrêts pour quota (non comptés) : {n}",
+        "ci": "CI d'abord {first}, à la fin {last}",
+        "ciLast": "CI à la fin : {last}",
+        "redRounds": "Tours rouges : {n}",
+        "corrections": "Corrections de votre part : {n}",
+        "durationUsual": "Durée du passage complet : {duration}, habituellement {usual}",
+        "duration": "Durée du passage complet : {duration}",
+        "samples": "Passages comparés : {n}",
+        "costUsual": "Coût : {cost}, habituellement {usual}",
+        "cost": "Coût : {cost}",
+        "verdict": "Première relecture : {verdict}"
+      },
+      "deduction": {
+        "sentence": "Plus grosse déduction : {what}",
+        "failed": "tâche échouée",
+        "rounds": "{count, plural, one {# tour de relecture} other {# tours de relecture}}",
+        "failedRuns": "{count, plural, one {# passage échoué} other {# passages échoués}}",
+        "ciRed": "CI rouge à la fin",
+        "ciRedFirst": "CI d'abord rouge, puis vert",
+        "corrections": "{count, plural, one {# correction de votre part} other {# corrections de votre part}}",
+        "slow": "passage complet {duration}, habituellement {usual}",
+        "costly": "coût {cost}, habituellement {usual}",
+        "verdictUnreadable": "verdict illisible",
+        "verdictBroke": "verdict non confirmé"
+      }
     }
   }
 }

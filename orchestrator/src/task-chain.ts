@@ -57,6 +57,7 @@ import { openChainBarrier } from './chain-barrier.js';
 import { runVerificationChain } from './verification-loop.js';
 import { maybeCreateDocTask } from './doc-task.js';
 import { recordTaskExperienceSafely } from './experience.js';
+import { evaluateChainSafely } from './evaluation.js';
 import { proposeLearnedSkillsSafely } from './learned-skills.js';
 import { noteTaskDoneSafely } from './lessons.js';
 import { evaluateGroupCompleteForTask } from './wake.js';
@@ -161,6 +162,8 @@ export async function runTaskChain(taskId: string): Promise<void> {
     if (stillDone) await maybeCreateDocTask(task);
     // After the verification: a close it took back is recorded by its block instead.
     if (stillDone) recordTaskExperienceSafely(taskId);
+    // After the ledger, which it reads: the job's score. Off unless enabled; never throws.
+    if (stillDone) evaluateChainSafely(taskId, 'chain_end');
     // After the ledger: a success counts as a lesson only when the ledger holds an earlier failed run.
     if (stillDone) noteTaskDoneSafely(taskId);
     // After the ledger too: a review that passed may complete a second similar verified run.

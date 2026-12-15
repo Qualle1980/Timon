@@ -1,0 +1,137 @@
+/**
+ * The Evaluation tile shows the daemon's figures, one sentence when the
+ * daemon cannot answer, when evaluation is off or when nothing was evaluated,
+ * and a row's dimensions once it is opened.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { setLocale } from '@/lib/i18n';
+import { EvaluationPanel, type EvaluationDetailState } from './evaluation-widget';
+import type { EvaluationListItem, EvaluationSummary } from './evaluation-view';
+
+setLocale('en');
+
+function item(over: Partial<EvaluationListItem> = {}): EvaluationListItem {
+  return {
+    subjectKind: 'chain',
+    subjectId: 'root-1',
+    revision: 1,
+    role: 'builder',
+    title: 'Add the export button',
+    agentName: 'builder-1',
+    project: 'demo',
+    score: 72,
+    word: 'medium',
+    biggestDeduction: 'rework',
+    deductionDetail: { rounds: 2 },
+    createdAt: 1,
+    ...over,
+  };
+}
+
+function summary(over: Partial<EvaluationSummary> = {}): EvaluationSummary {
+  return {
+    enabled: true,
+    trial: false,
+    windowDays: 7,
+    averageScore: 78,
+    evaluated: 23,
+    withoutRework: { count: 15, of: 23 },
+    ciFirstGreen: { count: 9, of: 12 },
+    personCorrections: 4,
+    agreementRate: 0.82,
+    recent: [item()],
+    chainIntact: true,
+    ...over,
+  };
+}
+
+function html(props: Parameters<typeof EvaluationPanel>[0]): string {
+  return renderToStaticMarkup(React.createElement(EvaluationPanel, props));
+}
+
+test('a daemon without the route is one sentence', () => {
+  const text = html({ summary: null, failed: true });
+  assert.match(text, /Evaluation not available/);
+  assert.doesNotMatch(text, /points/);
+});
+
+test('switched off and nothing evaluated are one sentence each', () => {
+  const off = html({ summary: summary({ enabled: false }), failed: false });
+  assert.match(off, /Evaluation is switched off/);
+  assert.doesNotMatch(off, /Without rework/);
+  const empty = html({ summary: summary({ evaluated: 0, recent: [], averageScore: null }), failed: false });
+  assert.match(empty, /Nothing evaluated yet/);
+  assert.doesNotMatch(empty, /Without rework: 0/);
+});
+
+test('the head, the four lines, the rows and the record footer', () => {
+  const text = html({ summary: summary(), failed: false });
+  assert.match(text, /Ø 78 points \(7 days\)/);
+  assert.match(text, /23 jobs evaluated/);
+  assert.match(text, /Without rework: 15 of 23/);
+  assert.match(text, /CI green the first time: 9 of 12/);
+  assert.match(text, /Corrections from you: 4/);
+  assert.match(text, /Evaluator hit rate: 82 %/);
+  assert.match(text, /Add the export button/);
+  assert.match(text, /72 points · medium/);
+  assert.match(text, /Biggest deduction: 2 review rounds/);
+  assert.match(text, /Record intact/);
+  assert.doesNotMatch(text, />Trial</);
+});
+
+test('trial badge, no vote yet, an altered record and only the last five rows', () => {
+  const recent = Array.from({ length: 7 }, (_, index) => item({ subjectId: `r${index}`, title: `Job ${index}` }));
+  const text = html({ summary: summary({ trial: true, agreementRate: null, chainIntact: false, recent }), failed: false });
+  assert.match(text, />Trial</);
+  assert.match(text, /Evaluator hit rate: no vote yet/);
+  assert.match(text, /Record was altered/);
+  assert.match(text, /Job 4/);
+  assert.doesNotMatch(text, /Job 5/);
+});
+
+test('an open row lists each dimension with points, weight and figures', () => {
+  const detail: EvaluationDetailState = {
+    status: 'ready',
+    detail: {
+      item: item(),
+      judged: false,
+      facts: {},
+      dimensions: [
+        { key: 'rework', weight: 25, score: 30, lost: 17.5, detail: { rounds: 3 } },
+        { key: 'speed', weight: 10, score: 40, lost: 6, detail: { durationMs: 41 * 60_000, medianMs: 18 * 60_000 } },
+        { key: 'cost', weight: 5, score: null, lost: 0, detail: {} },
+      ],
+    },
+  };
+  const text = html({ summary: summary(), failed: false, openId: 'root-1', detail, onToggle: () => {} });
+  assert.match(text, /aria-expanded="true"/);
+  assert.match(text, /Measured values only/);
+  assert.match(text, /Rework/);
+  assert.match(text, /30 points, weight 25/);
+  assert.match(text, /Review rounds: 3/);
+  assert.match(text, /Whole run: 41 min, usually 18 min/);
+  assert.match(text, /Not scorable, weight 5/);
+  assert.doesNotMatch(text, /Agree|Disagree/, 'no feedback buttons before package 2');
+});
+
+test('an unreadable detail is one sentence, a closed row shows none', () => {
+  const failedDetail = html({ summary: summary(), failed: false, openId: 'root-1', detail: { status: 'failed' }, onToggle: () => {} });
+  assert.match(failedDetail, /This evaluation could not be read/);
+  const closed = html({ summary: summary(), failed: false, openId: null, detail: null, onToggle: () => {} });
+  assert.match(closed, /aria-expanded="false"/);
+  assert.doesNotMatch(closed, /Measured values only/);
+});
+
+test('the proxies forward to the daemon evaluation routes', () => {
+  const dir = join(process.cwd(), 'src', 'app', 'api', 'ui', 'evaluations');
+  assert.match(readFileSync(join(dir, 'summary', 'route.ts'), 'utf8'), /proxyJson\('GET', '\/api\/evaluations\/summary'\)/);
+  assert.match(
+    readFileSync(join(dir, 'chain', '[id]', 'route.ts'), 'utf8'),
+    /proxyJson\('GET', `\/api\/evaluations\/chain\/\$\{encodeURIComponent\(params\.id\)\}`\)/,
+  );
+});
