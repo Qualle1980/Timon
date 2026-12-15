@@ -2381,6 +2381,10 @@
       "title": "Apprentissage",
       "description": "Ce que Timon a appris : leçons, règles, appels du modèle aujourd'hui, et les passages qui ont échoué ou qui attendent."
     },
+    "ranking": {
+      "title": "Classement",
+      "description": "Agents et modèles comparés selon la note, les reprises, la durée et le coût, et l'évolution de la moyenne semaine après semaine."
+    },
     "evaluation": {
       "title": "Évaluation",
       "description": "Le déroulement des dernières tâches, noté d'après ce que Timon a mesuré : reprises, CI, vos corrections, rapidité et coût."
