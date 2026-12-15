@@ -4,7 +4,7 @@
  * No database, no clock, no I/O: `scorePlan` only reads the figures in
  * `PlanFacts`. The weight scale and "not scorable" drop-out match `scoreChain`.
  */
-import type { PlanState } from './general/types.js';
+import type { PlanDimensionKey } from './evaluation-types.js';
 
 /** Ratio at or below this scores 100; at or above 3.0 scores 0; between is linear. */
 const RATIO_FULL = 1.0;
@@ -24,30 +24,26 @@ const PLAN_WEIGHTS = {
   context: 15,
 } as const satisfies Record<string, number>;
 
-export type PlanDimensionKey =
-  | 'steps'
-  | 'orders'
-  | 'planCorrections'
-  | 'planSpeed'
-  | 'context';
-
 /**
  * Everything measured about one plan. Numbers, ids and fixed words only: no
- * free text from a model (the title is the plan's own goal, clipped).
+ * free text from a model (the title is the plan's own, clipped).
  */
 export interface PlanFacts {
   planId: string;
-  /** The plan's goal, first line, at most 120 characters. */
+  /** The plan's title, first line, at most 120 characters. */
   title: string;
+  project: string;
   ownerUserId: string | null;
-  agent: string | null;
-  state: PlanState;
+  agent: string;
+  /** Packages of the plan without the struck ones. */
   stepsTotal: number;
   stepsDone: number;
-  stepsBlocked: number;
-  planRevisions: number;
+  stepsStuck: number;
+  stepsDropped: number;
+  /** Times the plan was changed after it was written (packages added or struck). */
+  planChanges: number;
   sentBack: number;
-  personTurns: number;
+  /** Compactions of the General's context, and conversations that took over. */
   handoffs: number;
   msToFirstWorker: number | null;
   msTotal: number | null;
@@ -55,10 +51,12 @@ export interface PlanFacts {
   generalCostUsd: number | null;
   endedAt: number | null;
   chainScores: number[];
+  /** Medians of the owner's earlier plans, each with the number of values behind it. */
   baseline: {
     medianMsToFirstWorker: number | null;
+    samplesToFirstWorker: number;
     medianMsTotal: number | null;
-    samples: number;
+    samplesTotal: number;
   };
 }
 
@@ -108,11 +106,11 @@ function planSpeedScore(facts: PlanFacts): {
   score: number | null;
   detail: Record<string, number | string>;
 } {
-  const samples = facts.baseline.samples;
-  const first = ratioScore(facts.msToFirstWorker, facts.baseline.medianMsToFirstWorker, samples);
-  const total = ratioScore(facts.msTotal, facts.baseline.medianMsTotal, samples);
+  const { samplesToFirstWorker, samplesTotal } = facts.baseline;
+  const first = ratioScore(facts.msToFirstWorker, facts.baseline.medianMsToFirstWorker, samplesToFirstWorker);
+  const total = ratioScore(facts.msTotal, facts.baseline.medianMsTotal, samplesTotal);
 
-  const detail: Record<string, number | string> = { samples };
+  const detail: Record<string, number | string> = { samplesToFirstWorker, samplesTotal };
   if (facts.msToFirstWorker != null) detail.msToFirstWorker = facts.msToFirstWorker;
   if (facts.baseline.medianMsToFirstWorker != null) {
     detail.medianMsToFirstWorker = facts.baseline.medianMsToFirstWorker;
@@ -122,7 +120,6 @@ function planSpeedScore(facts: PlanFacts): {
   if (facts.baseline.medianMsTotal != null) detail.medianMsTotal = facts.baseline.medianMsTotal;
   if (total.ratio != null) detail.ratioTotal = total.ratio;
 
-  if (samples < MIN_BASELINE_SAMPLES) return { score: null, detail };
   if (first.score == null && total.score == null) return { score: null, detail };
   if (first.score == null) return { score: total.score, detail };
   if (total.score == null) return { score: first.score, detail };
@@ -150,7 +147,7 @@ function planRaw(facts: PlanFacts): RawPlanDimension[] {
     facts.chainScores.length === 0 ? null
       : facts.chainScores.reduce((sum, s) => sum + s, 0) / facts.chainScores.length;
 
-  const corrections = facts.planRevisions + facts.sentBack;
+  const corrections = facts.planChanges + facts.sentBack;
   const correctionsScore =
     corrections <= 0 ? 100
       : corrections === 1 ? 40
@@ -167,7 +164,8 @@ function planRaw(facts: PlanFacts): RawPlanDimension[] {
       detail: {
         stepsTotal: facts.stepsTotal,
         stepsDone: facts.stepsDone,
-        stepsBlocked: facts.stepsBlocked,
+        stepsStuck: facts.stepsStuck,
+        stepsDropped: facts.stepsDropped,
       },
     },
     {
@@ -184,9 +182,8 @@ function planRaw(facts: PlanFacts): RawPlanDimension[] {
       weight: PLAN_WEIGHTS.planCorrections,
       score: correctionsScore,
       detail: {
-        planRevisions: facts.planRevisions,
+        planChanges: facts.planChanges,
         sentBack: facts.sentBack,
-        personTurns: facts.personTurns,
         corrections,
       },
     },

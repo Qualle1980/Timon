@@ -1,6 +1,7 @@
 /**
- * Facts reader for one plan of the General (plan §4.4). Temporary TIMON_HOME;
- * plans through generalStore, tasks through dbApi.
+ * Facts and evaluation of one work plan of the General, on the clockwork's own
+ * tables (`plans`, `project_todo`). Temporary TIMON_HOME; plans, missions and
+ * tasks through dbApi, only their times set by hand.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -14,518 +15,223 @@ process.env.TIMON_DENIED_BACKENDS = '';
 await import('../tests/helpers/paid-license.js');
 
 const { createTestAccount } = await import('../tests/helpers/accounts.js');
-const { db, dbApi, generalStore } = await import('./db.js');
-const { ensureLessonSchema } = await import('./lessons.js');
-const { deriveScope, scopeDigest } = await import('./general/scope.js');
+const { db, dbApi } = await import('./db.js');
 const { listFinishedPlans, readPlanFacts } = await import('./evaluation-plan-facts.js');
-type Plan = import('./general/types.js').Plan;
-type PlanStep = import('./general/types.js').PlanStep;
-type PlanState = import('./general/types.js').PlanState;
+const { evaluatePlan, evaluationSummary, getEvaluation, sweepEvaluations, verifyEvaluationChain } = await import('./evaluation.js');
 
-ensureLessonSchema();
+const MIN = 60_000;
+const T0 = 1_700_000_000_000;
+const GENERAL = 'general-x';
+const noScore = { chainScoreOf: () => null };
+let people = 0;
+let usageEvent = 1_000_000;
 
-const owner = createTestAccount(dbApi, {
-  email: 'eval-plan-facts@example.test',
-  name: 'EvalPlan',
-  passwordHash: 'x',
-});
-const otherOwner = createTestAccount(dbApi, {
-  email: 'eval-plan-other@example.test',
-  name: 'Other',
-  passwordHash: 'x',
-});
-
-const GENERAL_ID = 'g-plan-facts';
-const OTHER_GENERAL = 'g-plan-other';
-const t0 = 1_700_000_000_000;
-
-generalStore.ensureInstance({
-  id: GENERAL_ID, ownerUserId: owner.id, agentName: 'base.general', now: t0,
-});
-generalStore.ensureInstance({
-  id: OTHER_GENERAL, ownerUserId: otherOwner.id, agentName: 'other.general', now: t0,
-});
-
-function step(id: string, over: Partial<PlanStep> = {}): PlanStep {
-  return {
-    id,
-    title: `step ${id}`,
-    kind: 'research',
-    repo: null,
-    repoPath: null,
-    targetBranch: null,
-    baseSha: null,
-    paths: [],
-    agentName: 'worker',
-    acceptance: 'a testable acceptance line',
-    dependsOn: [],
-    userOverride: null,
-    taskId: null,
-    ...over,
-  };
+function person(): string {
+  people += 1;
+  return createTestAccount(dbApi, { email: `plan-facts-${people}@example.test`, name: 'P', passwordHash: 'x' }).id;
 }
 
-function seedPlan(opts: {
-  id: string;
-  generalId?: string;
-  goal?: string;
-  state?: PlanState;
-  version?: number;
-  stepIds?: string[];
-  steps?: PlanStep[];
-  createdAt?: number;
-}): Plan {
-  const steps = opts.steps ?? (opts.stepIds ?? ['s1']).map((id) => step(id));
-  const goal = opts.goal ?? 'Ship the feature';
-  const scope = deriveScope({ goal, steps, dependencies: [] });
-  const plan: Plan = {
-    id: opts.id,
-    generalId: opts.generalId ?? GENERAL_ID,
-    goal,
-    state: opts.state ?? 'draft',
-    version: opts.version ?? 1,
-    evidenceSetId: (opts.state === 'researched' || opts.state === 'approved' || opts.state === 'running'
-      || opts.state === 'verified' || opts.state === 'done')
-      ? 'ev-1'
-      : null,
-    scope,
-    scopeDigest: scopeDigest(scope),
-    steps,
-    blockedReason: null,
-    followsPlanId: null,
-  };
-  const at = opts.createdAt ?? t0;
-  assert.equal(generalStore.insertPlan(plan, { kind: 'general', id: plan.generalId }, at).kind, 'ok');
-  return plan;
+function mission(owner: string, startedAt: number, agent = GENERAL, channel?: string): string {
+  const id = randomUUID();
+  dbApi.createMission(id, agent, 'conversation', undefined, owner);
+  db.prepare(`UPDATE missions SET started_at = ?, source_channel = ? WHERE id = ?`).run(startedAt, channel ?? null, id);
+  return id;
 }
 
-function transition(
-  planId: string,
-  from: PlanState,
-  to: PlanState,
-  at: number,
-  extra: { evidenceSetId?: string; reason?: string; progress?: { phase: 'researched' | 'approved' | 'built' | 'verified' } } = {},
-): void {
-  const plan = generalStore.getPlan(planId)!;
-  const r = generalStore.transition({
-    planId,
-    expectedVersion: plan.version,
-    expectedState: from,
-    to,
-    actor: { kind: 'general', id: plan.generalId },
-    now: at,
-    evidenceSetId: extra.evidenceSetId,
-    reason: extra.reason,
-    progress: extra.progress,
+function plan(owner: string, author: string | null, createdAt: number, packages = 2): { id: string; items: number[] } {
+  const made = dbApi.createPlanWithItems({
+    project: 'demo', title: 'Ship it\nsecond line', createdByMission: author, ownerUserId: owner,
+    items: Array.from({ length: packages }, (_, i) => ({ text: `package ${i + 1}`, kind: 'code' as const, acceptance: ['works'] })),
   });
-  assert.equal(r.kind, 'ok', `transition ${from}→${to} for ${planId}`);
+  db.prepare(`UPDATE plans SET created_at = ?, updated_at = ? WHERE id = ?`).run(createdAt, createdAt, made.plan.id);
+  db.prepare(`UPDATE project_todo SET created_at = ?, updated_at = ? WHERE plan_id = ?`).run(createdAt, createdAt, made.plan.id);
+  return { id: made.plan.id, items: made.items.map((i) => i.id) };
 }
 
-function approve(planId: string, at: number): string[] {
-  const plan = generalStore.getPlan(planId)!;
-  // researched first when still draft
-  if (plan.state === 'draft') {
-    transition(planId, 'draft', 'researched', at - 1, {
-      evidenceSetId: 'ev-1',
-      progress: { phase: 'researched' },
-    });
-  }
-  const fresh = generalStore.getPlan(planId)!;
-  const created: string[] = [];
-  const r = generalStore.decide({
-    planId,
-    decidedBy: owner.id,
-    mode: 'on',
-    executable: true,
-    now: at,
-    request: {
-      decision: 'approve',
-      version: fresh.version,
-      evidenceSetId: fresh.evidenceSetId ?? 'ev-1',
-      idemKey: `approve-${planId}-${at}`,
-    },
-    onApprove: (p) => p.steps.map((s) => {
-      // Executable approve needs a linked task per step. Tests that need a step
-      // without a task clear the link afterwards.
-      const taskId = `${p.id}-task-${s.id}`;
-      dbApi.createTask(taskId, s.title, s.agentName ?? 'worker', {
-        type: 'research',
-        deferPublish: true,
-        generalLink: { planId: p.id, stepId: s.id, role: 'step' },
-        ownerUserId: owner.id,
-      });
-      generalStore.setStepTask(p.id, s.id, taskId);
-      created.push(taskId);
-      return taskId;
-    }),
-  });
-  assert.equal(r.kind, 'recorded', `approve ${planId}`);
-  return created;
+function start(todoId: number, owner: string, startedAt: number): string {
+  const id = randomUUID();
+  dbApi.createTask(id, 'work', 'coder', { type: 'code', ownerUserId: owner });
+  dbApi.markProjectTodoPromoted(todoId, id);
+  db.prepare(`UPDATE tasks SET todo_id = ?, started_at = ?, updated_at = ? WHERE id = ?`).run(todoId, startedAt, startedAt, id);
+  return id;
 }
 
-function linkGeneralMission(missionId: string, at: number, generalId = GENERAL_ID): void {
-  dbApi.createMission(missionId, 'base.general', 'conversation', undefined, owner.id);
-  generalStore.linkGeneralMission({ generalId, missionId, now: at });
+function finish(todoId: number, at: number): void {
+  db.prepare(`UPDATE project_todo SET status = 'done', done_at = ? WHERE id = ?`).run(at, todoId);
 }
 
-function chainScoreOf(): (rootTaskId: string) => number | null {
-  return () => null;
+function close(planId: string, at: number): void {
+  db.prepare(`UPDATE plans SET state = 'closed', closed_at = ?, updated_at = ? WHERE id = ?`).run(at, at, planId);
 }
 
-test('missing plan → null', () => {
-  assert.equal(readPlanFacts(randomUUID(), { chainScoreOf: chainScoreOf() }), null);
-});
+function event(missionId: string, type: string, payload: unknown, at: number): void {
+  db.prepare(`INSERT INTO events (mission_id, type, timestamp, payload) VALUES (?, ?, ?, ?)`)
+    .run(missionId, type, at, JSON.stringify(payload));
+}
 
-test('done plan: steps, timing, chain scores, title clip', () => {
-  const planId = 'p-done';
-  seedPlan({
-    id: planId,
-    goal: 'First line of the goal\nsecond line ignored',
-    state: 'draft',
-    stepIds: ['s1', 's2'],
-    createdAt: t0,
-  });
-  const tasks = approve(planId, t0 + 1_000);
-  assert.equal(tasks.length, 2);
+function request(missionId: string, tokens: number, at: number, parent: string | null = null): void {
+  event(missionId, 'assistant', {
+    type: 'assistant', parent_tool_use_id: parent, message: { usage: { input_tokens: 10, cache_read_input_tokens: tokens - 10 } },
+  }, at);
+}
 
-  // First worker starts at +5s; plan ends at +20s.
-  db.prepare(`UPDATE tasks SET started_at = ? WHERE id = ?`).run(t0 + 5_000, tasks[0]!);
-  db.prepare(`UPDATE tasks SET started_at = ? WHERE id = ?`).run(t0 + 8_000, tasks[1]!);
-  dbApi.updateTaskStatus(tasks[0]!, 'DONE', { doneComment: 'ok' });
-  dbApi.updateTaskStatus(tasks[1]!, 'DONE', { doneComment: 'ok' });
-
-  transition(planId, 'approved', 'running', t0 + 6_000);
-  transition(planId, 'running', 'verified', t0 + 15_000, { progress: { phase: 'verified' } });
-  transition(planId, 'verified', 'done', t0 + 20_000);
-
-  const scores = new Map<string, number>([[tasks[0]!, 80], [tasks[1]!, 90]]);
-  const facts = readPlanFacts(planId, {
-    chainScoreOf: (id) => scores.get(id) ?? null,
-    now: t0 + 30_000,
-  });
-  assert.ok(facts);
-  assert.equal(facts.planId, planId);
-  assert.equal(facts.title, 'First line of the goal');
-  assert.equal(facts.ownerUserId, owner.id);
-  assert.equal(facts.agent, 'base.general');
-  assert.equal(facts.state, 'done');
-  assert.equal(facts.stepsTotal, 2);
-  assert.equal(facts.stepsDone, 2);
-  assert.equal(facts.stepsBlocked, 0);
-  assert.equal(facts.msToFirstWorker, 5_000);
-  assert.equal(facts.msTotal, 20_000);
-  assert.equal(facts.endedAt, t0 + 20_000);
-  assert.deepEqual(facts.chainScores, [80, 90]);
-  assert.equal(facts.planRevisions, 0);
-});
-
-test('a step without a task counts as open; BLOCKED task counts as blocked', () => {
-  const planId = 'p-open-step';
-  seedPlan({ id: planId, state: 'draft', stepIds: ['a', 'b', 'c'], createdAt: t0 + 100 });
-  const tasks = approve(planId, t0 + 200);
-  // Clear the second step's link and task_id so it has no task.
-  db.prepare(`DELETE FROM general_task_links WHERE task_id = ?`).run(tasks[1]!);
-  db.prepare(`UPDATE general_plan_steps SET task_id = NULL WHERE plan_id = ? AND id = 'b'`).run(planId);
-  dbApi.updateTaskStatus(tasks[0]!, 'DONE', { doneComment: 'ok' });
-  dbApi.updateTaskStatus(tasks[2]!, 'BLOCKED', { doneComment: 'stuck' });
-
-  transition(planId, 'approved', 'running', t0 + 300);
-  transition(planId, 'running', 'verified', t0 + 400, { progress: { phase: 'verified' } });
-  transition(planId, 'verified', 'done', t0 + 500);
-
-  const facts = readPlanFacts(planId, { chainScoreOf: chainScoreOf() });
-  assert.ok(facts);
-  assert.equal(facts.stepsTotal, 3);
-  assert.equal(facts.stepsDone, 1);
-  assert.equal(facts.stepsBlocked, 1);
-});
-
-test('plan without approval: zero revisions and personTurns', () => {
-  const planId = 'p-no-approve';
-  seedPlan({ id: planId, state: 'draft', stepIds: ['s1'], createdAt: t0 + 1_000 });
-  // Person turn while still draft — must not count without an approval.
+function turn(missionId: string, cost: number | null, at: number): void {
   db.prepare(
-    `INSERT INTO general_turns
-       (id, general_id, owner_user_id, kind, input_text, state, created_at, updated_at)
-     VALUES (?, ?, ?, 'person', 'hello', 'answered', ?, ?)`,
-  ).run(randomUUID(), GENERAL_ID, owner.id, t0 + 1_100, t0 + 1_100);
+    `INSERT INTO turn_usage (id, mission_id, turn_key, event_id, ts, status, cost_usd) VALUES (?, ?, ?, ?, ?, 'reported', ?)`,
+  ).run(randomUUID(), missionId, randomUUID(), ++usageEvent, at, cost);
+}
 
-  const facts = readPlanFacts(planId, { chainScoreOf: chainScoreOf(), now: t0 + 2_000 });
+test('the conversation that wrote the plan is older than it: its context and cost count, cut to the plan', () => {
+  const owner = person();
+  const general = mission(owner, T0 - 60 * MIN);
+  const p = plan(owner, general, T0);
+  close(p.id, T0 + 40 * MIN);
+
+  request(general, 300_000, T0 - 10 * MIN); // earlier work
+  request(general, 90_000, T0 + MIN);
+  request(general, 250_000, T0 + 2 * MIN, 'toolu_helper'); // a helper's own context
+  request(general, 400_000, T0 + 50 * MIN); // after the plan
+  turn(general, 5, T0 - 10 * MIN);
+  turn(general, 1, T0 + 2 * MIN);
+  turn(general, 0.5, T0 + 30 * MIN);
+  turn(general, 7, T0 + 50 * MIN);
+
+  const facts = readPlanFacts(p.id, noScore);
   assert.ok(facts);
-  assert.equal(facts.state, 'draft');
-  assert.equal(facts.planRevisions, 0);
-  assert.equal(facts.personTurns, 0);
-  assert.equal(facts.msTotal, null);
-  assert.equal(facts.endedAt, null);
+  assert.equal(facts.generalPeakContext, 90_000);
+  assert.equal(facts.generalCostUsd, 1.5);
+  assert.equal(facts.handoffs, 0);
+  assert.equal(facts.msTotal, 40 * MIN);
+  assert.equal(facts.title, 'Ship it');
+  assert.equal(facts.agent, GENERAL);
+
+  turn(general, null, T0 + 3 * MIN);
+  assert.equal(readPlanFacts(p.id, noScore)!.generalCostUsd, null, 'an unknown turn makes the sum unknown');
 });
 
-test('revision before approval counts nothing; one after counts', () => {
-  const planId = 'p-rev';
-  seedPlan({ id: planId, state: 'draft', stepIds: ['s1'], createdAt: t0 + 2_000 });
-  transition(planId, 'draft', 'researched', t0 + 2_100, {
-    evidenceSetId: 'ev-1',
-    progress: { phase: 'researched' },
-  });
-  // Revise before approve → version 2, back to draft.
-  const before = generalStore.revisePlan({
-    planId,
-    expectedVersion: 1,
-    edit: { goal: 'Revised before approve' },
-    actor: { kind: 'general', id: GENERAL_ID },
-    now: t0 + 2_200,
-  });
-  assert.equal(before.kind, 'ok');
-  assert.equal(generalStore.getPlan(planId)!.version, 2);
+test('a compaction and a conversation that took over are handoffs; workers and other people are not', () => {
+  const owner = person();
+  const general = mission(owner, T0 - MIN);
+  const p = plan(owner, general, T0);
+  close(p.id, T0 + 60 * MIN);
+  const next = mission(owner, T0 + 10 * MIN);
+  const worker = mission(owner, T0 + 11 * MIN, GENERAL, 'dispatcher');
+  const other = mission(person(), T0 + 12 * MIN);
+  mission(owner, T0 + 90 * MIN);
+  event(general, 'context_compacted', { before_tokens: 120_000, after_tokens: 5_000 }, T0 + 5 * MIN);
+  request(next, 130_000, T0 + 15 * MIN);
+  request(worker, 900_000, T0 + 15 * MIN);
+  request(other, 900_000, T0 + 15 * MIN);
 
-  transition(planId, 'draft', 'researched', t0 + 2_300, {
-    evidenceSetId: 'ev-2',
-    progress: { phase: 'researched' },
-  });
-  // Re-set evidence on the plan row for approve (researched transition sets it).
-  const tasks = approve(planId, t0 + 2_400);
-  const approvedVersion = generalStore.getPlan(planId)!.version;
-  assert.equal(approvedVersion, 2);
-
-  // Before any post-approval version bump, the pre-approval revise counts nothing.
-  const atApprove = readPlanFacts(planId, { chainScoreOf: chainScoreOf() });
-  assert.ok(atApprove);
-  assert.equal(atApprove.planRevisions, 0);
-
-  // A gate re-run after approval bumps the version (§3 Revision / bumpVersion).
-  const plan = generalStore.getPlan(planId)!;
-  const bumped = generalStore.transition({
-    planId,
-    expectedVersion: plan.version,
-    expectedState: 'approved',
-    to: 'running',
-    actor: { kind: 'general', id: GENERAL_ID },
-    now: t0 + 2_500,
-    bumpVersion: true,
-  });
-  assert.equal(bumped.kind, 'ok');
-  assert.equal(generalStore.getPlan(planId)!.version, 3);
-
-  const facts = readPlanFacts(planId, { chainScoreOf: chainScoreOf() });
-  assert.ok(facts);
-  // Versions after first approval (approved at v2, now v3) → 1.
-  assert.equal(facts.planRevisions, 1);
-  assert.ok(tasks.length >= 1);
-});
-
-test('sentBack counts correction lessons on linked tasks', () => {
-  const planId = 'p-sentback';
-  seedPlan({ id: planId, state: 'draft', stepIds: ['s1'], createdAt: t0 + 3_000 });
-  const tasks = approve(planId, t0 + 3_100);
-  const at = t0 + 3_200;
-  db.prepare(
-    `INSERT INTO lesson_candidates
-       (key, event, task_id, root_id, facts, state, tier, created_at, updated_at)
-     VALUES (?, 'correction', ?, ?, '{}', 'queued', 'observed', ?, ?)`,
-  ).run(`correction:${tasks[0]}`, tasks[0]!, tasks[0]!, at, at);
-
-  const facts = readPlanFacts(planId, { chainScoreOf: chainScoreOf() });
-  assert.ok(facts);
-  assert.equal(facts.sentBack, 1);
-});
-
-test('several General missions: handoffs and peak context', () => {
-  const planId = 'p-handoff';
-  seedPlan({ id: planId, state: 'draft', stepIds: ['s1'], createdAt: t0 + 4_000 });
-  approve(planId, t0 + 4_100);
-
-  const m1 = randomUUID();
-  const m2 = randomUUID();
-  const m3 = randomUUID();
-  linkGeneralMission(m1, t0 + 4_200);
-  linkGeneralMission(m2, t0 + 4_300);
-  linkGeneralMission(m3, t0 + 4_400);
-
-  // Context snapshots on assistant events (daemon's own reading).
-  dbApi.insertEvent(m1, 'assistant', {
-    type: 'assistant',
-    message: { usage: { input_tokens: 40_000, cache_read_input_tokens: 10_000, cache_creation_input_tokens: 0 } },
-  });
-  dbApi.insertEvent(m2, 'assistant', {
-    type: 'assistant',
-    message: { usage: { input_tokens: 120_000, cache_read_input_tokens: 5_000, cache_creation_input_tokens: 1_000 } },
-  });
-  // Summed result usage must NOT win over the assistant snapshot.
-  dbApi.insertEvent(m2, 'result', {
-    type: 'result',
-    usage: { input_tokens: 900_000, cache_read_input_tokens: 900_000 },
-  });
-  dbApi.insertEvent(m3, 'assistant', {
-    type: 'assistant',
-    message: { usage: { input_tokens: 80_000 } },
-  });
-
-  transition(planId, 'approved', 'running', t0 + 4_500);
-  transition(planId, 'running', 'verified', t0 + 4_600, { progress: { phase: 'verified' } });
-  transition(planId, 'verified', 'done', t0 + 4_700);
-
-  const facts = readPlanFacts(planId, { chainScoreOf: chainScoreOf() });
-  assert.ok(facts);
+  const facts = readPlanFacts(p.id, noScore)!;
   assert.equal(facts.handoffs, 2);
-  // Peak = 120k + 5k + 1k = 126_000 from m2's assistant event.
-  assert.equal(facts.generalPeakContext, 126_000);
+  assert.equal(facts.generalPeakContext, 130_000);
 });
 
-test('until first worker and whole run are separate; open plan msTotal null', () => {
-  const planId = 'p-timing';
-  seedPlan({ id: planId, state: 'draft', stepIds: ['s1'], createdAt: t0 + 5_000 });
-  const tasks = approve(planId, t0 + 5_100);
-  db.prepare(`UPDATE tasks SET started_at = ? WHERE id = ?`).run(t0 + 5_000 + 3_000, tasks[0]!);
+test('a package counts as done only when its idea is closed; a struck one is a change, not undone work', () => {
+  const owner = person();
+  const general = mission(owner, T0 - MIN);
+  const p = plan(owner, general, T0, 3);
+  const first = start(p.items[0]!, owner, T0 + 5 * MIN);
+  start(p.items[1]!, owner, T0 + 3 * MIN);
+  finish(p.items[0]!, T0 + 20 * MIN);
+  // The worker of package 2 reported done: its review is still to come.
+  db.prepare(`UPDATE tasks SET status = 'DONE' WHERE todo_id = ?`).run(p.items[1]!);
+  dbApi.dropPlanItem(p.items[2]!, 'not needed');
+  db.prepare(`UPDATE project_todo SET done_at = ? WHERE id = ?`).run(T0 + 25 * MIN, p.items[2]!);
+  close(p.id, T0 + 60 * MIN);
 
-  const open = readPlanFacts(planId, { chainScoreOf: chainScoreOf(), now: t0 + 5_000 + 9_000 });
-  assert.ok(open);
-  assert.equal(open.msToFirstWorker, 3_000);
-  assert.equal(open.msTotal, null);
-
-  transition(planId, 'approved', 'running', t0 + 5_000 + 4_000);
-  transition(planId, 'running', 'verified', t0 + 5_000 + 7_000, { progress: { phase: 'verified' } });
-  transition(planId, 'verified', 'done', t0 + 5_000 + 10_000);
-
-  const done = readPlanFacts(planId, { chainScoreOf: chainScoreOf() });
-  assert.ok(done);
-  assert.equal(done.msToFirstWorker, 3_000);
-  assert.equal(done.msTotal, 10_000);
+  const facts = readPlanFacts(p.id, { chainScoreOf: (root) => (root === first ? 70 : null) })!;
+  assert.equal(facts.stepsTotal, 2);
+  assert.equal(facts.stepsDone, 1);
+  assert.equal(facts.stepsDropped, 1);
+  assert.equal(facts.planChanges, 1);
+  assert.equal(facts.msToFirstWorker, 3 * MIN);
+  assert.deepEqual(facts.chainScores, [70]);
 });
 
-test('baseline: last finished plans of the same general; other general excluded; samples < 5', () => {
-  // Seed 4 finished plans on GENERAL_ID with known timings, plus one on OTHER_GENERAL.
-  for (let i = 0; i < 4; i += 1) {
-    const id = `p-base-${i}`;
-    const created = t0 + 6_000 + i * 100;
-    seedPlan({ id, state: 'draft', stepIds: ['s1'], createdAt: created });
-    const tasks = approve(id, created + 10);
-    db.prepare(`UPDATE tasks SET started_at = ? WHERE id = ?`).run(created + (i + 1) * 1_000, tasks[0]!);
-    transition(id, 'approved', 'running', created + 20);
-    transition(id, 'running', 'verified', created + 30, { progress: { phase: 'verified' } });
-    transition(id, 'verified', 'done', created + (i + 1) * 2_000);
-  }
-
-  const otherId = 'p-base-other';
-  seedPlan({
-    id: otherId,
-    generalId: OTHER_GENERAL,
-    state: 'draft',
-    stepIds: ['s1'],
-    createdAt: t0 + 6_500,
-  });
-  // Approve under the other general: decide needs tasks linked; use other owner.
-  {
-    transition(otherId, 'draft', 'researched', t0 + 6_510, {
-      evidenceSetId: 'ev-1',
-      progress: { phase: 'researched' },
-    });
-    const fresh = generalStore.getPlan(otherId)!;
-    const r = generalStore.decide({
-      planId: otherId,
-      decidedBy: otherOwner.id,
-      mode: 'on',
-      executable: true,
-      now: t0 + 6_520,
-      request: {
-        decision: 'approve',
-        version: fresh.version,
-        evidenceSetId: 'ev-1',
-        idemKey: 'approve-other',
-      },
-      onApprove: (p) => p.steps.map((s) => {
-        const taskId = `${p.id}-task-${s.id}`;
-        dbApi.createTask(taskId, s.title, 'worker', {
-          type: 'research',
-          deferPublish: true,
-          generalLink: { planId: p.id, stepId: s.id, role: 'step' },
-          ownerUserId: otherOwner.id,
-        });
-        generalStore.setStepTask(p.id, s.id, taskId);
-        db.prepare(`UPDATE tasks SET started_at = ? WHERE id = ?`).run(t0 + 6_500 + 50_000, taskId);
-        return taskId;
-      }),
-    });
-    assert.equal(r.kind, 'recorded');
-    transition(otherId, 'approved', 'running', t0 + 6_530);
-    transition(otherId, 'running', 'verified', t0 + 6_540, { progress: { phase: 'verified' } });
-    transition(otherId, 'verified', 'done', t0 + 6_500 + 100_000);
-  }
-
-  const subject = 'p-base-subject';
-  seedPlan({ id: subject, state: 'draft', stepIds: ['s1'], createdAt: t0 + 7_000 });
-  approve(subject, t0 + 7_010);
-  transition(subject, 'approved', 'running', t0 + 7_020);
-  transition(subject, 'running', 'verified', t0 + 7_030, { progress: { phase: 'verified' } });
-  transition(subject, 'verified', 'done', t0 + 7_040);
-
-  const facts = readPlanFacts(subject, { chainScoreOf: chainScoreOf() });
-  assert.ok(facts);
-  // Four peers on the same general (p-base-0..3); the other general's plan is out.
-  // Plus earlier finished plans from previous tests on GENERAL_ID may also count.
-  assert.ok(facts.baseline.samples >= 4);
-  // The foreign plan must never enter: its absurd 50s/100s timings would dominate
-  // if included. With ≥4 samples from our seeds, medians stay finite numbers.
-  assert.ok(facts.baseline.medianMsTotal != null);
-  assert.ok((facts.baseline.medianMsTotal ?? 0) < 50_000);
-
-  // Under 5 samples → speed not scorable is a rubric concern; here we only
-  // assert the facts reader reports the sample count honestly.
-  assert.equal(typeof facts.baseline.samples, 'number');
-});
-
-test('listFinishedPlans: terminal plans since cutoff, oldest first', () => {
-  const since = t0 + 8_000;
-  const early = 'p-list-early';
-  const late = 'p-list-late';
-  const open = 'p-list-open';
-
-  seedPlan({ id: early, state: 'draft', stepIds: ['s1'], createdAt: since - 500 });
-  approve(early, since - 400);
-  transition(early, 'approved', 'running', since - 300);
-  transition(early, 'running', 'failed', since - 200, { reason: 'boom' });
-
-  seedPlan({ id: late, state: 'draft', stepIds: ['s1'], createdAt: since + 100 });
-  approve(late, since + 200);
-  transition(late, 'approved', 'running', since + 300);
-  transition(late, 'running', 'blocked', since + 400, { reason: 'wait' });
-
-  seedPlan({ id: open, state: 'draft', stepIds: ['s1'], createdAt: since + 500 });
-  approve(open, since + 600);
-  // stays approved
-
-  const listed = listFinishedPlans(since);
-  assert.ok(listed.includes(late));
-  assert.ok(!listed.includes(early), 'ended before sinceMs');
-  assert.ok(!listed.includes(open), 'not terminal');
-  assert.ok(listed.indexOf(late) >= 0);
-});
-
-test('personTurns after approval and before end', () => {
-  const planId = 'p-turns';
-  seedPlan({ id: planId, state: 'draft', stepIds: ['s1'], createdAt: t0 + 9_000 });
-  approve(planId, t0 + 9_100);
-
-  const insertTurn = (id: string, at: number) => {
-    db.prepare(
-      `INSERT INTO general_turns
-         (id, general_id, owner_user_id, kind, input_text, state, created_at, updated_at)
-       VALUES (?, ?, ?, 'person', 'q', 'answered', ?, ?)`,
-    ).run(id, GENERAL_ID, owner.id, at, at);
+test('packages added or struck together are one change, hours apart are two', () => {
+  const owner = person();
+  const p = plan(owner, mission(owner, T0 - MIN), T0, 1);
+  const at = (minutes: number): void => {
+    const item = dbApi.appendPlanItem(p.id, { text: 'more', kind: 'code', acceptance: ['works'] })!;
+    db.prepare(`UPDATE project_todo SET created_at = ? WHERE id = ?`).run(T0 + minutes * MIN, item.id);
   };
-  insertTurn(randomUUID(), t0 + 9_050); // before approval — ignore
-  insertTurn(randomUUID(), t0 + 9_200); // after
-  insertTurn(randomUUID(), t0 + 9_300); // after
-  db.prepare(
-    `INSERT INTO general_turns
-       (id, general_id, owner_user_id, kind, input_text, state, created_at, updated_at)
-     VALUES (?, ?, ?, 'system', 'sys', 'answered', ?, ?)`,
-  ).run(randomUUID(), GENERAL_ID, owner.id, t0 + 9_250, t0 + 9_250);
+  assert.equal(readPlanFacts(p.id, noScore)!.planChanges, 0);
+  at(30);
+  at(32);
+  assert.equal(readPlanFacts(p.id, noScore)!.planChanges, 1);
+  at(200);
+  assert.equal(readPlanFacts(p.id, noScore)!.planChanges, 2);
+});
 
-  transition(planId, 'approved', 'running', t0 + 9_400);
-  transition(planId, 'running', 'verified', t0 + 9_500, { progress: { phase: 'verified' } });
-  transition(planId, 'verified', 'done', t0 + 9_600);
-  insertTurn(randomUUID(), t0 + 9_700); // after end — ignore
+test('the baseline counts each measure on its own, only from plans that ended earlier', () => {
+  const owner = person();
+  const general = mission(owner, T0 - MIN);
+  const earlier = plan(owner, general, T0, 1);
+  start(earlier.items[0]!, owner, T0 + 4 * MIN);
+  close(earlier.id, T0 + 20 * MIN);
+  const neverStarted = plan(owner, general, T0, 1);
+  close(neverStarted.id, T0 + 10 * MIN);
+  const later = plan(owner, general, T0, 1);
+  close(later.id, T0 + 900 * MIN);
+  const p = plan(owner, general, T0 + 100 * MIN, 1);
+  close(p.id, T0 + 130 * MIN);
 
-  const facts = readPlanFacts(planId, { chainScoreOf: chainScoreOf() });
-  assert.ok(facts);
-  assert.equal(facts.personTurns, 2);
+  assert.deepEqual(readPlanFacts(p.id, noScore)!.baseline, {
+    medianMsToFirstWorker: 4 * MIN, samplesToFirstWorker: 1, medianMsTotal: 15 * MIN, samplesTotal: 2,
+  });
+});
+
+test('an open plan ended only once every package is settled and half an hour quiet; a person\'s plan is never scored', () => {
+  const owner = person();
+  const base = T0 + 10_000 * MIN;
+  const p = plan(owner, mission(owner, base - MIN), base);
+  finish(p.items[0]!, base + 10 * MIN);
+  const listed = (now: number): boolean => listFinishedPlans(base, now).includes(p.id);
+  assert.equal(listed(base + 500 * MIN), false, 'a package is still to do');
+  finish(p.items[1]!, base + 20 * MIN);
+  assert.equal(listed(base + 45 * MIN), false, 'quiet for 25 minutes only');
+  assert.equal(listed(base + 51 * MIN), true);
+  assert.equal(readPlanFacts(p.id, { ...noScore, now: base + 51 * MIN })!.endedAt, base + 20 * MIN);
+
+  const byHand = plan(owner, null, base);
+  close(byHand.id, base + MIN);
+  assert.equal(readPlanFacts(byHand.id, noScore), null);
+  assert.equal(listFinishedPlans(base, base + 60 * MIN).includes(byHand.id), false);
+});
+
+test('a closed plan gets one evaluation, apart from the jobs, and only its owner reads it', () => {
+  const owner = person();
+  const now = Date.now();
+  const general = mission(owner, now - 120 * MIN);
+  const p = plan(owner, general, now - 90 * MIN, 1);
+  assert.equal(evaluatePlan(p.id, 'sweep', now), 0, 'still running');
+  finish(p.items[0]!, now - 70 * MIN);
+  close(p.id, now - 60 * MIN);
+  request(general, 150_000, now - 80 * MIN);
+
+  sweepEvaluations(now - 100 * MIN, now);
+  assert.equal(evaluatePlan(p.id, 'sweep', now), 0, 'the same figures write nothing');
+
+  const detail = getEvaluation(owner, p.id, 'general');
+  assert.ok(detail);
+  assert.equal(detail.item.subjectKind, 'plan');
+  assert.equal(detail.item.biggestDeduction, 'context');
+  assert.equal('feedback' in detail, false);
+  assert.equal(getEvaluation('someone-else', p.id, 'general'), null);
+  assert.equal(getEvaluation(owner, p.id), null, 'not a job');
+
+  const s = evaluationSummary(owner, now);
+  assert.equal(s.evaluated, 0);
+  assert.equal(s.plans.evaluated, 1);
+  // steps 100x30, corrections 100x20, context 50x15 over 65
+  assert.equal(s.plans.averageScore, 88);
+  assert.equal(s.plans.recent[0]!.subjectId, p.id);
+  assert.equal(verifyEvaluationChain(), true);
+
+  const struck = plan(owner, general, now - 50 * MIN, 1);
+  dbApi.dropPlanItem(struck.items[0]!, 'replaced by another plan');
+  close(struck.id, now - 40 * MIN);
+  assert.equal(evaluatePlan(struck.id, 'sweep', now), 0, 'a plan struck as a whole has no result to score');
 });

@@ -18,13 +18,13 @@ function facts(over: Partial<PlanFacts> = {}): PlanFacts {
     title: 'Ship the feature',
     ownerUserId: 'u1',
     agent: 'general',
-    state: 'done',
+    project: 'demo',
     stepsTotal: 2,
     stepsDone: 2,
-    stepsBlocked: 0,
-    planRevisions: 0,
+    stepsStuck: 0,
+    stepsDropped: 0,
+    planChanges: 0,
     sentBack: 0,
-    personTurns: 0,
     handoffs: 0,
     msToFirstWorker: 1000,
     msTotal: 2000,
@@ -35,7 +35,8 @@ function facts(over: Partial<PlanFacts> = {}): PlanFacts {
     baseline: {
       medianMsToFirstWorker: 1000,
       medianMsTotal: 2000,
-      samples: 10,
+      samplesToFirstWorker: 10,
+      samplesTotal: 10,
     },
     ...over,
   };
@@ -77,36 +78,27 @@ test('orders: mean of chainScores; empty not scorable', () => {
   assert.equal(empty.detail.chains, 0);
 });
 
-test('planCorrections: planRevisions + sentBack → 0=100, 1=40, 2+=0; personTurns in detail only', () => {
-  assert.equal(dim(scorePlan(facts({ planRevisions: 0, sentBack: 0 })), 'planCorrections').score, 100);
-  assert.equal(dim(scorePlan(facts({ planRevisions: 1, sentBack: 0 })), 'planCorrections').score, 40);
-  assert.equal(dim(scorePlan(facts({ planRevisions: 0, sentBack: 1 })), 'planCorrections').score, 40);
-  assert.equal(dim(scorePlan(facts({ planRevisions: 1, sentBack: 1 })), 'planCorrections').score, 0);
-  assert.equal(dim(scorePlan(facts({ planRevisions: 2, sentBack: 0 })), 'planCorrections').score, 0);
-  assert.equal(dim(scorePlan(facts({ planRevisions: 0, sentBack: 2 })), 'planCorrections').score, 0);
-
-  const withTurns = dim(scorePlan(facts({
-    planRevisions: 0,
-    sentBack: 0,
-    personTurns: 7,
-  })), 'planCorrections');
-  assert.equal(withTurns.score, 100);
-  assert.equal(withTurns.detail.personTurns, 7);
-  assert.equal(withTurns.detail.corrections, 0);
+test('planCorrections: planChanges + sentBack → 0=100, 1=40, 2+=0', () => {
+  assert.equal(dim(scorePlan(facts({ planChanges: 0, sentBack: 0 })), 'planCorrections').score, 100);
+  assert.equal(dim(scorePlan(facts({ planChanges: 1, sentBack: 0 })), 'planCorrections').score, 40);
+  assert.equal(dim(scorePlan(facts({ planChanges: 0, sentBack: 1 })), 'planCorrections').score, 40);
+  assert.equal(dim(scorePlan(facts({ planChanges: 1, sentBack: 1 })), 'planCorrections').score, 0);
+  assert.equal(dim(scorePlan(facts({ planChanges: 2, sentBack: 0 })), 'planCorrections').score, 0);
+  assert.equal(dim(scorePlan(facts({ planChanges: 0, sentBack: 2 })), 'planCorrections').score, 0);
 });
 
 test('planSpeed: ratio edges 1.0 / 2.0 / 3.0; one half alone; under 5 samples not scorable', () => {
   const atOne = dim(scorePlan(facts({
     msToFirstWorker: 1000,
     msTotal: 2000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   })), 'planSpeed');
   assert.equal(atOne.score, 100);
 
   const mid = dim(scorePlan(facts({
     msToFirstWorker: 2000,
     msTotal: 4000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   })), 'planSpeed');
   assert.equal(mid.score, 50);
   assert.equal(mid.detail.ratioToFirstWorker, 2);
@@ -115,7 +107,7 @@ test('planSpeed: ratio edges 1.0 / 2.0 / 3.0; one half alone; under 5 samples no
   const slow = dim(scorePlan(facts({
     msToFirstWorker: 3000,
     msTotal: 6000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   })), 'planSpeed');
   assert.equal(slow.score, 0);
 
@@ -123,7 +115,7 @@ test('planSpeed: ratio edges 1.0 / 2.0 / 3.0; one half alone; under 5 samples no
   const firstOnly = dim(scorePlan(facts({
     msToFirstWorker: 2000,
     msTotal: null,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   })), 'planSpeed');
   assert.equal(firstOnly.score, 50);
 
@@ -131,7 +123,7 @@ test('planSpeed: ratio edges 1.0 / 2.0 / 3.0; one half alone; under 5 samples no
   const totalOnly = dim(scorePlan(facts({
     msToFirstWorker: null,
     msTotal: 4000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   })), 'planSpeed');
   assert.equal(totalOnly.score, 50);
 
@@ -139,17 +131,25 @@ test('planSpeed: ratio edges 1.0 / 2.0 / 3.0; one half alone; under 5 samples no
   const mixed = dim(scorePlan(facts({
     msToFirstWorker: 1000,
     msTotal: 4000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   })), 'planSpeed');
   assert.equal(mixed.score, 75);
 
   const underSamples = dim(scorePlan(facts({
     msToFirstWorker: 1000,
     msTotal: 2000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 4 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 4, samplesTotal: 4 },
   })), 'planSpeed');
   assert.equal(underSamples.score, null);
   assert.equal(underSamples.lost, 0);
+
+  // Each half has its own count: too few first starts do not borrow the totals' samples.
+  const oneHalf = dim(scorePlan(facts({
+    msToFirstWorker: 3000,
+    msTotal: 2000,
+    baseline: { medianMsToFirstWorker: 1000, samplesToFirstWorker: 4, medianMsTotal: 2000, samplesTotal: 10 },
+  })), 'planSpeed');
+  assert.equal(oneHalf.score, 100);
 });
 
 test('context: 100k=100, 150k=50, 200k=0; unknown not scorable', () => {
@@ -173,13 +173,13 @@ test('not-scorable dimensions drop out and remaining weights scale; score is rou
   const role = scorePlan(facts({
     stepsTotal: 2,
     stepsDone: 2,
-    planRevisions: 1,
+    planChanges: 1,
     sentBack: 0,
     chainScores: [],
     generalPeakContext: null,
     msToFirstWorker: null,
     msTotal: null,
-    baseline: { medianMsToFirstWorker: null, medianMsTotal: null, samples: 0 },
+    baseline: { medianMsToFirstWorker: null, medianMsTotal: null, samplesToFirstWorker: 0, samplesTotal: 0 },
   }));
   assert.equal(role.score, 76);
   assert.equal(dim(role, 'orders').score, null);
@@ -208,7 +208,7 @@ test('all dimensions unscorable → score null', () => {
     // stay scorable at 100 when revisions+sentBack are 0, so prove null through
     // scorePlanDimensions only (same scaler scorePlan uses).
     generalPeakContext: null,
-    baseline: { medianMsToFirstWorker: null, medianMsTotal: null, samples: 0 },
+    baseline: { medianMsToFirstWorker: null, medianMsTotal: null, samplesToFirstWorker: 0, samplesTotal: 0 },
     msToFirstWorker: null,
     msTotal: null,
   }));
@@ -221,12 +221,12 @@ test('perfect score has no biggestDeduction; biggestDeduction is the largest los
     stepsTotal: 2,
     stepsDone: 2,
     chainScores: [100],
-    planRevisions: 0,
+    planChanges: 0,
     sentBack: 0,
     msToFirstWorker: 1000,
     msTotal: 2000,
     generalPeakContext: 80_000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   }));
   assert.equal(clean.score, 100);
   assert.equal(clean.biggestDeduction, null);
@@ -235,10 +235,10 @@ test('perfect score has no biggestDeduction; biggestDeduction is the largest los
     stepsTotal: 4,
     stepsDone: 0,
     chainScores: [100],
-    planRevisions: 0,
+    planChanges: 0,
     sentBack: 0,
     generalPeakContext: 50_000,
-    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samples: 10 },
+    baseline: { medianMsToFirstWorker: 1000, medianMsTotal: 2000, samplesToFirstWorker: 10, samplesTotal: 10 },
   }));
   // steps 0 on weight 30 is the largest loss among scorable dims.
   assert.equal(failed.biggestDeduction, 'steps');

@@ -7,6 +7,9 @@
  * carries the digest of the row before it, so a row changed afterwards breaks
  * the chain and the tile says so.
  *
+ * A work plan of the General is scored the same way once it ended
+ * (`evaluation-plan-facts.ts` → `evaluation-plan-rubric.ts`, subject `plan`).
+ *
  * This file is the only one that writes `evaluations` (guarded by
  * `evaluation-write-guard.test.ts`). No route and no agent tool writes it. An
  * error here never changes a task: every entry point from the task chain and
@@ -17,6 +20,8 @@ import { bus, type BusEvent } from './bus.js';
 import { db, dbApi } from './db.js';
 import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
 import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
+import { listFinishedPlans, planOfChain, readPlanFacts } from './evaluation-plan-facts.js';
+import { scorePlan, type PlanFacts } from './evaluation-plan-rubric.js';
 import { scoreChain } from './evaluation-rubric.js';
 import { agreementRate, recordVote, voteOf } from './evaluation-feedback.js';
 import {
@@ -31,6 +36,7 @@ import {
   type EvaluationRole,
   type EvaluationSummary,
   type RoleScore,
+  type SubjectKind,
 } from './evaluation-types.js';
 import { canRememberCorrection, rememberCorrection } from './lessons.js';
 import { redactText } from './secrets/redact.js';
@@ -143,28 +149,41 @@ function signature(score: number | null, dimensions: string, facts: string, rubr
   return JSON.stringify([rubricVersion, score, dimensions, facts]);
 }
 
-function appendRole(facts: ChainFacts, role: RoleScore, trigger: EvaluationTrigger, ownerUserId: string | null, now: number): boolean {
-  const factsJson = JSON.stringify(facts);
-  const dimensionsJson = JSON.stringify(role.dimensions);
-  const latest = selectLatest.get('chain', facts.rootTaskId, role.role) as EvaluationRow | undefined;
+type NewEvaluation = {
+  kind: SubjectKind;
+  id: string;
+  role: EvaluationRole;
+  agent: string | null;
+  backend: string | null;
+  model: string | null;
+  project: string | null;
+  score: number | null;
+  dimensions: readonly Dimension[];
+  facts: ChainFacts | PlanFacts;
+  ownerUserId: string | null;
+};
+
+function appendEvaluation(e: NewEvaluation, trigger: EvaluationTrigger, now: number): boolean {
+  const factsJson = JSON.stringify(e.facts);
+  const dimensionsJson = JSON.stringify(e.dimensions);
+  const latest = selectLatest.get(e.kind, e.id, e.role) as EvaluationRow | undefined;
   if (latest && signature(latest.score, latest.dimensions, latest.facts, latest.rubric_version)
-    === signature(role.score, dimensionsJson, factsJson, RUBRIC_VERSION)) {
+    === signature(e.score, dimensionsJson, factsJson, RUBRIC_VERSION)) {
     return false;
   }
   const last = selectLastDigest.get() as { digest: string } | undefined;
-  const builder = role.role === 'builder';
   const row: Omit<EvaluationRow, 'digest'> = {
     id: randomUUID(),
-    subject_kind: 'chain',
-    subject_id: facts.rootTaskId,
+    subject_kind: e.kind,
+    subject_id: e.id,
     revision: (latest?.revision ?? 0) + 1,
-    role: role.role,
-    agent_name: builder ? facts.agent : facts.reviewerAgent,
-    backend: builder ? facts.backend : null,
-    model: builder ? facts.model : null,
-    project: facts.project,
+    role: e.role,
+    agent_name: e.agent,
+    backend: e.backend,
+    model: e.model,
+    project: e.project,
     rubric_version: RUBRIC_VERSION,
-    score: role.score,
+    score: e.score,
     dimensions: dimensionsJson,
     facts: factsJson,
     judged: 0,
@@ -172,11 +191,28 @@ function appendRole(facts: ChainFacts, role: RoleScore, trigger: EvaluationTrigg
     judge_reason: null,
     trigger,
     created_at: now,
-    owner_user_id: ownerUserId,
+    owner_user_id: e.ownerUserId,
     prev_digest: last?.digest ?? null,
   };
   insertRow.run({ ...row, digest: digestOf(row) });
   return true;
+}
+
+function ofChain(facts: ChainFacts, role: RoleScore, ownerUserId: string | null): NewEvaluation {
+  const builder = role.role === 'builder';
+  return {
+    kind: 'chain',
+    id: facts.rootTaskId,
+    role: role.role,
+    agent: builder ? facts.agent : facts.reviewerAgent,
+    backend: builder ? facts.backend : null,
+    model: builder ? facts.model : null,
+    project: facts.project,
+    score: role.score,
+    dimensions: role.dimensions,
+    facts,
+    ownerUserId,
+  };
 }
 
 /**
@@ -192,10 +228,40 @@ export function evaluateChain(rootTaskId: string, trigger: EvaluationTrigger, no
   let written = 0;
   db.transaction(() => {
     for (const role of scoreChain(facts)) {
-      if (appendRole(facts, role, trigger, owner, now)) written += 1;
+      if (appendEvaluation(ofChain(facts, role, owner), trigger, now)) written += 1;
     }
   })();
   return written;
+}
+
+/** Current score of a job's builder, the figure a plan's orders are averaged from. */
+function builderScoreOf(rootTaskId: string): number | null {
+  return (selectLatest.get('chain', rootTaskId, 'builder') as EvaluationRow | undefined)?.score ?? null;
+}
+
+/**
+ * Scores the General on one ended work plan. A plan still running, one a
+ * person wrote, or one whose packages were all struck (a cancelled plan, like a
+ * cancelled job) is left alone. Returns how many rows were written.
+ */
+export function evaluatePlan(planId: string, trigger: EvaluationTrigger, now: number = Date.now()): number {
+  const facts = readPlanFacts(planId, { chainScoreOf: builderScoreOf, now });
+  if (!facts || facts.endedAt === null || facts.stepsTotal === 0) return 0;
+  const { score, dimensions } = scorePlan(facts);
+  const written = db.transaction(() => appendEvaluation({
+    kind: 'plan',
+    id: facts.planId,
+    role: 'general',
+    agent: facts.agent,
+    backend: null,
+    model: null,
+    project: facts.project,
+    score,
+    dimensions,
+    facts,
+    ownerUserId: facts.ownerUserId,
+  }, trigger, now))();
+  return written ? 1 : 0;
 }
 
 function rootOf(taskId: string): string {
@@ -212,7 +278,7 @@ export function evaluateChainSafely(taskId: string, trigger: EvaluationTrigger):
   }
 }
 
-/** Catches up every job that ended since `sinceMs`; the events are only the fast path. */
+/** Catches up every job, then every plan, that ended since `sinceMs`; the events are only the fast path. */
 export function sweepEvaluations(sinceMs: number, now: number = Date.now()): number {
   let written = 0;
   for (const root of listFinishedChainRoots(sinceMs)) {
@@ -222,12 +288,26 @@ export function sweepEvaluations(sinceMs: number, now: number = Date.now()): num
       console.error(`[evaluation] sweep could not evaluate job ${root}: ${(err as Error).message}`);
     }
   }
+  // After the jobs: a plan's score holds the scores of its jobs.
+  for (const plan of listFinishedPlans(sinceMs, now)) {
+    try {
+      written += evaluatePlan(plan, 'sweep', now);
+    } catch (err) {
+      console.error(`[evaluation] sweep could not evaluate plan ${plan}: ${(err as Error).message}`);
+    }
+  }
   return written;
 }
 
 function onIntegrationChanged(integrationId: string): void {
   if (!recordIntegrationCi(integrationId)) return;
-  for (const root of chainRootsOfIntegration(integrationId)) evaluateChain(root, 'ci');
+  const plans = new Set<string>();
+  for (const root of chainRootsOfIntegration(integrationId)) {
+    evaluateChain(root, 'ci');
+    const plan = planOfChain(root);
+    if (plan) plans.add(plan);
+  }
+  for (const plan of plans) evaluatePlan(plan, 'ci');
 }
 
 /**
@@ -301,11 +381,11 @@ const selectCurrent = db.prepare(
 );
 const selectFirstAt = db.prepare(`SELECT MIN(created_at) AS at FROM evaluations`);
 
-type Current = { row: EvaluationRow; facts: ChainFacts; dimensions: Dimension[]; endedAt: number };
+type Current<F = ChainFacts | PlanFacts> = { row: EvaluationRow; facts: F; dimensions: Dimension[]; endedAt: number };
 
 function parseCurrent(row: EvaluationRow): Current | null {
   try {
-    const facts = JSON.parse(row.facts) as ChainFacts;
+    const facts = JSON.parse(row.facts) as ChainFacts | PlanFacts;
     const dimensions = JSON.parse(row.dimensions) as Dimension[];
     return { row, facts, dimensions, endedAt: facts.endedAt ?? row.created_at };
   } catch {
@@ -317,6 +397,15 @@ function currentRows(viewerId: string): Current[] {
   return (selectCurrent.all(viewerId) as EvaluationRow[])
     .map(parseCurrent)
     .filter((c): c is Current => c !== null);
+}
+
+function isBuilder(c: Current): c is Current<ChainFacts> {
+  return c.row.subject_kind === 'chain' && c.row.role === 'builder';
+}
+
+function averageOf(rows: readonly Current[]): number | null {
+  const scores = rows.map((c) => c.row.score).filter((score): score is number => score !== null);
+  return scores.length === 0 ? null : Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length);
 }
 
 function biggestOf(dimensions: Dimension[]): DimensionKey | null {
@@ -334,7 +423,7 @@ function biggestOf(dimensions: Dimension[]): DimensionKey | null {
 function itemOf(c: Current): EvaluationListItem {
   const biggest = biggestOf(c.dimensions);
   return {
-    subjectKind: 'chain',
+    subjectKind: c.row.subject_kind as SubjectKind,
     subjectId: c.row.subject_id,
     revision: c.row.revision,
     role: c.row.role as EvaluationRole,
@@ -356,25 +445,25 @@ function hadRework(f: ChainFacts): boolean {
 /** The tile's figures over the last days, for one person. */
 export function evaluationSummary(viewerId: string, now: number = Date.now()): EvaluationSummary {
   const since = now - SUMMARY_WINDOW_DAYS * DAY_MS;
-  const builders = currentRows(viewerId)
-    .filter((c) => c.row.role === 'builder' && c.endedAt >= since)
+  const ended = currentRows(viewerId)
+    .filter((c) => c.endedAt >= since)
     .sort((a, b) => b.endedAt - a.endedAt);
-  const scored = builders.filter((c) => c.row.score !== null);
+  const builders = ended.filter(isBuilder);
+  const plans = ended.filter((c) => c.row.subject_kind === 'plan');
   const withCi = builders.filter((c) => c.facts.ci?.first != null);
   const firstAt = (selectFirstAt.get() as { at: number | null }).at;
   return {
     enabled: evaluationEnabled(),
     trial: firstAt !== null && now - firstAt < TRIAL_DAYS * DAY_MS,
     windowDays: SUMMARY_WINDOW_DAYS,
-    averageScore: scored.length === 0
-      ? null
-      : Math.round(scored.reduce((sum, c) => sum + (c.row.score ?? 0), 0) / scored.length),
+    averageScore: averageOf(builders),
     evaluated: builders.length,
     withoutRework: { count: builders.filter((c) => !hadRework(c.facts)).length, of: builders.length },
     ciFirstGreen: { count: withCi.filter((c) => c.facts.ci?.first === 'success').length, of: withCi.length },
     personCorrections: builders.reduce((sum, c) => sum + c.facts.personCorrections, 0),
     agreementRate: agreementRate(viewerId, since),
     recent: builders.slice(0, RECENT).map(itemOf),
+    plans: { averageScore: averageOf(plans), evaluated: plans.length, recent: plans.slice(0, RECENT).map(itemOf) },
     chainIntact: verifyEvaluationChain(),
   };
 }
@@ -387,14 +476,21 @@ export function listEvaluations(viewerId: string, limit = 50): EvaluationListIte
     .map(itemOf);
 }
 
-/** One job's current builder evaluation (its reviewer's when asked), or null. */
+/** One job's current builder evaluation (its reviewer's when asked), or with `general` one plan's; null when there is none. */
 export function getEvaluation(viewerId: string, subjectId: string, role: EvaluationRole = 'builder'): EvaluationDetail | null {
-  const row = selectLatest.get('chain', subjectId, role) as EvaluationRow | undefined;
+  const kind: SubjectKind = role === 'general' ? 'plan' : 'chain';
+  const row = selectLatest.get(kind, subjectId, role) as EvaluationRow | undefined;
   if (!row) return null;
   if (row.owner_user_id !== null && row.owner_user_id !== viewerId) return null;
   const c = parseCurrent(row);
   if (!c) return null;
-  return { item: itemOf(c), dimensions: c.dimensions, facts: c.facts, judged: row.judged === 1, feedback: voteOf(subjectId, viewerId) };
+  return {
+    item: itemOf(c),
+    dimensions: c.dimensions,
+    facts: c.facts,
+    judged: row.judged === 1,
+    ...(kind === 'chain' ? { feedback: voteOf(subjectId, viewerId) } : {}),
+  };
 }
 
 export type FeedbackInput = Pick<EvaluationFeedback, 'vote' | 'reasonCode'> & { note: string | null; remember: boolean };
