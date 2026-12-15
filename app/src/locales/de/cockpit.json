@@ -95,9 +95,12 @@
       "projectPicker": "Projekt, das dieses Board zeigt",
       "activity": {
         "idle": "Gerade läuft nichts",
-        "helper": "{agent} → {role}: {step} · {minutes} min",
-        "mission": "{agent}: {title} · {minutes} min",
-        "more": "+{count} weitere"
+        "minutes": "{minutes} min",
+        "count": "{count, plural, one {# läuft} other {# laufen}}",
+        "workers": "Worker {used}/{total}",
+        "showAll": "Alles zeigen, was gerade läuft",
+        "listHelper": "{agent} → {role}: {text}",
+        "listMission": "{agent}: {text}"
       }
     },
     "pendingApprovals": {

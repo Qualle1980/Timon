@@ -90,9 +90,12 @@
       "projectPicker": "Project shown on this board",
       "activity": {
         "idle": "Nothing is running right now",
-        "helper": "{agent} → {role}: {step} · {minutes} min",
-        "mission": "{agent}: {title} · {minutes} min",
-        "more": "+{count} more"
+        "minutes": "{minutes} min",
+        "count": "{count, plural, one {# running} other {# running}}",
+        "workers": "Worker {used}/{total}",
+        "showAll": "Show everything that runs",
+        "listHelper": "{agent} → {role}: {text}",
+        "listMission": "{agent}: {text}"
       }
     },
     "pendingApprovals": {
