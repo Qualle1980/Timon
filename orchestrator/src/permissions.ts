@@ -952,7 +952,9 @@ export function setGeneralDecideMsForTest(ms: number | null): void {
 /** Tool names whose card only a signed-in person may allow, whatever their input (P24.3, P24.4). */
 // `mcp__timon__task_integrate`: the General's merge into a base waits for the person's yes
 // (`general-integrate-approval.ts`, Ahmad 04/12/2026); no remembered rule answers it.
-export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start', 'mcp__timon__task_integrate']);
+// `mcp__timon__path_delete`: the General's deletion into the trash waits for the person's yes
+// (`general-path-delete.ts`); no remembered rule and no other caller answers it.
+export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start', 'mcp__timon__task_integrate', 'mcp__timon__path_delete']);
 
 function isPersonOnlyRequest(toolName: string, input: unknown): boolean {
   return PERSON_ONLY_TOOLS.has(toolName) || personOnlyReason(toolName, input) !== null;
@@ -2065,8 +2067,11 @@ export function buildContinuation(p: Omit<Pending, 'resolve'>, final: Permission
  *   the daemon integrates and wakes the General with its MERGE-ANSWER. A
  *   replay told the General "resume it now" for a call already carried out,
  *   an invitation to a second card (C10, live run 06/12/2026).
+ * - `mcp__timon__path_delete` (`PATH_DELETE_TOOL`, literal for the same reason)
+ *   returned `waiting_for_person` at once; on a yes the daemon moves the paths
+ *   to the trash and wakes the General with its DELETE-ANSWER.
  */
-const DAEMON_RUN_CARDS = new Set(['deploy_rebuild', 'mcp__timon__task_integrate']);
+const DAEMON_RUN_CARDS = new Set(['deploy_rebuild', 'mcp__timon__task_integrate', 'mcp__timon__path_delete']);
 
 /** Whether a late Allow is replayed into the mission. */
 export function replaysLateAnswer(toolName: string): boolean {

@@ -32,6 +32,9 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   // permission_decide: the General answers, once, a permission request of a worker it leads;
   // the daemon refuses a person-only action and any request not routed to it (`decideAsGeneral`).
   { method: 'POST', path: /^\/api\/general\/permissions\/[A-Za-z0-9-]+\/decide$/ },
+  // path_delete: the General asks to delete folders or files; the daemon checks them and opens a
+  // card only a person answers, then moves them to the trash (`general-path-delete.ts`).
+  { method: 'POST', path: /^\/api\/general\/path-delete$/ },
   // preview_announce: the Jobs panel link to a localhost app under test.
   { method: 'POST', path: /^\/api\/previews$/ },
 ];

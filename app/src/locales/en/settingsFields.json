@@ -610,6 +610,10 @@
       "label": "Notes connector kept for task agents",
       "description": "Id of one external MCP server, as the MCP page lists it (for example the account connector that serves your notes). Task agents and the librarian keep it; every other account connector stays off for them. Empty = none."
     },
+    "TIMON_PROTECTED_PATHS": {
+      "label": "Folders the General never deletes",
+      "description": "Folders and files the General's delete tool always refuses, with everything inside them and every folder that holds them. One path per line or separated by semicolons. Disk roots, system folders, profile folders, Timon's own home, registered projects and git repositories are protected anyway."
+    },
     "TIMON_PREAPPROVED_MCP_TOOLS": {
       "label": "MCP tools allowed without asking",
       "description": "Comma-separated tool names (mcp__server__tool) any agent may call without an Allow/Deny card. List read-only tools only: a write stays behind a decision."

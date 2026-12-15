@@ -1,0 +1,281 @@
+/**
+ * The person's yes before the General deletes a folder or a file (`path_delete`).
+ *
+ * Claude Code's own guard refuses `Remove-Item` on system paths and that stays as it is: the
+ * General does not get around it. It asks Timon instead. The call opens an approval card only a
+ * person can answer (`PERSON_ONLY_TOOLS`, never a remembered rule) and returns at once
+ * (`waiting_for_person`). On Allow the daemon checks everything again, moves exactly the paths
+ * the card showed into the trash (never a final delete: `host/recycle-bin.ts`), checks that they
+ * are gone, and wakes the General with the result per path. A second call with the same paths
+ * while the card is open opens no second card.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { dbApi } from './db.js';
+import { TIMON_HOME } from './paths.js';
+import { listPending, requestPermission, type PermissionDecision } from './permissions.js';
+import { loadConfig } from './agent.js';
+import { settingStr } from './settings.js';
+import { messageDateTime } from './message-dates.js';
+import { WAKE_SENDER } from './user-origin.js';
+import { moveToTrash, trashPreflight, type TrashFn, type TrashItem, type TrashOutcome } from './host/recycle-bin.js';
+import {
+  changedSince, compareKey, inspectPath, nodeDisk, parseProtectedPaths, pathApiFor,
+  type DiskApi, type PathSnapshot, type ProtectionContext,
+} from './path-delete-rules.js';
+
+/** The tool name the card carries: person-only whatever its input (`PERSON_ONLY_TOOLS`). */
+export const PATH_DELETE_TOOL = 'mcp__timon__path_delete';
+/** The word the General's wake-up about a deletion answer opens with. */
+export const PATH_DELETE_WAKE_WORD = 'DELETE-ANSWER';
+
+export type PathDeleteRequest =
+  | { status: 'waiting_for_person'; request_id: string; reused: boolean }
+  | { status: 'refused'; refused: { path: string; reason: string }[] };
+
+/** What the card shows of one path (never the file identity). */
+export type PathDeleteCardItem = Omit<PathSnapshot, 'identity' | 'longestPath'>;
+
+export type PathDeleteDeps = {
+  context: () => ProtectionContext;
+  disk: DiskApi;
+  trash: TrashFn;
+  preflight: (items: TrashItem[]) => Promise<TrashOutcome[]>;
+};
+
+function bestRealpath(path: string): string | null {
+  try { return realpathSync.native(path); } catch { return null; }
+}
+
+/** Everything the rules compare against, read when it is needed. */
+export function buildProtectionContext(): ProtectionContext {
+  const platform = process.platform;
+  const withReal = (paths: string[]): string[] => {
+    const out = new Set<string>();
+    for (const p of paths) {
+      if (!p) continue;
+      out.add(p);
+      const real = bestRealpath(p);
+      if (real) out.add(real);
+    }
+    return [...out];
+  };
+  const projectRoots: string[] = [];
+  for (const row of dbApi.listProjectRows()) if (row.cwd) projectRoots.push(row.cwd);
+  const workDirs: string[] = [];
+  for (const m of dbApi.listRunningMissions()) {
+    if (m.cwd_override) { workDirs.push(m.cwd_override); continue; }
+    try { const cwd = loadConfig(m.agent_name).cwd; if (cwd) workDirs.push(cwd); } catch { /* the agent is gone: nothing to protect */ }
+  }
+  return {
+    platform,
+    env: process.env,
+    home: homedir(),
+    timonHome: TIMON_HOME,
+    installDirs: withReal([fileURLToPath(new URL('../../', import.meta.url)), dirname(process.execPath), process.cwd()]),
+    projectRoots: withReal(projectRoots),
+    workDirs: withReal(workDirs),
+    configured: withReal(parseProtectedPaths(settingStr('TIMON_PROTECTED_PATHS'))),
+  };
+}
+
+let testDeps: Partial<PathDeleteDeps> = {};
+/** Tests only: what the route uses in place of the machine's disk, trash and rules. */
+export function setPathDeleteDepsForTest(deps: Partial<PathDeleteDeps>): void {
+  testDeps = deps;
+}
+
+const defaultDeps = (): PathDeleteDeps => ({
+  context: buildProtectionContext,
+  disk: nodeDisk,
+  trash: (items) => moveToTrash(items),
+  preflight: (items) => trashPreflight(items),
+  ...testDeps,
+});
+
+const toTrashItem = (s: PathSnapshot): TrashItem => ({ path: s.path, kind: s.kind, bytes: s.bytes, longestPath: s.longestPath });
+
+/** One key for a set of requested paths, whatever their order or letter case. */
+export function requestKey(paths: string[], platform: NodeJS.Platform = process.platform): string {
+  const api = pathApiFor(platform);
+  const keys = [...new Set(paths.map((p) => compareKey(api.resolve(p), platform)))].sort();
+  return createHash('sha256').update(keys.join('\n')).digest('hex').slice(0, 24);
+}
+
+function openCard(missionId: string, key: string): string | null {
+  for (const p of listPending(missionId)) {
+    if (p.tool_name !== PATH_DELETE_TOOL) continue;
+    const input = p.input as { key?: unknown } | null;
+    if (input && input.key === key) return p.id;
+  }
+  return null;
+}
+
+/** What happened to one path after the person answered. */
+export type PathResult = { path: string; outcome: 'trashed' | 'failed' | 'refused' | 'changed'; detail?: string };
+
+function tellGeneral(general: { agent: string; missionId: string }, title: string, body: string): void {
+  dbApi.enqueueMessage({
+    id: randomUUID(),
+    fromMission: general.missionId,
+    fromAgent: WAKE_SENDER,
+    toAgent: general.agent,
+    toMission: general.missionId,
+    kind: 'notification',
+    payload: JSON.stringify({ kind: 'wake_recap', title: `${PATH_DELETE_WAKE_WORD}: ${title}`, body, task_id: null }),
+  });
+}
+
+/** What the General reads once the person answered. */
+export function answerMessage(
+  decision: PermissionDecision,
+  results: PathResult[],
+  answeredAt: number = Date.now(),
+  newCard = false,
+): { title: string; body: string } {
+  const when = messageDateTime(answeredAt);
+  if (decision.behavior === 'deny') {
+    return {
+      title: 'the person declined the deletion',
+      body: `${PATH_DELETE_WAKE_WORD} The person declined deleting these paths at ${when}: nothing was deleted. `
+        + `Their reason: ${decision.message || 'none given'}. Do not try another way to delete them.`,
+    };
+  }
+  const lines = results.map((r) => {
+    const word = r.outcome === 'trashed' ? 'moved to the Recycle Bin (checked: gone)'
+      : r.outcome === 'changed' ? `NOT deleted, it changed since the card: ${r.detail}`
+      : r.outcome === 'refused' ? `NOT deleted, refused: ${r.detail}`
+      : `NOT deleted: ${r.detail}`;
+    return `- ${r.path}: ${word}`;
+  });
+  const done = results.filter((r) => r.outcome === 'trashed').length;
+  return {
+    title: done === results.length ? 'the paths were moved to the Recycle Bin' : `${done} of ${results.length} paths moved to the Recycle Bin`,
+    body: `${PATH_DELETE_WAKE_WORD} The person allowed it at ${when}.\n${lines.join('\n')}\n`
+      + 'Nothing was deleted for good: what moved can be restored from the Recycle Bin. '
+      + (newCard ? 'For the paths that changed, a new card is open for the person: do not call path_delete for them again. ' : '')
+      + 'Report it to the person in one line and go on with the job.',
+  };
+}
+
+function auditEntry(action: string, target: string): void {
+  try { dbApi.insertAuditLog({ actor: 'daemon', action, target: target.slice(0, 500) }); } catch (err) {
+    console.error(`[path-delete] audit failed: ${(err as Error).message}`);
+  }
+}
+
+/** Carries out what the card showed, after the person's yes. Every path is looked at again first. */
+async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps): Promise<{ results: PathResult[]; changed: string[] }> {
+  const results: PathResult[] = [];
+  const changed: string[] = [];
+  const ready: PathSnapshot[] = [];
+  const ctx = deps.context();
+  for (const before of snapshots) {
+    const now = inspectPath(before.path, ctx, deps.disk);
+    if (!now.ok) { results.push({ path: before.path, outcome: 'refused', detail: now.reason }); continue; }
+    const diff = changedSince(before, now.snapshot);
+    if (diff) { results.push({ path: before.path, outcome: 'changed', detail: diff }); changed.push(before.path); continue; }
+    ready.push(now.snapshot);
+  }
+  if (ready.length > 0) {
+    const items = ready.map(toTrashItem);
+    let outcomes: TrashOutcome[];
+    try { outcomes = await deps.trash(items); } catch (err) {
+      console.error(`[path-delete] the move failed: ${(err as Error).message}`);
+      outcomes = items.map((it) => ({ path: it.path, ok: false, error: 'the move stopped with an unexpected error (see the daemon log)' }));
+    }
+    for (const snap of ready) {
+      const out = outcomes.find((o) => o.path === snap.path);
+      // The tool's word is not enough: the disk must show the path gone.
+      let present = true;
+      try { deps.disk.lstat(snap.path); } catch { present = false; }
+      if (out?.ok && !present) results.push({ path: snap.path, outcome: 'trashed' });
+      else if (out?.ok && present) results.push({ path: snap.path, outcome: 'failed', detail: 'the move reported success but the path is still there' });
+      else results.push({ path: snap.path, outcome: 'failed', detail: out?.error ?? 'no answer for this path' });
+    }
+  }
+  return { results, changed };
+}
+
+/**
+ * Puts the General's deletion in front of the person. Every dependency is injected for the
+ * tests; the route passes none.
+ */
+export async function requestPathDelete(
+  general: { agent: string; missionId: string },
+  paths: string[],
+  reason: string,
+  injected: Partial<PathDeleteDeps> = {},
+): Promise<PathDeleteRequest> {
+  const deps: PathDeleteDeps = { ...defaultDeps(), ...injected };
+  const ctx = deps.context();
+  const key = requestKey(paths, ctx.platform);
+  const open = openCard(general.missionId, key);
+  if (open) return { status: 'waiting_for_person', request_id: open, reused: true };
+
+  const refused: { path: string; reason: string }[] = [];
+  const snapshots: PathSnapshot[] = [];
+  const seen = new Set<string>();
+  for (const raw of paths) {
+    const r = inspectPath(raw, ctx, deps.disk);
+    if (!r.ok) { refused.push({ path: raw, reason: r.reason }); continue; }
+    if (seen.has(compareKey(r.snapshot.path, ctx.platform))) continue;
+    seen.add(compareKey(r.snapshot.path, ctx.platform));
+    snapshots.push(r.snapshot);
+  }
+  if (refused.length === 0) {
+    // The trash itself must be able to take them: on Windows the shell would delete for good
+    // what the Recycle Bin cannot hold.
+    const asked = await deps.preflight(snapshots.map(toTrashItem));
+    for (const a of asked) if (!a.ok) refused.push({ path: a.path, reason: a.error ?? 'the trash cannot take it' });
+  }
+  if (refused.length > 0) return { status: 'refused', refused };
+
+  // The preflight awaited: a second call may have opened the card meanwhile.
+  const raced = openCard(general.missionId, key);
+  if (raced) return { status: 'waiting_for_person', request_id: raced, reused: true };
+
+  const cardItems: PathDeleteCardItem[] = snapshots.map(({ identity: _identity, longestPath: _longest, ...rest }) => rest);
+  const decision = requestPermission({
+    mission_id: general.missionId,
+    agent: general.agent,
+    tool_name: PATH_DELETE_TOOL,
+    input: { reason: reason.trim().slice(0, 300), key, trash: true, items: cardItems },
+    tool_use_id: `path-delete-${randomUUID()}`,
+  });
+  void decision.then(async (answer) => {
+    const target = snapshots.map((s) => s.path).join(' | ');
+    let results: PathResult[] = [];
+    let newCard = false;
+    if (answer.behavior === 'allow') {
+      try {
+        const done = await carryOut(snapshots, deps);
+        results = done.results;
+        if (done.changed.length > 0) {
+          // What changed after the card needs its own card, with what is there now.
+          const again = await requestPathDelete(general, done.changed, reason, injected);
+          newCard = again.status === 'waiting_for_person';
+          if (again.status === 'refused') {
+            for (const r of results) {
+              const why = again.refused.find((x) => x.path === r.path);
+              if (why && r.outcome === 'changed') r.detail = `${r.detail}; and now refused: ${why.reason}`;
+            }
+          }
+        }
+      } catch (err) {
+        console.error(`[path-delete] after the person's yes: ${(err as Error).message}`);
+        results = snapshots.map((s) => ({ path: s.path, outcome: 'failed' as const, detail: 'it stopped with an unexpected error (see the daemon log)' }));
+      }
+      for (const r of results) auditEntry(`path_delete.${r.outcome}`, r.path);
+    } else {
+      auditEntry('path_delete.declined', target);
+    }
+    const { title, body } = answerMessage(answer, results, Date.now(), newCard);
+    tellGeneral(general, title, body);
+  });
+  const id = openCard(general.missionId, key);
+  return { status: 'waiting_for_person', request_id: id ?? 'pending', reused: false };
+}
