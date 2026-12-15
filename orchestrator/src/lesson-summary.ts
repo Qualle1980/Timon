@@ -14,6 +14,7 @@ import { backgroundCallDay } from './background-model-calls.js';
 import { db } from './db.js';
 import { dormantRules, ensureLessonPatternSchema, patternsAwaitingWording, type DormantReason } from './lesson-patterns.js';
 import { ensureLessonSchema } from './lessons.js';
+import { PLAYBOOK_MAX } from './playbook.js';
 import { settingBool, settingInt } from './settings.js';
 
 export type LessonRuleLine = {
@@ -59,6 +60,9 @@ export type LessonSummary = {
   observed: number;
   verified: number;
   rules: number;
+  /** Places taken in the rule book by rules that are shown, and how many it has. */
+  bookUsed: number;
+  bookMax: number;
   modelCallsToday: number;
   modelCallCap: number;
   failed: number;
@@ -89,8 +93,8 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
      FROM lesson_candidates`,
   ).get(day) as Record<string, unknown>;
   const rules = db.prepare(
-    `SELECT COUNT(*) AS n FROM lesson_patterns WHERE state = 'rule'`,
-  ).get() as { n: unknown };
+    `SELECT COUNT(*) AS n, COALESCE(SUM(dormant_at IS NULL), 0) AS used FROM lesson_patterns WHERE state = 'rule'`,
+  ).get() as { n: unknown; used: unknown };
   const recent = db.prepare(
     `SELECT id, advice, occurrences, last_at, helpful, harmful, unhelped, pinned_at,
             (SELECT COUNT(*) FROM lesson_rule_shown s WHERE s.pattern_id = lesson_patterns.id) AS shown
@@ -105,6 +109,8 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
     observed: num(counts.observed),
     verified: num(counts.verified),
     rules: num(rules.n),
+    bookUsed: num(rules.used),
+    bookMax: PLAYBOOK_MAX,
     modelCallsToday: num(counts.model_calls),
     modelCallCap: settingInt('TIMON_LESSONS_DAILY_MODEL_CALLS'),
     failed: num(counts.failed),

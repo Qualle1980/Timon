@@ -12,6 +12,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { db } from './db.js';
+import { cap, rank } from './playbook.js';
 
 /** Occurrences that make a rule. The owner's decision, 2026-12-03: an error may happen twice, not a third time. */
 export const RULE_AFTER = 2;
@@ -56,7 +57,7 @@ export type PatternRow = {
    * shown. A quiet rule is still a rule and still counts; no task is shown it until a person keeps it.
    */
   dormant_at: number | null;
-  /** Why it went quiet; NULL while it is shown. `capped` is reserved for the bounded rule book. */
+  /** Why it went quiet; NULL while it is shown. `capped`: the rule book was full (`PLAYBOOK_MAX`). */
   dormant_reason: DormantReason | null;
   /** Marks that the rule helped or did harm (`lesson_rule_marks`), one per subject and source. */
   helpful: number;
@@ -282,7 +283,18 @@ function count(patternId: string, seen: Occurrence): boolean {
     at: seen.at,
   });
   if (occurrences < (seen.ruleAfter ?? RULE_AFTER) || row.state === 'rule') return false;
-  return promote.run(seen.at, patternId).changes > 0;
+  const promoted = promote.run(seen.at, patternId).changes > 0;
+  if (promoted) makeRoom(patternId, seen.at);
+  return promoted;
+}
+
+/**
+ * Keeps the rule book bounded: the weakest unpinned rules go quiet, none is deleted. The rule that
+ * just came in (or that the person just brought back) stays, or a full book would learn nothing.
+ */
+function makeRoom(newcomer: string, now: number): void {
+  const rules = listShownRules().map((rule) => (rule.id === newcomer ? { ...rule, pinned_at: rule.pinned_at ?? now } : rule));
+  for (const id of cap(rules)) quietFor.run(now, 'capped', id);
 }
 
 const recordAll = db.transaction((
@@ -374,9 +386,9 @@ export function listRules(): PatternRow[] {
   return selectRules.all() as PatternRow[];
 }
 
-/** The rules a task may be shown: every rule but the quiet ones. */
+/** The rules a task may be shown, the most useful first (`rank`): every rule but the quiet ones. */
 export function listShownRules(): PatternRow[] {
-  return listRules().filter((row) => row.dormant_at === null);
+  return rank(listRules().filter((row) => row.dormant_at === null));
 }
 
 /** Notes that `taskId` was shown these rules, so an error it makes anyway counts against them. */
@@ -389,10 +401,11 @@ export function dormantRules(limit: number): PatternRow[] {
   return selectDormant.all(limit) as PatternRow[];
 }
 
-const keep = db.transaction((patternId: string): boolean => {
+const keep = db.transaction((patternId: string, now: number): boolean => {
   if (wake.run(patternId).changes === 0) return false;
   deleteHarmfulMarks.run(patternId);
   countRuleMarks.run(patternId);
+  makeRoom(patternId, now);
   return true;
 });
 
@@ -400,8 +413,8 @@ const keep = db.transaction((patternId: string): boolean => {
  * A person keeps a quiet rule: shown again, its misses and its harmful marks back to zero, or the
  * next mark would quiet it at once. False when it was not quiet.
  */
-export function keepRule(patternId: string): boolean {
-  return keep(patternId);
+export function keepRule(patternId: string, now: number = Date.now()): boolean {
+  return keep(patternId, now);
 }
 
 const markOne = db.transaction((patternId: string, mark: RuleMark, now: number): PatternRow | null => {
@@ -413,7 +426,10 @@ const markOne = db.transaction((patternId: string, mark: RuleMark, now: number):
   if (mark.source === 'person') {
     if (mark.tag === 'harmful') quietFor.run(now, 'person', patternId);
     // The person takes back what they switched off themselves; a rule quiet for another reason stays so.
-    else if (row.dormant_reason === 'person') wake.run(patternId);
+    else if (row.dormant_reason === 'person') {
+      wake.run(patternId);
+      makeRoom(patternId, now);
+    }
   } else if (row.harmful - row.helpful >= HARMFUL_MARGIN) {
     quietFor.run(now, 'harmful', patternId);
   }

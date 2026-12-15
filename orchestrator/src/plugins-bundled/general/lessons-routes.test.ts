@@ -90,6 +90,7 @@ test('a signed-in person reads zeros from an empty database, then the stored row
   assert.equal(empty.body.observed, 0);
   assert.equal(empty.body.verified, 0);
   assert.equal(empty.body.rules, 0);
+  assert.deepEqual([empty.body.bookUsed, empty.body.bookMax], [0, 40]);
   assert.equal(empty.body.modelCallsToday, 0);
   assert.equal(empty.body.modelCallCap, 10);
   assert.equal(empty.body.failed, 0);
@@ -132,6 +133,7 @@ test('a signed-in person reads zeros from an empty database, then the stored row
   assert.equal(filled.body.observed, 3);
   assert.equal(filled.body.verified, 1);
   assert.equal(filled.body.rules, 6);
+  assert.equal(filled.body.bookUsed, 6);
   assert.equal(filled.body.modelCallsToday, 4);
   assert.equal(filled.body.modelCallCap, 7);
   assert.equal(filled.body.failed, 1);
