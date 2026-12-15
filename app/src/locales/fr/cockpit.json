@@ -86,6 +86,7 @@
       "rightRail": "Rail droit du cockpit",
       "project": "Projet",
       "allProjects": "Tous les projets",
+      "newProject": "Nouveau projet",
       "projectPicker": "Projet affiché sur ce tableau"
     },
     "pendingApprovals": {
