@@ -38,6 +38,39 @@
       "title": "Latest job",
       "status": "{kind}: {state} (exit {code})",
       "empty": "No output yet."
+    },
+    "workdayEnd": {
+      "button": "End of day",
+      "confirmTitle": "End the workday now?",
+      "confirmBody": "TIMON finishes background work in order: open missions, evaluation, cleanup, a CLI update if configured, then the nightly backup.",
+      "confirmPowerOff": "When that is done, this PC switches off.",
+      "confirmUnsaved": "Open programs are closed. Unsaved work in those programs is lost.",
+      "probe": "Trial run (PC stays on)",
+      "probeActive": "Trial run: the PC stays on.",
+      "confirmAction": "End of day",
+      "cancel": "Cancel",
+      "runningTitle": "Ending the workday",
+      "countdownTitle": "Switching off",
+      "countdownHint": "Seconds until this PC switches off.",
+      "reportTitle": "Last night’s end of day",
+      "dismiss": "Dismiss",
+      "duration": "Took {minutes} min {seconds} s",
+      "count": "{done} of {total}",
+      "steps": {
+        "missions": "Missions",
+        "judge": "Evaluation",
+        "cleanup": "Cleanup",
+        "cliUpdate": "CLI update",
+        "backup": "Backup"
+      },
+      "stepState": {
+        "waiting": "Waiting",
+        "running": "Running",
+        "done": "Done",
+        "failed": "Failed",
+        "skipped": "Skipped",
+        "timeout": "Timed out"
+      }
     }
   }
 }

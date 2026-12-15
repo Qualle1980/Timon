@@ -38,6 +38,39 @@
       "title": "Dernière tâche",
       "status": "{kind} : {state} (sortie {code})",
       "empty": "Pas encore de sortie."
+    },
+    "workdayEnd": {
+      "button": "Fin de journée",
+      "confirmTitle": "Terminer la journée maintenant ?",
+      "confirmBody": "TIMON termine le travail d’arrière-plan dans l’ordre : missions ouvertes, évaluation, nettoyage, mise à jour CLI si configurée, puis la sauvegarde nocturne.",
+      "confirmPowerOff": "Quand c’est fini, ce PC s’éteint.",
+      "confirmUnsaved": "Les programmes ouverts sont fermés. Le travail non enregistré dans ces programmes est perdu.",
+      "probe": "Essai (le PC reste allumé)",
+      "probeActive": "Essai : le PC reste allumé.",
+      "confirmAction": "Fin de journée",
+      "cancel": "Annuler",
+      "runningTitle": "Fin de journée en cours",
+      "countdownTitle": "Extinction",
+      "countdownHint": "Secondes avant l’extinction de ce PC.",
+      "reportTitle": "Fin de journée d’hier soir",
+      "dismiss": "Fermer",
+      "duration": "Durée {minutes} min {seconds} s",
+      "count": "{done} sur {total}",
+      "steps": {
+        "missions": "Missions",
+        "judge": "Évaluation",
+        "cleanup": "Nettoyage",
+        "cliUpdate": "Mise à jour CLI",
+        "backup": "Sauvegarde"
+      },
+      "stepState": {
+        "waiting": "En attente",
+        "running": "En cours",
+        "done": "Terminé",
+        "failed": "Échoué",
+        "skipped": "Ignoré",
+        "timeout": "Délai dépassé"
+      }
     }
   }
 }
