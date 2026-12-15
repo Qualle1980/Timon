@@ -38,7 +38,6 @@
     "permissionPathDeleteFolderEmpty": "{path}: empty folder",
     "permissionPathDeleteFile": "{path}: file, {size}",
     "permissionPathDeleteFiles": "{count, plural, one {# file} other {# files}}",
-    "permissionPathDeleteMore": "more than {count} files",
     "permissionPathDeleteNamed": "(named as {name})",
     "permissionPathDeleteReason": "Reason: {reason}",
     "permissionIntegrateCommit": "Reviewed commit {sha}: your yes holds for this commit only.",

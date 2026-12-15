@@ -38,7 +38,7 @@ function detailOf(toolName: string, input: unknown): string {
 }
 
 type PathDeleteItem = {
-  path?: unknown; kind?: unknown; files?: unknown; bytes?: unknown; empty?: unknown; bounded?: unknown; name?: unknown; resolvedFrom?: unknown;
+  path?: unknown; kind?: unknown; files?: unknown; bytes?: unknown; empty?: unknown; name?: unknown; resolvedFrom?: unknown;
 };
 
 /** One line of the General's delete card: the full path, what it is, how much, whether it is empty. */
@@ -52,11 +52,8 @@ function pathDeleteLine(item: PathDeleteItem): string {
   } else if (item.empty === true) {
     line = t('chatSurface.permissionPathDeleteFolderEmpty', { path });
   } else {
-    // A bounded count is a lower bound: the card says "more than", never a figure that looks exact.
-    const count = item.bounded === true
-      ? t('chatSurface.permissionPathDeleteMore', { count: files })
-      : t('chatSurface.permissionPathDeleteFiles', { count: files });
-    line = t('chatSurface.permissionPathDeleteFolder', { path, files: count, size: item.bounded === true ? `>= ${size}` : size });
+    // The daemon opens no card for a folder it could not count whole, so these figures are exact.
+    line = t('chatSurface.permissionPathDeleteFolder', { path, files: t('chatSurface.permissionPathDeleteFiles', { count: files }), size });
   }
   return typeof item.resolvedFrom === 'string'
     ? `${line} ${t('chatSurface.permissionPathDeleteNamed', { name: item.resolvedFrom })}`
