@@ -232,7 +232,7 @@ export function WorkdayEndControls(): ReactElement | null {
           <div className="mb-2 flex items-center justify-between gap-3">
             <h2 className="text-base font-medium">
               {inCountdown
-                ? t('maintenance.workdayEnd.countdownTitle')
+                ? t(current.probe ? 'maintenance.workdayEnd.countdownTrialTitle' : 'maintenance.workdayEnd.countdownTitle')
                 : t('maintenance.workdayEnd.runningTitle')}
             </h2>
             <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { void cancel(); }} data-testid="workday-end-cancel">
@@ -242,7 +242,7 @@ export function WorkdayEndControls(): ReactElement | null {
           {inCountdown && seconds != null ? (
             <div className="py-6 text-center" data-testid="workday-end-countdown">
               <div className="text-5xl font-medium tabular-nums">{seconds}</div>
-              <p className="mt-2 text-sm text-muted-foreground">{t('maintenance.workdayEnd.countdownHint')}</p>
+              <p className="mt-2 text-sm text-muted-foreground">{t(current.probe ? 'maintenance.workdayEnd.countdownTrialHint' : 'maintenance.workdayEnd.countdownHint')}</p>
             </div>
           ) : (
             <div className="divide-none">
@@ -251,7 +251,7 @@ export function WorkdayEndControls(): ReactElement | null {
               ))}
             </div>
           )}
-          {current.probe ? (
+          {current.probe && !inCountdown ? (
             <p className="mt-2 text-xs text-muted-foreground">{t('maintenance.workdayEnd.probeActive')}</p>
           ) : null}
         </div>
