@@ -10,6 +10,9 @@
  * A work plan of the General is scored the same way once it ended
  * (`evaluation-plan-facts.ts` → `evaluation-plan-rubric.ts`, subject `plan`).
  *
+ * Where the figures leave doubt, a small model may add an opinion
+ * (`evaluation-judge.ts`), a few times a day and only while the person allows it.
+ *
  * This file is the only one that writes `evaluations` (guarded by
  * `evaluation-write-guard.test.ts`). No route and no agent tool writes it. An
  * error here never changes a task: every entry point from the task chain and
@@ -20,6 +23,7 @@ import { bus, type BusEvent } from './bus.js';
 import { db, dbApi } from './db.js';
 import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
 import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
+import { JUDGE_MAX_AGE_MS, judgementOf, judgeJobs, judgeUsage, wasAsked, type JudgeDeps, type StoredJudgement } from './evaluation-judge.js';
 import { listFinishedPlans, planOfChain, readPlanFacts } from './evaluation-plan-facts.js';
 import { scorePlan, type PlanFacts } from './evaluation-plan-rubric.js';
 import { scoreChain } from './evaluation-rubric.js';
@@ -43,7 +47,7 @@ import { redactText } from './secrets/redact.js';
 import { settingBool } from './settings.js';
 import { scanForSecrets } from './vault.js';
 
-export type EvaluationTrigger = 'chain_end' | 'blocked' | 'ci' | 'sweep' | 'feedback';
+export type EvaluationTrigger = 'chain_end' | 'blocked' | 'ci' | 'sweep' | 'feedback' | 'judge';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Window of the tile's figures. */
@@ -160,6 +164,8 @@ type NewEvaluation = {
   score: number | null;
   dimensions: readonly Dimension[];
   facts: ChainFacts | PlanFacts;
+  /** The model's opinion in this score, when there is one. */
+  judged: StoredJudgement | null;
   ownerUserId: string | null;
 };
 
@@ -186,9 +192,9 @@ function appendEvaluation(e: NewEvaluation, trigger: EvaluationTrigger, now: num
     score: e.score,
     dimensions: dimensionsJson,
     facts: factsJson,
-    judged: 0,
-    judge_model: null,
-    judge_reason: null,
+    judged: e.judged ? 1 : 0,
+    judge_model: e.judged?.model ?? null,
+    judge_reason: e.judged?.reason ?? null,
     trigger,
     created_at: now,
     owner_user_id: e.ownerUserId,
@@ -198,7 +204,7 @@ function appendEvaluation(e: NewEvaluation, trigger: EvaluationTrigger, now: num
   return true;
 }
 
-function ofChain(facts: ChainFacts, role: RoleScore, ownerUserId: string | null): NewEvaluation {
+function ofChain(facts: ChainFacts, role: RoleScore, judged: StoredJudgement | null, ownerUserId: string | null): NewEvaluation {
   const builder = role.role === 'builder';
   return {
     kind: 'chain',
@@ -211,6 +217,7 @@ function ofChain(facts: ChainFacts, role: RoleScore, ownerUserId: string | null)
     score: role.score,
     dimensions: role.dimensions,
     facts,
+    judged: builder ? judged : null,
     ownerUserId,
   };
 }
@@ -225,10 +232,11 @@ export function evaluateChain(rootTaskId: string, trigger: EvaluationTrigger, no
   if (!facts) return 0;
   if (facts.outcome === 'waiting' || facts.outcome === 'cancelled') return 0;
   const owner = dbApi.getTask(rootTaskId)?.owner_user_id ?? null;
+  const judged = judgementOf(facts);
   let written = 0;
   db.transaction(() => {
-    for (const role of scoreChain(facts)) {
-      if (appendEvaluation(ofChain(facts, role, owner), trigger, now)) written += 1;
+    for (const role of scoreChain(facts, judged?.judgement ?? null)) {
+      if (appendEvaluation(ofChain(facts, role, judged, owner), trigger, now)) written += 1;
     }
   })();
   return written;
@@ -259,6 +267,7 @@ export function evaluatePlan(planId: string, trigger: EvaluationTrigger, now: nu
     score,
     dimensions,
     facts,
+    judged: null,
     ownerUserId: facts.ownerUserId,
   }, trigger, now))();
   return written ? 1 : 0;
@@ -299,15 +308,36 @@ export function sweepEvaluations(sinceMs: number, now: number = Date.now()): num
   return written;
 }
 
-function onIntegrationChanged(integrationId: string): void {
-  if (!recordIntegrationCi(integrationId)) return;
+/** Scores these jobs again, then the plans that hold them. */
+function rescore(roots: readonly string[], trigger: EvaluationTrigger): void {
   const plans = new Set<string>();
-  for (const root of chainRootsOfIntegration(integrationId)) {
-    evaluateChain(root, 'ci');
+  for (const root of roots) {
+    evaluateChain(root, trigger);
     const plan = planOfChain(root);
     if (plan) plans.add(plan);
   }
-  for (const plan of plans) evaluatePlan(plan, 'ci');
+  for (const plan of plans) evaluatePlan(plan, trigger);
+}
+
+function onIntegrationChanged(integrationId: string): void {
+  if (recordIntegrationCi(integrationId)) rescore(chainRootsOfIntegration(integrationId), 'ci');
+}
+
+/**
+ * Asks the model about the last days' doubtful jobs, when it may, and scores
+ * those again. Returns how many now carry an opinion.
+ */
+export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<number> {
+  const now = deps.now?.() ?? Date.now();
+  const { today, cap } = judgeUsage(now);
+  if (today >= cap) return 0;
+  const jobs = listFinishedChainRoots(now - JUDGE_MAX_AGE_MS)
+    .filter((root) => !wasAsked(root))
+    .map((root) => readChainFacts(root, { ciOf: ciOfChain, now }))
+    .filter((f): f is ChainFacts => f !== null && f.outcome !== 'waiting' && f.outcome !== 'cancelled');
+  const judged = await judgeJobs(jobs, deps);
+  rescore(judged, 'judge');
+  return judged.length;
 }
 
 /**
@@ -323,6 +353,9 @@ export function watchEvaluations(): () => void {
       const since = lastSweep === null ? now - FIRST_SWEEP_DAYS * DAY_MS : lastSweep - SWEEP_OVERLAP_MS;
       sweepEvaluations(since, now);
       lastSweep = now;
+      judgeFinishedJobs().catch((err: unknown) => {
+        console.error(`[evaluation] the model's opinions failed: ${(err as Error).message}`);
+      });
     } catch (err) {
       console.error(`[evaluation] sweep failed: ${(err as Error).message}`);
     }
@@ -464,6 +497,7 @@ export function evaluationSummary(viewerId: string, now: number = Date.now()): E
     agreementRate: agreementRate(viewerId, since),
     recent: builders.slice(0, RECENT).map(itemOf),
     plans: { averageScore: averageOf(plans), evaluated: plans.length, recent: plans.slice(0, RECENT).map(itemOf) },
+    judgements: judgeUsage(now),
     chainIntact: verifyEvaluationChain(),
   };
 }
@@ -489,6 +523,7 @@ export function getEvaluation(viewerId: string, subjectId: string, role: Evaluat
     dimensions: c.dimensions,
     facts: c.facts,
     judged: row.judged === 1,
+    judgeReason: row.judge_reason,
     ...(kind === 'chain' ? { feedback: voteOf(subjectId, viewerId) } : {}),
   };
 }

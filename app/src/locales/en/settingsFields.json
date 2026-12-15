@@ -92,7 +92,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Background model calls",
-      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
+      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Fallback backend (last resort)",
@@ -371,7 +371,15 @@
     },
     "TIMON_EVALUATION_ENABLED": {
       "label": "Evaluate finished jobs",
-      "description": "When a job ends (done, merged or failed), Timon scores it from 0 to 100 from figures it recorded itself: the outcome, review rounds and failed runs, the pull request's checks, your corrections, and its time and cost against the usual ones of the same kind of task. Nothing an agent wrote about its own work counts, and no model is asked. The Evaluation tile shows the scores; the record only grows and says when a row was changed. Off (default) = nothing is scored."
+      "description": "When a job ends (done, merged or failed), Timon scores it from 0 to 100 from figures it recorded itself: the outcome, review rounds and failed runs, the pull request's checks, your corrections, and its time and cost against the usual ones of the same kind of task. Nothing an agent wrote about its own work counts. Where these figures leave doubt, a small model may add an opinion, only while the reason evaluation_judge is allowed in Background model calls. The Evaluation tile shows the scores; the record only grows and says when a row was changed. Off (default) = nothing is scored."
+    },
+    "TIMON_EVALUATION_MODEL": {
+      "label": "Evaluation model",
+      "description": "Small model that gives an opinion on a finished job the figures cannot settle: one that a review, the General or you objected to, one that was shown rules, and every tenth other. It runs only while the reason evaluation_judge is allowed in Background model calls, without any tool. A job it calls a failure gets at most 59 points; it never lifts a failed job. A rule it suggests waits for you."
+    },
+    "TIMON_EVALUATION_DAILY_MODEL_CALLS": {
+      "label": "Evaluation model calls per day",
+      "description": "Most jobs the evaluation model may be asked about in one day (UTC). 0 = never a model."
     },
     "TIMON_VAULT_DUPES_WEEKLY": {
       "label": "Weekly duplicate check of the vault",

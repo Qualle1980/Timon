@@ -57,6 +57,8 @@ const { startLibrarian } = await import('./librarian.js');
 const { startMissionTitles } = await import('./mission-titles.js');
 const { askUnclosedTaskMission } = await import('./wake.js');
 const { watchLessons } = await import('./lessons.js');
+const { judgeFinishedJobs } = await import('./evaluation.js');
+const { recordRulesShown } = await import('./lesson-patterns.js');
 
 const configure = (values: Record<string, string>): void => {
   for (const [key, value] of Object.entries(values)) setSetting(key, value);
@@ -107,6 +109,12 @@ function seed(): { chat: string; taskMission: string; failingTask: string } {
   dbApi.createMission(failingMission, 'idle.worker', 'work', { channel: 'dispatcher' });
   dbApi.setMissionLineage(failingMission, { taskId: failingTask });
   dbApi.assignTaskMission(failingTask, failingMission);
+  // A finished job that was shown a rule: the evaluator's opinion on it.
+  db.prepare('DELETE FROM evaluation_judgements').run();
+  const finishedTask = randomUUID();
+  dbApi.createTask(finishedTask, 'a finished task', 'idle.worker', { type: 'code' });
+  dbApi.updateTaskStatus(finishedTask, 'DONE', { doneComment: 'done' });
+  recordRulesShown(finishedTask, ['a-rule']);
   return { chat, taskMission, failingTask };
 }
 
@@ -164,6 +172,8 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
     await askUnclosedTaskMission(taskMission, async () => { questions += 1; return 'delivered'; });
     // A task ends on a real error (a spent turn budget is never replayed): its lesson.
     dbApi.setTaskInterrupted(failingTask, 'turn_budget', 'the build never finished');
+    // The last step of the evaluator's sweep.
+    await judgeFinishedJobs();
     for (let step = 0; step < 48; step += 1) {
       nowMs += 30 * 60_000;
       for (const tick of ticks) tick();

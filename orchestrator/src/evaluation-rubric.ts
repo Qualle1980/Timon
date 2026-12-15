@@ -11,6 +11,7 @@ import {
   type CiResult,
   type Dimension,
   type DimensionKey,
+  type Judgement,
   type RoleScore,
 } from './evaluation-types.js';
 
@@ -25,6 +26,11 @@ const BUILDER_WEIGHTS = {
   speed: 10,
   cost: 5,
 } as const satisfies Record<string, number>;
+
+/** A model's opinion, on top of the builder's 100: the other weights shrink in proportion. */
+const JUDGEMENT_WEIGHT = 15;
+/** Most points of a job the model calls a failure: below "medium". */
+const JUDGED_FAILURE_MAX = 59;
 
 /** Nominal reviewer weights (sum 100). */
 const REVIEWER_WEIGHTS = {
@@ -236,12 +242,41 @@ export function scoreRoleDimensions(role: RoleScore['role'], raw: RawDimension[]
   };
 }
 
+function judgementRaw(facts: ChainFacts, judgement: Judgement): RawDimension {
+  const { outcome, criteriaMet, criteriaTotal } = judgement;
+  const share = criteriaMet !== null && criteriaTotal !== null && criteriaTotal > 0 ? criteriaMet / criteriaTotal : 1;
+  // A failed job is never lifted: a good opinion on it is shown and weighs nothing.
+  const score = outcome === 'failure' ? 0 : facts.outcome === 'failed' ? null : 100 * share;
+  return {
+    key: 'judgement',
+    weight: JUDGEMENT_WEIGHT,
+    score,
+    detail: {
+      judgement: outcome,
+      ...(criteriaMet !== null && criteriaTotal !== null ? { criteriaMet, criteriaTotal } : {}),
+    },
+  };
+}
+
+/** The builder with the model's opinion. What the cap takes is booked on the opinion, so the deductions still add up. */
+function scoreJudgedBuilder(facts: ChainFacts, judgement: Judgement): RoleScore {
+  const scored = scoreRoleDimensions('builder', [...builderRaw(facts), judgementRaw(facts, judgement)]);
+  if (judgement.outcome !== 'failure' || scored.score === null || scored.score <= JUDGED_FAILURE_MAX) return scored;
+  const over = scored.score - JUDGED_FAILURE_MAX;
+  const dimensions = scored.dimensions.map((d) => (d.key === 'judgement' ? { ...d, lost: d.lost + over } : d));
+  const biggest = dimensions.reduce((most, d) => (d.lost > most.lost ? d : most));
+  return { ...scored, score: JUDGED_FAILURE_MAX, dimensions, biggestDeduction: biggest.key };
+}
+
 /**
  * Scores one chain. Always returns the builder row; adds the reviewer row only
- * when there was a first review (`firstReview !== 'none'`).
+ * when there was a first review (`firstReview !== 'none'`). A model's opinion
+ * touches the builder's row alone.
  */
-export function scoreChain(facts: ChainFacts): RoleScore[] {
-  const out: RoleScore[] = [scoreRoleDimensions('builder', builderRaw(facts))];
+export function scoreChain(facts: ChainFacts, judgement: Judgement | null = null): RoleScore[] {
+  const out: RoleScore[] = [
+    judgement ? scoreJudgedBuilder(facts, judgement) : scoreRoleDimensions('builder', builderRaw(facts)),
+  ];
   if (facts.firstReview !== 'none') {
     out.push(scoreRoleDimensions('reviewer', reviewerRaw(facts)));
   }
