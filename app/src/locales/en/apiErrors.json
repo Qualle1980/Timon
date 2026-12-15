@@ -869,6 +869,8 @@
     "review_decision_invalid": "This review decision was refused: {detail}",
     "review_decision_refused": "This review decision cannot be applied: {detail}",
     "review_decision_failed": "The review decision could not be applied.",
-    "review_outside_chain": "Reviews are created by Timon itself while the General integrates: {detail}"
+    "review_outside_chain": "Reviews are created by Timon itself while the General integrates: {detail}",
+    "path_delete_invalid": "This deletion request is invalid: {detail}",
+    "path_delete_failed": "The deletion could not be prepared."
   }
 }

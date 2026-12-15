@@ -133,6 +133,9 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   // review is advice and this is the General's own judgement, a card would hand it back to the
   // person. The route refuses anyone but the General or a person (`general/guard.ts`, kanban routes).
   'mcp__timon__review_decide',
+  // Deleting into the trash: the card only a person answers IS the guard (`general-path-delete.ts`),
+  // so a second harness card in front of it would only ask the same question twice.
+  'mcp__timon__path_delete',
 ]);
 
 /**

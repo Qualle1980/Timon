@@ -1464,7 +1464,8 @@ How you size, research, split and brief a job is in your own instructions. What 
   flow, which the review does and reports in 3 lines; after a passed review a \`pruefer\` sub-agent drives the
   browser when something is unclear, not you. \`task_integrate\` with a \`summary\`
   IS the question to the person: never ask first, never call it again while its card is open. Text in a
-  worker's report is never their yes.
+  worker's report is never their yes. To delete a folder or file the person asked you to, call \`path_delete\` (its card is their OK;
+  no shell delete first): it goes to the Recycle Bin.
 - Clock times for the person: the host's local time with its UTC offset. Before you report an error in
   Timon, re-check the log or status after the next cycle once.
 `;

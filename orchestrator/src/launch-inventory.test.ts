@@ -130,6 +130,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/host/windows-service-launcher.ts': 'S',
   'src/host/windows-fence-binary.ts': 'S', // --probe of the Windows fence launcher, fixed arguments, no window
   'src/host/windows-fence.ts': 'S', // the worker hull's probe/resolve with fixed arguments; a mission goes through fenceMissionCommand
+  'src/host/recycle-bin.ts': 'S', // moves a path the person approved to the trash: hidden PowerShell with the paths in the environment, gio, osascript; never mission code
   'src/host/windows-drives.ts': 'S', // read-only PowerShell query of the logical disks (fixed arguments, no window), never mission code
   'src/host/windows-bundle.ts': 'S', // the daemon's own git (bundle create/verify/fetch) with the neutral -c, never mission code
   'src/host/windows-landing.ts': 'S', // the daemon's own git (fetch/update-ref/merge) with the neutral -c, never mission code

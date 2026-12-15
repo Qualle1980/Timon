@@ -36,6 +36,25 @@ const step = {
 
 export const tools = [
   {
+    name: 'path_delete',
+    title: 'Delete folders or files',
+    description:
+      'General only. Use it when the person asked you to delete a folder or file: do NOT try shell deletes first (a system-path guard refuses them), and do not ask in the chat as well. '
+      + 'Opens an approval card only the person answers: that card IS their OK. Returns waiting_for_person at once; DELETE-ANSWER wakes you with the result per path. '
+      + 'On a yes Timon moves exactly these paths to the Recycle Bin (restorable, never deleted for good) and checks that they are gone. '
+      + 'Refused before any card: disk roots, system and profile folders, Timon\'s own home, registered projects and git repositories, links, folders a running mission works in, wildcards, relative or network paths. '
+      + 'Name the paths exactly as the person said, absolute, 1 to 20 per call.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', maxLength: 4000 }, description: 'Absolute paths of the folders or files to delete, exactly as the person named them.' },
+        reason: { type: 'string', maxLength: 300, description: 'One short line for the person: why these paths go.' },
+      },
+      required: ['paths'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'general_plan_submit',
     title: 'Submit a General plan',
     description:
@@ -171,7 +190,7 @@ export const GENERAL_READ_TOOLS = Object.freeze([
 export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
 // The General's final word on a review (accept or send back, with its reason on record).
 export const REVIEW_TOOLS = Object.freeze(['review_decide']);
-export const GENERAL_ONLY_TOOLS = Object.freeze(['mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['path_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -192,7 +211,7 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze([
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['path_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the
@@ -209,6 +228,9 @@ function pick(args, keys) {
 }
 
 export const handlers = {
+  async path_delete(args, { call }) {
+    return await call('POST', '/api/general/path-delete', pick(args, ['paths', 'reason']));
+  },
   async general_plan_submit(args, { call }) {
     return await call('POST', '/api/general/plans/submit', pick(args, ['planId', 'baseVersion', 'goal', 'steps', 'dependencies']));
   },

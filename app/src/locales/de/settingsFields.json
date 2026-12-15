@@ -610,6 +610,10 @@
       "label": "Notiz-Connector für Aufgaben-Agenten beibehalten",
       "description": "ID eines externen MCP-Servers, wie er auf der MCP-Seite aufgeführt ist (zum Beispiel der Konto-Connector für deine Notizen). Aufgaben-Agenten und der Bibliothekar behalten ihn; alle anderen Konto-Connectoren bleiben für sie aus. Leer = keiner."
     },
+    "TIMON_PROTECTED_PATHS": {
+      "label": "Ordner, die der General nie löscht",
+      "description": "Ordner und Dateien, die das Lösch-Werkzeug des Generals immer ablehnt, samt allem darin und jedem Ordner, der sie enthält. Ein Pfad pro Zeile oder durch Semikolon getrennt. Laufwerkswurzeln, Systemordner, Profilordner, Timons eigener Ordner, registrierte Projekte und Git-Repositories sind ohnehin geschützt."
+    },
     "TIMON_PREAPPROVED_MCP_TOOLS": {
       "label": "Ohne Nachfrage erlaubte MCP-Werkzeuge",
       "description": "Kommagetrennte Werkzeugnamen (mcp__server__tool), die jeder Agent ohne Erlauben-/Ablehnen-Karte aufrufen darf. Nur schreibgeschützte Werkzeuge aufführen: Ein Schreibzugriff bleibt hinter einer Entscheidung."
