@@ -23,6 +23,15 @@ export const RULE_AFTER = 2;
  */
 export const DORMANT_AFTER = 2;
 
+/** A rule marked harmful this many times more than helpful goes quiet. A person's own mark does it alone. */
+export const HARMFUL_MARGIN = 2;
+
+/** Rules a person may pin at once. */
+export const PINNED_MAX = 10;
+
+export type DormantReason = 'unhelped' | 'harmful' | 'capped' | 'person';
+export type RuleTag = 'helpful' | 'harmful';
+
 export type PatternRow = {
   id: string;
   /** What the pattern was recognised by, readable: anchors, a daemon class, or first words. */
@@ -47,6 +56,13 @@ export type PatternRow = {
    * shown. A quiet rule is still a rule and still counts; no task is shown it until a person keeps it.
    */
   dormant_at: number | null;
+  /** Why it went quiet; NULL while it is shown. `capped` is reserved for the bounded rule book. */
+  dormant_reason: DormantReason | null;
+  /** Marks that the rule helped or did harm (`lesson_rule_marks`), one per subject and source. */
+  helpful: number;
+  harmful: number;
+  /** When a person pinned the rule; NULL when not pinned. A rule that goes quiet loses its pin. */
+  pinned_at: number | null;
   /** A class a model named, lower case with dashes; NULL when none did. */
   slug: string | null;
   /** JSON list of the task types it occurred in. */
@@ -69,6 +85,10 @@ CREATE TABLE IF NOT EXISTS lesson_patterns (
   advice_confirmed_at INTEGER,
   unhelped INTEGER NOT NULL DEFAULT 0,
   dormant_at INTEGER,
+  dormant_reason TEXT,
+  helpful INTEGER NOT NULL DEFAULT 0,
+  harmful INTEGER NOT NULL DEFAULT 0,
+  pinned_at INTEGER,
   slug TEXT,
   task_types TEXT NOT NULL DEFAULT '[]',
   projects TEXT NOT NULL DEFAULT '[]',
@@ -97,6 +117,14 @@ CREATE TABLE IF NOT EXISTS lesson_rule_shown (
   at INTEGER NOT NULL,
   PRIMARY KEY (task_id, pattern_id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS lesson_rule_marks (
+  pattern_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('judge', 'person')),
+  tag TEXT NOT NULL CHECK (tag IN ('helpful', 'harmful')),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (pattern_id, subject, source)
+) WITHOUT ROWID;
 `;
 
 /** Creates the pattern tables. A home that never turned learning on still has them after this. */
@@ -108,6 +136,14 @@ export function ensureLessonPatternSchema(): void {
   if (!columns.has('advice_confirmed_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN advice_confirmed_at INTEGER`);
   if (!columns.has('unhelped')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN unhelped INTEGER NOT NULL DEFAULT 0`);
   if (!columns.has('dormant_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN dormant_at INTEGER`);
+  if (!columns.has('helpful')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN helpful INTEGER NOT NULL DEFAULT 0`);
+  if (!columns.has('harmful')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN harmful INTEGER NOT NULL DEFAULT 0`);
+  if (!columns.has('pinned_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN pinned_at INTEGER`);
+  if (!columns.has('dormant_reason')) {
+    db.exec(`ALTER TABLE lesson_patterns ADD COLUMN dormant_reason TEXT`);
+    // Until then a rule could go quiet for one reason only.
+    db.exec(`UPDATE lesson_patterns SET dormant_reason = 'unhelped' WHERE dormant_at IS NOT NULL`);
+  }
 }
 
 ensureLessonPatternSchema();
@@ -145,9 +181,27 @@ const insertShown = db.prepare(`INSERT OR IGNORE INTO lesson_rule_shown (task_id
 const selectShown = db.prepare(`SELECT 1 FROM lesson_rule_shown WHERE task_id = ? AND pattern_id = ?`);
 const bumpUnhelped = db.prepare(`UPDATE lesson_patterns SET unhelped = unhelped + 1 WHERE id = ? AND state = 'rule'`);
 const quiet = db.prepare(
-  `UPDATE lesson_patterns SET dormant_at = ? WHERE id = ? AND dormant_at IS NULL AND unhelped >= ?`,
+  `UPDATE lesson_patterns SET dormant_at = ?, dormant_reason = 'unhelped', pinned_at = NULL
+    WHERE id = ? AND dormant_at IS NULL AND unhelped >= ?`,
 );
-const wake = db.prepare(`UPDATE lesson_patterns SET dormant_at = NULL, unhelped = 0 WHERE id = ? AND dormant_at IS NOT NULL`);
+const quietFor = db.prepare(
+  `UPDATE lesson_patterns SET dormant_at = ?, dormant_reason = ?, pinned_at = NULL WHERE id = ? AND dormant_at IS NULL`,
+);
+const upsertRuleMark = db.prepare(
+  `INSERT INTO lesson_rule_marks (pattern_id, subject, source, tag, at) VALUES (?, ?, ?, ?, ?)
+   ON CONFLICT (pattern_id, subject, source) DO UPDATE SET tag = excluded.tag, at = excluded.at`,
+);
+const deleteHarmfulMarks = db.prepare(`DELETE FROM lesson_rule_marks WHERE pattern_id = ? AND tag = 'harmful'`);
+const deleteRuleMarks = db.prepare(`DELETE FROM lesson_rule_marks WHERE pattern_id = ?`);
+const countRuleMarks = db.prepare(
+  `UPDATE lesson_patterns SET
+     helpful = (SELECT COUNT(*) FROM lesson_rule_marks m WHERE m.pattern_id = lesson_patterns.id AND m.tag = 'helpful'),
+     harmful = (SELECT COUNT(*) FROM lesson_rule_marks m WHERE m.pattern_id = lesson_patterns.id AND m.tag = 'harmful')
+   WHERE id = ?`,
+);
+const setPinned = db.prepare(`UPDATE lesson_patterns SET pinned_at = ? WHERE id = ?`);
+const countPinned = db.prepare(`SELECT COUNT(*) AS n FROM lesson_patterns WHERE pinned_at IS NOT NULL`);
+const wake = db.prepare(`UPDATE lesson_patterns SET dormant_at = NULL, dormant_reason = NULL, unhelped = 0 WHERE id = ? AND dormant_at IS NOT NULL`);
 const selectDormant = db.prepare(
   `SELECT * FROM lesson_patterns WHERE state = 'rule' AND dormant_at IS NOT NULL ORDER BY dormant_at DESC, id ASC LIMIT ?`,
 );
@@ -278,6 +332,7 @@ const attach = db.transaction((seen: Occurrence, slug: string): string | null =>
     // The pattern opened for this candidate was the named one under other words: fold it in.
     deleteEvent.run(mine, seen.candidateKey);
     moveMarks.run(named, mine);
+    deleteRuleMarks.run(mine);
     deletePattern.run(mine);
   }
   return count(named, seen) ? named : null;
@@ -334,9 +389,68 @@ export function dormantRules(limit: number): PatternRow[] {
   return selectDormant.all(limit) as PatternRow[];
 }
 
-/** A person keeps a quiet rule: shown again, its count of misses back to zero. False when it was not quiet. */
+const keep = db.transaction((patternId: string): boolean => {
+  if (wake.run(patternId).changes === 0) return false;
+  deleteHarmfulMarks.run(patternId);
+  countRuleMarks.run(patternId);
+  return true;
+});
+
+/**
+ * A person keeps a quiet rule: shown again, its misses and its harmful marks back to zero, or the
+ * next mark would quiet it at once. False when it was not quiet.
+ */
 export function keepRule(patternId: string): boolean {
-  return wake.run(patternId).changes > 0;
+  return keep(patternId);
+}
+
+const markOne = db.transaction((patternId: string, mark: RuleMark, now: number): PatternRow | null => {
+  const before = getPattern(patternId);
+  if (!before || before.state !== 'rule') return null;
+  upsertRuleMark.run(patternId, mark.subject, mark.source, mark.tag, now);
+  countRuleMarks.run(patternId);
+  const row = getPattern(patternId)!;
+  if (mark.source === 'person') {
+    if (mark.tag === 'harmful') quietFor.run(now, 'person', patternId);
+    // The person takes back what they switched off themselves; a rule quiet for another reason stays so.
+    else if (row.dormant_reason === 'person') wake.run(patternId);
+  } else if (row.harmful - row.helpful >= HARMFUL_MARGIN) {
+    quietFor.run(now, 'harmful', patternId);
+  }
+  return getPattern(patternId)!;
+});
+
+export type RuleMark = {
+  /** What the mark is about: `person`, or `chain:<id>` for the evaluator's. */
+  subject: string;
+  source: 'person' | 'judge';
+  tag: RuleTag;
+};
+
+/**
+ * Marks a rule as helpful or harmful. One mark per subject and source: a second one replaces the
+ * first and is not counted twice. Returns the rule, or null when `patternId` is no rule.
+ */
+export function markRule(patternId: string, mark: RuleMark, now: number = Date.now()): PatternRow | null {
+  return markOne(patternId, mark, now);
+}
+
+export type PinResult = 'ok' | 'not_shown' | 'limit';
+
+const pinOne = db.transaction((patternId: string, pinned: boolean, now: number): PinResult => {
+  const row = getPattern(patternId);
+  if (!row || row.state !== 'rule' || row.dormant_at !== null) return 'not_shown';
+  if (!pinned) setPinned.run(null, patternId);
+  else if (row.pinned_at === null) {
+    if ((countPinned.get() as { n: number }).n >= PINNED_MAX) return 'limit';
+    setPinned.run(now, patternId);
+  }
+  return 'ok';
+});
+
+/** Pins a shown rule, or lets it go. A quiet rule is kept first (`keepRule`), then pinned. */
+export function pinRule(patternId: string, pinned: boolean, now: number = Date.now()): PinResult {
+  return pinOne(patternId, pinned, now);
 }
 
 /** The classes named so far, newest first: what a model is shown so that it reuses one. */

@@ -52,7 +52,7 @@ import {
 import { getHost } from './host/index.js';
 import { classFingerprint, fingerprintOf, splitFindings, type ErrorFingerprint } from './lesson-fingerprint.js';
 import {
-  attachClass, improveAdvice, knownClasses, patternEvents, patternScope, recordOccurrence,
+  attachClass, improveAdvice, keepRule, knownClasses, patternEvents, patternScope, patternsOfCandidate, recordOccurrence,
   type Occurrence, type PatternRow,
 } from './lesson-patterns.js';
 import { resolveProjectCwd } from './project-cwd.js';
@@ -462,6 +462,38 @@ export function noteTaskBlocked(taskId: string, opts: { byPerson?: boolean } = {
     'failure', failureKey(task.id, task.mission_id), task, task.mission_id, facts,
     mark(classFingerprint(errorClass), factText(facts.reason, SUMMARY_MAX)), now,
   );
+}
+
+/** Stands where a correction's key names its mission, when the words came with a vote on an evaluation. */
+const VOTE_SOURCE = 'vote';
+/** LIKE pattern of those keys: the vote itself is counted elsewhere (`evaluation-facts.ts`). */
+export const VOTE_CORRECTION_LIKE = `correction:task:%:${VOTE_SOURCE}:%`;
+
+/** Whether a person's words can become a rule now: learning is on and has a vault. */
+export function canRememberCorrection(taskId: string): boolean {
+  const task = dbApi.getTask(taskId);
+  return lessonsOn() && task !== undefined && teaches(task);
+}
+
+/**
+ * "Remember as a rule" on an evaluation: the person's words become a rule at once, like the reason
+ * of a task they sent back. The rule is recognised by those words alone and never joined to a
+ * pattern that merely names the same file, so it reads exactly as written. The same words again
+ * count nothing, and wake the rule if it had gone quiet. False when no rule came of it.
+ */
+export function rememberCorrection(taskId: string, note: string, now: number = Date.now()): boolean {
+  if (!canRememberCorrection(taskId)) return false;
+  const task = dbApi.getTask(taskId)!;
+  const words = factText(note, SUMMARY_MAX);
+  if (!words || scanForSecrets(words).length > 0) return false;
+  const digest = createHash('sha256').update(words).digest('hex').slice(0, 12);
+  const key = correctionKey(task.id, VOTE_SOURCE, digest);
+  const print = { ...classFingerprint(`person:${words.toLowerCase()}`), label: words.slice(0, 120) };
+  const row = enqueue('correction', key, task, task.mission_id, factsOf(task, { reason: words }), mark(print, words), now);
+  if (row) drainSoon();
+  const rules = patternsOfCandidate(key).filter((pattern) => pattern.state === 'rule');
+  for (const rule of rules) keepRule(rule.id);
+  return rules.length > 0;
 }
 
 /**
