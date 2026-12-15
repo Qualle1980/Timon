@@ -2381,6 +2381,10 @@
       "title": "Learning",
       "description": "What Timon has learned: lessons, rules, today's model calls, and runs that failed or are waiting."
     },
+    "ranking": {
+      "title": "Ranking",
+      "description": "Agents and models compared by score, rework, time and cost, and how the average moved from week to week."
+    },
     "evaluation": {
       "title": "Evaluation",
       "description": "How the last jobs went, scored from what Timon measured: rework, CI, your corrections, speed and cost."

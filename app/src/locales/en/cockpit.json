@@ -193,6 +193,27 @@
       "skillApprove": "Approve",
       "skillRevoke": "Revoke"
     },
+    "ranking": {
+      "title": "Ranking",
+      "unavailable": "Ranking not available.",
+      "window": "Last {days, plural, one {# day} other {# days}}",
+      "average": "Ø {score} points",
+      "jobs": "{count, plural, one {# job} other {# jobs}}",
+      "plans": "{count, plural, one {# plan} other {# plans}}",
+      "tooLittle": "too little data (from {min})",
+      "duration": "Whole run on average: {duration}",
+      "cost": "Cost on average: {cost}",
+      "unknownAgent": "Unknown agent",
+      "unknownModel": "Unknown model",
+      "trend": "Week by week",
+      "weekFrom": "From {date}",
+      "noneThatWeek": "nothing evaluated",
+      "role": {
+        "builder": "Builders",
+        "reviewer": "Reviewers",
+        "general": "General"
+      }
+    },
     "evaluation": {
       "title": "Evaluation",
       "unavailable": "Evaluation not available.",

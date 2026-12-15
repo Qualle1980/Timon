@@ -8,6 +8,8 @@
  * vote: it names no score, and the store decides what follows from it.
  *
  * GET /api/evaluations/summary
+ * GET /api/evaluations/ranking?sinceDays=
+ * GET /api/evaluations/trend?weeks=
  * GET /api/evaluations?limit=
  * GET /api/evaluations/chain/:id?role=builder|reviewer
  * GET /api/evaluations/plan/:id
@@ -18,6 +20,7 @@ import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { apiError } from '../../api-error.js';
 import { evaluationSummary, getEvaluation, giveFeedback, listEvaluations } from '../../evaluation.js';
+import { evaluationRanking, evaluationTrend } from '../../evaluation-ranking.js';
 import { FEEDBACK_NOTE_MAX, FEEDBACK_REASONS } from '../../evaluation-types.js';
 import { summarizeExperience } from '../../experience.js';
 import { isPersonAuth, viewerFromRequest } from '../../users/identity.js';
@@ -31,6 +34,9 @@ const DetailParams = z.object({ kind: z.enum(['chain', 'plan']), id: SubjectId }
 const FeedbackParams = z.object({ kind: z.literal('chain'), id: SubjectId });
 const DetailQuery = z.object({ role: z.enum(['builder', 'reviewer']).optional() }).passthrough();
 const ExperienceQuery = z.object({ sinceDays: z.coerce.number().int().min(1).max(365).optional() }).passthrough();
+
+const RankingQuery = z.object({ sinceDays: z.coerce.number().int().min(1).max(365).optional() }).passthrough();
+const TrendQuery = z.object({ weeks: z.coerce.number().int().min(1).max(52).optional() }).passthrough();
 
 const FeedbackBody = z.discriminatedUnion('vote', [
   z.object({ vote: z.literal('agree') }).strict(),
@@ -58,6 +64,28 @@ export function registerEvaluationRoutes(app: Router): void {
     const userId = personOnly(req, res);
     if (userId === null) return;
     res.json(evaluationSummary(userId));
+  });
+
+  app.get('/api/evaluations/ranking', (req, res) => {
+    const userId = personOnly(req, res);
+    if (userId === null) return;
+    const query = RankingQuery.safeParse(req.query);
+    if (!query.success) {
+      res.status(400).json(apiError('evaluation_bad_request', 'sinceDays must be a whole number from 1 to 365'));
+      return;
+    }
+    res.json(evaluationRanking(userId, query.data.sinceDays));
+  });
+
+  app.get('/api/evaluations/trend', (req, res) => {
+    const userId = personOnly(req, res);
+    if (userId === null) return;
+    const query = TrendQuery.safeParse(req.query);
+    if (!query.success) {
+      res.status(400).json(apiError('evaluation_bad_request', 'weeks must be a whole number from 1 to 52'));
+      return;
+    }
+    res.json(evaluationTrend(userId, query.data.weeks));
   });
 
   app.get('/api/evaluations', (req, res) => {

@@ -2648,6 +2648,10 @@
       "title": "Lernen",
       "description": "Was Timon gelernt hat: Lektionen, Regeln, die Modellaufrufe von heute und Läufe, die fehlschlugen oder warten."
     },
+    "ranking": {
+      "title": "Rangliste",
+      "description": "Agenten und Modelle im Vergleich nach Punkten, Nacharbeit, Dauer und Kosten, dazu der Verlauf Woche für Woche."
+    },
     "evaluation": {
       "title": "Bewertung",
       "description": "Wie die letzten Aufträge liefen, bewertet aus dem, was Timon gemessen hat: Nacharbeit, CI, deine Korrekturen, Tempo und Kosten."

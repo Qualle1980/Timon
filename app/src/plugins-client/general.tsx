@@ -11,6 +11,7 @@ import type { BundledClientPlugin } from './types';
 const BriefingWidget = dynamic(() => import('./general/briefing-widget').then((m) => m.BriefingWidget), { ssr: false });
 const LessonsWidget = dynamic(() => import('./general/lessons-widget').then((m) => m.LessonsWidget), { ssr: false });
 const EvaluationWidget = dynamic(() => import('./general/evaluation-widget').then((m) => m.EvaluationWidget), { ssr: false });
+const RankingWidget = dynamic(() => import('./general/ranking-widget').then((m) => m.RankingWidget), { ssr: false });
 const GeneralRedirect = dynamic(() => import('./general/general-cockpit').then((m) => m.GeneralRedirect), { ssr: false });
 
 /**
@@ -58,6 +59,18 @@ export const generalClient: BundledClientPlugin = {
         frame: 'none',
       },
       Component: EvaluationWidget,
+    });
+    // Agents and models compared (`evaluation-ranking.ts`): waiting in the palette, the person places it.
+    registerWidget(ctx, {
+      key: 'ranking',
+      widget: {
+        title: t('widgetCatalog.ranking.title'), icon: widgetPicto('ranking'), description: t('widgetCatalog.ranking.description'),
+        zone: 'gauche',
+        height: 360,
+        minHeight: 160,
+        frame: 'none',
+      },
+      Component: RankingWidget,
     });
   },
 };
