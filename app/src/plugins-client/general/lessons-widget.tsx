@@ -51,6 +51,9 @@ export type LessonSummary = {
   observed: number;
   verified: number;
   rules: number;
+  /** Places taken in the rule book; absent from a daemon whose book has no bound. */
+  bookUsed?: number;
+  bookMax?: number;
   modelCallsToday: number;
   modelCallCap: number;
   failed: number;
@@ -117,7 +120,7 @@ function RuleItem({ rule, onRule }: { rule: LessonRuleLine; onRule?: (id: string
         <div className="flex flex-wrap gap-1.5">
           <button type="button" className={RULE_BUTTON} onClick={() => { onRule(id, 'helpful'); }}>{t('cockpit.lessons.helps')}</button>
           <button type="button" className={RULE_BUTTON} title={t('cockpit.lessons.harmsHint')} onClick={() => { onRule(id, 'harmful'); }}>{t('cockpit.lessons.harms')}</button>
-          <button type="button" className={RULE_BUTTON} aria-pressed={rule.pinned === true} onClick={() => { onRule(id, rule.pinned ? 'unpin' : 'pin'); }}>
+          <button type="button" className={RULE_BUTTON} aria-pressed={rule.pinned === true} title={t('cockpit.lessons.pinHint')} onClick={() => { onRule(id, rule.pinned ? 'unpin' : 'pin'); }}>
             {t(rule.pinned ? 'cockpit.lessons.unpin' : 'cockpit.lessons.pin')}
           </button>
         </div>
@@ -290,6 +293,11 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
       </li>
       <li className="rounded-xl bg-card/70 px-3 py-2 text-[12px]">
         {t('cockpit.lessons.rules', { count: summary.rules })}
+        {typeof summary.bookUsed === 'number' && typeof summary.bookMax === 'number' ? (
+          <span className="block text-[11px] tabular-nums text-muted-foreground">
+            {t('cockpit.lessons.book', { used: summary.bookUsed, max: summary.bookMax })}
+          </span>
+        ) : null}
       </li>
       <li className="rounded-xl bg-card/70 px-3 py-2 text-[12px] tabular-nums">
         {t('cockpit.lessons.modelCalls', { used: summary.modelCallsToday, cap: summary.modelCallCap })}

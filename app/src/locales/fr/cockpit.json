@@ -160,6 +160,8 @@
       "harmsHint": "Cette règle n’est plus montrée à aucune tâche tant que vous ne la gardez pas.",
       "pin": "Épingler",
       "unpin": "Détacher",
+      "pinHint": "Une règle épinglée ne perd jamais sa place, et le Général la reçoit aussi, dès le lendemain.",
+      "book": "Carnet de règles : {used} places sur {max}",
       "ruleFailed": "Enregistrement impossible.",
       "dormantReason": {
         "harmful": "Marquée nuisible plusieurs fois, n’est plus montrée : {advice}",
