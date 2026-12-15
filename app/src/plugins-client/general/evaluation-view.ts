@@ -109,6 +109,38 @@ export interface EvaluationDetail {
   /** Kept loose: the tile reads only a few figures from it, each checked. */
   facts: Partial<ChainFacts>;
   judged: boolean;
+  /** The person's own vote; absent from a daemon older than votes, which takes none. */
+  feedback?: EvaluationFeedback | null;
+}
+
+export const FEEDBACK_REASONS = [
+  'wrong_result', 'too_slow', 'too_expensive', 'asked_too_much', 'ignored_instruction', 'score_too_low', 'other',
+] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+export const FEEDBACK_NOTE_MAX = 280;
+
+export interface EvaluationFeedback {
+  vote: 'agree' | 'disagree';
+  reasonCode: FeedbackReason | null;
+  note: string | null;
+  remembered: boolean;
+  at: number;
+}
+
+/** What the vote route takes. */
+export type VoteBody =
+  | { vote: 'agree' }
+  | { vote: 'disagree'; reasonCode: FeedbackReason; note?: string; remember?: true };
+
+/** The body of a disagreement; an empty note is left out, and without one there is nothing to remember. */
+export function disagreeBody(reasonCode: FeedbackReason, note: string, remember: boolean): VoteBody {
+  const words = note.trim();
+  return {
+    vote: 'disagree',
+    reasonCode,
+    ...(words ? { note: words } : {}),
+    ...(words && remember ? { remember: true as const } : {}),
+  };
 }
 
 /** How many evaluations the tile lists. */
@@ -161,6 +193,15 @@ export function isEvaluationListItem(value: unknown): value is EvaluationListIte
     && typeof value.createdAt === 'number';
 }
 
+function isFeedback(value: unknown): value is EvaluationFeedback {
+  return isRecord(value)
+    && (value.vote === 'agree' || value.vote === 'disagree')
+    && (value.reasonCode === null || (FEEDBACK_REASONS as readonly unknown[]).includes(value.reasonCode))
+    && isStringOrNull(value.note)
+    && typeof value.remembered === 'boolean'
+    && typeof value.at === 'number';
+}
+
 function isDimension(value: unknown): value is Dimension {
   return isRecord(value)
     && isDimensionKey(value.key)
@@ -195,7 +236,8 @@ export function parseEvaluationDetail(value: unknown): EvaluationDetail | null {
     && Array.isArray(value.dimensions)
     && value.dimensions.every(isDimension)
     && isRecord(value.facts)
-    && typeof value.judged === 'boolean';
+    && typeof value.judged === 'boolean'
+    && (value.feedback === undefined || value.feedback === null || isFeedback(value.feedback));
   return ok ? (value as unknown as EvaluationDetail) : null;
 }
 
@@ -209,6 +251,13 @@ export function scoreWordOf(score: number | null): ScoreWord | null {
   if (score >= 80) return 'good';
   if (score >= 60) return 'medium';
   return 'weak';
+}
+
+/** The person's vote as one sentence. */
+export function feedbackSentence(feedback: EvaluationFeedback): string {
+  if (feedback.vote === 'agree') return t(`${K}.feedback.votedAgree`);
+  const reason = feedback.reasonCode ? t(`${K}.feedback.reason.${feedback.reasonCode}`) : '';
+  return t(feedback.remembered ? `${K}.feedback.votedDisagreeRule` : `${K}.feedback.votedDisagree`, { reason });
 }
 
 /** The word in the current language; the item's own word first, else the score's. */

@@ -86,3 +86,26 @@ test('a quiet rule says why it is no longer shown, with a keep button only when 
   assert.match(text, />Keep showing</);
   assert.doesNotMatch(html(quiet), />Keep showing</, 'no handler, no button');
 });
+
+test('a rule shows its figures and its buttons; an older daemon gives neither', () => {
+  const rule = { id: 'r1', advice: 'Take the lock first', count: 3, lastSeen: 1, helpful: 3, harmful: 0, shown: 12, misses: 1, pinned: true };
+  const text = renderToStaticMarkup(React.createElement(LessonsPanel, {
+    summary: summary({ rules: 1, recentRules: [rule] }), failed: false, onRule: () => {},
+  }));
+  assert.match(text, /Helpful 3 · harmful 0 · shown 12 · not prevented 1/);
+  assert.match(text, />Helps</);
+  assert.match(text, />Does harm</);
+  assert.match(text, />Unpin</);
+  const old = renderToStaticMarkup(React.createElement(LessonsPanel, {
+    summary: summary({ rules: 1, recentRules: [{ advice: 'Old', count: 2, lastSeen: 1 }] }), failed: false, onRule: () => {},
+  }));
+  assert.doesNotMatch(old, />Helps<|Helpful 0/);
+});
+
+test('a quiet rule says why it is quiet', () => {
+  const quiet = (reason: 'person' | 'harmful' | 'unhelped') =>
+    html(summary({ rules: 1, dormantRules: [{ id: 'q1', advice: 'Build in CI', misses: 2, since: 1, reason }] }));
+  assert.match(quiet('person'), /Switched off by you: Build in CI/);
+  assert.match(quiet('harmful'), /Marked harmful several times/);
+  assert.match(quiet('unhelped'), /Did not prevent its error 2 times/);
+});
