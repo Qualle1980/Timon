@@ -10,7 +10,6 @@ import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { apiErrorMessage } from '@/lib/api-error';
 import { onFreshGeneralChat } from '@/lib/fresh-general-chat';
 import { t } from '@/lib/i18n';
-import { MAIN_AGENT_CARD_ID } from '@/lib/main-agent-card';
 import { cn } from '@/lib/utils';
 import { AgentAdd } from './agent-add';
 import { AgentShortcuts } from './agent-shortcuts';
@@ -22,6 +21,7 @@ import {
   instanceModes,
   customizationOf,
   customizeAgent,
+  findMainAgent,
   removeAgent,
   type AgentChatInstance,
 } from './instances';
@@ -132,19 +132,23 @@ export function AgentChatCard({
 
   // "New project" in the cockpit's picker: the General's card remounts blank on its own
   // agent, like New conversation. A running mission is not stopped, only no longer shown.
-  const [blank, setBlank] = useState(0);
-  const isMainCard = instance.id === MAIN_AGENT_CARD_ID;
+  // Matched by agent, not by card id: a card the user added has a UUID for an id.
+  const [blank, setBlank] = useState({ turn: 0, active: false });
+  const isMainCard = findMainAgent(agents)?.toLowerCase() === instance.agent.toLowerCase();
   useEffect(() => {
     if (!isMainCard) return;
     return onFreshGeneralChat(window, () => {
       setSelection(instance.agent);
-      setBlank((n) => n + 1);
+      setBlank((b) => ({ turn: b.turn + 1, active: true }));
     });
   }, [isMainCard, instance.agent]);
 
   const changerAgent = useCallback((nom: string) => {
+    if (nom === agent) return;
     setSelection(nom);
-  }, []);
+    // The blank view was asked for once; another thread resumes as usual.
+    setBlank((b) => ({ ...b, active: false }));
+  }, [agent]);
 
   const retirer = useCallback((nom: string) => {
     const suivante = removeAgent(instance, nom);
@@ -187,9 +191,9 @@ export function AgentChatCard({
         <div className="min-h-0 flex-1">
           <Suspense fallback={null}>
             <ChatClient
-              key={`${agent}:${blank}`}
+              key={`${agent}:${blank.turn}`}
               forcedAgent={agent}
-              initialFresh={blank > 0}
+              initialFresh={blank.active}
               compact
               chromeComplet
             />

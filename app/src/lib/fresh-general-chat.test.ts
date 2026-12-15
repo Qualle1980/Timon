@@ -40,6 +40,10 @@ test('the picker forgets the focus before it asks, and only the General card ans
   assert.ok(block.indexOf('writeBoardFocus(boardStorage(), null)') < block.indexOf('openFreshGeneralChat()'));
   assert.match(picker, /<option value=\{NEW_PROJECT_CHOICE\}>/);
   const card = readFileSync(join(process.cwd(), 'src', 'plugins-client', 'agent-chat', 'agent-chat-card.tsx'), 'utf8');
-  assert.match(card, /instance\.id === MAIN_AGENT_CARD_ID/);
-  assert.match(card, /initialFresh=\{blank > 0\}/);
+  // By agent, not by the seeded card id: a card the user added carries a UUID.
+  assert.match(card, /findMainAgent\(agents\)\?\.toLowerCase\(\) === instance\.agent\.toLowerCase\(\)/);
+  assert.doesNotMatch(card, /MAIN_AGENT_CARD_ID/);
+  // Switching to another agent of the card ends the blank view.
+  assert.match(card, /initialFresh=\{blank\.active\}/);
+  assert.match(card, /setBlank\(\(b\) => \(\{ \.\.\.b, active: false \}\)\)/);
 });
