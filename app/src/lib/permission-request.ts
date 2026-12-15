@@ -16,6 +16,10 @@ export type PermissionRequestText = {
   /** The identifier, when the readable name hides it: an allow rule and the
    *  logs name the tool by it. */
   rawName: string | null;
+  /** The text says everything the input holds: the card leaves the raw JSON out. */
+  complete?: boolean;
+  /** What the approving button says instead of "Allow", when it does one named thing. */
+  allowLabel?: string;
 };
 
 function field(input: unknown, key: string): string {
@@ -88,11 +92,15 @@ export function permissionRequestText(toolName: string, input: unknown): Permiss
     const items = Array.isArray((input as { items?: unknown } | null)?.items) ? (input as { items: PathDeleteItem[] }).items : [];
     const reason = field(input, 'reason').slice(0, 300);
     const lines = items.slice(0, 20).map((item) => `- ${pathDeleteLine(item)}`);
-    const head = t('chatSurface.permissionPathDelete', { count: items.length });
+    // Only a list whose every path is shown replaces the raw input.
+    const complete = items.length > 0 && items.length <= 20 && items.every((item) => typeof item?.path === 'string');
     return {
-      heading: t('chatSurface.permissionToUse', { tool: label }),
-      intent: [reason ? t('chatSurface.permissionPathDeleteReason', { reason }) : '', head, lines.join('\n')].filter(Boolean).join('\n\n'),
-      rawName: label !== toolName ? toolName : null,
+      heading: t('chatSurface.permissionPathDelete', { count: items.length }),
+      intent: [lines.join('\n'), reason ? t('chatSurface.permissionPathDeleteReason', { reason }) : '', t('chatSurface.permissionPathDeleteNote')]
+        .filter(Boolean).join('\n\n'),
+      rawName: complete ? null : toolName,
+      complete,
+      allowLabel: t('chatSurface.permissionPathDeleteAllow'),
     };
   }
   // An MCP tool's generic sentence is its server and action again: the

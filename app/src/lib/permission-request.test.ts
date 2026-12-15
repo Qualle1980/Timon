@@ -78,17 +78,24 @@ test('the General\'s delete card names every path in full, what it is and how mu
         { path: 'D:\\one.txt', kind: 'file', files: 1, bytes: 900, empty: false },
       ],
     });
-    assert.match(text.intent ?? '', /^Reason: old copies\n\nMove these 4 items to the Recycle Bin\?/);
+    assert.match(text.intent ?? '', /\n\nReason: old copies\n\nNothing is deleted for good/);
     assert.match(text.intent ?? '', /- D:\\Old stuff: folder, 12 files, 4\.2 MB/);
     assert.match(text.intent ?? '', /- D:\\Nothing: empty folder/);
     assert.match(text.intent ?? '', /- D:\\Big: folder, 20,?000 files, 9 GB \(named as D:\\link\\Big\)/);
     assert.match(text.intent ?? '', /- D:\\one\.txt: file, 900 byte/);
-    assert.match(text.intent ?? '', /Nothing is deleted for good/);
-    assert.equal(text.rawName, 'mcp__timon__path_delete');
+    assert.equal(text.heading, 'Move these 4 items to the Recycle Bin?');
+    // Every path is on the card, so the raw input and the tool's identifier stay out of it.
+    assert.equal(text.complete, true);
+    assert.equal(text.rawName, null);
+    assert.equal(text.allowLabel, 'Move to Recycle Bin');
+    // An input the card cannot name whole is still shown raw.
+    const odd = permissionRequestText('mcp__timon__path_delete', { items: [{ kind: 'file' }] });
+    assert.equal(odd.complete, false);
+    assert.equal(odd.rawName, 'mcp__timon__path_delete');
     const one = permissionRequestText('mcp__timon__path_delete', { items: [{ path: 'D:\\x', kind: 'file', bytes: 1 }] });
-    assert.match(one.intent ?? '', /^Move this item to the Recycle Bin\?/);
+    assert.equal(one.heading, 'Move this item to the Recycle Bin?');
     setLocale('de');
-    assert.match(permissionRequestText('mcp__timon__path_delete', { items: [{ path: 'D:\\x', kind: 'directory', files: 1, bytes: 10 }] }).intent ?? '', /Papierkorb[\s\S]*Ordner, 1 Datei/);
+    assert.match(permissionRequestText('mcp__timon__path_delete', { items: [{ path: 'D:\\x', kind: 'directory', files: 1, bytes: 10 }] }).intent ?? '', /Ordner, 1 Datei[\s\S]*Papierkorb/);
   } finally {
     setLocale('en');
   }

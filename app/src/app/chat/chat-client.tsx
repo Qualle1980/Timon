@@ -8105,14 +8105,14 @@ function PermissionCard({
           ) : (
             <>
               <div className="font-medium">{request.heading}</div>
-              {request.intent && <div className="mt-1 whitespace-pre-line text-muted-foreground">{request.intent}</div>}
+              {request.intent && <div className="mt-1 whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">{request.intent}</div>}
               {request.rawName && (
                 // code-font: the tool id, as allow rules and logs name it
                 <code className="mt-1.5 inline-block break-all rounded border border-border bg-muted/40 px-2 py-1 font-mono text-[11.5px]">
                   {request.rawName}
                 </code>
               )}
-              {inputPreview && inputPreview !== '{}' && (
+              {!request.complete && inputPreview && inputPreview !== '{}' && (
                 // code-font: the call input, JSON
                 <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-muted/30 p-2 font-mono text-[11px] leading-relaxed text-foreground/85">
                   {inputPreview}
@@ -8135,7 +8135,7 @@ function PermissionCard({
                         onClick={() => resolve('allow', { origin: 'ui_card_allow' })}
                         className="h-7 gap-1.5"
                       >
-                        {i18n('terminal.request.allow')}
+                        {request.allowLabel ?? i18n('terminal.request.allow')}
                       </Button>
                     )}
                     {offersAllow && (perm.scopes ?? []).map((scope) => (
