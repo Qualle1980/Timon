@@ -48,7 +48,7 @@ function rule(name: string): string {
   return row!.id;
 }
 
-/** A finished job that was shown a rule, so the model is asked about it whatever the sample says. */
+/** A finished job that was shown a rule. */
 function job(description = 'Add the export button', shown: string[] = [rule(randomUUID())]): string {
   const id = randomUUID();
   dbApi.createTask(id, 'job', 'coder', { type: 'code', ownerUserId: owner.id, description });
@@ -114,8 +114,11 @@ test('a failing model and any answer but the agreed JSON leave the score alone a
   const failing = job();
   await judge(() => { throw new Error('provider down'); });
   assert.equal(getEvaluation(owner.id, failing)!.judged, false);
-  assert.equal((await judge(answer())).length, 0, 'neither is asked again');
-  assert.equal(evaluationSummary(owner.id).judgements.today, 2);
+  assert.equal((await judge(answer())).length, 0, 'neither is asked again today');
+  db.prepare(`UPDATE evaluation_judgements SET day = '2000-01-01'`).run();
+  assert.equal((await judge(answer())).length, 1, 'a call that never came back is made up for on another day');
+  assert.equal(getEvaluation(owner.id, failing)!.judged, true);
+  assert.equal(getEvaluation(owner.id, broken)!.judged, false);
 });
 
 test('"not done" caps the score at 59 and is the biggest deduction', async () => {
@@ -139,13 +142,15 @@ test('an opinion never lifts a failed job, and weighs nothing on the reviewer', 
   assert.ok(scoreChain(base, { ...good, outcome: 'failure' })[0]!.score! <= plainBuilder!.score!);
 });
 
-test('a job repaired after the opinion is scored without it', async () => {
+test('a job repaired after the opinion is scored without it, and asked about again', async () => {
   const root = job();
   await judge(answer({ outcome: 'failure' }));
   assert.equal(scoreOf(root), 59);
   db.prepare(`UPDATE tasks SET iteration = iteration + 1 WHERE id = ?`).run(root);
   evaluateChain(root, 'sweep');
   assert.equal(getEvaluation(owner.id, root)!.judged, false);
+  assert.equal((await judge(answer())).length, 1);
+  assert.equal(getEvaluation(owner.id, root)!.judged, true);
 });
 
 test('the record is fenced, masked and cannot close its fence; nothing but text is handed over', async () => {
@@ -195,19 +200,19 @@ test('waiting proposals are bounded, the oldest goes; a waiting wording of a rea
   assert.ok(!texts.includes('Insight number 0') && texts.includes(`Insight number ${PROPOSALS_MAX + 2}`));
 });
 
-test('doubt comes first, then rules, then one job in ten; an old job is left alone', () => {
+test('every job is asked about: doubt first, then rules, then the rest; an old job is left alone', () => {
   const base = { ...facts(job()), rulesShown: 0, personCorrections: 0, firstReview: 'pass' as const, settledBy: null };
   assert.equal(judgePriority({ ...base, settledBy: 'general' }), 1);
   assert.equal(judgePriority({ ...base, firstReview: 'changes_requested' }), 1);
   assert.equal(judgePriority({ ...base, personCorrections: 1 }), 1);
   assert.equal(judgePriority({ ...base, rulesShown: 1 }), 2);
-  const picked = Array.from({ length: 1_000 }, (_, i) => judgePriority({ ...base, rootTaskId: `job-${i}` })).filter((p) => p === 3).length;
-  assert.ok(picked > 60 && picked < 140, `${picked} of 1000`);
+  assert.equal(judgePriority(base), 3);
   const now = 10 * 86_400_000;
   const list = [
+    { ...base, rootTaskId: 'plain', endedAt: now },
     { ...base, rootTaskId: 'rules', rulesShown: 1, endedAt: now },
     { ...base, rootTaskId: 'doubt', personCorrections: 1, endedAt: now - 1_000 },
     { ...base, rootTaskId: 'old', personCorrections: 1, endedAt: 0 },
   ];
-  assert.deepEqual(jobsToJudge(list, now).map((f) => f.rootTaskId), ['doubt', 'rules']);
+  assert.deepEqual(jobsToJudge(list, now).map((f) => f.rootTaskId), ['doubt', 'rules', 'plain']);
 });

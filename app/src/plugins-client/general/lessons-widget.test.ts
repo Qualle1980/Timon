@@ -114,3 +114,16 @@ test('the rule book says how many of its places are taken, when the daemon bound
   assert.match(html(summary({ rules: 25, bookUsed: 23, bookMax: 40 })), /Rule book: 23 of 40 places/);
   assert.doesNotMatch(html(summary({ rules: 25 })), /Rule book/);
 });
+
+test('a wording the evaluator took over says so, with the earlier one and a button to take it back', () => {
+  const rule = { id: 'r1', advice: 'Test each guard alone.', count: 3, lastSeen: 1 };
+  const show = (adopted: { at: number; before: string | null } | null): string => renderToStaticMarkup(
+    React.createElement(LessonsPanel, { summary: summary({ rules: 1, recentRules: [{ ...rule, adopted }] }), failed: false, onRule: () => {} }),
+  );
+  const text = show({ at: Date.UTC(2026, 11, 15), before: 'Old words' });
+  assert.match(text, /Taken over by the evaluator on 2026-12-15\. Before: Old words/);
+  assert.match(text, /Take back/);
+  assert.match(text, /Test each guard alone\. Seen 3 times/, 'one full stop');
+  assert.match(show({ at: 1, before: null }), /as a new rule/);
+  assert.doesNotMatch(show(null), /Take back/);
+});

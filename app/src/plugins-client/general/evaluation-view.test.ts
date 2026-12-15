@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { setLocale } from '@/lib/i18n';
+import { setLocale, t } from '@/lib/i18n';
 import '@/lib/i18n-test-locales';
 import {
   agreementPercent,
@@ -174,4 +174,14 @@ test('the detail names the daemon rubric writes are all read', () => {
   );
   assert.ok(dimensionLines(dimension({ key: 'ci', detail: { redRounds: 1, first: 'failure', last: 'success' } })).length === 2);
   assert.ok(dimensionLines(dimension({ key: 'speed', detail: { ratio: 1.5, durationMs: 90_000, medianMs: 60_000, samples: 7 } })).length === 2);
+});
+
+test('the last review is a line of its own, and its deduction names the criteria or the refusal', () => {
+  const detail = { verdict: 'changes_requested', criteriaMet: 1, criteriaTotal: 3 };
+  setLocale('en');
+  assert.deepEqual(dimensionLines(dimension({ key: 'review', detail })), [
+    `Last review: ${t('cockpit.evaluation.review.changes_requested')}`, 'Acceptance criteria met: 1 of 3',
+  ]);
+  assert.match(deductionSentence('review', detail)!, /1 of 3/);
+  assert.match(deductionSentence('review', { verdict: 'changes_requested' })!, /still asked for changes/);
 });

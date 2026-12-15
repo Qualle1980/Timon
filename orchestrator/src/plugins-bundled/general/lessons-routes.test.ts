@@ -148,6 +148,7 @@ test('a signed-in person reads zeros from an empty database, then the stored row
     shown: 0,
     misses: 0,
     pinned: false,
+    adopted: null,
   })));
 });
 
@@ -193,6 +194,29 @@ test('a model\'s wording waits in the summary and only the signed-in person take
   assert.deepEqual(taken, { advice: 'Model wording', model_advice: null });
   assert.deepEqual((await get(headers)).body.awaitingWording, []);
   assert.equal((await confirm('waiting-rule', headers)).status, 404, 'nothing waits any more');
+});
+
+test('what the evaluator took over is shown with the earlier wording, and only the signed-in person takes it back', async () => {
+  clearRows();
+  db.prepare(
+    `INSERT INTO lesson_patterns (id, label, advice, advice_before, adopted_at, occurrences, state, rule_at, first_at, last_at)
+     VALUES ('adopted-rule', 'label', 'Clear wording', 'Recorded wording', 77, 2, 'rule', 1, 1, 1)`,
+  ).run();
+  const undo = (headers: Record<string, string> = {}): Promise<Response> =>
+    fetch(`${base}/api/lessons/patterns/adopted-rule/undo-adoption`, { method: 'POST', headers });
+  assert.equal((await undo()).status, 401);
+  assert.equal((await undo({ authorization: `Bearer ${TOKEN}` })).status, 403);
+
+  const cookie = issueSessionToken();
+  dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: dbApi.getActiveSuperadmin()!.id, expiresAt: Date.now() + 600_000 });
+  const headers = { cookie: `${SESSION_COOKIE}=${cookie}`, 'sec-fetch-site': 'same-origin' };
+  const [line] = (await get(headers)).body.recentRules as Body[];
+  assert.deepEqual(line!.adopted, { at: 77, before: 'Recorded wording' });
+  assert.equal((await undo(headers)).status, 200);
+  const [back] = (await get(headers)).body.recentRules as Body[];
+  assert.equal(back!.advice, 'Recorded wording');
+  assert.equal(back!.adopted, null);
+  assert.equal((await undo(headers)).status, 404, 'nothing left to take back');
 });
 
 test('a quiet rule is listed, and only the signed-in person keeps it (wrong: an agent brings back a rule the person let go)', async () => {

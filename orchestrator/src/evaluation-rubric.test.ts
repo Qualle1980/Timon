@@ -1,5 +1,5 @@
 /**
- * Rubric v1 (§4.5): every scoring rule and the edge cases the plan names.
+ * Rubric v2 (§4.5): every scoring rule and the edge cases the plan names.
  * Pure facts in, RoleScore out — no database.
  */
 import assert from 'node:assert/strict';
@@ -23,6 +23,9 @@ function facts(over: Partial<ChainFacts> = {}): ChainFacts {
     criteriaMet: null,
     criteriaTotal: null,
     settledBy: null,
+    finalReview: 'none',
+    finalCriteriaMet: null,
+    finalCriteriaTotal: null,
     runs: 1,
     failedRuns: 0,
     requeues: 0,
@@ -316,4 +319,27 @@ test('nominal builder weights are 30/25/15/15/10/5 and reviewer 40/60', () => {
     Object.fromEntries(r.dimensions.map((d) => [d.key, d.weight])),
     { verdictReadable: 40, verdictHeld: 60 },
   );
+});
+
+test('the last review counts: its criteria, half of them when it still refuses; unreadable is not scorable', () => {
+  const none = builderOf(facts());
+  assert.equal(none.dimensions.some((d) => d.key === 'review'), false);
+
+  const pass = dim(builderOf(facts({ finalReview: 'pass', finalCriteriaMet: 3, finalCriteriaTotal: 3 })), 'review');
+  assert.equal(pass.score, 100);
+  assert.equal(pass.weight, 25);
+  assert.equal(dim(builderOf(facts({ finalReview: 'pass' })), 'review').score, 100);
+  assert.equal(dim(builderOf(facts({ finalReview: 'changes_requested' })), 'review').score, 50);
+  for (const finalReview of ['unknown', 'cannot_review'] as const) {
+    assert.equal(dim(builderOf(facts({ finalReview })), 'review').score, null);
+  }
+
+  // Job 71beeb9b: refused, 1 of 3 criteria met, overruled by the General. It had 100 points under v1.
+  const overruled = builderOf(facts({
+    outcome: 'done', firstReview: 'changes_requested', settledBy: 'general',
+    finalReview: 'changes_requested', finalCriteriaMet: 1, finalCriteriaTotal: 3,
+  }));
+  assert.ok(overruled.score! < 85, `${overruled.score}`);
+  assert.equal(overruled.biggestDeduction, 'review');
+  assert.deepEqual(dim(overruled, 'review').detail, { verdict: 'changes_requested', criteriaMet: 1, criteriaTotal: 3 });
 });

@@ -160,6 +160,10 @@
       "modelCalls": "Model calls today: {used} of {cap}",
       "queue": "Failed runs: {failed}. Waiting: {queued}.",
       "ruleLine": "{advice}. Seen {count} times, last on {when}.",
+      "adopted": "Taken over by the evaluator on {when}. Before: {before}",
+      "adoptedNew": "Taken over by the evaluator on {when} as a new rule.",
+      "undo": "Take back",
+      "undoHint": "The earlier wording returns, a new rule goes. The evaluator leaves it alone from then on.",
       "ruleFigures": "Helpful {helpful} · harmful {harmful} · shown {shown} · not prevented {misses}",
       "helps": "Helps",
       "harms": "Does harm",
@@ -284,6 +288,7 @@
       },
       "dimension": {
         "outcome": "Result",
+        "review": "Last review",
         "rework": "Rework",
         "ci": "CI",
         "corrections": "Corrections from you",
@@ -319,6 +324,7 @@
       },
       "line": {
         "outcome": "Result: {outcome}",
+        "lastVerdict": "Last review: {verdict}",
         "rounds": "Review rounds: {n}",
         "failedRuns": "Failed runs: {n}",
         "quotaDeaths": "Stopped by quota (not counted): {n}",
@@ -346,6 +352,7 @@
       },
       "deduction": {
         "sentence": "Biggest deduction: {what}",
+        "refused": "the reviewer still asked for changes",
         "failed": "job failed",
         "rounds": "{count, plural, one {# review round} other {# review rounds}}",
         "failedRuns": "{count, plural, one {# failed run} other {# failed runs}}",

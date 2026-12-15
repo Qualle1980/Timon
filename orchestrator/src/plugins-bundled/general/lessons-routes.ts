@@ -9,11 +9,13 @@
  *
  * GET  /api/lessons/summary
  * POST /api/lessons/patterns/:id/confirm-wording
+ * POST /api/lessons/patterns/:id/undo-adoption
  * POST /api/lessons/patterns/:id/keep
  * POST /api/lessons/patterns/:id/mark   { tag: 'helpful' | 'harmful' }
  * POST /api/lessons/patterns/:id/pin    { pinned }
  *
- * The POSTs are the only writes: the person takes a model's wording over, keeps showing a rule that
+ * The POSTs are the only writes: the person takes a model's wording over, takes back one the
+ * evaluator took over by itself, keeps showing a rule that
  * went quiet, says whether a rule helps or does harm (harm switches it off at once), or pins it. Same gate, because either line reaches every task of every project: never
  * an agent, a mission or the daemon token, which could otherwise approve what a model wrote from a
  * page, or bring back a rule the person let go.
@@ -30,7 +32,7 @@
 import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
-import { confirmAdvice, keepRule, markRule, PINNED_MAX, pinRule } from '../../lesson-patterns.js';
+import { confirmAdvice, keepRule, markRule, PINNED_MAX, pinRule, undoAdoption } from '../../lesson-patterns.js';
 import {
   approveLearnedSkill, LEARNED_SKILL_MAX_CHARS, listLearnedSkills, revokeLearnedSkill, setLearnedSkillContent,
   type LearnedSkillErrorCode, type LearnedSkillResult,
@@ -94,6 +96,20 @@ export function registerLessonRoutes(app: Router): void {
       return;
     }
     res.json({ confirmed: true });
+  });
+
+  app.post('/api/lessons/patterns/:id/undo-adoption', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const id = PatternIdSchema.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json(apiError('lessons_bad_pattern', 'the pattern id is not valid'));
+      return;
+    }
+    if (!undoAdoption(id.data)) {
+      res.status(404).json(apiError('lessons_not_adopted', 'the evaluator took nothing over on this pattern'));
+      return;
+    }
+    res.json({ undone: true });
   });
 
   app.post('/api/lessons/patterns/:id/keep', (req, res) => {

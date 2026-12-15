@@ -12,7 +12,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { db } from './db.js';
-import { cap, rank } from './playbook.js';
+import { findingText } from './review-verdict.js';
+import { cap, directiveShaped, rank } from './playbook.js';
 
 /** Occurrences that make a rule. The owner's decision, 2026-12-03: an error may happen twice, not a third time. */
 export const RULE_AFTER = 2;
@@ -27,8 +28,8 @@ export const DORMANT_AFTER = 2;
 /** A rule marked harmful this many times more than helpful goes quiet. A person's own mark does it alone. */
 export const HARMFUL_MARGIN = 2;
 
-/** Insights of the evaluator's model that may wait at once; a new one pushes the oldest out. */
-export const PROPOSALS_MAX = 10;
+/** Insights of the evaluator's model that may wait at once for its daily look at them; a new one pushes the oldest out. */
+export const PROPOSALS_MAX = 30;
 
 /** Rules a person may pin at once. */
 export const PINNED_MAX = 10;
@@ -46,13 +47,20 @@ export type PatternRow = {
    */
   advice: string;
   /**
-   * A model's wording, waiting for a person. The model read the task's record, web pages and tool
-   * output included, and this line would reach every task of every project: it is shown to no task
-   * until a person takes it over (`confirmAdvice`). NULL when none waits.
+   * A model's wording, waiting. The model read the task's record, web pages and tool output
+   * included, and this line would reach every task of every project: it is shown to no task until a
+   * person takes it over (`confirmAdvice`) or the evaluator does on its daily look at what waits,
+   * without that record in front of it (`adoptAdvice`). NULL when none waits.
    */
   model_advice: string | null;
   /** When a person last took a model's wording over; NULL when the advice never came from a model. */
   advice_confirmed_at: number | null;
+  /** When the evaluator took the wording over by itself; NULL when it did not, or a person decided since. */
+  adopted_at: number | null;
+  /** What tasks were shown before that; NULL when there was nothing (an insight became a rule). */
+  advice_before: string | null;
+  /** When a person took back what the evaluator had taken over: it leaves this pattern alone since. */
+  adopt_refused_at: number | null;
   /** Occurrences in a task that had been shown this rule beforehand: times the rule did not help. */
   unhelped: number;
   /**
@@ -87,6 +95,9 @@ CREATE TABLE IF NOT EXISTS lesson_patterns (
   advice TEXT NOT NULL,
   model_advice TEXT,
   advice_confirmed_at INTEGER,
+  adopted_at INTEGER,
+  advice_before TEXT,
+  adopt_refused_at INTEGER,
   unhelped INTEGER NOT NULL DEFAULT 0,
   dormant_at INTEGER,
   dormant_reason TEXT,
@@ -138,6 +149,9 @@ export function ensureLessonPatternSchema(): void {
   const columns = new Set((db.prepare(`PRAGMA table_info(lesson_patterns)`).all() as { name: string }[]).map((c) => c.name));
   if (!columns.has('model_advice')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN model_advice TEXT`);
   if (!columns.has('advice_confirmed_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN advice_confirmed_at INTEGER`);
+  if (!columns.has('adopted_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN adopted_at INTEGER`);
+  if (!columns.has('advice_before')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN advice_before TEXT`);
+  if (!columns.has('adopt_refused_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN adopt_refused_at INTEGER`);
   if (!columns.has('unhelped')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN unhelped INTEGER NOT NULL DEFAULT 0`);
   if (!columns.has('dormant_at')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN dormant_at INTEGER`);
   if (!columns.has('helpful')) db.exec(`ALTER TABLE lesson_patterns ADD COLUMN helpful INTEGER NOT NULL DEFAULT 0`);
@@ -147,6 +161,12 @@ export function ensureLessonPatternSchema(): void {
     db.exec(`ALTER TABLE lesson_patterns ADD COLUMN dormant_reason TEXT`);
     // Until then a rule could go quiet for one reason only.
     db.exec(`UPDATE lesson_patterns SET dormant_reason = 'unhelped' WHERE dormant_at IS NOT NULL`);
+  }
+  // Findings were stored as the reviewer's raw JSON until 15/12/2026: the same words, as a sentence.
+  const raw = db.prepare(`SELECT id, advice FROM lesson_patterns WHERE advice LIKE '{"%'`).all() as { id: string; advice: string }[];
+  for (const { id, advice } of raw) {
+    const text = findingText(advice);
+    if (text) db.prepare(`UPDATE lesson_patterns SET advice = ? WHERE id = ?`).run(text, id);
   }
 }
 
@@ -178,8 +198,21 @@ const updateCounted = db.prepare(
 const promote = db.prepare(`UPDATE lesson_patterns SET state = 'rule', rule_at = ? WHERE id = ? AND state = 'seen'`);
 const proposeAdvice = db.prepare(`UPDATE lesson_patterns SET model_advice = ? WHERE id = ? AND advice != ?`);
 const takeOverAdvice = db.prepare(
-  `UPDATE lesson_patterns SET advice = model_advice, model_advice = NULL, advice_confirmed_at = ?
+  `UPDATE lesson_patterns SET advice = model_advice, model_advice = NULL, advice_confirmed_at = ?,
+          adopted_at = NULL, advice_before = NULL
     WHERE id = ? AND model_advice IS NOT NULL`,
+);
+// A second take-over keeps the first one's earlier wording: taking back returns to what stood before any.
+const adopt = db.prepare(
+  `UPDATE lesson_patterns SET
+          advice_before = CASE WHEN occurrences = 0 THEN NULL WHEN adopted_at IS NULL THEN advice ELSE advice_before END,
+          advice = model_advice, model_advice = NULL, adopted_at = @at
+    WHERE id = @id AND model_advice = @text AND adopt_refused_at IS NULL`,
+);
+const dropAdvice = db.prepare(`UPDATE lesson_patterns SET model_advice = NULL WHERE id = ? AND model_advice = ?`);
+const putBack = db.prepare(
+  `UPDATE lesson_patterns SET advice = COALESCE(advice_before, advice), advice_before = NULL, adopted_at = NULL, adopt_refused_at = ?
+    WHERE id = ?`,
 );
 // A proposal is the one pattern without an occurrence: every other is opened with its first.
 const insertProposal = db.prepare(
@@ -375,7 +408,7 @@ export function attachClass(seen: Occurrence, slug: string): PatternRow | null {
 
 /**
  * A model's wording for the one pattern of a candidate, kept as a proposal: the advice tasks are
- * shown stays as it was until a person takes it over. That also keeps a person's correction their
+ * shown stays as it was until it is taken over. That also keeps a person's correction their
  * own words when a later error of the same class brings a model's. Left alone when the candidate
  * counts in several patterns, or when the wording is the advice already shown.
  */
@@ -396,7 +429,7 @@ const propose = db.transaction((text: string, scope: { taskType: string | null; 
 
 /**
  * An insight of the evaluator's model, waiting like a model's wording (`model_advice`). It is no
- * rule and reaches no task until a person takes it over. False when the same words came before.
+ * rule and reaches no task until it is taken over (`confirmAdvice`, `adoptAdvice`). False when the same words came before.
  */
 export function proposeRule(text: string, scope: { taskType: string | null; project: string | null }, now: number = Date.now()): boolean {
   return propose(text, scope, now);
@@ -414,7 +447,54 @@ export function confirmAdvice(patternId: string, now: number = Date.now()): bool
   return confirmOne(patternId, now);
 }
 
-/** Patterns whose model wording waits for a person, rules first, the one seen last first. */
+const adoptOne = db.transaction((patternId: string, text: string, now: number): boolean => {
+  if (directiveShaped(text) || adopt.run({ id: patternId, text, at: now }).changes === 0) return false;
+  if (getPattern(patternId)!.occurrences === 0 && promote.run(now, patternId).changes > 0) makeRoom(patternId, now);
+  return true;
+});
+
+/**
+ * The evaluator takes over a waiting wording it looked at (`evaluation-lessons.ts`). `text` is the
+ * wording it was shown: another one that came meanwhile waits for its own look. False as well for a
+ * text shaped like an order, and on a pattern where a person took an earlier one back.
+ */
+export function adoptAdvice(patternId: string, text: string, now: number = Date.now()): boolean {
+  return adoptOne(patternId, text, now);
+}
+
+/** Forgets a pattern that only ever was an insight. Its mark stays: the same words are not proposed again. */
+function forgetInsight(patternId: string): void {
+  deleteRuleMarks.run(patternId);
+  deletePattern.run(patternId);
+}
+
+const discardOne = db.transaction((patternId: string, text: string): boolean => {
+  const row = getPattern(patternId);
+  if (!row || row.model_advice !== text) return false;
+  if (row.occurrences === 0 && row.state === 'seen') forgetInsight(patternId);
+  else dropAdvice.run(patternId, text);
+  return true;
+});
+
+/** The evaluator does not want a waiting wording: the advice stays as it was, a mere insight goes. */
+export function discardAdvice(patternId: string, text: string): boolean {
+  return discardOne(patternId, text);
+}
+
+const undoOne = db.transaction((patternId: string, now: number): boolean => {
+  const row = getPattern(patternId);
+  if (!row || row.adopted_at === null) return false;
+  if (row.occurrences === 0) forgetInsight(patternId);
+  else putBack.run(now, patternId);
+  return true;
+});
+
+/** A person takes back what the evaluator took over: the earlier wording returns, a rule made from an insight goes. */
+export function undoAdoption(patternId: string, now: number = Date.now()): boolean {
+  return undoOne(patternId, now);
+}
+
+/** Patterns whose model wording waits, rules first, the one seen last first. */
 export function patternsAwaitingWording(limit: number): PatternRow[] {
   return selectWaiting.all(limit) as PatternRow[];
 }

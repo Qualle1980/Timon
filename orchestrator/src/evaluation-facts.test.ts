@@ -168,6 +168,9 @@ test('merged chain with two review rounds, criteria, settledBy reviewer', () => 
   assert.equal(facts.criteriaMet, 1);
   assert.equal(facts.criteriaTotal, 2);
   assert.equal(facts.settledBy, 'reviewer');
+  assert.equal(facts.finalReview, 'pass');
+  assert.equal(facts.finalCriteriaMet, 2);
+  assert.equal(facts.finalCriteriaTotal, 2);
   assert.equal(facts.runs, 2);
   assert.equal(facts.failedRuns, 0);
   assert.equal(facts.ci?.first, 'failure');
@@ -200,6 +203,25 @@ test('failed chain outcome and experience failedRuns', () => {
   assert.equal(facts.failedRuns, 1);
   assert.equal(facts.firstReview, 'none');
   assert.equal(facts.settledBy, null);
+});
+
+test('a run a person stopped is no failed run; a struck package leaves no result', () => {
+  const rootId = randomUUID();
+  dbApi.createTask(rootId, 'Stopped once', 'worker.coder', { type: 'code', project: 'stop', ownerUserId: owner.id });
+  addMission(rootId, 'worker.coder');
+  dbApi.setTaskInterrupted(rootId, 'user_stop', 'stopped by hand');
+  assert.equal(recordTaskExperience(rootId, 1_000)?.outcome, 'cancelled');
+  const stopped = readChainFacts(rootId)!;
+  assert.equal(stopped.runs, 1);
+  assert.equal(stopped.failedRuns, 0);
+
+  dbApi.updateTaskStatus(rootId, 'DONE', { doneComment: 'done' });
+  assert.equal(readChainFacts(rootId)!.outcome, 'done');
+  const todo = db.prepare(
+    `INSERT INTO project_todo (project, text, status, drop_reason, created_at, updated_at) VALUES ('stop', 'x', 'done', 'no longer wanted', 1, 1)`,
+  ).run().lastInsertRowid;
+  db.prepare(`UPDATE tasks SET todo_id = ? WHERE id = ?`).run(todo, rootId);
+  assert.equal(readChainFacts(rootId)!.outcome, 'cancelled');
 });
 
 test('quota deaths are read from blind_quota_deaths', () => {

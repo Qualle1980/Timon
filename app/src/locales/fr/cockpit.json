@@ -154,6 +154,10 @@
       "modelCalls": "Appels du modèle aujourd'hui : {used} sur {cap}",
       "queue": "Passages échoués : {failed}. En attente : {queued}.",
       "ruleLine": "{advice}. Vu {count} fois, pour la dernière fois le {when}.",
+      "adopted": "Repris par l'évaluateur le {when}. Avant : {before}",
+      "adoptedNew": "Repris par l'évaluateur le {when} comme nouvelle règle.",
+      "undo": "Annuler la reprise",
+      "undoHint": "L'ancienne formulation revient, une nouvelle règle disparaît. L'évaluateur n'y touche plus ensuite.",
       "ruleFigures": "Utile {helpful} · nuisible {harmful} · montrée {shown} · non évitée {misses}",
       "helps": "Utile",
       "harms": "Nuisible",
@@ -247,6 +251,7 @@
       },
       "dimension": {
         "outcome": "Résultat",
+        "review": "Dernière relecture",
         "rework": "Reprise",
         "ci": "CI",
         "corrections": "Corrections de votre part",
@@ -276,6 +281,7 @@
       },
       "line": {
         "outcome": "Résultat : {outcome}",
+        "lastVerdict": "Dernière relecture : {verdict}",
         "rounds": "Tours de relecture : {n}",
         "failedRuns": "Passages échoués : {n}",
         "quotaDeaths": "Arrêts pour quota (non comptés) : {n}",
@@ -292,6 +298,7 @@
       },
       "deduction": {
         "sentence": "Plus grosse déduction : {what}",
+        "refused": "le relecteur demandait encore des changements",
         "failed": "tâche échouée",
         "rounds": "{count, plural, one {# tour de relecture} other {# tours de relecture}}",
         "failedRuns": "{count, plural, one {# passage échoué} other {# passages échoués}}",

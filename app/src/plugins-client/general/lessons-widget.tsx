@@ -34,6 +34,8 @@ export type LessonRuleLine = {
   shown?: number;
   misses?: number;
   pinned?: boolean;
+  /** The evaluator took this wording over by itself; `before`: what tasks were shown until then. */
+  adopted?: { at: number; before: string | null } | null;
 };
 
 const DORMANT_REASONS = ['unhelped', 'harmful', 'capped', 'person'] as const;
@@ -82,6 +84,13 @@ function isWording(value: unknown): value is LessonWordingLine {
     && typeof row.count === 'number' && typeof row.rule === 'boolean';
 }
 
+function isAdopted(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.at === 'number' && (row.before === null || typeof row.before === 'string');
+}
+
 function isRule(value: unknown): value is LessonRuleLine {
   if (!value || typeof value !== 'object') return false;
   const row = value as Record<string, unknown>;
@@ -89,7 +98,13 @@ function isRule(value: unknown): value is LessonRuleLine {
   return typeof row.advice === 'string' && typeof row.count === 'number' && typeof row.lastSeen === 'number'
     && (row.id === undefined || typeof row.id === 'string')
     && (row.pinned === undefined || typeof row.pinned === 'boolean')
+    && isAdopted(row.adopted)
     && figures.every((key) => row[key] === undefined || typeof row[key] === 'number');
+}
+
+/** The advice as one sentence of the line: without the full stop the line adds itself. */
+export function adviceInLine(advice: string): string {
+  return advice.trim().replace(/\.+$/, '');
 }
 
 function dormantText(rule: LessonDormantLine): string {
@@ -102,13 +117,20 @@ function dormantText(rule: LessonDormantLine): string {
 const RULE_BUTTON = 'rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20';
 
 /** What the person does with one shown rule. */
-export type RuleAction = 'helpful' | 'harmful' | 'pin' | 'unpin';
+export type RuleAction = 'helpful' | 'harmful' | 'pin' | 'unpin' | 'undo';
 
 function RuleItem({ rule, onRule }: { rule: LessonRuleLine; onRule?: (id: string, action: RuleAction) => void }) {
   const { id } = rule;
   return (
     <li className="flex flex-col gap-1 rounded-xl bg-card/70 px-3 py-2 text-[12px]">
-      <span>{t('cockpit.lessons.ruleLine', { advice: rule.advice, count: rule.count, when: day(rule.lastSeen) })}</span>
+      <span>{t('cockpit.lessons.ruleLine', { advice: adviceInLine(rule.advice), count: rule.count, when: day(rule.lastSeen) })}</span>
+      {rule.adopted ? (
+        <span className="text-[11px] text-muted-foreground">
+          {t(rule.adopted.before === null ? 'cockpit.lessons.adoptedNew' : 'cockpit.lessons.adopted', {
+            when: day(rule.adopted.at), before: rule.adopted.before ?? '',
+          })}
+        </span>
+      ) : null}
       {id !== undefined ? (
         <span className="text-[11px] tabular-nums text-muted-foreground">
           {t('cockpit.lessons.ruleFigures', {
@@ -123,6 +145,9 @@ function RuleItem({ rule, onRule }: { rule: LessonRuleLine; onRule?: (id: string
           <button type="button" className={RULE_BUTTON} aria-pressed={rule.pinned === true} title={t('cockpit.lessons.pinHint')} onClick={() => { onRule(id, rule.pinned ? 'unpin' : 'pin'); }}>
             {t(rule.pinned ? 'cockpit.lessons.unpin' : 'cockpit.lessons.pin')}
           </button>
+          {rule.adopted ? (
+            <button type="button" className={RULE_BUTTON} title={t('cockpit.lessons.undoHint')} onClick={() => { onRule(id, 'undo'); }}>{t('cockpit.lessons.undo')}</button>
+          ) : null}
         </div>
       ) : null}
     </li>
@@ -424,11 +449,12 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
   const [ruleError, setRuleError] = useState<string | null>(null);
   const actOnRule = useCallback(async (id: string, action: RuleAction) => {
     const pins = action === 'pin' || action === 'unpin';
+    const route = pins ? 'pin' : action === 'undo' ? 'undo-adoption' : 'mark';
     try {
-      const res = await fetch(`/api/ui/lessons/patterns/${encodeURIComponent(id)}/${pins ? 'pin' : 'mark'}`, {
+      const res = await fetch(`/api/ui/lessons/patterns/${encodeURIComponent(id)}/${route}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(pins ? { pinned: action === 'pin' } : { tag: action }),
+        body: JSON.stringify(pins ? { pinned: action === 'pin' } : action === 'undo' ? {} : { tag: action }),
       });
       const body: unknown = await res.json().catch(() => null);
       setRuleError(res.ok ? null : apiErrorMessage(body, { status: res.status }));
