@@ -10,20 +10,6 @@ import { requestNavigation } from './navigate-proposals';
 import { freshGeneralChatHref } from './new-mission-agents';
 import { mainAgentOf, type MainAgentCandidate } from './main-agent';
 
-/**
- * The picker's action entry. A project slug is `[A-Za-z0-9._-]`, so a value
- * with a `+` can never be one, and it never reaches the address or the storage.
- */
-export const NEW_PROJECT_CHOICE = '+new-project';
-
-/** What a pick in the project picker means: the action, or a focus (null = all projects). */
-export type BoardPickerChoice = { kind: 'new-project' } | { kind: 'focus'; slug: string | null };
-
-export function boardPickerChoice(value: string): BoardPickerChoice {
-  if (value === NEW_PROJECT_CHOICE) return { kind: 'new-project' };
-  return { kind: 'focus', slug: value || null };
-}
-
 export const FRESH_GENERAL_CHAT_EVENT = 'timon:fresh-general-chat';
 
 /** Asks the General's chat card to open blank; `true` when a card took it. */
