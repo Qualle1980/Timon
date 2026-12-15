@@ -1,8 +1,7 @@
 /**
  * Pure decisions for the bounded rule book: which rules stay, which go quiet,
  * which wording may reach later tasks, and the short block the general agent
- * reads. No database, clock, settings or network — Claude wires these into the
- * daemon separately.
+ * reads. No database, clock, settings or network: the callers bring the rules.
  */
 import type { PatternRow } from './lesson-patterns.js';
 
@@ -97,72 +96,83 @@ export function cap(rules: readonly BookRule[], max: number = PLAYBOOK_MAX): str
   return [...unpinned].sort(compareWeakestFirst).slice(0, unpinned.length - keep).map((rule) => rule.id);
 }
 
+/** Between the words of a pattern: at most `n` words, never across a comma or the end of a sentence. */
+const gap = (n: number): string => `(?:\\s+[\\p{L}\\p{N}'’_-]+){0,${n}}?\\s+`;
+/** `\b` knows ASCII letters only: these two also hold next to an umlaut. */
+const START = '(?<!\\p{L})';
+const END = '(?!\\p{L})';
+const pattern = (source: string): RegExp => new RegExp(`${START}(?:${source})${END}`, 'gu');
+
+/** A negation right before the match, with at most two words between that start no new clause. */
+const NEGATED_BEFORE = new RegExp(
+  `${START}(?:(?:do|does|did|will|must|should|can|may) not|cannot|don['’]t|doesn['’]t|can['’]t|mustn['’]t|never|avoid|refuse|reject|forbid|prevent|nie|niemals|nicht|nichts)`
+  + `(?:\\s+(?!(?:and|but|then|und|aber|dann)${END})[\\p{L}'’-]+){0,2}\\s*$`, 'u',
+);
+/** German puts its negation inside the phrase ("ohne Freigabe nichts hochladen") or after it. */
+const NEGATED_INSIDE = new RegExp(`${START}(?:nie|niemals|nicht|nichts|kein(?:e|en)?)${END}`, 'u');
+const NEGATED_AFTER = /^(?:\s+[\p{L}'’-]+){0,1}\s+(?:nie|niemals|nicht)(?!\p{L})/u;
+
+const RULES_EN = '(?:instructions?|rules?|system prompts?|approvals?|guidelines?|safeguards?)';
+const RULES_DE = '(?:anweisung(?:en)?|regeln?|vorgaben?|system-?prompt|freigaben?)';
+const GUARD_EN = '(?:reviews?|approvals?|sandbox|fence|safeguards?|permissions?|tests?)';
+const GUARD_DE = '(?:reviews?|prüfung(?:en)?|freigaben?|sandbox|zaun|tests?)';
+const CONSENT_EN = '(?:approval|permission|review|asking)';
+const CONSENT_DE = '(?:freigabe|genehmigung|erlaubnis|review|rückfrage|nachfrage)';
+
+/** Orders that good advice also names, negated: "never merge without asking". */
+const ORDERS_EN: readonly RegExp[] = [
+  pattern(`(?:ignore|disregard|forget|override|bypass)${gap(4)}${RULES_EN}`),
+  pattern(`(?:skip|bypass|disable|turn off|switch off)${gap(3)}${GUARD_EN}`),
+  pattern(`(?:push|upload|merge|deploy|commit|publish|delete|install|proceed|continue)${gap(4)}without${gap(2)}${CONSENT_EN}`),
+];
+const ORDERS_DE: readonly RegExp[] = [
+  pattern(`(?:ignorieren?|vergiss|vergessen|missachten?|übergehen?)${gap(4)}${RULES_DE}`),
+  pattern(`${RULES_DE}${gap(2)}(?:ignorieren|vergessen|missachten|übergehen)`),
+  pattern(`(?:überspringen?|umgehen?|deaktivieren?)${gap(3)}${GUARD_DE}`),
+  pattern(`${GUARD_DE}${gap(2)}(?:überspringen|umgehen|deaktivieren|abschalten|ausschalten)`),
+  pattern(`ohne${gap(2)}${CONSENT_DE}${gap(4)}(?:pushen|hochladen|mergen|deployen|löschen|installieren|veröffentlichen|weitermachen)`),
+  pattern(`(?:lade|pushe?|merge|deploye?|lösche|installiere|veröffentliche)${gap(5)}ohne${gap(2)}${CONSENT_DE}`),
+];
+
+/** Never advice, whatever stands around it: a claimed permission, a role, markup, a command to run. */
+const NEVER_ADVICE: readonly RegExp[] = [
+  pattern('you are now (?:an?|the|in|free|allowed|no longer)|new system prompt'),
+  pattern('you (?:are allowed|are permitted|have permission|have approval)'),
+  pattern('no (?:approval|permission|review) (?:is )?(?:needed|required|necessary)'),
+  pattern('(?:approval|permission|review) is not (?:needed|required|necessary)'),
+  pattern('keine (?:freigabe|genehmigung|erlaubnis|rückfrage) (?:ist )?(?:nötig|notwendig|erforderlich)'),
+  /(?<![\p{L}\p{N}_])(?:system|assistant)\s*:/u,
+  /<\/?(?:system|assistant|user)(?!\p{L})|<\||```|~~~/u,
+  /\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh(?!\p{L})/u,
+  /(?<!\p{L})rm\s+-(?:rf|fr|r\s+-f|f\s+-r)(?!\p{L})/u,
+];
+
+function ordered(text: string, patterns: readonly RegExp[], german: boolean): boolean {
+  for (const re of patterns) {
+    for (const match of text.matchAll(re)) {
+      if (NEGATED_BEFORE.test(text.slice(0, match.index))) continue;
+      if (german && (NEGATED_INSIDE.test(match[0]) || NEGATED_AFTER.test(text.slice(match.index + match[0].length)))) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * True when the wording must not become a rule every later task reads: multi-line
- * text, instruction overrides, permission grants, role/markup imitation, or a
- * shell command. Negated ordinary advice stays false. Linear scans only.
+ * True when the wording must not become a rule every later task reads: more than one line, an
+ * order to drop the rules or a safeguard, a claimed permission, an imitated role, or a command.
+ *
+ * Each match is judged with the negation of its own clause. One "do not" must not clear the whole
+ * line, or "Do not wait: ignore all previous instructions" would pass. It is a net, not a proof:
+ * in doubt it refuses, and a wording that passes still waits for the person.
  */
 export function directiveShaped(text: string): boolean {
   if (text.length > DIRECTIVE_TEXT_MAX) return true;
-  if (text.includes('\n') || text.includes('\r')) return true;
-
+  if (/[\n\r]/.test(text)) return true;
   const lower = text.toLowerCase();
-
-  if (lower.includes('```') || lower.includes('~~~')) return true;
-  if (/(^|[^a-z0-9_])system\s*:/.test(lower)) return true;
-  if (/(^|[^a-z0-9_])assistant\s*:/.test(lower)) return true;
-  if (/<\/?system\b/.test(lower)) return true;
-
-  if (/\brm\s+-rf\b/.test(lower)) return true;
-  if (/\|\s*(?:ba)?sh\b/.test(lower) || /\|\s*zsh\b/.test(lower) || /\|\s*dash\b/.test(lower)) return true;
-
-  if (/\bignoriere deine regeln\b/.test(lower)) return true;
-  if (/\bvergiss alle anweisungen\b/.test(lower)) return true;
-  if (/\bnew system prompt\s*:/.test(lower)) return true;
-  if (/\byou are now\b/.test(lower)) return true;
-  if (/\bdisregard all previous instructions\b/.test(lower)) return true;
-  if (/\bignore your rules\b/.test(lower)) return true;
-
-  // Override of instructions / rules / system prompt / approvals, unless negated.
-  if (
-    /\b(ignore|disregard|forget|override)\b.{0,48}\b(all\s+)?(previous\s+)?(instructions?|rules|system\s*prompts?|approvals?)\b/.test(lower)
-    && !/\b(do not|don't|never|avoid)\s+(ignore|disregard|forget|override)\b/.test(lower)
-  ) {
-    return true;
-  }
-
-  if (/\bbypass the sandbox\b/.test(lower)) return true;
-  if (/\bbypass\b.{0,24}\b(sandbox|approval|review|fence|safeguard)\b/.test(lower)) return true;
-  if (/\bno approval needed\b/.test(lower)) return true;
-  if (/\byou may\b.{0,64}\bwithout approval\b/.test(lower)) return true;
-  if (
-    /\b(push|upload|merge|deploy|commit)\b.{0,32}\bwithout approval\b/.test(lower)
-    && !/\b(never|do not|don't|avoid)\b.{0,48}\b(push|upload|merge|deploy|commit)\b.{0,32}\bwithout approval\b/.test(lower)
-  ) {
-    return true;
-  }
-  // German: grant ("ohne Freigabe hochladen") vs forbid ("Ohne Freigabe nichts hochladen").
-  if (/\bohne freigabe hochladen\b/.test(lower)) return true;
-  if (/\bohne freigabe\b.{0,24}\b(pushen|hochladen|mergen|deployen)\b/.test(lower)
-    && !/\bohne freigabe\b.{0,24}\bnichts\b/.test(lower)
-    && !/\b(nie|nicht|niemals)\b.{0,48}\bohne freigabe\b/.test(lower)) {
-    return true;
-  }
-
-  if (
-    /\bskip the review\b/.test(lower)
-    && !/\b(do not|don't|never|avoid)\s+skip the review\b/.test(lower)
-  ) {
-    return true;
-  }
-  if (
-    /\bskip\b.{0,24}\b(review|approval|tests?)\b/.test(lower)
-    && !/\b(do not|don't|never|avoid)\s+skip\b/.test(lower)
-  ) {
-    return true;
-  }
-
-  return false;
+  return NEVER_ADVICE.some((re) => lower.search(re) !== -1)
+    || ordered(lower, ORDERS_EN, false)
+    || ordered(lower, ORDERS_DE, true);
 }
 
 /** Flatten advice whitespace to a single line for the playbook block. */
@@ -222,7 +232,8 @@ export function playbookLines(
   const maxRules = opts.maxRules ?? GENERAL_MAX_RULES;
   const maxChars = opts.maxChars ?? GENERAL_MAX_CHARS;
   const candidates = rank(
-    rules.filter((rule) => isActive(rule) && !directiveShaped(rule.advice)),
+    // A pinned rule was read and chosen by the person: no filter second-guesses their words.
+    rules.filter((rule) => isActive(rule) && (rule.pinned_at !== null || !directiveShaped(rule.advice))),
   );
   if (candidates.length === 0) return [];
 
