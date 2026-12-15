@@ -192,6 +192,7 @@ test('the Voice pane paints the grafts of settings.voice', () => {
 
 test('backup retention and the agent trash share System › Backups & trash, not Plugins', () => {
   const rows: SettingsRowLike[] = [
+    { key: 'TIMON_BACKUP_DIR', group: 'Backup', advanced: false, owner: '@timon/routines' },
     { key: 'TIMON_BACKUP_KEEP', group: 'Backup', advanced: false, owner: '@timon/routines' },
     { key: 'TIMON_BACKUP_MAX_AGE_DAYS', group: 'Backup', advanced: false, owner: '@timon/routines' },
     { key: 'TIMON_AGENT_TRASH_ENABLED', group: 'Agent trash', advanced: false, owner: '@timon/agents' },

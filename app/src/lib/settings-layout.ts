@@ -192,6 +192,7 @@ const KEY_PLACEMENT: Readonly<Record<string, Placement>> = {
   TIMON_VOICE_USE_GPT_LIVE: { category: 'interface', tab: 'voice' },
   // Owned by routines / agents (hidden with them) but filed with the safety
   // net rather than under Plugins, where an owner would send them.
+  TIMON_BACKUP_DIR: { category: 'system', tab: 'backup' },
   TIMON_BACKUP_KEEP: { category: 'system', tab: 'backup' },
   TIMON_BACKUP_MAX_AGE_DAYS: { category: 'system', tab: 'backup' },
   TIMON_AGENT_TRASH_ENABLED: { category: 'system', tab: 'backup' },

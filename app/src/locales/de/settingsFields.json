@@ -575,9 +575,13 @@
       "label": "Shell des integrierten Terminals",
       "description": "Ausführbare Datei, die in jedem integrierten Terminal gestartet wird. Leer: deine Login-Shell (PowerShell unter Windows)."
     },
+    "TIMON_BACKUP_DIR": {
+      "label": "Sicherungsordner",
+      "description": "Ordner, in den die nächtlichen Archive geschrieben werden, als vollständiger Pfad, am besten auf einer anderen Festplatte als der Timon-Arbeitsbereich. Er wird angelegt, wenn er fehlt. Bereits geschriebene Archive bleiben, wo sie sind, und die Grenzen unten zählen nur die in diesem Ordner. Die Archive enthalten deine Unterhaltungen: Wähle einen Ordner, den nur dein Konto lesen kann. Nur eine angemeldete Person darf diese Einstellung ändern. Leer (Standard) = der Sicherungsordner im Timon-Arbeitsbereich."
+    },
     "TIMON_BACKUP_KEEP": {
       "label": "Aufbewahrte Sicherungen",
-      "description": "Anzahl der nächtlichen Archive, die im Sicherungsordner des Timon-Arbeitsbereichs aufbewahrt werden. Direkt nach jeder Sicherung werden die ältesten Archive über diese Zahl hinaus gelöscht.",
+      "description": "Anzahl der nächtlichen Archive, die im Sicherungsordner aufbewahrt werden. Direkt nach jeder Sicherung werden die ältesten Archive über diese Zahl hinaus gelöscht.",
       "unit": "Archive"
     },
     "TIMON_BACKUP_MAX_AGE_DAYS": {

@@ -15,5 +15,6 @@ export async function GET(req: Request): Promise<Response> {
   if (from) qs.set('from', from);
   const limit = url.searchParams.get('limit');
   if (limit) qs.set('limit', limit);
+  if (url.searchParams.get('untidied') === '1') qs.set('untidied', '1');
   return proxyJson('GET', `/api/messages?${qs.toString()}`);
 }
