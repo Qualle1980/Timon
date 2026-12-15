@@ -65,3 +65,31 @@ test('the General\'s merge card says what lands where, in words (wrong: the pers
     setLocale('en');
   }
 });
+
+test('the General\'s delete card names every path in full, what it is and how much (Wrong: the person reads only "Path Delete")', () => {
+  try {
+    setLocale('en');
+    const text = permissionRequestText('mcp__timon__path_delete', {
+      reason: 'old copies',
+      items: [
+        { path: 'D:\\Old stuff', kind: 'directory', files: 12, bytes: 4_200_000, empty: false, bounded: false },
+        { path: 'D:\\Nothing', kind: 'directory', files: 0, bytes: 0, empty: true, bounded: false },
+        { path: 'D:\\Big', kind: 'directory', files: 20000, bytes: 9_000_000_000, empty: false, bounded: true, resolvedFrom: 'D:\\link\\Big' },
+        { path: 'D:\\one.txt', kind: 'file', files: 1, bytes: 900, empty: false, bounded: false },
+      ],
+    });
+    assert.match(text.intent ?? '', /^Reason: old copies\n\nMove these 4 items to the Recycle Bin\?/);
+    assert.match(text.intent ?? '', /- D:\\Old stuff: folder, 12 files, 4\.2 MB/);
+    assert.match(text.intent ?? '', /- D:\\Nothing: empty folder/);
+    assert.match(text.intent ?? '', /- D:\\Big: folder, more than 20,?000 files, >= 9 GB \(named as D:\\link\\Big\)/);
+    assert.match(text.intent ?? '', /- D:\\one\.txt: file, 900 byte/);
+    assert.match(text.intent ?? '', /Nothing is deleted for good/);
+    assert.equal(text.rawName, 'mcp__timon__path_delete');
+    const one = permissionRequestText('mcp__timon__path_delete', { items: [{ path: 'D:\\x', kind: 'file', bytes: 1 }] });
+    assert.match(one.intent ?? '', /^Move this item to the Recycle Bin\?/);
+    setLocale('de');
+    assert.match(permissionRequestText('mcp__timon__path_delete', { items: [{ path: 'D:\\x', kind: 'directory', files: 1, bytes: 10 }] }).intent ?? '', /Papierkorb[\s\S]*Ordner, 1 Datei/);
+  } finally {
+    setLocale('en');
+  }
+});

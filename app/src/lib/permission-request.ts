@@ -3,6 +3,7 @@
  * language, by a name a person can read rather than the tool's identifier.
  */
 import { humanizeTool } from '@/lib/humanize-tool';
+import { formatBytes } from '@/lib/intl';
 import { t } from '@/lib/i18n';
 import { toolLabel } from '@/lib/tool-label';
 
@@ -36,6 +37,32 @@ function detailOf(toolName: string, input: unknown): string {
   }
 }
 
+type PathDeleteItem = {
+  path?: unknown; kind?: unknown; files?: unknown; bytes?: unknown; empty?: unknown; bounded?: unknown; name?: unknown; resolvedFrom?: unknown;
+};
+
+/** One line of the General's delete card: the full path, what it is, how much, whether it is empty. */
+function pathDeleteLine(item: PathDeleteItem): string {
+  const path = typeof item.path === 'string' ? item.path : '?';
+  const size = formatBytes(typeof item.bytes === 'number' ? item.bytes : 0);
+  const files = typeof item.files === 'number' ? item.files : 0;
+  let line: string;
+  if (item.kind === 'file') {
+    line = t('chatSurface.permissionPathDeleteFile', { path, size });
+  } else if (item.empty === true) {
+    line = t('chatSurface.permissionPathDeleteFolderEmpty', { path });
+  } else {
+    // A bounded count is a lower bound: the card says "more than", never a figure that looks exact.
+    const count = item.bounded === true
+      ? t('chatSurface.permissionPathDeleteMore', { count: files })
+      : t('chatSurface.permissionPathDeleteFiles', { count: files });
+    line = t('chatSurface.permissionPathDeleteFolder', { path, files: count, size: item.bounded === true ? `>= ${size}` : size });
+  }
+  return typeof item.resolvedFrom === 'string'
+    ? `${line} ${t('chatSurface.permissionPathDeleteNamed', { name: item.resolvedFrom })}`
+    : line;
+}
+
 export function permissionRequestText(toolName: string, input: unknown): PermissionRequestText {
   const label = toolLabel(toolName);
   // The General's merge into a base waits for the person (daemon `general-integrate-approval.ts`):
@@ -55,6 +82,19 @@ export function permissionRequestText(toolName: string, input: unknown): Permiss
     return {
       heading: t('chatSurface.permissionToUse', { tool: label }),
       intent: summary ? `${summary}\n\n${what}` : what,
+      rawName: label !== toolName ? toolName : null,
+    };
+  }
+  // The General's deletion into the trash (daemon `general-path-delete.ts`): every path in full,
+  // with what it is and how much, because the person decides on exactly these.
+  if (toolName === 'mcp__timon__path_delete') {
+    const items = Array.isArray((input as { items?: unknown } | null)?.items) ? (input as { items: PathDeleteItem[] }).items : [];
+    const reason = field(input, 'reason').slice(0, 300);
+    const lines = items.slice(0, 20).map((item) => `- ${pathDeleteLine(item)}`);
+    const head = t('chatSurface.permissionPathDelete', { count: items.length });
+    return {
+      heading: t('chatSurface.permissionToUse', { tool: label }),
+      intent: [reason ? t('chatSurface.permissionPathDeleteReason', { reason }) : '', head, lines.join('\n')].filter(Boolean).join('\n\n'),
       rawName: label !== toolName ? toolName : null,
     };
   }
