@@ -252,6 +252,13 @@
       "judged": "Mit Modell-Urteil",
       "judgeReason": "Begründung des Modells: {reason}",
       "judgementsToday": "Urteile heute: {today} von {cap}",
+      "judgeProgress": {
+        "off": "Modell-Urteil ist aus",
+        "modelFallback": "Das Modell",
+        "running": "{model} prüft gerade, noch {open} offen",
+        "runningLast": "{model} prüft gerade den letzten Auftrag",
+        "waiting": "{open, plural, one {# Auftrag wartet} other {# Aufträge warten}} auf das Urteil"
+      },
       "judgement": {
         "success": "Das Modell sieht den Auftrag als erfüllt",
         "failure": "Das Modell sieht den Auftrag als nicht erfüllt (höchstens 59 Punkte)"

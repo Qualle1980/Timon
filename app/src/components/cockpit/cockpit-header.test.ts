@@ -22,4 +22,5 @@ test('the header shows the picker, then the activity line, and returns to the la
   assert.ok(picker > 0 && picker < header.indexOf('<BoardActivityLine />'));
   assert.match(header, /boardFocus\(BOARD_VIEW, params\)/);
   assert.match(header, /useRestoreBoardFocus\(focus, true\)/);
+  assert.match(header, /<WorkdayEndControls \/>/);
 });

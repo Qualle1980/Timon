@@ -12,6 +12,7 @@ import { registerRemoteMcpRoutes } from '../../remote-mcp/routes.js';
 import { registerRoutes as registerAppRearmRoute } from '../web-app/routes.js';
 import { registerMaintenanceRoutes } from './maintenance-routes.js';
 import { registerShutdownRoute } from './shutdown-route.js';
+import { registerWorkdayEndRoutes } from './workday-end-routes.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/http',
@@ -40,4 +41,6 @@ export function apply(ctx: Context): void {
   // Person-only maintenance for the Windows live install (slot unlock, live
   // update, publish/merge). Empty settings leave every route off or 409.
   registerMaintenanceRoutes(ctx.http.router());
+  // Person-only end-of-workday (Feierabend): ordered background steps + guard contract.
+  registerWorkdayEndRoutes(ctx.http.router());
 }

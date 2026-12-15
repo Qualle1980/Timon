@@ -1,0 +1,172 @@
+/**
+ * Persistence for end-of-workday runs: one small table so the morning report
+ * survives a restart. Schema lives here (like evaluation_judgements), not in
+ * the main db bootstrap.
+ */
+import { randomUUID } from 'node:crypto';
+import { db } from './db.js';
+import {
+  WORKDAY_END_STEPS,
+  type WorkdayRun,
+  type WorkdayRunState,
+  type WorkdayStep,
+  type WorkdayStepId,
+  type WorkdayStepState,
+} from './workday-end-types.js';
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS workday_end_runs (
+  id TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  probe INTEGER NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  deadline_at TEXT NOT NULL,
+  steps_json TEXT NOT NULL,
+  report_dismissed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_workday_end_runs_started ON workday_end_runs(started_at);
+`);
+
+type Row = {
+  id: string;
+  state: string;
+  probe: number;
+  started_at: string;
+  ended_at: string | null;
+  deadline_at: string;
+  steps_json: string;
+  report_dismissed: number;
+};
+
+const insertStmt = db.prepare(
+  `INSERT INTO workday_end_runs (id, state, probe, started_at, ended_at, deadline_at, steps_json, report_dismissed)
+   VALUES (@id, @state, @probe, @started_at, @ended_at, @deadline_at, @steps_json, @report_dismissed)`,
+);
+
+const updateStmt = db.prepare(
+  `UPDATE workday_end_runs SET state = @state, ended_at = @ended_at, steps_json = @steps_json,
+    report_dismissed = @report_dismissed WHERE id = @id`,
+);
+
+const selectOne = db.prepare(`SELECT * FROM workday_end_runs WHERE id = ?`);
+const selectLatest = db.prepare(`SELECT * FROM workday_end_runs ORDER BY started_at DESC LIMIT 1`);
+const selectUnfinished = db.prepare(
+  `SELECT * FROM workday_end_runs WHERE state = 'running' ORDER BY started_at ASC`,
+);
+
+function emptySteps(): WorkdayStep[] {
+  return WORKDAY_END_STEPS.map((id) => ({
+    id,
+    state: 'waiting' as const,
+    startedAt: null,
+    endedAt: null,
+    detail: '',
+    done: null,
+    total: null,
+  }));
+}
+
+function parseSteps(raw: string): WorkdayStep[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return emptySteps();
+    const byId = new Map<string, WorkdayStep>();
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const id = row.id;
+      if (typeof id !== 'string' || !(WORKDAY_END_STEPS as readonly string[]).includes(id)) continue;
+      const state = typeof row.state === 'string' ? row.state as WorkdayStepState : 'waiting';
+      byId.set(id, {
+        id: id as WorkdayStepId,
+        state,
+        startedAt: typeof row.startedAt === 'string' ? row.startedAt : null,
+        endedAt: typeof row.endedAt === 'string' ? row.endedAt : null,
+        detail: typeof row.detail === 'string' ? row.detail.slice(0, 400) : '',
+        done: typeof row.done === 'number' && Number.isFinite(row.done) ? row.done : null,
+        total: typeof row.total === 'number' && Number.isFinite(row.total) ? row.total : null,
+      });
+    }
+    return WORKDAY_END_STEPS.map((id) => byId.get(id) ?? {
+      id, state: 'waiting', startedAt: null, endedAt: null, detail: '', done: null, total: null,
+    });
+  } catch {
+    return emptySteps();
+  }
+}
+
+function fromRow(row: Row): WorkdayRun {
+  return {
+    id: row.id,
+    state: row.state as WorkdayRunState,
+    probe: row.probe === 1,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    deadlineAt: row.deadline_at,
+    steps: parseSteps(row.steps_json),
+    reportDismissed: row.report_dismissed === 1,
+  };
+}
+
+export function createWorkdayRun(opts: {
+  probe: boolean;
+  startedAt: string;
+  deadlineAt: string;
+  id?: string;
+}): WorkdayRun {
+  const run: WorkdayRun = {
+    id: opts.id ?? randomUUID(),
+    state: 'running',
+    probe: opts.probe,
+    startedAt: opts.startedAt,
+    endedAt: null,
+    deadlineAt: opts.deadlineAt,
+    steps: emptySteps(),
+    reportDismissed: false,
+  };
+  insertStmt.run({
+    id: run.id,
+    state: run.state,
+    probe: run.probe ? 1 : 0,
+    started_at: run.startedAt,
+    ended_at: null,
+    deadline_at: run.deadlineAt,
+    steps_json: JSON.stringify(run.steps),
+    report_dismissed: 0,
+  });
+  return run;
+}
+
+export function saveWorkdayRun(run: WorkdayRun): void {
+  updateStmt.run({
+    id: run.id,
+    state: run.state,
+    ended_at: run.endedAt,
+    steps_json: JSON.stringify(run.steps),
+    report_dismissed: run.reportDismissed ? 1 : 0,
+  });
+}
+
+export function getWorkdayRun(id: string): WorkdayRun | null {
+  const row = selectOne.get(id) as Row | undefined;
+  return row ? fromRow(row) : null;
+}
+
+export function latestWorkdayRun(): WorkdayRun | null {
+  const row = selectLatest.get() as Row | undefined;
+  return row ? fromRow(row) : null;
+}
+
+/** Unfinished runs found at boot (state still `running`). */
+export function listUnfinishedWorkdayRuns(): WorkdayRun[] {
+  return (selectUnfinished.all() as Row[]).map(fromRow);
+}
+
+export function dismissWorkdayReport(id: string): boolean {
+  const run = getWorkdayRun(id);
+  if (!run) return false;
+  run.reportDismissed = true;
+  saveWorkdayRun(run);
+  return true;
+}

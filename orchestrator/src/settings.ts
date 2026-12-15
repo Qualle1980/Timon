@@ -780,6 +780,12 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_MERGE_COMMAND', type: 'string', default: '', group: 'Misc', hidden: true,
     label: 'Merge command argv',
     description: "JSON array of argv for the controlled merge helper. Empty = feature off." },
+  { key: 'TIMON_WORKDAY_END_TASK', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'End-of-workday guard scheduled task',
+    description: "Windows scheduled task name the person-only end-of-workday (Feierabend) route starts after writing the guard contract (`schtasks /Run /TN`). Empty = feature off." },
+  { key: 'TIMON_WORKDAY_CLI_UPDATE_TASK', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'End-of-workday CLI update scheduled task',
+    description: "Windows scheduled task name the end-of-workday run starts for the CLI update step and waits on. Empty = that step is skipped." },
 
   // ── Infra ─────────────────────────────────────────────────────────────
   // These keys were read as `process.env.*` directly, outside the registry:

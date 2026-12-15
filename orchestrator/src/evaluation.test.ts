@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-evaluation-home-'));
 process.env.TIMON_DENIED_BACKENDS = '';
@@ -19,7 +19,7 @@ const { db, dbApi } = await import('./db.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 const { recordIntegrationCi } = await import('./evaluation-ci.js');
 const {
-  evaluateChain, evaluateChainSafely, evaluationSummary, getEvaluation, sweepEvaluations, verifyEvaluationChain,
+  evaluateChain, evaluateChainSafely, evaluationSummary, getEvaluation, sweepEvaluations, verifyEvaluationChain, watchEvaluations,
 } = await import('./evaluation.js');
 
 const owner = createTestAccount(dbApi, { email: 'evaluation-store@example.test', name: 'Eval', passwordHash: 'x' });
@@ -139,4 +139,27 @@ test('the sweep catches up a job the event missed, and the summary counts it', (
   assert.equal(s.evaluated, before + 1);
   assert.equal(s.trial, true);
   assert.ok(s.recent.length <= 5);
+});
+
+test('the ten-minute tick asks the model only while no end-of-workday run is set up', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let asked = 0;
+  setSetting('TIMON_EVALUATION_ENABLED', '1');
+  const stop = watchEvaluations({ ask: async () => { asked += 1; } });
+  try {
+    delete process.env.TIMON_WORKDAY_END_TASK;
+    invalidateSettingsCache();
+    mock.timers.tick(30_000);
+    assert.equal(asked, 1, 'unset: the tick asks, as before');
+    process.env.TIMON_WORKDAY_END_TASK = 'Timon Feierabend';
+    invalidateSettingsCache();
+    mock.timers.tick(10 * 60_000);
+    assert.equal(asked, 1, 'set up: the tick scores from figures and leaves the model to the run');
+  } finally {
+    stop();
+    delete process.env.TIMON_WORKDAY_END_TASK;
+    setSetting('TIMON_EVALUATION_ENABLED', '0');
+    invalidateSettingsCache();
+    mock.timers.reset();
+  }
 });

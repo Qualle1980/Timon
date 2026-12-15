@@ -247,6 +247,13 @@
       "judged": "With model judgement",
       "judgeReason": "The model's reason: {reason}",
       "judgementsToday": "Judgements today: {today} of {cap}",
+      "judgeProgress": {
+        "off": "Model judgement is off",
+        "modelFallback": "The model",
+        "running": "{model} is judging now, {open} still open",
+        "runningLast": "{model} is judging the last job",
+        "waiting": "{open, plural, one {# job is} other {# jobs are}} waiting for a judgement"
+      },
       "judgement": {
         "success": "The model sees the job as done",
         "failure": "The model sees the job as not done (59 points at most)"

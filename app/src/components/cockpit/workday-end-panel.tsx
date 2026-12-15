@@ -1,0 +1,295 @@
+'use client';
+
+/**
+ * End-of-workday (Feierabend) surface: header button, confirm dialog with
+ * probe checkbox, calm progress panel, countdown, and morning report card.
+ */
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { responseErrorMessage } from '@/lib/api-error';
+import { t } from '@/lib/i18n';
+import { useMe } from '@/hooks/use-me';
+import {
+  countdownSeconds,
+  formatDuration,
+  orderReportSteps,
+  panelRun,
+  runDurationMs,
+  shouldShowMorningReport,
+  stepCountLabel,
+  stepReasonKey,
+  type WorkdayEndStatus,
+  type WorkdayRun,
+  type WorkdayStep,
+  type WorkdayStepId,
+} from '@/lib/workday-end';
+
+const POLL_MS = 2_000;
+
+const STEP_LABEL: Record<WorkdayStepId, string> = {
+  missions: 'maintenance.workdayEnd.steps.missions',
+  judge: 'maintenance.workdayEnd.steps.judge',
+  cleanup: 'maintenance.workdayEnd.steps.cleanup',
+  'cli-update': 'maintenance.workdayEnd.steps.cliUpdate',
+  backup: 'maintenance.workdayEnd.steps.backup',
+};
+
+const STATE_LABEL: Record<WorkdayStep['state'], string> = {
+  waiting: 'maintenance.workdayEnd.stepState.waiting',
+  running: 'maintenance.workdayEnd.stepState.running',
+  done: 'maintenance.workdayEnd.stepState.done',
+  failed: 'maintenance.workdayEnd.stepState.failed',
+  skipped: 'maintenance.workdayEnd.stepState.skipped',
+  timeout: 'maintenance.workdayEnd.stepState.timeout',
+};
+
+async function fetchStatus(): Promise<WorkdayEndStatus | null> {
+  try {
+    const res = await fetch('/api/ui/workday-end', { cache: 'no-store' });
+    if (!res.ok) return null;
+    return (await res.json()) as WorkdayEndStatus;
+  } catch {
+    return null;
+  }
+}
+
+function StepRow({ step }: { step: WorkdayStep }): ReactElement {
+  const counts = stepCountLabel(step);
+  const reason = stepReasonKey(step);
+  // The daemon's own English detail is only a hint on a step that went wrong, never printed in the UI.
+  const raw = (step.state === 'failed' || step.state === 'timeout') && step.detail ? step.detail : undefined;
+  return (
+    <div className="flex items-start justify-between gap-3 py-1.5" data-testid={`workday-step-${step.id}`} title={raw}>
+      <div className="min-w-0">
+        <div className="text-sm font-medium">{t(STEP_LABEL[step.id])}</div>
+        {reason ? (
+          <div className="text-xs text-muted-foreground">{t(`maintenance.workdayEnd.reasons.${reason}`)}</div>
+        ) : null}
+      </div>
+      <div className="shrink-0 text-right text-sm text-muted-foreground">
+        <div>{t(STATE_LABEL[step.state])}</div>
+        {counts ? (
+          <div data-testid={`workday-step-count-${step.id}`}>
+            {t('maintenance.workdayEnd.count', { done: counts.done, total: counts.total })}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function WorkdayEndControls(): ReactElement | null {
+  const me = useMe();
+  const [status, setStatus] = useState<WorkdayEndStatus | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [probe, setProbe] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  const refresh = useCallback(async () => {
+    const next = await fetchStatus();
+    if (next) setStatus(next);
+  }, []);
+
+  useEffect(() => {
+    if (!me?.user?.is_superadmin) return;
+    void refresh();
+  }, [me?.user?.is_superadmin, refresh]);
+
+  useEffect(() => {
+    if (!status?.configured) return;
+    const active = panelRun(status) !== null;
+    if (!active && !shouldShowMorningReport(status.last)) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      void refresh();
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [status, refresh]);
+
+  if (!me?.user?.is_superadmin) return null;
+  if (!status?.configured) return null;
+
+  // The run being shown: ours, or an earlier one whose guard still counts down and can be stopped.
+  const current = panelRun(status);
+  const active = current !== null;
+  const guard = status.guard;
+  const inCountdown = active && guard?.state === 'countdown' && guard.runId === current?.id;
+  const seconds = inCountdown ? countdownSeconds(guard?.shutdownAt, now) : null;
+  const showReport = !active && shouldShowMorningReport(status.last, now);
+
+  async function start(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/ui/workday-end', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ probe }),
+      });
+      if (res.ok) {
+        setConfirmOpen(false);
+        setProbe(false);
+        await refresh();
+      } else {
+        setError(await responseErrorMessage(res));
+      }
+    } catch {
+      setError(t('apiErrors.unknown'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancel(): Promise<void> {
+    setBusy(true);
+    try {
+      await fetch('/api/ui/workday-end/cancel', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dismiss(run: WorkdayRun): Promise<void> {
+    await fetch('/api/ui/workday-end/dismiss-report', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ runId: run.id }),
+    });
+    await refresh();
+  }
+
+  return (
+    <div className="flex shrink-0 items-center gap-2 px-2 md:px-3" data-testid="workday-end-controls">
+      {!active ? (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => { setError(null); setConfirmOpen(true); }}
+          data-testid="workday-end-button"
+        >
+          {t('maintenance.workdayEnd.button')}
+        </Button>
+      ) : null}
+
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent className="max-w-md" data-testid="workday-end-confirm">
+          <DialogHeader>
+            <DialogTitle>{t('maintenance.workdayEnd.confirmTitle')}</DialogTitle>
+            <DialogDescription asChild>
+              <div className="space-y-2 text-left text-sm text-muted-foreground">
+                <p>{t('maintenance.workdayEnd.confirmBody')}</p>
+                <p>{t('maintenance.workdayEnd.confirmPowerOff')}</p>
+                <p>{t('maintenance.workdayEnd.confirmUnsaved')}</p>
+              </div>
+            </DialogDescription>
+          </DialogHeader>
+          <label className="flex items-center gap-2 text-sm" data-testid="workday-end-probe">
+            <input
+              type="checkbox"
+              className="size-4 accent-primary"
+              checked={probe}
+              onChange={(ev) => setProbe(ev.target.checked)}
+            />
+            <span>{t('maintenance.workdayEnd.probe')}</span>
+          </label>
+          {error ? (
+            <p className="text-sm text-destructive" role="alert" data-testid="workday-end-error">{error}</p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setConfirmOpen(false)}>
+              {t('maintenance.workdayEnd.cancel')}
+            </Button>
+            <Button type="button" disabled={busy} onClick={() => { void start(); }} data-testid="workday-end-confirm-go">
+              {t('maintenance.workdayEnd.confirmAction')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {active && current ? (
+        <div
+          className="fixed inset-x-4 bottom-4 z-40 mx-auto max-w-lg rounded-2xl bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
+          data-testid="workday-end-panel"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <h2 className="text-base font-medium">
+              {inCountdown
+                ? t('maintenance.workdayEnd.countdownTitle')
+                : t('maintenance.workdayEnd.runningTitle')}
+            </h2>
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { void cancel(); }} data-testid="workday-end-cancel">
+              {t('maintenance.workdayEnd.cancel')}
+            </Button>
+          </div>
+          {inCountdown && seconds != null ? (
+            <div className="py-6 text-center" data-testid="workday-end-countdown">
+              <div className="text-5xl font-medium tabular-nums">{seconds}</div>
+              <p className="mt-2 text-sm text-muted-foreground">{t('maintenance.workdayEnd.countdownHint')}</p>
+            </div>
+          ) : (
+            <div className="divide-none">
+              {current.steps.map((step) => (
+                <StepRow key={step.id} step={step} />
+              ))}
+            </div>
+          )}
+          {current.probe ? (
+            <p className="mt-2 text-xs text-muted-foreground">{t('maintenance.workdayEnd.probeActive')}</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showReport && status.last ? (
+        <MorningReport run={status.last} onDismiss={() => { void dismiss(status.last!); }} />
+      ) : null}
+    </div>
+  );
+}
+
+function MorningReport({ run, onDismiss }: { run: WorkdayRun; onDismiss: () => void }): ReactElement {
+  const steps = orderReportSteps(run.steps);
+  const duration = runDurationMs(run);
+  const formatted = duration != null ? formatDuration(duration) : null;
+  return (
+    <div
+      className="fixed inset-x-4 bottom-4 z-30 mx-auto max-w-lg rounded-2xl bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
+      data-testid="workday-end-report"
+      role="status"
+    >
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <h2 className="text-base font-medium">{t('maintenance.workdayEnd.reportTitle')}</h2>
+        <Button type="button" variant="ghost" size="sm" onClick={onDismiss} data-testid="workday-end-dismiss">
+          {t('maintenance.workdayEnd.dismiss')}
+        </Button>
+      </div>
+      {formatted ? (
+        <p className="mb-2 text-sm text-muted-foreground">
+          {t('maintenance.workdayEnd.duration', { minutes: formatted.minutes, seconds: formatted.seconds })}
+        </p>
+      ) : null}
+      <div>
+        {steps.map((step) => (
+          <StepRow key={step.id} step={step} />
+        ))}
+      </div>
+    </div>
+  );
+}

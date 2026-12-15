@@ -53,6 +53,10 @@ function job(description = 'Add the export button', shown: string[] = [rule(rand
   const id = randomUUID();
   dbApi.createTask(id, 'job', 'coder', { type: 'code', ownerUserId: owner.id, description });
   dbApi.updateTaskStatus(id, 'DONE', { doneComment: 'done' });
+  // What the daemon recorded after the work is the job's evidence: with none, no model is asked.
+  const mergeId = randomUUID();
+  dbApi.createTask(mergeId, 'merge job', 'coder', { type: 'merge', ownerUserId: owner.id, deps: [id], parentTaskId: id });
+  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = 'abc123', done_comment = 'merged' WHERE id = ?`).run(mergeId);
   recordRulesShown(id, shown);
   evaluateChain(id, 'chain_end');
   return id;
@@ -82,7 +86,9 @@ test('an opinion is a new revision with its reason, asked once per job, and the 
   assert.equal(detail.item.revision, 2);
   assert.equal((await judge(answer())).length, 0, 'never twice');
   assert.equal(evaluateChain(root, 'sweep'), 0, 'the next sweep writes nothing');
-  assert.deepEqual(evaluationSummary(owner.id).judgements, { today: 1, cap: 5, allowed: true });
+  const { model, ...usage } = evaluationSummary(owner.id).judgements;
+  assert.deepEqual(usage, { today: 1, cap: 5, allowed: true, running: false, open: 0 });
+  assert.ok(model === null || typeof model === 'string');
   assert.equal(verifyEvaluationChain(), true);
 });
 

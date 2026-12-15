@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import '@/lib/i18n-test-locales';
 import { setLocale } from '@/lib/i18n';
 import { EvaluationPanel, FeedbackSection, type EvaluationDetailState } from './evaluation-widget';
 import { disagreeBody, parseEvaluationDetail, parseEvaluationSummary, type EvaluationFeedback, type EvaluationListItem, type EvaluationSummary } from './evaluation-view';
@@ -230,4 +231,37 @@ test('a model judgement shows its reason, its criteria and the calls of the day;
   assert.match(text, /Judgements today: 2 of 5/);
   assert.doesNotMatch(html({ summary: summary({ judgements: { ...judgements, allowed: false } }), failed: false }), /Judgements today/);
   assert.doesNotMatch(html({ summary: summary(), failed: false }), /Judgements today/);
+});
+
+test('the judgement line says what the model does: judging now, jobs waiting, or off; an older daemon says nothing', () => {
+  const base = { today: 2, cap: 5, allowed: true };
+  const line = (judgements: NonNullable<EvaluationSummary['judgements']>): string => html({ summary: summary({ judgements }), failed: false });
+  assert.match(line({ ...base, running: true, open: 3, model: 'Opus 5.5' }), /Opus 5\.5 is judging now, 3 still open/);
+  assert.match(line({ ...base, running: true, open: 3, model: null }), /The model is judging now, 3 still open/);
+  assert.match(line({ ...base, running: true, open: 0, model: 'Opus 5.5' }), /Opus 5\.5 is judging the last job/);
+  assert.match(line({ ...base, running: false, open: 4 }), /4 jobs are waiting for a judgement/);
+  assert.match(line({ ...base, running: false, open: 1 }), /1 job is waiting for a judgement/);
+  assert.doesNotMatch(line({ ...base, running: false, open: 0 }), /waiting for a judgement|is judging/);
+  assert.doesNotMatch(line(base), /waiting for a judgement|is judging|judgement is off/, 'an older daemon');
+  assert.match(line({ ...base, allowed: false, running: false, open: 0 }), /Model judgement is off/);
+  assert.ok(parseEvaluationSummary({ ...summary(), judgements: base }), 'the fields are optional');
+  assert.ok(parseEvaluationSummary({ ...summary(), judgements: { ...base, running: false, open: 2, model: null } }));
+  assert.equal(parseEvaluationSummary({ ...summary(), judgements: { ...base, open: 'many' } }), null);
+});
+
+test('the judgement line has its German wording, with the model named or not', () => {
+  setLocale('de');
+  try {
+    const text = html({ summary: summary({ judgements: { today: 1, cap: 5, allowed: true, running: true, open: 2, model: null } }), failed: false });
+    assert.match(text, /Das Modell prüft gerade, noch 2 offen/); // french-ok: the German wording under test
+    assert.match(html({ summary: summary({ judgements: { today: 1, cap: 5, allowed: true, running: false, open: 3, model: 'Opus' } }), failed: false }), /3 Aufträge warten auf das Urteil/); // french-ok: the German wording under test
+    assert.match(html({ summary: summary({ judgements: { today: 1, cap: 5, allowed: false } }), failed: false }), /Modell-Urteil ist aus/);
+  } finally {
+    setLocale('en');
+  }
+});
+
+test('no judgement line, no empty list item, when there is nothing to say', () => {
+  const text = html({ summary: summary({ judgements: { today: 1, cap: 5, allowed: true, running: false, open: 0, model: 'Opus' } }), failed: false });
+  assert.doesNotMatch(text, /<li><\/li>/);
 });

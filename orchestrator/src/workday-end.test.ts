@@ -1,0 +1,646 @@
+/**
+ * End-of-workday orchestrator: order, failure/timeout continue, run limit,
+ * cancel, second start refused, restart recovery, hold, probe, backup next_run,
+ * not configured, contract file.
+ *
+ * `npm test -- src/workday-end.test.ts`
+ */
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-workday-end-'));
+await import('../tests/helpers/paid-license.js');
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+process.env.TIMON_WORKDAY_END_TASK = 'TimonWorkdayEndGuard';
+process.env.TIMON_WORKDAY_CLI_UPDATE_TASK = 'TimonCliUpdate';
+
+const { invalidateSettingsCache } = await import('./settings.js');
+invalidateSettingsCache();
+
+const {
+  cancelWorkdayEnd,
+  defaultAdvanceBackupNextRun,
+  getWorkdayRun,
+  isWorkdayEndDispatchHeld,
+  latestWorkdayRun,
+  recoverWorkdayEndOnBoot,
+  resetWorkdayEndForTest,
+  setWorkdayEndDepsForTest,
+  startWorkdayEnd,
+  workdayEndAllowsDispatch,
+  workdayEndContractPath,
+  workdayEndGuardPath,
+  workdayEndStatus,
+  WORKDAY_END_STEPS,
+} = await import('./workday-end.js');
+const { runScheduledTaskAndWait } = await import('./workday-end-tasks.js');
+const { dbApi } = await import('./db.js');
+const { BACKUP_ROUTINE_ID, enableBackupRoutine } = await import('./routines.js');
+
+let clock = 1_700_000_000_000;
+const sleepers: Array<{ at: number; resolve: () => void }> = [];
+
+function advance(ms: number): void {
+  clock += ms;
+  const due = sleepers.splice(0, sleepers.length).filter((s) => {
+    if (s.at <= clock) { s.resolve(); return false; }
+    return true;
+  });
+  void due;
+  for (const s of sleepers.splice(0, sleepers.length)) {
+    if (s.at > clock) sleepers.push(s);
+  }
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 40; i += 1) {
+    await Promise.resolve();
+    advance(200);
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+async function waitUntil(pred: () => boolean, label: string): Promise<void> {
+  for (let i = 0; i < 200; i += 1) {
+    if (pred()) return;
+    advance(250);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(label);
+}
+
+function setEnv(key: string, value: string | null): void {
+  if (value === null) delete process.env[key];
+  else process.env[key] = value;
+  invalidateSettingsCache();
+}
+
+before(() => {
+  enableBackupRoutine();
+});
+
+let sequence = 0;
+
+beforeEach(() => {
+  resetWorkdayEndForTest();
+  // Each test starts a day later: runs are ordered by start time, so "the latest run" is this test's.
+  sequence += 1;
+  clock = 1_700_000_000_000 + sequence * 86_400_000;
+  sleepers.length = 0;
+  setEnv('TIMON_WORKDAY_END_TASK', 'TimonWorkdayEndGuard');
+  setEnv('TIMON_WORKDAY_CLI_UPDATE_TASK', 'TimonCliUpdate');
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => {
+      sleepers.push({ at: clock + ms, resolve });
+    }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => ({ detail: 'judged', done: 1, total: 1 }),
+    runCleanup: async () => ({ detail: 'cleaned' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'cli ok', timedOut: false }),
+    runBackup: async () => {
+      const dir = join(process.env.TIMON_HOME!, 'backups');
+      mkdirSync(dir, { recursive: true });
+      const out = join(dir, 'timon-test.tar.gz');
+      writeFileSync(out, 'archive-bytes');
+      return { out, bytes: 13 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => {
+      dbApi.markRoutineRun(BACKUP_ROUTINE_ID, clock, clock + 36 * 60 * 60_000);
+    },
+  });
+});
+
+after(() => {
+  resetWorkdayEndForTest();
+});
+
+test('not configured: clear error, no hold, no run', async () => {
+  setEnv('TIMON_WORKDAY_END_TASK', '');
+  const started = await startWorkdayEnd({ probe: false });
+  assert.equal(started.ok, false);
+  if (started.ok) return;
+  assert.equal(started.code, 'workday_end_not_configured');
+  assert.equal(isWorkdayEndDispatchHeld(), false);
+  assert.equal(workdayEndAllowsDispatch(), true);
+});
+
+test('guard start failure: no hold and contract cancelled', async () => {
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: async () => undefined,
+    startGuardTask: async () => ({ ok: false, detail: 'access denied' }),
+    listRunningMissions: () => [],
+  });
+  const started = await startWorkdayEnd({ probe: false });
+  assert.equal(started.ok, false);
+  if (started.ok) return;
+  assert.equal(started.code, 'workday_end_guard_failed');
+  assert.equal(isWorkdayEndDispatchHeld(), false);
+  const contract = JSON.parse(readFileSync(workdayEndContractPath(), 'utf8')) as { state: string };
+  assert.equal(contract.state, 'cancelled');
+});
+
+test('steps run in order; probe flag reaches the contract; hold blocks dispatch', async () => {
+  const order: string[] = [];
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => { order.push('judge'); return { detail: 'ok', done: 0, total: 0 }; },
+    runCleanup: async () => { order.push('cleanup'); return { detail: 'ok' }; },
+    runCliUpdateTask: async () => { order.push('cli-update'); return { ok: true, detail: 'ok', timedOut: false }; },
+    runBackup: async () => {
+      order.push('backup');
+      const out = join(process.env.TIMON_HOME!, 'backups', 'a.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+
+  const started = await startWorkdayEnd({ probe: true });
+  assert.equal(started.ok, true);
+  assert.equal(isWorkdayEndDispatchHeld(), true);
+  assert.equal(workdayEndAllowsDispatch(), false);
+
+  const contract = JSON.parse(readFileSync(workdayEndContractPath(), 'utf8')) as {
+    probe: boolean; state: string; runId: string; deadlineAt: string; updatedAt: string;
+  };
+  assert.equal(contract.probe, true);
+  assert.equal(contract.state, 'running');
+  assert.ok(contract.runId);
+  assert.ok(contract.deadlineAt);
+  assert.ok(contract.updatedAt);
+
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'run becomes ready');
+  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'backup']);
+  const run = latestWorkdayRun()!;
+  assert.equal(run.probe, true);
+  assert.deepEqual(run.steps.map((s) => s.id), [...WORKDAY_END_STEPS]);
+  assert.ok(run.steps.every((s) => s.state === 'done' || s.state === 'skipped'));
+  const ready = JSON.parse(readFileSync(workdayEndContractPath(), 'utf8')) as { state: string; probe: boolean };
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.probe, true);
+});
+
+test('a failed or timed-out step does not stop the run', async () => {
+  const order: string[] = [];
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => { order.push('judge'); throw new Error('judge boom'); },
+    runCleanup: async () => { order.push('cleanup'); return { detail: 'ok' }; },
+    runCliUpdateTask: async () => {
+      order.push('cli-update');
+      return { ok: false, detail: 'still running', timedOut: true };
+    },
+    runBackup: async () => {
+      order.push('backup');
+      const out = join(process.env.TIMON_HOME!, 'backups', 'b.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready after failures');
+  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'backup']);
+  const steps = Object.fromEntries(latestWorkdayRun()!.steps.map((s) => [s.id, s.state]));
+  assert.equal(steps.judge, 'failed');
+  assert.equal(steps.cleanup, 'done');
+  assert.equal(steps['cli-update'], 'timeout');
+  assert.equal(steps.backup, 'done');
+});
+
+test('second start is refused while a run is active', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => { await gate; return { detail: 'ok', done: 0, total: 0 }; },
+    runCleanup: async () => ({ detail: 'ok' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'ok', timedOut: false }),
+    runBackup: async () => {
+      const out = join(process.env.TIMON_HOME!, 'backups', 'c.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  const second = await startWorkdayEnd({ probe: false });
+  assert.equal(second.ok, false);
+  if (!second.ok) assert.equal(second.code, 'workday_end_busy');
+  release();
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish for cleanup');
+});
+
+test('cancel lifts the hold and writes cancelled', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => { await gate; return { detail: 'ok', done: 0, total: 0 }; },
+    runCleanup: async () => ({ detail: 'ok' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'ok', timedOut: false }),
+    runBackup: async () => {
+      const out = join(process.env.TIMON_HOME!, 'backups', 'd.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  assert.equal(isWorkdayEndDispatchHeld(), true);
+  const cancelled = cancelWorkdayEnd();
+  assert.equal(cancelled.ok, true);
+  assert.equal(isWorkdayEndDispatchHeld(), false);
+  assert.equal(latestWorkdayRun()?.state, 'cancelled');
+  const contract = JSON.parse(readFileSync(workdayEndContractPath(), 'utf8')) as { state: string };
+  assert.equal(contract.state, 'cancelled');
+  release();
+  await flush();
+});
+
+test('restart marks unfinished runs interrupted and never restores the hold', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => { await gate; return { detail: 'ok', done: 0, total: 0 }; },
+    runCleanup: async () => ({ detail: 'ok' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'ok', timedOut: false }),
+    runBackup: async () => {
+      const out = join(process.env.TIMON_HOME!, 'backups', 'e.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  assert.equal(isWorkdayEndDispatchHeld(), true);
+  // Simulate a process restart: clear memory, then recover from DB.
+  resetWorkdayEndForTest();
+  assert.equal(isWorkdayEndDispatchHeld(), false);
+  const recovered = recoverWorkdayEndOnBoot();
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0]!.state, 'interrupted');
+  assert.equal(isWorkdayEndDispatchHeld(), false);
+  assert.equal(workdayEndAllowsDispatch(), true);
+  release();
+  await flush();
+});
+
+test('the 2-hour run limit ends remaining waiting steps', async () => {
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => {
+      clock += 2 * 60 * 60_000 + 1;
+      return { detail: 'late', done: 0, total: 0 };
+    },
+    runCleanup: async () => ({ detail: 'should not run' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'should not run', timedOut: false }),
+    runBackup: async () => ({ out: 'nope', bytes: 1 }),
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready at run limit');
+  const byId = Object.fromEntries(latestWorkdayRun()!.steps.map((s) => [s.id, s.state]));
+  assert.ok(byId.judge === 'done' || byId.judge === 'timeout' || byId.judge === 'failed');
+  assert.ok(['timeout', 'skipped', 'waiting'].includes(byId.cleanup));
+});
+
+test('successful backup moves next_run_at past the coming night', async () => {
+  const before = dbApi.getRoutine(BACKUP_ROUTINE_ID)?.next_run_at ?? 0;
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready after backup');
+  const after = dbApi.getRoutine(BACKUP_ROUTINE_ID)?.next_run_at ?? 0;
+  assert.ok(after > before || after > clock + 12 * 60 * 60_000);
+  assert.equal(latestWorkdayRun()!.steps.find((s) => s.id === 'backup')?.state, 'done');
+});
+
+test('dispatcher source respects the workday-end hold gate', () => {
+  const dispatcher = readFileSync(new URL('./dispatcher.ts', import.meta.url), 'utf8');
+  assert.match(dispatcher, /workdayEndAllowsDispatch/);
+  assert.match(dispatcher, /workday-end hold/);
+});
+
+test('contract file is written under TIMON_HOME/tmp', async () => {
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  assert.equal(existsSync(workdayEndContractPath()), true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+});
+
+type Deps = NonNullable<Parameters<typeof setWorkdayEndDepsForTest>[0]>;
+
+/** The default test deps with some parts replaced. */
+function withDeps(over: Partial<Deps>): void {
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => ({ detail: 'judged', done: 1, total: 1 }),
+    runCleanup: async () => ({ detail: 'cleaned' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'cli ok', timedOut: false }),
+    runBackup: async () => {
+      const dir = join(process.env.TIMON_HOME!, 'backups');
+      mkdirSync(dir, { recursive: true });
+      const out = join(dir, 'timon-extra.tar.gz');
+      writeFileSync(out, 'archive-bytes');
+      return { out, bytes: 13 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+    releaseAfterMs: () => 5_000,
+    ...over,
+  });
+}
+
+function contractState(): string {
+  return (JSON.parse(readFileSync(workdayEndContractPath(), 'utf8')) as { state: string }).state;
+}
+
+const realWait = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
+
+test('1: a cancelled run stays cancelled when a quick new start follows and the old loop wakes up', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let calls = 0;
+  let cleanups = 0;
+  withDeps({
+    runJudge: async () => { calls += 1; if (calls === 1) await gate; return { detail: 'ok', done: 0, total: 0 }; },
+    runCleanup: async () => { cleanups += 1; return { detail: 'ok' }; },
+  });
+  const first = await startWorkdayEnd({ probe: false });
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  await flush();
+  cancelWorkdayEnd();
+  const second = await startWorkdayEnd({ probe: false });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  await waitUntil(() => getWorkdayRun(second.run.id)?.state === 'ready', 'second run ready');
+  assert.equal(cleanups, 1);
+  release();
+  await flush();
+  assert.equal(getWorkdayRun(first.run.id)?.state, 'cancelled', 'the old loop left its row alone');
+  assert.equal(cleanups, 1, 'the old loop went no further');
+  assert.equal(getWorkdayRun(second.run.id)?.state, 'ready');
+  assert.equal(contractState(), 'ready', 'and the contract belongs to the new run');
+  assert.equal(isWorkdayEndDispatchHeld(), true, 'and so does the hold');
+});
+
+test('2: a cancel while the guard task starts is not lost', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let judged = 0;
+  withDeps({
+    startGuardTask: async () => { await gate; return { ok: true, detail: 'started' }; },
+    runJudge: async () => { judged += 1; return { detail: 'ok', done: 0, total: 0 }; },
+  });
+  const pending = startWorkdayEnd({ probe: false });
+  const id = latestWorkdayRun()!.id;
+  assert.equal(cancelWorkdayEnd().ok, true);
+  release();
+  await pending;
+  await flush();
+  assert.equal(getWorkdayRun(id)?.state, 'cancelled');
+  assert.equal(judged, 0, 'no step started');
+  assert.equal(isWorkdayEndDispatchHeld(), false, 'no hold set');
+  assert.equal(contractState(), 'cancelled');
+});
+
+test('3: the hold and the active run are released after ready, so a new start works', async () => {
+  withDeps({ releaseAfterMs: (probe) => (probe ? 30 : 60_000) });
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.equal(isWorkdayEndDispatchHeld(), true, 'held during the countdown');
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, false);
+  await realWait(120);
+  assert.equal(isWorkdayEndDispatchHeld(), false);
+  assert.equal(workdayEndStatus().current, null);
+  const again = await startWorkdayEnd({ probe: true });
+  assert.equal(again.ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready again');
+});
+
+test('3: the default release is 3 minutes for a trial and 10 for a real run', async () => {
+  const seen: Array<[boolean, number | undefined]> = [];
+  // Without the injection the timer would be real and long: only the defaults are read through a stub.
+  withDeps({ releaseAfterMs: undefined });
+  const timers: number[] = [];
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms === 3 * 60_000 || ms === 10 * 60_000) { timers.push(ms); return { unref() {} } as unknown as NodeJS.Timeout; }
+    return original(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    for (const probe of [true, false]) {
+      assert.equal((await startWorkdayEnd({ probe })).ok, true);
+      await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+      cancelWorkdayEnd();
+      resetWorkdayEndForTest();
+      withDeps({ releaseAfterMs: undefined });
+    }
+  } finally {
+    globalThis.setTimeout = original;
+  }
+  void seen;
+  assert.deepEqual(timers, [3 * 60_000, 10 * 60_000]);
+});
+
+test('4: a restart leaves the contract alone; a cancel afterwards still stops the guard', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  withDeps({ runJudge: async () => { await gate; return { detail: 'ok', done: 0, total: 0 }; } });
+  const started = await startWorkdayEnd({ probe: false });
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  resetWorkdayEndForTest();
+  withDeps({});
+  const recovered = recoverWorkdayEndOnBoot();
+  assert.equal(recovered[0]?.state, 'interrupted');
+  assert.equal(contractState(), 'running', 'the guard sees it go stale and powers off');
+  assert.equal(cancelWorkdayEnd().ok, true);
+  assert.equal(contractState(), 'cancelled', 'the person can still stop it');
+  assert.equal(getWorkdayRun(started.run.id)?.state, 'interrupted', 'the row tells what happened');
+  release();
+  await flush();
+});
+
+test('4: cancel on a cancelled run is a no-op; on an old ready run only the contract changes', async () => {
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  const id = latestWorkdayRun()!.id;
+  resetWorkdayEndForTest(); // a later process: the run is no longer ours
+  withDeps({});
+  assert.equal(cancelWorkdayEnd().ok, true);
+  assert.equal(getWorkdayRun(id)?.state, 'ready', 'a successful old run is no false report');
+  assert.equal(contractState(), 'cancelled');
+  const before = getWorkdayRun(id);
+  assert.equal(cancelWorkdayEnd().ok, true);
+  assert.deepEqual(getWorkdayRun(id), before);
+});
+
+test('5: after a restart a ready run is not current; a live guard keeps cancel on offer', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  withDeps({ runJudge: async () => { await gate; return { detail: 'ok', done: 0, total: 0 }; } });
+  const started = await startWorkdayEnd({ probe: false });
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  assert.equal(workdayEndStatus().current?.id, started.run.id);
+  assert.equal(workdayEndStatus().cancellable, true);
+  resetWorkdayEndForTest();
+  withDeps({});
+  recoverWorkdayEndOnBoot();
+  assert.equal(workdayEndStatus().current, null);
+  assert.equal(workdayEndStatus().cancellable, false, 'no guard, nothing to stop');
+  const guard = (state: string, at: string): void => writeFileSync(workdayEndGuardPath(), JSON.stringify({
+    runId: started.run.id, state, shutdownAt: null, reason: '', at,
+  }));
+  guard('countdown', new Date(clock + 1_000).toISOString());
+  assert.equal(workdayEndStatus().cancellable, true);
+  guard('off', new Date(clock + 1_000).toISOString());
+  assert.equal(workdayEndStatus().cancellable, false);
+  guard('watching', new Date(clock - 86_400_000).toISOString());
+  clock += 3 * 60 * 60_000; // past the run's deadline, and the file is older than this boot
+  assert.equal(workdayEndStatus().cancellable, false, 'a guard file left from long ago');
+  release();
+  await flush();
+});
+
+test('6: the steps before the backup leave it its time', async () => {
+  const ran: string[] = [];
+  withDeps({
+    runJudge: async () => { clock += 105 * 60_000; return { detail: 'slow', done: 0, total: 0 }; },
+    runCleanup: async () => { ran.push('cleanup'); return { detail: 'ok' }; },
+    runCliUpdateTask: async () => { ran.push('cli'); return { ok: true, detail: 'ok', timedOut: false }; },
+    runBackup: async () => {
+      ran.push('backup');
+      const out = join(process.env.TIMON_HOME!, 'backups', 'late.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual(ran, ['backup']);
+  const steps = Object.fromEntries(latestWorkdayRun()!.steps.map((x) => [x.id, x.state]));
+  assert.equal(steps.cleanup, 'timeout');
+  assert.equal(steps['cli-update'], 'timeout');
+  assert.equal(steps.backup, 'done');
+});
+
+test('7: a backup advance made in the afternoon skips the next night', () => {
+  const afternoon = new Date(2026, 11, 15, 14, 0, 0).getTime();
+  clock = afternoon;
+  withDeps({});
+  defaultAdvanceBackupNextRun();
+  const next = dbApi.getRoutine(BACKUP_ROUTINE_ID)!.next_run_at!;
+  assert.ok(next >= afternoon + 24 * 60 * 60_000, 'the 03:30 of tomorrow is 13.5 h away and would run again');
+  assert.equal(new Date(next).getHours(), 3);
+});
+
+test('8: a finished task with a result other than 0 is a failure', async () => {
+  const run = async (result: number | null) => {
+    let t = 0;
+    return runScheduledTaskAndWait('Task', {
+      deadlineAt: 1_000_000,
+      now: () => t,
+      sleep: async (ms) => { t += ms; },
+      start: async () => ({ ok: true, detail: 'started' }),
+      query: async () => ({
+        ok: true,
+        detail: 'ok',
+        snap: { state: 3, lastRunTime: t === 0 ? 'before' : 'after', lastTaskResult: result },
+      }),
+    });
+  };
+  const failed = await run(1);
+  assert.equal(failed.ok, false);
+  assert.match(failed.detail, /result 1/);
+  assert.equal((await run(0)).ok, true);
+});
+
+test('9: the judge step shows its progress and is told to stop on cancel and on the time limit', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let hooksSeen: { stopped: () => boolean } | null = null;
+  withDeps({
+    runJudge: async (hooks) => {
+      hooksSeen = hooks;
+      hooks.onProgress(5, 12);
+      await gate;
+      return { detail: 'ok', done: 5, total: 12 };
+    },
+  });
+  const started = await startWorkdayEnd({ probe: false });
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  await waitUntil(() => getWorkdayRun(started.run.id)?.steps.find((x) => x.id === 'judge')?.done === 5, 'progress shown');
+  const judge = getWorkdayRun(started.run.id)!.steps.find((x) => x.id === 'judge')!;
+  assert.deepEqual([judge.done, judge.total], [5, 12]);
+  assert.equal(hooksSeen!.stopped(), false);
+  cancelWorkdayEnd();
+  assert.equal(hooksSeen!.stopped(), true);
+  release();
+  await flush();
+});
+
+test('9: the judge is told to stop at the step time limit', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let hooksSeen: { stopped: () => boolean } | null = null;
+  withDeps({ runJudge: async (hooks) => { hooksSeen = hooks; await gate; return { detail: 'ok', done: 0, total: 0 }; } });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => hooksSeen !== null, 'judge running');
+  assert.equal(hooksSeen!.stopped(), false);
+  clock += 46 * 60_000;
+  assert.equal(hooksSeen!.stopped(), true);
+  release();
+  await flush();
+});

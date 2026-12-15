@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import { BOARD_VIEW, boardFocus } from '@/lib/board-project';
 import { BoardProjectPicker, useRestoreBoardFocus } from './board-project-picker';
 import { BoardActivityLine } from './board-activity-line';
+import { WorkdayEndControls } from './workday-end-panel';
 
 /**
  * The line on top of the cockpit: which project the board shows, and what
@@ -13,6 +14,7 @@ import { BoardActivityLine } from './board-activity-line';
  *
  * `?focus=<slug>` points the whole board at one project
  * (`lib/board-project.ts`); the bare cockpit returns to the last pick.
+ * The Feierabend control sits next to the project line when configured.
  */
 export function CockpitHeader() {
   const params = useSearchParams();
@@ -22,6 +24,7 @@ export function CockpitHeader() {
     <div className="flex min-w-0 shrink-0 items-center">
       <BoardProjectPicker focus={focus} />
       <BoardActivityLine />
+      <WorkdayEndControls />
     </div>
   );
 }

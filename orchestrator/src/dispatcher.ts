@@ -48,6 +48,7 @@ import { orchestratorForProject } from './main-agent.js';
 import { messageTime } from './message-dates.js';
 import { CONVENTION_ROLES, inheritedLlm, previewRoleAgent, resolveRoleAgentPreview, roleForTaskType, type RoleAgentPreview } from './agent-seed.js';
 import { evaluateDeps, repairWaitStall, type DepGate } from './merge-gate.js';
+import { workdayEndAllowsDispatch } from './workday-end-hold.js';
 import {
   describeInterruption,
   interruptionMessage,
@@ -1828,6 +1829,12 @@ async function dispatch(): Promise<void> {
     requeueBackendBlockedTasks();
   } catch (err) {
     console.error(`[dispatcher] requeue of backend-blocked tasks failed: ${(err as Error).message}`);
+  }
+  // End-of-workday hold: no new tasks while the evening run waits on missions
+  // and the guard countdown. In-memory only; recoverWorkdayEndOnBoot clears it.
+  if (!workdayEndAllowsDispatch()) {
+    console.log('[dispatcher] dispatch deferred: workday-end hold');
+    return;
   }
   // GLOBAL back-pressure (anti-freeze): past the cap of live missions
   // across all sources, or under overheating (loadavg), we dispatch

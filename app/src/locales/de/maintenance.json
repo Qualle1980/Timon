@@ -38,6 +38,47 @@
       "title": "Letzter Auftrag",
       "status": "{kind}: {state} (Exit {code})",
       "empty": "Noch keine Ausgabe."
+    },
+    "workdayEnd": {
+      "button": "Feierabend",
+      "confirmTitle": "Jetzt Feierabend machen?",
+      "confirmBody": "TIMON erledigt die Hintergrundarbeit der Reihe nach: offene Missionen, Bewertung, Aufräumen, ggf. ein CLI-Update, danach die nächtliche Sicherung.",
+      "confirmPowerOff": "Wenn das fertig ist, schaltet sich dieser PC aus.",
+      "confirmUnsaved": "Offene Programme werden geschlossen. Ungespeicherte Arbeit darin geht verloren.",
+      "probe": "Probelauf (PC bleibt an)",
+      "probeActive": "Probelauf: der PC bleibt an.",
+      "confirmAction": "Feierabend",
+      "cancel": "Abbrechen",
+      "runningTitle": "Feierabend läuft",
+      "countdownTitle": "Ausschalten",
+      "countdownHint": "Sekunden bis dieser PC ausgeschaltet wird.",
+      "reportTitle": "Feierabend von gestern Abend",
+      "dismiss": "Schließen",
+      "duration": "Dauer {minutes} Min. {seconds} s",
+      "count": "{done} von {total}",
+      "steps": {
+        "missions": "Missionen",
+        "judge": "Bewertung",
+        "cleanup": "Aufräumen",
+        "cliUpdate": "CLI-Update",
+        "backup": "Sicherung"
+      },
+      "stepState": {
+        "waiting": "Wartend",
+        "running": "Läuft",
+        "done": "Fertig",
+        "failed": "Fehlgeschlagen",
+        "skipped": "Übersprungen",
+        "timeout": "Zeitüberschreitung"
+      },
+      "reasons": {
+        "judgeOff": "Bewertung durch das Modell ist aus",
+        "updateTaskNotSet": "Keine Update-Aufgabe eingerichtet",
+        "interrupted": "Lauf unterbrochen (TIMON wurde neu gestartet)",
+        "cancelled": "Abgebrochen",
+        "keptForBackup": "Ausgelassen, damit die Sicherung Zeit hat",
+        "runLimit": "Zeitgrenze des Laufs erreicht"
+      }
     }
   }
 }
