@@ -302,6 +302,8 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
   const [sender, setSender] = useState<string>('*');
   const [query, setQuery] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
+  const [showTidied, setShowTidied] = useState(false);
+  const [tidying, setTidying] = useState(false);
   const [loading, setLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Parent of the selected message when it is not in the loaded list (it
@@ -314,6 +316,7 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
     try {
       const qs = new URLSearchParams({ to: agent, limit: '200' });
       if (status !== 'all') qs.set('status', status);
+      if (!showTidied) qs.set('untidied', '1');
       const r = await fetch(`/api/ui/messages?${qs.toString()}`, { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = (await r.json()) as { messages?: Message[] };
@@ -323,7 +326,7 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
     } finally {
       setLoading(false);
     }
-  }, [agent, status]);
+  }, [agent, status, showTidied]);
 
   useEffect(() => {
     fetchMessages();
@@ -344,6 +347,26 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
       toast.error((err as Error).message);
     }
   }, [fetchMessages]);
+
+  const tidy = useCallback(async () => {
+    setTidying(true);
+    try {
+      const r = await fetch('/api/ui/messages/tidy', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ to: agent }),
+      });
+      const j = (await r.json().catch(() => ({}))) as { error?: string; tidied?: number };
+      if (!r.ok) throw new Error(apiErrorMessage(j, { status: r.status }));
+      toast.success(t('inboxPage.tidied', { count: j.tidied ?? 0 }));
+      setSelectedId(null);
+      await fetchMessages();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setTidying(false);
+    }
+  }, [agent, fetchMessages]);
 
   const counts = useMemo(() => {
     const c = { pending: 0, picked: 0, expired: 0, held: 0 };
@@ -457,6 +480,12 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
             </button>
           )}
         </div>
+        <Button size="sm" variant="outline" onClick={() => { void tidy(); }} disabled={tidying || showTidied} title={t('inboxPage.tidyHint')}>
+          {t('inboxPage.tidy')}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setShowTidied((v) => !v)} aria-pressed={showTidied}>
+          {t(showTidied ? 'inboxPage.hideTidied' : 'inboxPage.showTidied')}
+        </Button>
         <Button size="sm" variant="outline" onClick={fetchMessages} disabled={loading}>
           {loading ? '…' : t('inboxPage.refresh')}
         </Button>

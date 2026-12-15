@@ -575,9 +575,13 @@
       "label": "Built-in terminal shell",
       "description": "Executable started in each built-in terminal. Empty: your login shell (PowerShell on Windows)."
     },
+    "TIMON_BACKUP_DIR": {
+      "label": "Backup folder",
+      "description": "Folder the nightly archives are written to, as a full path, best on another disk than the Timon home. It is created when missing. Archives already written stay where they are, and the limits below count only those in this folder. The archives hold your conversations: choose a folder only your account can read. Only a signed-in person may change this setting. Empty (default) = the backups folder of the Timon home."
+    },
     "TIMON_BACKUP_KEEP": {
       "label": "Backups kept",
-      "description": "Number of nightly archives kept in the backups folder of the Timon home. Right after each backup, the oldest ones beyond this number are deleted.",
+      "description": "Number of nightly archives kept in the backup folder. Right after each backup, the oldest ones beyond this number are deleted.",
       "unit": "archives"
     },
     "TIMON_BACKUP_MAX_AGE_DAYS": {

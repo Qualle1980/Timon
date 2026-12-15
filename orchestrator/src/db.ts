@@ -2576,6 +2576,9 @@ END;
 `);
 const msgCols = (db.prepare(`PRAGMA table_info(agent_messages)`).all() as { name: string }[]).map((c) => c.name);
 if (!msgCols.includes('trace_id')) db.exec(`ALTER TABLE agent_messages ADD COLUMN trace_id TEXT`);
+// The person tidied the message out of the Inbox page. The row stays: the daemon reads it as the
+// record of what was already reported, and would report it again without it.
+if (!msgCols.includes('tidied_at')) db.exec(`ALTER TABLE agent_messages ADD COLUMN tidied_at INTEGER`);
 // Who raised a card in a conversation: the mission's agent (default) or a third-party
 // plugin (`ctx.layout`, `ctx.chat`, API 10). A plugin's card is never delivered to the
 // agent, and its `agent` column carries `plugin:<id>` instead of the agent's name.
@@ -3512,6 +3515,8 @@ export type AgentMessageRow = {
   owner_user_id: string | null;
   /** Causal root, from `from_mission`. */
   trace_id: string | null;
+  /** When a person tidied it out of the Inbox page; absent or NULL while it is listed there. */
+  tidied_at?: number | null;
 };
 
 export type RoutineRow = {
@@ -9740,11 +9745,11 @@ export const dbApi = {
   },
   listInbox(
     toAgent: string,
-    opts: { status?: MessageStatus; fromAgent?: string; limit?: number; viewer?: DbViewer | null } = {},
+    opts: { status?: MessageStatus; fromAgent?: string; limit?: number; untidied?: boolean; viewer?: DbViewer | null } = {},
   ): AgentMessageRow[] {
     const limit = opts.limit ?? 50;
     const owner = ownerSql(opts.viewer, 'agent_messages');
-    const extra = owner.sql === '1=1' ? '' : ` AND ${owner.sql}`;
+    const extra = `${owner.sql === '1=1' ? '' : ` AND ${owner.sql}`}${opts.untidied ? ' AND tidied_at IS NULL' : ''}`;
     const extraParams = owner.sql === '1=1' ? [] : owner.params;
     if (opts.status && opts.fromAgent) {
       return db.prepare(
@@ -9806,20 +9811,30 @@ export const dbApi = {
       .run(id).changes > 0;
   },
   /** Inbox across ALL agents (recipient-agnostic) — powers the "ALL" view. */
-  listAllInbox(opts: { status?: MessageStatus; limit?: number; viewer?: DbViewer | null } = {}): AgentMessageRow[] {
+  listAllInbox(opts: { status?: MessageStatus; limit?: number; untidied?: boolean; viewer?: DbViewer | null } = {}): AgentMessageRow[] {
     const limit = opts.limit ?? 200;
     const owner = ownerSql(opts.viewer, 'agent_messages');
-    const extra = owner.sql === '1=1' ? '' : ` AND ${owner.sql}`;
+    const extra = `${owner.sql === '1=1' ? '' : ` AND ${owner.sql}`}${opts.untidied ? ' AND tidied_at IS NULL' : ''}`;
     const extraParams = owner.sql === '1=1' ? [] : owner.params;
     if (opts.status) {
       return db.prepare(
         `SELECT * FROM agent_messages WHERE status = ?${extra} ORDER BY created_at DESC LIMIT ?`,
       ).all(opts.status, ...extraParams, limit) as AgentMessageRow[];
     }
-    const where = extra ? `WHERE ${owner.sql}` : '';
     return db.prepare(
-      `SELECT * FROM agent_messages ${where} ORDER BY created_at DESC LIMIT ?`,
+      `SELECT * FROM agent_messages WHERE 1=1${extra} ORDER BY created_at DESC LIMIT ?`,
     ).all(...extraParams, limit) as AgentMessageRow[];
+  },
+  /** The person tidies the Inbox page: what was read, or expired unread, is listed there no more.
+   *  Waiting and held messages stay. Nothing is deleted. Returns how many were tidied. */
+  tidyInbox(toAgent: string | null, viewer?: DbViewer | null, now = Date.now()): number {
+    const owner = ownerSql(viewer, 'agent_messages');
+    const extra = owner.sql === '1=1' ? '' : ` AND ${owner.sql}`;
+    const params = owner.sql === '1=1' ? [] : owner.params;
+    return db.prepare(
+      `UPDATE agent_messages SET tidied_at = ?
+        WHERE tidied_at IS NULL AND status IN ('picked', 'expired') AND (? IS NULL OR to_agent = ?)${extra}`,
+    ).run(now, toAgent, toAgent, ...params).changes;
   },
   pickMessage(id: string, viewer?: DbViewer | null): AgentMessageRow | null {
     const tx = db.transaction((mid: string) => {

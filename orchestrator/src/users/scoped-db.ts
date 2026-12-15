@@ -72,10 +72,11 @@ export function scopedDb(viewer: DbViewer | null) {
         ownerUserId: m.ownerUserId !== undefined ? m.ownerUserId : viewer?.id ?? undefined,
       }),
     getMessage: (id: string) => dbApi.getMessage(id, viewer),
-    listInbox: (toAgent: string, opts: { status?: MessageStatus; fromAgent?: string; limit?: number } = {}) =>
+    listInbox: (toAgent: string, opts: { status?: MessageStatus; fromAgent?: string; limit?: number; untidied?: boolean } = {}) =>
       dbApi.listInbox(toAgent, { ...opts, viewer }),
-    listAllInbox: (opts: { status?: MessageStatus; limit?: number } = {}) =>
+    listAllInbox: (opts: { status?: MessageStatus; limit?: number; untidied?: boolean } = {}) =>
       dbApi.listAllInbox({ ...opts, viewer }),
+    tidyInbox: (toAgent: string | null) => dbApi.tidyInbox(toAgent, viewer),
     pickMessage: (id: string) => dbApi.pickMessage(id, viewer),
     listMessagesForMission: (missionId: string, limit?: number) =>
       dbApi.listMessagesForMission(missionId, limit, viewer),

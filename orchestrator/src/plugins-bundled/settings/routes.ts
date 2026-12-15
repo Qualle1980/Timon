@@ -201,9 +201,11 @@ export function registerRoutes(app: Router): void {
     // hook, retarget -p, nor approve the rebuild card.
     // Same for TIMON_BACKGROUND_MODEL_CALLS: the setting lifts a limit on
     // unattended model spend, so only a signed-in person may change it.
+    // And TIMON_BACKUP_DIR: it names where a copy of every account's data is written.
     if ((req.params.key === 'TIMON_DEPLOY_HOOK_ENABLED'
       || req.params.key === 'TIMON_COMPOSE_PROJECT'
-      || req.params.key === 'TIMON_BACKGROUND_MODEL_CALLS')
+      || req.params.key === 'TIMON_BACKGROUND_MODEL_CALLS'
+      || req.params.key === 'TIMON_BACKUP_DIR')
       && !isPersonAuth(req.auth)) {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;
