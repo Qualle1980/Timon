@@ -258,12 +258,13 @@ test('too much output stops the program: the start is kept, and it is no timeout
 test('a process that exits during the call ends the program it was asking', { skip: !posix }, async () => {
   const pidFile = join(dir, 'held-by-daemon-pid');
   const file = stub('hangs', `echo $$ > "${pidFile}"\nexec sleep 8`);
+  // The shell creates the file empty, then writes: the witness waits for the pid, not for the file.
   const witness = join(dir, 'witness.mts'); // Outside any package: `.ts` would load as CommonJS, without top-level await.
   writeFileSync(witness, `
-    import { existsSync } from 'node:fs';
+    import { existsSync, readFileSync } from 'node:fs';
     const { execTree } = await import(${JSON.stringify(join(import.meta.dirname, 'kill-tree.ts'))});
     void execTree(${JSON.stringify(file)}, [], { timeout: 30000, maxBuffer: 1024 });
-    const poll = setInterval(() => { if (existsSync(${JSON.stringify(pidFile)})) { clearInterval(poll); process.exit(0); } }, 10);
+    const poll = setInterval(() => { if (existsSync(${JSON.stringify(pidFile)}) && readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim()) { clearInterval(poll); process.exit(0); } }, 10);
   `);
   const daemon = spawn(process.execPath, ['--import', 'tsx', witness], { stdio: 'ignore', env: process.env, cwd: join(import.meta.dirname, '..', '..') });
   const code = await new Promise<number | null>((resolve) => { daemon.on('exit', resolve); });
