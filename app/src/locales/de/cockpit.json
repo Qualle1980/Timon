@@ -225,6 +225,12 @@
       "detailLoading": "Bewertung wird gelesen…",
       "detailUnreadable": "Diese Bewertung konnte nicht gelesen werden.",
       "judged": "Mit Modell-Urteil",
+      "judgeReason": "Begründung des Modells: {reason}",
+      "judgementsToday": "Urteile heute: {today} von {cap}",
+      "judgement": {
+        "success": "Das Modell sieht den Auftrag als erfüllt",
+        "failure": "Das Modell sieht den Auftrag als nicht erfüllt (höchstens 59 Punkte)"
+      },
       "measuredOnly": "Nur Messwerte",
       "feedback": {
         "question": "Stimmt diese Bewertung?",
@@ -267,6 +273,7 @@
         "corrections": "Korrekturen von dir",
         "speed": "Tempo (ganzer Lauf)",
         "cost": "Kosten",
+        "judgement": "Modell-Urteil",
         "verdictReadable": "Urteil lesbar",
         "verdictHeld": "Urteil hielt",
         "steps": "Pakete erledigt",
@@ -308,6 +315,7 @@
         "samples": "Vergleichsläufe: {n}",
         "costUsual": "Kosten: {cost}, üblich {usual}",
         "cost": "Kosten: {cost}",
+        "criteria": "Abnahmekriterien erfüllt: {met} von {total}",
         "verdict": "Erstes Review: {verdict}",
         "steps": "Pakete erledigt: {done} von {total}",
         "stepsStuck": "Pakete hängen: {n}",
@@ -330,6 +338,8 @@
         "corrections": "{count, plural, one {# Korrektur von dir} other {# Korrekturen von dir}}",
         "slow": "Dauer ganzer Lauf {duration}, üblich {usual}",
         "costly": "Kosten {cost}, üblich {usual}",
+        "judgedFailure": "laut Modell nicht erfüllt",
+        "criteria": "Abnahmekriterien erfüllt: {met} von {total}",
         "verdictUnreadable": "Urteil nicht lesbar",
         "verdictBroke": "Urteil hielt nicht",
         "steps": "{count, plural, one {# Paket nicht erledigt} other {# Pakete nicht erledigt}}",

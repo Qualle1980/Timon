@@ -150,6 +150,7 @@ function DetailPanel({ state, onVote }: { state: EvaluationDetailState; onVote?:
   return (
     <div className="flex flex-col gap-1.5">
       <p className="text-[11px] text-muted-foreground">{t(detail.judged ? `${K}.judged` : `${K}.measuredOnly`)}</p>
+      {detail.judgeReason ? <p className="text-[11px]">{t(`${K}.judgeReason`, { reason: detail.judgeReason })}</p> : null}
       <ul className="flex flex-col gap-1.5">
         {detail.dimensions.map((dimension) => (
           <li key={dimension.key} className="flex flex-col gap-0.5 rounded-lg bg-background/70 px-2 py-1.5">
@@ -270,6 +271,9 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
         <li>{t(`${K}.ciFirstGreen`, { count: summary.ciFirstGreen.count, of: summary.ciFirstGreen.of })}</li>
         <li>{t(`${K}.corrections`, { n: summary.personCorrections })}</li>
         <li>{agreement}</li>
+        {summary.judgements?.allowed ? (
+          <li>{t(`${K}.judgementsToday`, { today: summary.judgements.today, cap: summary.judgements.cap })}</li>
+        ) : null}
       </ul>
       <ul className="flex flex-col gap-2">
         {summary.recent.slice(0, RECENT_SHOWN).map(row)}

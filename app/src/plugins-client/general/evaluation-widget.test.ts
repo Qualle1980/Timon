@@ -211,3 +211,23 @@ test('a detail with a vote this app does not know is unreadable, not guessed', (
   assert.ok(parseEvaluationDetail({ ...body, feedback: null }));
   assert.equal(parseEvaluationDetail({ ...body, feedback: { vote: 'maybe' } }), null);
 });
+
+test('a model judgement shows its reason, its criteria and the calls of the day; an older daemon shows none', () => {
+  const detail: EvaluationDetailState = {
+    status: 'ready',
+    detail: {
+      item: item({ biggestDeduction: 'judgement', deductionDetail: { judgement: 'failure' }, score: 59 }),
+      judged: true, judgeReason: 'No command output shows the export.', facts: {},
+      dimensions: [{ key: 'judgement', weight: 15, score: 0, lost: 41, detail: { judgement: 'failure', criteriaMet: 1, criteriaTotal: 3 } }],
+    },
+  };
+  const judgements = { today: 2, cap: 5, allowed: true };
+  const text = html({ summary: summary({ judgements, recent: [detail.detail.item] }), failed: false, openId: 'root-1', detail, onToggle: () => {} });
+  assert.match(text, /With model judgement/);
+  assert.match(text, /No command output shows the export\./);
+  assert.match(text, /Acceptance criteria met: 1 of 3/);
+  assert.match(text, /Biggest deduction: not done, says the model/);
+  assert.match(text, /Judgements today: 2 of 5/);
+  assert.doesNotMatch(html({ summary: summary({ judgements: { ...judgements, allowed: false } }), failed: false }), /Judgements today/);
+  assert.doesNotMatch(html({ summary: summary(), failed: false }), /Judgements today/);
+});

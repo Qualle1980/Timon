@@ -312,7 +312,10 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
       {(summary.awaitingWording ?? []).map((wording) => (
         <li key={wording.id} className="flex flex-col gap-1 rounded-xl bg-amber-500/10 px-3 py-2 text-[12px]">
           <span>{t('cockpit.lessons.wordingProposed', { proposed: wording.proposed })}</span>
-          <span className="text-muted-foreground">{t('cockpit.lessons.wordingCurrent', { current: wording.current })}</span>
+          {/* A rule the evaluator suggests is new: no task is shown anything for it yet. */}
+          {wording.current !== wording.proposed ? (
+            <span className="text-muted-foreground">{t('cockpit.lessons.wordingCurrent', { current: wording.current })}</span>
+          ) : null}
           {onTakeOver ? (
             <button
               type="button"

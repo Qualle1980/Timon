@@ -24,6 +24,7 @@ export type DimensionKey =
   | 'corrections'
   | 'speed'
   | 'cost'
+  | 'judgement'
   | 'verdictReadable'
   | 'verdictHeld'
   | 'steps'
@@ -33,7 +34,7 @@ export type DimensionKey =
   | 'context';
 
 export const DIMENSION_KEYS: readonly DimensionKey[] = [
-  'outcome', 'rework', 'ci', 'corrections', 'speed', 'cost', 'verdictReadable', 'verdictHeld',
+  'outcome', 'rework', 'ci', 'corrections', 'speed', 'cost', 'judgement', 'verdictReadable', 'verdictHeld',
   'steps', 'orders', 'planCorrections', 'planSpeed', 'context',
 ];
 
@@ -116,6 +117,8 @@ export interface EvaluationSummary {
   recent: EvaluationListItem[];
   /** The General's work plans; absent from a daemon that does not score them. */
   plans?: PlanEvaluations;
+  /** Jobs a model was asked about today; absent from a daemon that asks none. */
+  judgements?: { today: number; cap: number; allowed: boolean };
   chainIntact: boolean;
 }
 
@@ -125,6 +128,8 @@ export interface EvaluationDetail {
   /** Kept loose: the tile reads only a few figures from it, each checked. */
   facts: Partial<ChainFacts>;
   judged: boolean;
+  /** The model's own reason; absent from a daemon that asks none. */
+  judgeReason?: string | null;
   /** The person's own vote; absent from a daemon older than votes, which takes none. */
   feedback?: EvaluationFeedback | null;
 }
@@ -227,6 +232,13 @@ function isDimension(value: unknown): value is Dimension {
     && isDetail(value.detail);
 }
 
+function isJudgements(value: unknown): value is NonNullable<EvaluationSummary['judgements']> {
+  return isRecord(value)
+    && typeof value.today === 'number'
+    && typeof value.cap === 'number'
+    && typeof value.allowed === 'boolean';
+}
+
 function isPlanEvaluations(value: unknown): value is PlanEvaluations {
   return isRecord(value)
     && isNumberOrNull(value.averageScore)
@@ -250,6 +262,7 @@ export function parseEvaluationSummary(value: unknown): EvaluationSummary | null
     && Array.isArray(value.recent)
     && value.recent.every(isEvaluationListItem)
     && (value.plans === undefined || isPlanEvaluations(value.plans))
+    && (value.judgements === undefined || isJudgements(value.judgements))
     && typeof value.chainIntact === 'boolean';
   return ok ? (value as unknown as EvaluationSummary) : null;
 }
@@ -262,6 +275,7 @@ export function parseEvaluationDetail(value: unknown): EvaluationDetail | null {
     && value.dimensions.every(isDimension)
     && isRecord(value.facts)
     && typeof value.judged === 'boolean'
+    && (value.judgeReason === undefined || isStringOrNull(value.judgeReason))
     && (value.feedback === undefined || value.feedback === null || isFeedback(value.feedback));
   return ok ? (value as unknown as EvaluationDetail) : null;
 }
@@ -382,7 +396,8 @@ function dimensionFigures(key: DimensionKey, detail: DimensionDetail, facts: Par
     case 'verdictHeld':
       put('verdict', str(detail, 'verdict', 'firstReview') ?? facts.firstReview);
       break;
-    // A plan's detail carries all its figures.
+    // These details carry all their figures.
+    case 'judgement':
     case 'steps':
     case 'orders':
     case 'planCorrections':
@@ -446,6 +461,14 @@ export function dimensionLines(dimension: Dimension, facts: Partial<ChainFacts> 
       } else if (cost !== null) {
         lines.push(t(`${K}.line.cost`, { cost: costText(cost) }));
       }
+      break;
+    }
+    case 'judgement': {
+      const judgement = str(f, 'judgement');
+      if (judgement === 'success' || judgement === 'failure') lines.push(t(`${K}.judgement.${judgement}`));
+      const met = num(f, 'criteriaMet');
+      const total = num(f, 'criteriaTotal');
+      if (met !== null && total !== null) lines.push(t(`${K}.line.criteria`, { met, total }));
       break;
     }
     case 'verdictReadable':
@@ -555,6 +578,13 @@ export function deductionSentence(key: DimensionKey | null, detail: DimensionDet
       const cost = num(f, 'costUsd');
       const median = num(f, 'medianUsd');
       if (cost !== null && median !== null) what = t(`${K}.deduction.costly`, { cost: costText(cost), usual: costText(median) });
+      break;
+    }
+    case 'judgement': {
+      const met = num(f, 'criteriaMet');
+      const total = num(f, 'criteriaTotal');
+      if (str(f, 'judgement') === 'failure') what = t(`${K}.deduction.judgedFailure`);
+      else if (met !== null && total !== null) what = t(`${K}.deduction.criteria`, { met, total });
       break;
     }
     case 'verdictReadable':

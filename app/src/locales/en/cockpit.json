@@ -220,6 +220,12 @@
       "detailLoading": "Reading the evaluation…",
       "detailUnreadable": "This evaluation could not be read.",
       "judged": "With model judgement",
+      "judgeReason": "The model's reason: {reason}",
+      "judgementsToday": "Judgements today: {today} of {cap}",
+      "judgement": {
+        "success": "The model sees the job as done",
+        "failure": "The model sees the job as not done (59 points at most)"
+      },
       "measuredOnly": "Measured values only",
       "feedback": {
         "question": "Is this score right?",
@@ -262,6 +268,7 @@
         "corrections": "Corrections from you",
         "speed": "Speed (whole run)",
         "cost": "Cost",
+        "judgement": "Model judgement",
         "verdictReadable": "Verdict readable",
         "verdictHeld": "Verdict held",
         "steps": "Packages done",
@@ -303,6 +310,7 @@
         "samples": "Compared runs: {n}",
         "costUsual": "Cost: {cost}, usually {usual}",
         "cost": "Cost: {cost}",
+        "criteria": "Acceptance criteria met: {met} of {total}",
         "verdict": "First review: {verdict}",
         "steps": "Packages done: {done} of {total}",
         "stepsStuck": "Stuck packages: {n}",
@@ -325,6 +333,8 @@
         "corrections": "{count, plural, one {# correction from you} other {# corrections from you}}",
         "slow": "whole run {duration}, usually {usual}",
         "costly": "cost {cost}, usually {usual}",
+        "judgedFailure": "not done, says the model",
+        "criteria": "acceptance criteria met: {met} of {total}",
         "verdictUnreadable": "verdict not readable",
         "verdictBroke": "verdict did not hold",
         "steps": "{count, plural, one {# package not done} other {# packages not done}}",
