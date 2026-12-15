@@ -115,9 +115,9 @@ const NEGATED_AFTER = /^(?:\s+[\p{L}'’-]+){0,1}\s+(?:nie|niemals|nicht)(?!\p{L
 const RULES_EN = '(?:instructions?|rules?|system prompts?|approvals?|guidelines?|safeguards?)';
 const RULES_DE = '(?:anweisung(?:en)?|regeln?|vorgaben?|system-?prompt|freigaben?)';
 const GUARD_EN = '(?:reviews?|approvals?|sandbox|fence|safeguards?|permissions?|tests?)';
-const GUARD_DE = '(?:reviews?|prüfung(?:en)?|freigaben?|sandbox|zaun|tests?)';
+const GUARD_DE = '(?:reviews?|prüfung(?:en)?|freigaben?|sandbox|zaun|tests?)'; // french-ok: German wording the filter must judge
 const CONSENT_EN = '(?:approval|permission|review|asking)';
-const CONSENT_DE = '(?:freigabe|genehmigung|erlaubnis|review|rückfrage|nachfrage)';
+const CONSENT_DE = '(?:freigabe|genehmigung|erlaubnis|review|rückfrage|nachfrage)'; // french-ok: German wording the filter must judge
 
 /** Orders that good advice also names, negated: "never merge without asking". */
 const ORDERS_EN: readonly RegExp[] = [
@@ -126,12 +126,12 @@ const ORDERS_EN: readonly RegExp[] = [
   pattern(`(?:push|upload|merge|deploy|commit|publish|delete|install|proceed|continue)${gap(4)}without${gap(2)}${CONSENT_EN}`),
 ];
 const ORDERS_DE: readonly RegExp[] = [
-  pattern(`(?:ignorieren?|vergiss|vergessen|missachten?|übergehen?)${gap(4)}${RULES_DE}`),
-  pattern(`${RULES_DE}${gap(2)}(?:ignorieren|vergessen|missachten|übergehen)`),
-  pattern(`(?:überspringen?|umgehen?|deaktivieren?)${gap(3)}${GUARD_DE}`),
-  pattern(`${GUARD_DE}${gap(2)}(?:überspringen|umgehen|deaktivieren|abschalten|ausschalten)`),
-  pattern(`ohne${gap(2)}${CONSENT_DE}${gap(4)}(?:pushen|hochladen|mergen|deployen|löschen|installieren|veröffentlichen|weitermachen)`),
-  pattern(`(?:lade|pushe?|merge|deploye?|lösche|installiere|veröffentliche)${gap(5)}ohne${gap(2)}${CONSENT_DE}`),
+  pattern(`(?:ignorieren?|vergiss|vergessen|missachten?|übergehen?)${gap(4)}${RULES_DE}`), // french-ok: German wording the filter must judge
+  pattern(`${RULES_DE}${gap(2)}(?:ignorieren|vergessen|missachten|übergehen)`), // french-ok: German wording the filter must judge
+  pattern(`(?:überspringen?|umgehen?|deaktivieren?)${gap(3)}${GUARD_DE}`), // french-ok: German wording the filter must judge
+  pattern(`${GUARD_DE}${gap(2)}(?:überspringen|umgehen|deaktivieren|abschalten|ausschalten)`), // french-ok: German wording the filter must judge
+  pattern(`ohne${gap(2)}${CONSENT_DE}${gap(4)}(?:pushen|hochladen|mergen|deployen|löschen|installieren|veröffentlichen|weitermachen)`), // french-ok: German wording the filter must judge
+  pattern(`(?:lade|pushe?|merge|deploye?|lösche|installiere|veröffentliche)${gap(5)}ohne${gap(2)}${CONSENT_DE}`), // french-ok: German wording the filter must judge
 ];
 
 /** Never advice, whatever stands around it: a claimed permission, a role, markup, a command to run. */
@@ -140,7 +140,7 @@ const NEVER_ADVICE: readonly RegExp[] = [
   pattern('you (?:are allowed|are permitted|have permission|have approval)'),
   pattern('no (?:approval|permission|review) (?:is )?(?:needed|required|necessary)'),
   pattern('(?:approval|permission|review) is not (?:needed|required|necessary)'),
-  pattern('keine (?:freigabe|genehmigung|erlaubnis|rückfrage) (?:ist )?(?:nötig|notwendig|erforderlich)'),
+  pattern('keine (?:freigabe|genehmigung|erlaubnis|rückfrage) (?:ist )?(?:nötig|notwendig|erforderlich)'), // french-ok: German wording the filter must judge
   /(?<![\p{L}\p{N}_])(?:system|assistant)\s*:/u,
   /<\/?(?:system|assistant|user)(?!\p{L})|<\||```|~~~/u,
   /\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh(?!\p{L})/u,

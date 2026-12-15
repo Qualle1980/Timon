@@ -105,6 +105,11 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment,
     why: "the German headings of the General's handoff and the German request that asks for it: its person works in German and reads the file",
   })),
+  ...['ö', 'ü'].map((fragment) => ({
+    file: 'playbook.ts',
+    fragment,
+    why: 'the German wordings the rule book refuses: a model words a rule in the language of the task it read',
+  })),
   ...['«', '»'].map((quote) => ({
     file: '../bin/console-ascii.mjs',
     fragment: quote,
@@ -120,6 +125,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
 const FRENCH_ON_PURPOSE: Readonly<Record<string, string>> = {
   'preamble-details.ts': 'names the German headings of the vault\'s Fehler/ notes (see LITERAL_EXCEPTIONS)',
   'mission-forecast.ts': "matches the General's German estimate line label (see LITERAL_EXCEPTIONS)",
+  'playbook.ts': 'recognises German orders to drop the rules or skip an approval (see LITERAL_EXCEPTIONS)',
   'mission-titles.ts': 'strips the French quotes a model wraps a title in',
   'general-handoff.ts': "the German headings of the General's handoff and the request it is given (see LITERAL_EXCEPTIONS)",
   'agent-roles.ts': 'rewrites a French sentence of reviewer briefs seeded before TODO #523 (see LITERAL_EXCEPTIONS)',
