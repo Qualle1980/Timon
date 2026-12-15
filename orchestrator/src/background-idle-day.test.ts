@@ -114,6 +114,10 @@ function seed(): { chat: string; taskMission: string; failingTask: string } {
   const finishedTask = randomUUID();
   dbApi.createTask(finishedTask, 'a finished task', 'idle.worker', { type: 'code' });
   dbApi.updateTaskStatus(finishedTask, 'DONE', { doneComment: 'done' });
+  // The merge step the daemon recorded is the job's evidence: a job with none is not sent to a model.
+  const mergeTask = randomUUID();
+  dbApi.createTask(mergeTask, 'merge a finished task', 'idle.worker', { type: 'merge', deps: [finishedTask], parentTaskId: finishedTask });
+  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = 'abc123' WHERE id = ?`).run(mergeTask);
   recordRulesShown(finishedTask, ['a-rule']);
   return { chat, taskMission, failingTask };
 }

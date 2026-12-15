@@ -176,7 +176,15 @@ export interface EvaluationSummary {
   /** The General's work plans that ended in the window. */
   plans: { averageScore: number | null; evaluated: number; recent: EvaluationListItem[] };
   /** Jobs a model was asked about today (UTC). `allowed`: the setting lets it be asked at all. */
-  judgements: { today: number; cap: number; allowed: boolean };
+  judgements: {
+    today: number; cap: number; allowed: boolean;
+    /** A pass is asking the model now. */
+    running: boolean;
+    /** Jobs still to ask, as the next pass would pick them; 0 while the setting allows none. */
+    open: number;
+    /** The configured model as the catalogue names it; null when it names none. */
+    model: string | null;
+  };
   /** The digest chain verifies. */
   chainIntact: boolean;
 }

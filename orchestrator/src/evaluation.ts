@@ -24,7 +24,10 @@ import { bus, type BusEvent } from './bus.js';
 import { db, dbApi } from './db.js';
 import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
 import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
-import { JUDGE_MAX_AGE_MS, judgementOf, judgeJobs, judgeUsage, wasAsked, type JudgeDeps, type StoredJudgement } from './evaluation-judge.js';
+import {
+  hasRecordEvidence, isStepOfJob, JUDGE_MAX_AGE_MS, judgeJobs, judgeModelLabel, judgementOf, judgeRunning, judgeUsage, jobsToJudge,
+  STEP_TYPES, wasAsked, type JudgeDeps, type StoredJudgement,
+} from './evaluation-judge.js';
 import { reviewWaitingLessons } from './evaluation-lessons.js';
 import { listFinishedPlans, planOfChain, readPlanFacts } from './evaluation-plan-facts.js';
 import { scorePlan, type PlanFacts } from './evaluation-plan-rubric.js';
@@ -291,7 +294,7 @@ export function evaluateChainSafely(taskId: string, trigger: EvaluationTrigger):
 
 /** Catches up every job, then every plan, that ended since `sinceMs`; the events are only the fast path. */
 export function sweepEvaluations(sinceMs: number, now: number = Date.now()): number {
-  let written = 0;
+  let written = withdrawStepOpinions(now);
   for (const root of listFinishedChainRoots(sinceMs)) {
     try {
       written += evaluateChain(root, 'sweep', now);
@@ -305,6 +308,46 @@ export function sweepEvaluations(sinceMs: number, now: number = Date.now()): num
       written += evaluatePlan(plan, 'sweep', now);
     } catch (err) {
       console.error(`[evaluation] sweep could not evaluate plan ${plan}: ${(err as Error).message}`);
+    }
+  }
+  return written;
+}
+
+const selectStepOpinions = db.prepare(
+  `SELECT e.subject_id AS id FROM evaluations e
+     INNER JOIN tasks t ON t.id = e.subject_id
+    WHERE e.subject_kind = 'chain' AND e.role = 'builder' AND e.judged = 1
+      AND t.type IN (${STEP_TYPES.map((type) => `'${type}'`).join(', ')})
+      AND e.revision = (SELECT MAX(revision) FROM evaluations
+                         WHERE subject_kind = e.subject_kind AND subject_id = e.subject_id AND role = e.role)`,
+);
+
+/**
+ * A merge, doc or review task was once asked about as a job of its own, and its record held no
+ * evidence: the model said "failure". `judgementOf` no longer counts such an opinion, so scoring
+ * these jobs again appends a revision without it (the rows stay, the chain stays intact), then the
+ * plans that hold them. Whatever the age of the job, and whether or not a model may be asked now.
+ * Idempotent: once the current revision carries no opinion, the query finds nothing.
+ */
+export function withdrawStepOpinions(now: number = Date.now()): number {
+  const roots = (selectStepOpinions.all() as { id: string }[]).map((row) => row.id);
+  if (roots.length === 0) return 0;
+  let written = 0;
+  const plans = new Set<string>();
+  for (const root of roots) {
+    try {
+      written += evaluateChain(root, 'sweep', now);
+      const plan = planOfChain(root);
+      if (plan) plans.add(plan);
+    } catch (err) {
+      console.error(`[evaluation] could not score job ${root} again without its opinion: ${(err as Error).message}`);
+    }
+  }
+  for (const plan of plans) {
+    try {
+      written += evaluatePlan(plan, 'sweep', now);
+    } catch (err) {
+      console.error(`[evaluation] could not score plan ${plan} again: ${(err as Error).message}`);
     }
   }
   return written;
@@ -325,6 +368,23 @@ function onIntegrationChanged(integrationId: string): void {
   if (recordIntegrationCi(integrationId)) rescore(chainRootsOfIntegration(integrationId), 'ci');
 }
 
+/** The finished jobs of the last days the model has not looked at in their present state. */
+function judgeCandidates(now: number): ChainFacts[] {
+  return listFinishedChainRoots(now - JUDGE_MAX_AGE_MS)
+    // A merge, doc or review task is a step of a job, whose own root is listed as well.
+    .filter((root) => !isStepOfJob({ taskType: dbApi.getTask(root)?.type ?? null }))
+    .map((root) => readChainFacts(root, { ciOf: ciOfChain, now }))
+    .filter((f): f is ChainFacts => f !== null && f.outcome !== 'waiting' && f.outcome !== 'cancelled' && !wasAsked(f, now));
+}
+
+/**
+ * How many jobs the next pass would ask about, as it would pick them (same selection as
+ * `judgeFinishedJobs`; a job with no evidence is withheld and does not wait). Nothing is asked.
+ */
+function openJudgements(now: number): number {
+  return jobsToJudge(judgeCandidates(now), now).filter((f) => hasRecordEvidence(f.rootTaskId)).length;
+}
+
 /**
  * Asks the model about the last days' jobs, when it may, and scores
  * those again. Returns how many now carry an opinion.
@@ -333,10 +393,7 @@ export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<
   const now = deps.now?.() ?? Date.now();
   const { today, cap } = judgeUsage(now);
   if (today >= cap) return 0;
-  const jobs = listFinishedChainRoots(now - JUDGE_MAX_AGE_MS)
-    .map((root) => readChainFacts(root, { ciOf: ciOfChain, now }))
-    .filter((f): f is ChainFacts => f !== null && f.outcome !== 'waiting' && f.outcome !== 'cancelled' && !wasAsked(f, now));
-  const judged = await judgeJobs(jobs, deps);
+  const judged = await judgeJobs(judgeCandidates(now), deps);
   rescore(judged, 'judge');
   return judged.length;
 }
@@ -495,6 +552,16 @@ export function evaluationTrial(now: number): boolean {
   return firstAt !== null && now - firstAt < TRIAL_DAYS * DAY_MS;
 }
 
+function judgementsOf(now: number): EvaluationSummary['judgements'] {
+  const usage = judgeUsage(now);
+  return {
+    ...usage,
+    running: judgeRunning(),
+    open: usage.allowed && usage.cap > 0 ? openJudgements(now) : 0,
+    model: judgeModelLabel(),
+  };
+}
+
 /** The tile's figures over the last days, for one person. */
 export function evaluationSummary(viewerId: string, now: number = Date.now()): EvaluationSummary {
   const since = now - SUMMARY_WINDOW_DAYS * DAY_MS;
@@ -516,7 +583,7 @@ export function evaluationSummary(viewerId: string, now: number = Date.now()): E
     agreementRate: agreementRate(viewerId, since),
     recent: builders.slice(0, RECENT).map(itemOf),
     plans: { averageScore: averageOf(plans), evaluated: plans.length, recent: plans.slice(0, RECENT).map(itemOf) },
-    judgements: judgeUsage(now),
+    judgements: judgementsOf(now),
     chainIntact: verifyEvaluationChain(),
   };
 }

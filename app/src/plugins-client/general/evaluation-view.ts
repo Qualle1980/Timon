@@ -119,7 +119,15 @@ export interface EvaluationSummary {
   /** The General's work plans; absent from a daemon that does not score them. */
   plans?: PlanEvaluations;
   /** Jobs a model was asked about today; absent from a daemon that asks none. */
-  judgements?: { today: number; cap: number; allowed: boolean };
+  judgements?: {
+    today: number; cap: number; allowed: boolean;
+    /** A pass is asking the model now; absent from an older daemon. */
+    running?: boolean;
+    /** Jobs still to ask; absent from an older daemon. */
+    open?: number;
+    /** The configured model's display name; absent or null when it has none. */
+    model?: string | null;
+  };
   chainIntact: boolean;
 }
 
@@ -237,7 +245,10 @@ function isJudgements(value: unknown): value is NonNullable<EvaluationSummary['j
   return isRecord(value)
     && typeof value.today === 'number'
     && typeof value.cap === 'number'
-    && typeof value.allowed === 'boolean';
+    && typeof value.allowed === 'boolean'
+    && (value.running === undefined || typeof value.running === 'boolean')
+    && (value.open === undefined || (typeof value.open === 'number' && Number.isFinite(value.open) && value.open >= 0))
+    && (value.model === undefined || value.model === null || typeof value.model === 'string');
 }
 
 function isPlanEvaluations(value: unknown): value is PlanEvaluations {
