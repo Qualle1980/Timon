@@ -22,6 +22,8 @@ export type BackupRequest = {
   occurrence: number | null;
   retention: BackupRetention;
   tarPin: string | null;
+  /** A second run on one day takes the place of that day's archive, once its own is verified. */
+  replace?: boolean;
 };
 
 export type BackupReply =
@@ -132,8 +134,8 @@ function writeReceipt(dir: string, receipt: Receipt): void {
   }
 }
 
-function publish(dir: string, partial: string, out: string): void {
-  if (exists(out)) throw new Error(`Backup archive already exists: ${out}`);
+function publish(dir: string, partial: string, out: string, replace = false): void {
+  if (exists(out) && !replace) throw new Error(`Backup archive already exists: ${out}`);
   renameSync(partial, out);
   syncDir(dir);
 }
@@ -155,7 +157,7 @@ function discardAttempt(dir: string, instance: string, partialName: string, out:
 }
 
 function performBackup(dir: string, request: BackupRequest): BackupReply {
-  const { when, occurrence, retention, tarPin } = request;
+  const { when, occurrence, retention, tarPin, replace = false } = request;
   const instance = instanceId(TIMON_HOME);
   const pending = readReceipt(dir, instance);
   if (pending && pending.occurrence === occurrence) {
@@ -175,7 +177,11 @@ function performBackup(dir: string, request: BackupRequest): BackupReply {
   const name = backupArchiveName(date);
   if (!BACKUP_ARCHIVE_RE.test(name) || (occurrence !== null && when < occurrence)) throw new Error('Invalid backup date');
   const out = join(dir, name);
-  if (exists(out)) throw new Error(`Backup archive already exists without a matching receipt: ${out}`);
+  if (exists(out)) {
+    if (!replace) throw new Error(`Backup archive already exists without a matching receipt: ${out}`);
+    // Only a plain file of ours is ever replaced, and only by the rename of a verified archive.
+    closeSync(openRegular(out));
+  }
   const partialName = `${name}.${randomUUID()}${BACKUP_PARTIAL_SUFFIX}`;
   const partial = join(dir, partialName);
   const prune = () => {
@@ -212,8 +218,10 @@ function performBackup(dir: string, request: BackupRequest): BackupReply {
       writeReceipt(dir, { version: 1, instance, occurrence, startedAt: when, name, partial: partialName,
         bytes: result.bytes, sha256 });
     }
-    publish(dir, partial, out);
+    publish(dir, partial, out, replace);
   } catch (err) {
+    // With the day's earlier archive still in place, only this attempt's own file goes.
+    if (replace) rmSync(partial, { force: true });
     // A failure here repeats on a retry, and each retry is a full export:
     // this occurrence fails, the next one tries again.
     discardAttempt(dir, instance, partialName, out);

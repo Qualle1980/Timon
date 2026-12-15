@@ -73,6 +73,16 @@ export function shouldShowMorningReport(run: WorkdayRun | null | undefined, nowM
   return ended <= nowMs;
 }
 
+/** The day a run was started, as seen from now on this computer's calendar. */
+export function reportDay(run: WorkdayRun, nowMs: number = Date.now()): 'today' | 'yesterday' | 'earlier' {
+  const started = new Date(run.startedAt);
+  const now = new Date(nowMs);
+  // Calendar days, not 24-hour steps: 23:50 is yesterday ten minutes later, and a clock change moves no day.
+  if (started.toDateString() === now.toDateString()) return 'today';
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  return started.toDateString() === yesterday.toDateString() ? 'yesterday' : 'earlier';
+}
+
 export function runDurationMs(run: WorkdayRun): number | null {
   const start = Date.parse(run.startedAt);
   const end = run.endedAt ? Date.parse(run.endedAt) : NaN;

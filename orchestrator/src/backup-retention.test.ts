@@ -3,7 +3,7 @@
  * `TIMON_BACKUP_MAX_AGE_DAYS`), pruned right after each archive, instead of a
  * hard-coded 7.
  */
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -137,6 +137,29 @@ test('a failed export leaves no archive under the day name and evicts nothing', 
   assert.deepEqual(readdirSync(dir).filter((name) => !name.startsWith('.')).sort(), archivesIn(dir));
   assert.equal(archivesIn(dir).length, 7);
   assert.equal(archivesIn(dir)[6], 'timon-2026-08-21.tar.gz');
+});
+
+test('a second backup on one day: refused as before, or the later one takes its place when asked', async () => {
+  const dir = resetBackupDir();
+  const day = new Date(2026, 7, 22, 17, 21, 0);
+  const out = join(dir, 'timon-2026-08-22.tar.gz');
+  writeFileSync(out, 'earlier');
+  await assert.rejects(runNightlyBackup(day), /already exists/);
+  assert.equal(readFileSync(out, 'utf8'), 'earlier');
+  const result = await runNightlyBackup(day, { replace: true });
+  assert.equal(result.out, out);
+  assert.deepEqual([...readFileSync(out).subarray(0, 2)], [0x1f, 0x8b], 'a real archive now');
+  assert.deepEqual(archivesIn(dir), ['timon-2026-08-22.tar.gz']);
+});
+
+test('a failed second backup keeps the earlier archive of the day', async (t) => {
+  const dir = resetBackupDir();
+  const out = join(dir, 'timon-2026-08-22.tar.gz');
+  writeFileSync(out, 'earlier');
+  failTar(t);
+  await assert.rejects(runNightlyBackup(new Date(2026, 7, 22, 23, 0, 0), { replace: true }), /tar failed/);
+  assert.equal(readFileSync(out, 'utf8'), 'earlier');
+  assert.deepEqual(readdirSync(dir).filter((name) => !name.startsWith('.')), ['timon-2026-08-22.tar.gz']);
 });
 
 test('an unfinished export is not counted and is cleared by the next run', async () => {

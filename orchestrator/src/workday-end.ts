@@ -444,7 +444,8 @@ export function defaultAdvanceBackupNextRun(): void {
 }
 
 async function defaultBackup(): Promise<{ out: string; bytes: number }> {
-  const result = await runNightlyBackup(new Date(nowMs()));
+  // The button may be pressed twice on one day: the later state replaces the earlier archive.
+  const result = await runNightlyBackup(new Date(nowMs()), { replace: true });
   return { out: result.out, bytes: result.bytes };
 }
 

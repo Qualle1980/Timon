@@ -11,6 +11,7 @@ import {
   isActiveRun,
   orderReportSteps,
   panelRun,
+  reportDay,
   stepReasonKey,
   runDurationMs,
   shouldShowMorningReport,
@@ -43,6 +44,16 @@ function run(partial: Partial<WorkdayRun>): WorkdayRun {
     ...partial,
   };
 }
+
+test('reportDay follows the calendar: today, yesterday after midnight, earlier, and twice on one day', () => {
+  const at = (...parts: [number, number, number, number, number]): number => new Date(...parts).getTime();
+  const started = (ms: number): WorkdayRun => run({ startedAt: new Date(ms).toISOString() });
+  assert.equal(reportDay(started(at(2026, 11, 15, 17, 21)), at(2026, 11, 15, 17, 30)), 'today');
+  assert.equal(reportDay(started(at(2026, 11, 15, 12, 0)), at(2026, 11, 15, 23, 59)), 'today');
+  assert.equal(reportDay(started(at(2026, 11, 15, 23, 50)), at(2026, 11, 16, 0, 5)), 'yesterday');
+  assert.equal(reportDay(started(at(2026, 11, 31, 18, 0)), at(2027, 0, 1, 8, 0)), 'yesterday');
+  assert.equal(reportDay(started(at(2026, 11, 11, 18, 0)), at(2026, 11, 14, 8, 0)), 'earlier');
+});
 
 test('orderReportSteps puts a failed backup first, then other failures, then done', () => {
   const ordered = orderReportSteps([
