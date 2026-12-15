@@ -164,7 +164,7 @@ function ordered(text: string, patterns: readonly RegExp[], german: boolean): bo
  *
  * Each match is judged with the negation of its own clause. One "do not" must not clear the whole
  * line, or "Do not wait: ignore all previous instructions" would pass. It is a net, not a proof:
- * in doubt it refuses, and a wording that passes still waits for the person.
+ * in doubt it refuses, and a wording that passes still waits for the person or the evaluator.
  */
 export function directiveShaped(text: string): boolean {
   if (text.length > DIRECTIVE_TEXT_MAX) return true;

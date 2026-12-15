@@ -29,6 +29,8 @@ export type LessonRuleLine = {
   shown: number;
   misses: number;
   pinned: boolean;
+  /** When the evaluator took this wording over by itself, and what tasks were shown before; null when it did not. */
+  adopted: { at: number; before: string | null } | null;
 };
 
 /** Pinned rules come first, so that none of them (`PINNED_MAX`) falls out of the list. */
@@ -96,11 +98,11 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
     `SELECT COUNT(*) AS n, COALESCE(SUM(dormant_at IS NULL), 0) AS used FROM lesson_patterns WHERE state = 'rule'`,
   ).get() as { n: unknown; used: unknown };
   const recent = db.prepare(
-    `SELECT id, advice, occurrences, last_at, helpful, harmful, unhelped, pinned_at,
+    `SELECT id, advice, occurrences, last_at, helpful, harmful, unhelped, pinned_at, adopted_at, advice_before,
             (SELECT COUNT(*) FROM lesson_rule_shown s WHERE s.pattern_id = lesson_patterns.id) AS shown
        FROM lesson_patterns
       WHERE state = 'rule' AND dormant_at IS NULL
-      ORDER BY (pinned_at IS NULL) ASC, last_at DESC, id ASC
+      ORDER BY (pinned_at IS NULL) ASC, MAX(last_at, COALESCE(adopted_at, 0)) DESC, id ASC
       LIMIT ?`,
   ).all(RULES_LISTED) as Record<string, unknown>[];
   return {
@@ -125,6 +127,8 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
       shown: num(row.shown),
       misses: num(row.unhelped),
       pinned: row.pinned_at !== null,
+      adopted: row.adopted_at === null ? null
+        : { at: num(row.adopted_at), before: typeof row.advice_before === 'string' ? row.advice_before : null },
     })),
     awaitingWording: patternsAwaitingWording(5).map((row) => ({
       id: row.id,

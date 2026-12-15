@@ -10,8 +10,9 @@
  * A work plan of the General is scored the same way once it ended
  * (`evaluation-plan-facts.ts` → `evaluation-plan-rubric.ts`, subject `plan`).
  *
- * Where the figures leave doubt, a small model may add an opinion
- * (`evaluation-judge.ts`), a few times a day and only while the person allows it.
+ * A model adds its opinion on every job (`evaluation-judge.ts`) and looks once a
+ * day at the wordings that wait (`evaluation-lessons.ts`), only while the person
+ * allows it.
  *
  * This file is the only one that writes `evaluations` (guarded by
  * `evaluation-write-guard.test.ts`). No route and no agent tool writes it. An
@@ -24,6 +25,7 @@ import { db, dbApi } from './db.js';
 import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
 import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
 import { JUDGE_MAX_AGE_MS, judgementOf, judgeJobs, judgeUsage, wasAsked, type JudgeDeps, type StoredJudgement } from './evaluation-judge.js';
+import { reviewWaitingLessons } from './evaluation-lessons.js';
 import { listFinishedPlans, planOfChain, readPlanFacts } from './evaluation-plan-facts.js';
 import { scorePlan, type PlanFacts } from './evaluation-plan-rubric.js';
 import { scoreChain } from './evaluation-rubric.js';
@@ -324,7 +326,7 @@ function onIntegrationChanged(integrationId: string): void {
 }
 
 /**
- * Asks the model about the last days' doubtful jobs, when it may, and scores
+ * Asks the model about the last days' jobs, when it may, and scores
  * those again. Returns how many now carry an opinion.
  */
 export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<number> {
@@ -332,12 +334,24 @@ export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<
   const { today, cap } = judgeUsage(now);
   if (today >= cap) return 0;
   const jobs = listFinishedChainRoots(now - JUDGE_MAX_AGE_MS)
-    .filter((root) => !wasAsked(root))
     .map((root) => readChainFacts(root, { ciOf: ciOfChain, now }))
-    .filter((f): f is ChainFacts => f !== null && f.outcome !== 'waiting' && f.outcome !== 'cancelled');
+    .filter((f): f is ChainFacts => f !== null && f.outcome !== 'waiting' && f.outcome !== 'cancelled' && !wasAsked(f, now));
   const judged = await judgeJobs(jobs, deps);
   rescore(judged, 'judge');
   return judged.length;
+}
+
+const selectLastBuilder = db.prepare(
+  `SELECT agent_name AS agent FROM evaluations WHERE subject_kind = 'chain' AND role = 'builder' AND agent_name IS NOT NULL
+    ORDER BY rowid DESC LIMIT 1`,
+);
+
+/** The model's part of a sweep: the finished jobs, then what they left waiting for the rule book. */
+export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<void> {
+  await judgeFinishedJobs(deps);
+  // The question is about no job: it runs under the agent last scored, whose settings are known to load.
+  const agent = (selectLastBuilder.get() as { agent: string } | undefined)?.agent;
+  if (agent) await reviewWaitingLessons(agent, deps);
 }
 
 /**
@@ -353,7 +367,7 @@ export function watchEvaluations(): () => void {
       const since = lastSweep === null ? now - FIRST_SWEEP_DAYS * DAY_MS : lastSweep - SWEEP_OVERLAP_MS;
       sweepEvaluations(since, now);
       lastSweep = now;
-      judgeFinishedJobs().catch((err: unknown) => {
+      askTheModel().catch((err: unknown) => {
         console.error(`[evaluation] the model's opinions failed: ${(err as Error).message}`);
       });
     } catch (err) {
