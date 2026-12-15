@@ -1,4 +1,4 @@
 ---
 type: added
 ---
-Where the measured figures leave doubt about a finished job, a small model can now add an opinion to its score, at most five times a day and only once you list `evaluation_judge` in **Background model calls**. It may suggest a rule, which waits in the Learning tile until you take it over.
+An independent model can now add its opinion to the score of every finished job, once you list `evaluation_judge` in **Background model calls**. Once a day it also looks at the rules that wait in the Learning tile and takes over those it finds right; each one is marked there, and **Take back** undoes it.

@@ -16,6 +16,7 @@
     "lessons_pin_limit": "At most ten rules can be pinned. Unpin one first.",
     "lessons_no_wording": "No wording is waiting on this pattern.",
     "lessons_not_quiet": "This rule is not resting.",
+    "lessons_not_adopted": "The evaluator took nothing over here.",
     "lessons_skill_not_found": "This learned skill no longer exists.",
     "lessons_skill_invalid": "This learned skill needs a text of at most 16,000 characters, and approving it needs the digest of the text you read.",
     "lessons_skill_forbidden_metadata": "A learned skill is plain guidance: no front matter, no allowed-tools and no command run on loading.",

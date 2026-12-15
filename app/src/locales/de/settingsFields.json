@@ -371,15 +371,15 @@
     },
     "TIMON_EVALUATION_ENABLED": {
       "label": "Fertige Aufträge bewerten",
-      "description": "Wenn ein Auftrag endet (fertig, gemergt oder gescheitert), bewertet Timon ihn mit 0 bis 100 Punkten aus Messwerten, die es selbst aufgezeichnet hat: Ergebnis, Review-Runden und gescheiterte Läufe, die Prüfungen des Pull Requests, deine Korrekturen sowie Dauer und Kosten im Vergleich zu üblichen Aufträgen derselben Art. Was ein Agent über seine eigene Arbeit schreibt, zählt nicht. Wo diese Messwerte Zweifel lassen, darf ein kleines Modell ein Urteil ergänzen, aber nur, solange der Grund evaluation_judge bei den Hintergrund-Modellaufrufen erlaubt ist. Die Kachel „Bewertung“ zeigt die Punkte; die Aufzeichnung wächst nur und meldet, wenn eine Zeile verändert wurde. Aus (Standard) = es wird nichts bewertet."
+      "description": "Wenn ein Auftrag endet (fertig, gemergt oder gescheitert), bewertet Timon ihn mit 0 bis 100 Punkten aus Messwerten, die es selbst aufgezeichnet hat: Ergebnis, Review-Runden und gescheiterte Läufe, die Prüfungen des Pull Requests, deine Korrekturen sowie Dauer und Kosten im Vergleich zu üblichen Aufträgen derselben Art. Was ein Agent über seine eigene Arbeit schreibt, zählt nicht. Zu jedem Auftrag ergänzt ein Modell sein Urteil, aber nur, solange der Grund evaluation_judge bei den Hintergrund-Modellaufrufen erlaubt ist. Die Kachel „Bewertung“ zeigt die Punkte; die Aufzeichnung wächst nur und meldet, wenn eine Zeile verändert wurde. Aus (Standard) = es wird nichts bewertet."
     },
     "TIMON_EVALUATION_MODEL": {
       "label": "Bewertungsmodell",
-      "description": "Kleines Modell, das ein Urteil über fertige Aufträge abgibt, die die Messwerte nicht klären: wenn ein Review, der General oder du etwas beanstandet hat, wenn dem Auftrag Regeln gezeigt wurden, und jeden zehnten anderen. Es läuft nur, solange der Grund evaluation_judge bei den Hintergrund-Modellaufrufen erlaubt ist, und ohne Werkzeuge. Ein Auftrag, den es als gescheitert beurteilt, bekommt höchstens 59 Punkte; einen gescheiterten Auftrag wertet es nie auf. Eine Regel, die es vorschlägt, wartet auf dich."
+      "description": "Modell, das zu jedem fertigen Auftrag ein Urteil abgibt, unabhängig von den Agenten, die ihn erledigt haben. Es läuft nur, solange der Grund evaluation_judge bei den Hintergrund-Modellaufrufen erlaubt ist, und ohne Werkzeuge. Ein Auftrag, den es als gescheitert beurteilt, bekommt höchstens 59 Punkte; einen gescheiterten Auftrag wertet es nie auf. Einmal am Tag sieht es sich auch die wartenden Regeln an und übernimmt, was es richtig findet, höchstens drei neue; die Kachel „Lernen“ zeigt jede, und du nimmst sie mit einem Klick zurück. Deine eigenen Worte bleiben, wie du sie geschrieben hast."
     },
     "TIMON_EVALUATION_DAILY_MODEL_CALLS": {
       "label": "Bewertungs-Modellaufrufe pro Tag",
-      "description": "Höchstzahl der Aufträge, zu denen das Bewertungsmodell an einem Tag (UTC) gefragt werden darf. 0 = nie ein Modell."
+      "description": "Höchstzahl der Aufträge, zu denen das Bewertungsmodell an einem Tag (UTC) gefragt werden darf, die zweifelhaftesten zuerst. 0 = nie ein Modell."
     },
     "TIMON_VAULT_DUPES_WEEKLY": {
       "label": "Wöchentliche Prüfung des Vaults auf doppelte Notizen",

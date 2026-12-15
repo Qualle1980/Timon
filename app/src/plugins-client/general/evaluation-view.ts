@@ -19,6 +19,7 @@ export type ScoreWord = 'good' | 'medium' | 'weak';
 
 export type DimensionKey =
   | 'outcome'
+  | 'review'
   | 'rework'
   | 'ci'
   | 'corrections'
@@ -34,7 +35,7 @@ export type DimensionKey =
   | 'context';
 
 export const DIMENSION_KEYS: readonly DimensionKey[] = [
-  'outcome', 'rework', 'ci', 'corrections', 'speed', 'cost', 'judgement', 'verdictReadable', 'verdictHeld',
+  'outcome', 'review', 'rework', 'ci', 'corrections', 'speed', 'cost', 'judgement', 'verdictReadable', 'verdictHeld',
   'steps', 'orders', 'planCorrections', 'planSpeed', 'context',
 ];
 
@@ -397,6 +398,7 @@ function dimensionFigures(key: DimensionKey, detail: DimensionDetail, facts: Par
       put('verdict', str(detail, 'verdict', 'firstReview') ?? facts.firstReview);
       break;
     // These details carry all their figures.
+    case 'review':
     case 'judgement':
     case 'steps':
     case 'orders':
@@ -416,6 +418,14 @@ export function dimensionLines(dimension: Dimension, facts: Partial<ChainFacts> 
     case 'outcome': {
       const text = outcomeText(str(f, 'outcome'));
       if (text) lines.push(t(`${K}.line.outcome`, { outcome: text }));
+      break;
+    }
+    case 'review': {
+      const verdict = str(f, 'verdict');
+      if (verdict && REVIEWS.includes(verdict)) lines.push(t(`${K}.line.lastVerdict`, { verdict: t(`${K}.review.${verdict}`) }));
+      const met = num(f, 'criteriaMet');
+      const total = num(f, 'criteriaTotal');
+      if (met !== null && total !== null) lines.push(t(`${K}.line.criteria`, { met, total }));
       break;
     }
     case 'rework': {
@@ -546,6 +556,13 @@ export function deductionSentence(key: DimensionKey | null, detail: DimensionDet
     case 'outcome': {
       const outcome = str(f, 'outcome');
       what = outcome === 'failed' ? t(`${K}.deduction.failed`) : null;
+      break;
+    }
+    case 'review': {
+      const met = num(f, 'criteriaMet');
+      const total = num(f, 'criteriaTotal');
+      if (met !== null && total !== null && met < total) what = t(`${K}.deduction.criteria`, { met, total });
+      else if (str(f, 'verdict') === 'changes_requested') what = t(`${K}.deduction.refused`);
       break;
     }
     case 'rework': {

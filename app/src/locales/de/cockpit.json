@@ -165,6 +165,10 @@
       "modelCalls": "Modellaufrufe heute: {used} von {cap}",
       "queue": "Fehlgeschlagene Läufe: {failed}. Wartende: {queued}.",
       "ruleLine": "{advice}. {count}-mal gesehen, zuletzt am {when}.",
+      "adopted": "Vom Bewerter übernommen am {when}. Vorher: {before}",
+      "adoptedNew": "Vom Bewerter am {when} als neue Regel übernommen.",
+      "undo": "Zurücknehmen",
+      "undoHint": "Der frühere Wortlaut kommt zurück, eine neue Regel verschwindet. Der Bewerter lässt sie danach in Ruhe.",
       "ruleFigures": "Hilfreich {helpful} · schädlich {harmful} · gezeigt {shown} · nicht verhindert {misses}",
       "helps": "Hilft",
       "harms": "Schadet",
@@ -289,6 +293,7 @@
       },
       "dimension": {
         "outcome": "Ergebnis",
+        "review": "Letztes Review",
         "rework": "Nacharbeit",
         "ci": "CI",
         "corrections": "Korrekturen von dir",
@@ -324,6 +329,7 @@
       },
       "line": {
         "outcome": "Ergebnis: {outcome}",
+        "lastVerdict": "Letztes Review: {verdict}",
         "rounds": "Review-Runden: {n}",
         "failedRuns": "Gescheiterte Läufe: {n}",
         "quotaDeaths": "Kontingent-Abbrüche (nicht gezählt): {n}",
@@ -351,6 +357,7 @@
       },
       "deduction": {
         "sentence": "Größter Abzug: {what}",
+        "refused": "der Prüfer verlangte noch Änderungen",
         "failed": "Auftrag fehlgeschlagen",
         "rounds": "{count, plural, one {# Review-Runde} other {# Review-Runden}}",
         "failedRuns": "{count, plural, one {# gescheiterter Lauf} other {# gescheiterte Läufe}}",
