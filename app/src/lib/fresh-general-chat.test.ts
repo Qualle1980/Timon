@@ -6,7 +6,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { dispatchFreshGeneralChat, onFreshGeneralChat, queueFreshGeneralChat, takeQueuedFreshGeneralChat } from './fresh-general-chat';
+import {
+  dispatchFreshGeneralChat, dispatchOpenProjectChat, onFreshGeneralChat, onOpenProjectChat, queueFreshGeneralChat, queueOpenProjectChat,
+  takeQueuedFreshGeneralChat, takeQueuedOpenProjectChat,
+} from './fresh-general-chat';
 
 test('a card that listens takes the request; without one it reports nothing took it', () => {
   const target = new EventTarget();
@@ -36,7 +39,7 @@ test('the picker makes "New project" the board\'s state before it asks, and only
   assert.doesNotMatch(card, /MAIN_AGENT_CARD_ID/);
   // Switching to another agent of the card ends the blank view.
   assert.match(card, /initialFresh=\{blank\.active\}/);
-  assert.match(card, /setBlank\(\(b\) => \(\{ \.\.\.b, active: false \}\)\)/);
+  assert.match(card, /setBlank\(\(b\) => \(\{ \.\.\.b, turn: b\.turn \+ 1, active: false, open: null \}\)\)/);
 });
 
 test('"New project" sits above the scrolling list, so it never scrolls away', () => {
@@ -77,8 +80,44 @@ test('a project created by hand is picked, then the cockpit opens on it and the 
   assert.ok(block.indexOf('dispatchFreshGeneralChat(window, slug)') < block.indexOf('requestNavigation(focusHref(slug))'));
   const card = readFileSync(join(process.cwd(), 'src', 'plugins-client', 'agent-chat', 'agent-chat-card.tsx'), 'utf8');
   assert.match(card, /takeQueuedFreshGeneralChat\(\)/);
-  assert.match(card, /startProject=\{blank\.active \? blank\.project : null\}/);
+  // The board's project, else the one a blank chat was opened for ("New project": none).
+  assert.match(card, /startProject=\{showsMainAgent \? boardProject \?\? \(blank\.active \? blank\.project : null\) : null\}/);
   // The chat sends it with the first turn only.
   const chat = readFileSync(join(process.cwd(), 'src', 'app', 'chat', 'chat-client.tsx'), 'utf8');
   assert.match(chat, /if \(startProject && !contextSent\.current\) body\.project = startProject/);
+});
+
+test('a project pick asks the card for that project\'s chat; without a card nothing took it', () => {
+  const target = new EventTarget();
+  assert.equal(dispatchOpenProjectChat(target, 'calc'), false);
+  const seen: string[] = [];
+  const off = onOpenProjectChat(target, (project) => { seen.push(project); });
+  assert.equal(dispatchOpenProjectChat(target, 'calc'), true);
+  assert.equal(dispatchOpenProjectChat(target, ''), false, 'no project, no request');
+  off();
+  assert.deepEqual(seen, ['calc']);
+});
+
+test('a project chat asked for on another page waits once for the cockpit card', () => {
+  queueOpenProjectChat('calc', 1_000);
+  assert.deepEqual(takeQueuedOpenProjectChat(2_000), { project: 'calc' });
+  assert.equal(takeQueuedOpenProjectChat(2_000), null);
+  queueOpenProjectChat('calc', 1_000);
+  assert.equal(takeQueuedOpenProjectChat(1_000 + 60_000), null);
+});
+
+test('picking a project opens its chat, "All projects" leaves the chat alone, a board focus that merely changes reloads nothing', () => {
+  const picker = readFileSync(join(process.cwd(), 'src', 'components', 'cockpit', 'board-project-picker.tsx'), 'utf8');
+  const at = picker.indexOf('const pick = ');
+  const block = picker.slice(at, picker.indexOf('};', at));
+  assert.match(block, /if \(slug\) \{\s*openProjectChat\(slug, boardStorage\(\)\);\s*return;/);
+  assert.doesNotMatch(block.slice(block.indexOf('return;')), /openProjectChat|openFreshGeneralChat/);
+  const card = readFileSync(join(process.cwd(), 'src', 'plugins-client', 'agent-chat', 'agent-chat-card.tsx'), 'utf8');
+  // The card remounts only on an explicit request (event or queue), never on the board's focus changing.
+  assert.match(card, /onOpenProjectChat\(window, openProjectChat\)/);
+  assert.match(card, /openProject=\{openProject\}/);
+  assert.doesNotMatch(card, /useEffect\([^)]*boardProject[^)]*setBlank/s);
+  // A new conversation on a project belongs to the project: its context goes with the first message again.
+  const chat = readFileSync(join(process.cwd(), 'src', 'app', 'chat', 'chat-client.tsx'), 'utf8');
+  assert.match(chat, /contextSent\.current = false;\s*onFreshConversation/);
 });

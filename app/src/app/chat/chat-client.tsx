@@ -327,11 +327,12 @@ import { chatHref } from '@/lib/chat-island-params';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { apiErrorMessage } from '@/lib/api-error';
 import { isFenceRefusal } from '@/lib/mission-isolation';
+import { isGeneralBusyRefusal } from '@/lib/general-busy';
 import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/lib/places';
 import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
 import { ConversationMovedBar } from '@/components/chat/conversation-moved';
-import { cachedMovedTo, CONVERSATION_MOVED_EVENT, liveConversationMoveFollow, movedTarget } from '@/lib/conversation-moved';
+import { cachedMovedTo, CONVERSATION_MOVED_EVENT, liveConversationMoveFollow, lockingMoveTarget, movedTarget } from '@/lib/conversation-moved';
 import {
   CONTEXT_COMPACTED_EVENT,
   compactedContextTokens,
@@ -1234,6 +1235,7 @@ export function ChatClient({
   forcedMission,
   initialFresh = false,
   startProject = null,
+  openProject = null,
   compact = false,
   chromeComplet = false,
   setup = false,
@@ -1262,6 +1264,10 @@ export function ChatClient({
    *  daemon tells the agent which project is meant (the General then creates no second one).
    *  Not shown in the thread. Without it nothing changes. */
   startProject?: string | null;
+  /** Opens the last chat of this project instead of the owner's current conversation (no
+   *  `?mission=` named). None yet: a blank chat for the project. The lookup failing: a blank chat
+   *  for the project as well, never the chat of another one. */
+  openProject?: string | null;
   /** When true, hide global TopBar, both widget columns and compact
    *  paddings so the component fits inside a grid cell. */
   compact?: boolean;
@@ -3215,6 +3221,8 @@ export function ChatClient({
     setMissionAgent(null);
     setCurrentSessionId(null);
     freshStart.current = true;
+    // A conversation opened for a project tells the new thread about it again.
+    contextSent.current = false;
     onFreshConversation?.();
     taRef.current?.focus();
   }, [resetStream, hostAgentId, agentId, forcedAgent, forcedMission, compact, inIsland, router, onFreshConversation]);
@@ -3264,6 +3272,16 @@ export function ChatClient({
       // lookup, so the conversation no longer waits for the 300-row rail,
       // which fills beside it. The URL's id, when unknown, still goes through
       // the list below.
+      if (!missionParam && hostAgentId && openProject) {
+        const latest = await fetchLatestMission(hostAgentId, openProject);
+        if (cancelled) return;
+        void refreshMissions();
+        if (latest) { await bindMission(latest.id); return; }
+        // No chat for this project yet (null), or the lookup failed (undefined): blank, for it.
+        setMissionAgent(null);
+        freshStart.current = true;
+        return;
+      }
       if (!missionParam && hostAgentId) {
         const latest = await fetchLatestMission(hostAgentId);
         if (cancelled) return;
@@ -4050,13 +4068,18 @@ export function ChatClient({
     // the chat stays where it is, read-only, with its way to the current one.
     if (meta.type === CONVERSATION_MOVED_EVENT) {
       const to = movedTarget(payload);
+      // A person's own new chat only pauses this one: no lock, no "closed" notice, here too when the
+      // event is read back from the thread (the person can write on, and takes the General's place back).
+      const locked = lockingMoveTarget(payload) !== null;
       setLiveStats((s) => (s.generalHandoff === undefined ? s : { ...s, generalHandoff: undefined }));
-      setMessages((m) => [
-        ...m,
-        { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice: i18n('compact.conversationMoved') },
-      ]);
+      if (locked) {
+        setMessages((m) => [
+          ...m,
+          { id: crypto.randomUUID(), role: 'notice', t: fmtTimeAt(meta.timestamp), content: '', notice: i18n('compact.conversationMoved') },
+        ]);
+      }
       if (to) {
-        setMovedTo(to);
+        if (locked) setMovedTo(to);
         if (!replaying.current && ingestTarget.current === null) {
           const from = activeMissionId.current ?? currentMissionId;
           const follow = from
@@ -5277,6 +5300,8 @@ export function ChatClient({
 
     // Set when the launch was refused because a slot is taken for now: the catch below offers the way out.
     let slotBusy = false;
+    // Set when the General works in another chat and refused: nothing was sent, the text comes back.
+    let generalBusy = false;
     /** Build the spawn body with the right resume policy + image attachments. */
     // The daemon says WHY a spawn failed (binary missing, CLI too old, no
     // credentials…); a bare status hid that from the tester (TIM-0009).
@@ -5288,6 +5313,7 @@ export function ChatClient({
         try {
           const body: unknown = JSON.parse(text);
           if (isSlotBusyRefusal(body)) slotBusy = true;
+          if (isGeneralBusyRefusal(body)) { generalBusy = true; return apiErrorMessage(body, { status: res.status }); }
           // A refusal the reader can act on is said in their words, not as a failed spawn.
           if (isFenceRefusal(body)) return apiErrorMessage(body, { status: res.status });
           detail = String((body as { error?: unknown }).error ?? text);
@@ -5413,6 +5439,13 @@ export function ChatClient({
         // The turn is queued and will go out on its own at
         // `turn_complete`, in this same mission.
         if (res.status === 409) {
+          // Not that: the General works in ANOTHER chat and nothing was sent here. Said in words,
+          // and the text goes back into the composer (catch below).
+          const refusal: unknown = await res.clone().json().catch(() => null);
+          if (isGeneralBusyRefusal(refusal)) {
+            generalBusy = true;
+            throw new Error(apiErrorMessage(refusal, { status: res.status }));
+          }
           queuedTurns.current = [...queuedTurns.current, { txt, imgs, files, reply: replyTo }];
           setMessages((m) => [
             ...m,
@@ -5492,6 +5525,8 @@ export function ChatClient({
       }
     } catch (err) {
       if (slotBusy) void offerGeneralSlot(txt);
+      // The person's words are not lost: back into the box, to send again when the General is free.
+      if (generalBusy && !keepDraft) setInput(txt);
       // A turn that ends here closes its bubble just like `result` does:
       // without the bump, the next one would keep writing into it.
       turnSeq.current += 1;

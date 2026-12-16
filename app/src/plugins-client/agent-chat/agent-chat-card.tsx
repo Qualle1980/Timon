@@ -8,7 +8,9 @@ import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { apiErrorMessage } from '@/lib/api-error';
-import { onFreshGeneralChat, takeQueuedFreshGeneralChat } from '@/lib/fresh-general-chat';
+import { onFreshGeneralChat, onOpenProjectChat, takeQueuedFreshGeneralChat, takeQueuedOpenProjectChat } from '@/lib/fresh-general-chat';
+import { BOARD_VIEW, boardFocus, boardIsNew, readBoardFocus, useBoardScope } from '@/lib/board-project';
+import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { AgentAdd } from './agent-add';
@@ -32,6 +34,22 @@ import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-contex
 const ChatClient = dynamic(() => import('@/app/chat/chat-client').then((m) => m.ChatClient), { ssr: false });
 
 type StopReport = { missions: unknown[]; messages: unknown[]; tasks: unknown[]; triggers: unknown[]; workflow_runs?: unknown[]; workflows?: unknown[] };
+
+/** How long the card waits for the list of agents before it opens its chat without it. */
+const INITIAL_HOLD_MS = 3_000;
+
+/** The project the board stands on as the page loads, null for "All projects" and "New project". */
+function readInitialBoardProject(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (window.location.pathname !== BOARD_VIEW || boardIsNew(params)) return null;
+    // The bare cockpit goes back to the pick remembered last (`useRestoreBoardFocus`).
+    return boardFocus(BOARD_VIEW, params) ?? readBoardFocus(machineScopedStorage(window.localStorage));
+  } catch {
+    return null;
+  }
+}
 
 /** Technical stop of one agent (`POST /api/stop`), confirmed first: it kills
  *  missions and blocks tasks, which a mis-click must not do. */
@@ -135,25 +153,53 @@ export function AgentChatCard({
   // Matched by agent, not by card id: a card the user added has a UUID for an id.
   // `project`: the existing project the blank chat is for (one created by hand), told to the
   // General with the first message. A "New project" chat has none: the project does not exist yet.
-  const [blank, setBlank] = useState<{ turn: number; active: boolean; project: string | null }>({ turn: 0, active: false, project: null });
+  // `open`: the project whose last chat the card shows (a pick of the cockpit's menu or of the
+  // Projects page); none yet means a blank chat for it. Not set by a board focus that merely
+  // changes (the General created a project): the chat on screen is never reloaded for that.
+  const [blank, setBlank] = useState<{ turn: number; active: boolean; project: string | null; open: string | null }>({ turn: 0, active: false, project: null, open: null });
   const isMainCard = findMainAgent(agents)?.toLowerCase() === instance.agent.toLowerCase();
+  // The board stands on a project when the page loads (`?focus=` or the remembered pick): the
+  // card opens that project's chat at once, so a reload shows the same thing. Read once.
+  const [initialProject] = useState(readInitialBoardProject);
+  const [held, setHeld] = useState(initialProject !== null);
+  useEffect(() => {
+    if (!held) return;
+    if (agents.length > 0) { setHeld(false); return; }
+    // Without a list of agents the card cannot tell whether it is the General's: do not wait for good.
+    const timer = setTimeout(() => setHeld(false), INITIAL_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [held, agents.length]);
+  const showsMainAgent = findMainAgent(agents)?.toLowerCase() === agent.toLowerCase();
+  const openProject = blank.open ?? (blank.turn === 0 && !blank.active && showsMainAgent ? initialProject : null);
+  // A conversation opened on the board belongs to the board's project, unless "New project" is
+  // the state (the project does not exist yet).
+  const board = useBoardScope();
+  const boardProject = board.kind === 'one' ? board.project : null;
   useEffect(() => {
     if (!isMainCard) return;
     const open = (project: string | null) => {
       setSelection(instance.agent);
-      setBlank((b) => ({ turn: b.turn + 1, active: true, project }));
+      setBlank((b) => ({ turn: b.turn + 1, active: true, project, open: null }));
+    };
+    const openProjectChat = (project: string) => {
+      setSelection(instance.agent);
+      setBlank((b) => ({ turn: b.turn + 1, active: false, project: null, open: project }));
     };
     // A request made on another page (the Projects page) waits for this card to exist.
     const queued = takeQueuedFreshGeneralChat();
     if (queued) open(queued.project);
-    return onFreshGeneralChat(window, open);
+    const queuedProject = takeQueuedOpenProjectChat();
+    if (queuedProject) openProjectChat(queuedProject.project);
+    const offFresh = onFreshGeneralChat(window, open);
+    const offProject = onOpenProjectChat(window, openProjectChat);
+    return () => { offFresh(); offProject(); };
   }, [isMainCard, instance.agent]);
 
   const changerAgent = useCallback((nom: string) => {
     if (nom === agent) return;
     setSelection(nom);
     // The blank view was asked for once; another thread resumes as usual.
-    setBlank((b) => ({ ...b, active: false }));
+    setBlank((b) => ({ ...b, turn: b.turn + 1, active: false, open: null }));
   }, [agent]);
 
   const retirer = useCallback((nom: string) => {
@@ -196,14 +242,17 @@ export function AgentChatCard({
             agent to the next. */}
         <div className="min-h-0 flex-1">
           <Suspense fallback={null}>
-            <ChatClient
-              key={`${agent}:${blank.turn}`}
-              forcedAgent={agent}
-              initialFresh={blank.active}
-              startProject={blank.active ? blank.project : null}
-              compact
-              chromeComplet
-            />
+            {held ? null : (
+              <ChatClient
+                key={`${agent}:${blank.turn}`}
+                forcedAgent={agent}
+                initialFresh={blank.active}
+                openProject={openProject}
+                startProject={showsMainAgent ? boardProject ?? (blank.active ? blank.project : null) : null}
+                compact
+                chromeComplet
+              />
+            )}
           </Suspense>
         </div>
       </div>

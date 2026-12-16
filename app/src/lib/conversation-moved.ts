@@ -12,10 +12,21 @@ export const CONVERSATION_MOVED_SSE_EVENT = 'general_conversation_moved';
 /** The thread event of the old conversation, its last word. */
 export const CONVERSATION_MOVED_EVENT = 'context_conversation_moved';
 
-/** The conversation a `context_conversation_moved` payload names, null when it names none. */
+/** The conversation a `context_conversation_moved` payload names (any reason), null when it names none. */
 export function movedTarget(payload: unknown): string | null {
   const to = payload && typeof payload === 'object' ? (payload as { to?: unknown }).to : null;
   return typeof to === 'string' && to.trim() !== '' ? to : null;
+}
+
+/**
+ * The conversation a move LOCKS: the target of a real handover, null for a person's own new chat
+ * (`person_new_chat`). That one only pauses the old chat: it stays writable, and a message of the
+ * person into it takes the General's place back (daemon: `claimGeneralConversation`). Applies to
+ * old events from the thread as well as to live ones.
+ */
+export function lockingMoveTarget(payload: unknown): string | null {
+  const reason = payload && typeof payload === 'object' ? (payload as { reason?: unknown }).reason : null;
+  return reason === 'person_new_chat' ? null : movedTarget(payload);
 }
 
 /**

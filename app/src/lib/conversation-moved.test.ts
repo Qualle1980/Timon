@@ -5,6 +5,7 @@ import {
   currentConversationHref,
   followConversationMove,
   liveConversationMoveFollow,
+  lockingMoveTarget,
   movedTarget,
   openCurrentConversation,
 } from './conversation-moved';
@@ -14,6 +15,15 @@ test('the old chat reads where its conversation moved', () => {
   assert.equal(movedTarget({ to: '' }), null);
   assert.equal(movedTarget(null), null);
   assert.equal(movedTarget('new-id'), null);
+});
+
+test('only a real handover locks the old chat; a person\'s own new chat only pauses it', () => {
+  assert.equal(lockingMoveTarget({ to: 'new-id', reason: 'handoff_threshold' }), 'new-id');
+  assert.equal(lockingMoveTarget({ to: 'new-id' }), 'new-id', 'an old event without a reason keeps its lock');
+  assert.equal(lockingMoveTarget({ to: 'new-id', reason: 'person_new_chat' }), null);
+  assert.equal(lockingMoveTarget(null), null);
+  // The live follow to the new chat does not depend on the lock.
+  assert.equal(movedTarget({ to: 'new-id', reason: 'person_new_chat' }), 'new-id');
 });
 
 test('a cached conversation restores its moved-to successor for the read-only bar (L7-5)', () => {

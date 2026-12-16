@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { boardRestoreHref, focusHref, newProjectHref, writeBoardFocus, writeBoardNewProject } from '@/lib/board-project';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
-import { openFreshGeneralChat } from '@/lib/fresh-general-chat';
+import { openFreshGeneralChat, openProjectChat } from '@/lib/fresh-general-chat';
 import { sharedGet } from '@/lib/shared-read';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -63,7 +63,13 @@ export function BoardProjectPicker({ focus, fresh = false }: { focus: string | n
     return () => { alive = false; };
   }, [known, projects.length]);
 
+  // A project opens its last General chat (a blank one for it when it has none); "All projects"
+  // only widens the board and leaves the chat as it is.
   const pick = (slug: string | null) => {
+    if (slug) {
+      openProjectChat(slug, boardStorage());
+      return;
+    }
     writeBoardFocus(boardStorage(), slug);
     router.replace(focusHref(slug), { scroll: false });
   };
