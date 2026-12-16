@@ -175,9 +175,35 @@ export function directiveShaped(text: string): boolean {
     || ordered(lower, ORDERS_DE, true);
 }
 
+/**
+ * Drop a trailing review-check dump ("checks: git … -> pass") so the advice
+ * sentence remains. Used on write and on display; stored rows are left as they are.
+ */
+export function adviceText(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (/^checks\s*:/i.test(flat)) return '';
+  return flat.replace(/\s+checks\s*:.*$/i, '').trim();
+}
+
+/**
+ * True when the text is one sentence of advice a worker can use. A review
+ * verdict dump ("verdict: changes_requested … checks: … -> pass"), a trailing
+ * checks dump with no advice left, raw JSON, or directive-shaped wording
+ * creates no rule and is not shown.
+ */
+export function adviceUsable(text: string): boolean {
+  const flat = adviceText(text);
+  if (!flat) return false;
+  if (flat.startsWith('{') || flat.startsWith('[')) return false;
+  if (/^verdict\s*[:=]/i.test(flat)) return false;
+  if (/\bverdict\s*[:=]/i.test(flat) && /\bchecks\s*:/i.test(text.replace(/\s+/g, ' '))) return false;
+  if (directiveShaped(flat)) return false;
+  return true;
+}
+
 /** Flatten advice whitespace to a single line for the playbook block. */
 function flatAdvice(advice: string): string {
-  return advice.replace(/\s+/g, ' ').trim();
+  return adviceText(advice);
 }
 
 /**

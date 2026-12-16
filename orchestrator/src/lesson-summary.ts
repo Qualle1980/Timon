@@ -14,7 +14,7 @@ import { backgroundCallDay } from './background-model-calls.js';
 import { db } from './db.js';
 import { dormantRules, ensureLessonPatternSchema, patternsAwaitingWording, type DormantReason } from './lesson-patterns.js';
 import { ensureLessonSchema } from './lessons.js';
-import { PLAYBOOK_MAX } from './playbook.js';
+import { adviceText, adviceUsable, PLAYBOOK_MAX } from './playbook.js';
 import { settingBool, settingInt } from './settings.js';
 
 export type LessonRuleLine = {
@@ -117,32 +117,47 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
     modelCallCap: settingInt('TIMON_LESSONS_DAILY_MODEL_CALLS'),
     failed: num(counts.failed),
     queued: num(counts.queued),
-    recentRules: recent.map((row) => ({
-      id: String(row.id),
-      advice: typeof row.advice === 'string' ? row.advice : '',
-      count: num(row.occurrences),
-      lastSeen: num(row.last_at),
-      helpful: num(row.helpful),
-      harmful: num(row.harmful),
-      shown: num(row.shown),
-      misses: num(row.unhelped),
-      pinned: row.pinned_at !== null,
-      adopted: row.adopted_at === null ? null
-        : { at: num(row.adopted_at), before: typeof row.advice_before === 'string' ? row.advice_before : null },
-    })),
-    awaitingWording: patternsAwaitingWording(5).map((row) => ({
-      id: row.id,
-      current: row.advice,
-      proposed: row.model_advice ?? '',
-      count: num(row.occurrences),
-      rule: row.state === 'rule',
-    })),
-    dormantRules: dormantRules(5).map((row) => ({
-      id: row.id,
-      advice: row.advice,
-      misses: num(row.unhelped),
-      since: num(row.dormant_at),
-      reason: row.dormant_reason ?? 'unhelped',
-    })),
+    recentRules: recent.flatMap((row) => {
+      const advice = typeof row.advice === 'string' ? adviceText(row.advice) : '';
+      if (!adviceUsable(advice)) return [];
+      return [{
+        id: String(row.id),
+        advice,
+        count: num(row.occurrences),
+        lastSeen: num(row.last_at),
+        helpful: num(row.helpful),
+        harmful: num(row.harmful),
+        shown: num(row.shown),
+        misses: num(row.unhelped),
+        pinned: row.pinned_at !== null,
+        adopted: row.adopted_at === null ? null
+          : { at: num(row.adopted_at), before: typeof row.advice_before === 'string' ? adviceText(row.advice_before) : null },
+      }];
+    }),
+    awaitingWording: patternsAwaitingWording(5).flatMap((row) => {
+      const proposed = adviceText(row.model_advice ?? '');
+      const current = adviceText(row.advice);
+      // A waiting wording that is no advice is dropped; a usable current line can still wait.
+      if (!adviceUsable(proposed) && !adviceUsable(current)) return [];
+      if (!adviceUsable(proposed)) return [];
+      return [{
+        id: row.id,
+        current,
+        proposed,
+        count: num(row.occurrences),
+        rule: row.state === 'rule',
+      }];
+    }),
+    dormantRules: dormantRules(5).flatMap((row) => {
+      const advice = adviceText(row.advice);
+      if (!adviceUsable(advice)) return [];
+      return [{
+        id: row.id,
+        advice,
+        misses: num(row.unhelped),
+        since: num(row.dormant_at),
+        reason: row.dormant_reason ?? 'unhelped',
+      }];
+    }),
   };
 }

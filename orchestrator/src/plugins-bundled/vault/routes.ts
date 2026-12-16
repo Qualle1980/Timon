@@ -20,8 +20,13 @@ export function registerRoutes(app: Router): void {
     }
   });
 
-  app.get('/api/vault/disc', (_req, res) => {
-    res.json(getVaultDisc());
+  app.get('/api/vault/disc', async (_req, res) => {
+    try {
+      res.json(await getVaultDisc());
+    } catch (err) {
+      console.warn('[vault] disc failed:', (err as Error).message);
+      res.status(500).json(apiError('vault_disc_failed', 'the vault disc could not be built'));
+    }
   });
 
   app.get('/api/vault/note', (req, res) => {
