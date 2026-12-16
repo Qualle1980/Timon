@@ -1816,6 +1816,8 @@
     "filterSearchPlaceholder": "Taken zoeken…",
     "resetFilters": "Filters herstellen",
     "filterHidesAll": "Geen taak past bij deze filters.",
+    "projectEmpty": "Nog geen taken in {project}.",
+    "showAllProjects": "Alle projecten",
     "chain": {
       "delivery": {
         "title": "Levering",

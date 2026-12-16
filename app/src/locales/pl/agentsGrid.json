@@ -57,6 +57,7 @@
     "projectCount": "{count} {count, plural, one {projekt} few {projekty} many {projektów} other {projektu}}",
     "loading": "Wczytywanie…",
     "noMatchingProject": "Żaden projekt nie pasuje do filtra.",
+    "currentProject": "To projekt wybrany w kokpicie.",
     "newTask": "Nowe zadanie",
     "newProject": "Nowy projekt",
     "newAgent": "Nowy agent",

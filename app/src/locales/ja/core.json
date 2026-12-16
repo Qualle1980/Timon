@@ -1816,6 +1816,8 @@
     "filterSearchPlaceholder": "タスクを検索…",
     "resetFilters": "フィルターをリセット",
     "filterHidesAll": "これらのフィルターに合うタスクはありません。",
+    "projectEmpty": "{project} にはまだタスクがありません。",
+    "showAllProjects": "すべてのプロジェクト",
     "chain": {
       "delivery": {
         "title": "デリバリー",

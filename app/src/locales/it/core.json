@@ -1816,6 +1816,8 @@
     "filterSearchPlaceholder": "Cerca attività…",
     "resetFilters": "Azzera i filtri",
     "filterHidesAll": "Nessuna attività corrisponde a questi filtri.",
+    "projectEmpty": "Nessuna attività in {project} per ora.",
+    "showAllProjects": "Tutti i progetti",
     "chain": {
       "delivery": {
         "title": "Consegna",

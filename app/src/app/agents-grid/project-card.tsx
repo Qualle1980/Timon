@@ -19,7 +19,7 @@
  */
 
 import { ChatLink } from '@/components/chat/chat-link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CloudUpload,
   Eye,
@@ -87,6 +87,8 @@ export type ProjectCardProps = {
   onEdited: () => void;
   /** Commands its agents asked the user to decide, still waiting. */
   pendingCommands?: number;
+  /** The project chosen in the cockpit: its card is framed in red. None when "All projects" is chosen. */
+  current?: boolean;
 };
 
 type Severity = 'ok' | 'idle' | 'warn' | 'alert';
@@ -302,7 +304,16 @@ export function ProjectCard({
   onToggleHidden,
   onEdited,
   pendingCommands = 0,
+  current = false,
 }: ProjectCardProps) {
+  const articleRef = useRef<HTMLElement>(null);
+  // Opening on the chosen project: bring its card into view only when it is off screen.
+  useEffect(() => {
+    const el = articleRef.current;
+    if (!current || !el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) el.scrollIntoView?.({ block: 'nearest' });
+  }, [current]);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -405,13 +416,20 @@ export function ProjectCard({
 
   return (
     <article
+      ref={articleRef}
+      aria-current={current ? 'true' : undefined}
+      data-current-project={current ? '' : undefined}
       className={cn(
         'group relative flex flex-col gap-2.5 rounded-xl border border-border/60 bg-card/70 p-3.5 shadow-lg backdrop-blur transition-colors hover:border-primary/40',
         // Dashes alone: a reduced opacity made hidden cards unreadable, while they
         // are shown precisely to be read again.
         hidden && 'border-dashed border-border',
+        // A glowing red frame: box-shadow only (no layout shift), static (no blinking), and kept
+        // within the grid gap and the page's side padding so the edge never cuts it.
+        current && 'border-destructive/70 shadow-[0_0_0_1px_hsl(var(--destructive)/0.55),0_0_10px_1px_hsl(var(--destructive)/0.35),inset_0_0_14px_hsl(var(--destructive)/0.1)] hover:border-destructive/70',
       )}
     >
+      {current && <span className="sr-only">{t('agentsGrid.currentProject')}</span>}
       <div className="absolute right-2 top-2 z-[1] flex items-center gap-0.5">
         <button
           type="button"

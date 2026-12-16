@@ -57,6 +57,7 @@
     "projectCount": "{count, plural, one {# projet} other {# projets}}",
     "loading": "Chargement…",
     "noMatchingProject": "Aucun projet ne correspond au filtre.",
+    "currentProject": "C'est le projet choisi dans le cockpit.",
     "newTask": "Nouvelle tâche",
     "newProject": "Nouveau projet",
     "newAgent": "Nouvel agent",

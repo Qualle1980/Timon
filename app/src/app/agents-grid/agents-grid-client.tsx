@@ -34,6 +34,7 @@ import { ProjectEditDialog } from '@/components/project-edit-dialog';
 import { useActiveAgents } from '@/lib/active-agents';
 import { type ActiveState } from '@/lib/agent-state';
 import { ProjectCard } from './project-card';
+import { useBoardPick } from '@/lib/board-project';
 import { compareProjectOrder, projectRank } from './project-order';
 import { pendingFor } from '@/lib/command-requests';
 import { usePendingCommandRequests } from '@/lib/use-pending-command-requests';
@@ -118,6 +119,8 @@ export function AgentsGridClient() {
   const contentClass = useAgentsContentClass();
   // Twenty cards over a texture: the texture loses, so it goes on this page.
   usePlainBackdrop();
+  // The cockpit's pick (null: all projects): its card is highlighted, no card for "All projects".
+  const { pick: boardPick } = useBoardPick();
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   // Until the list is read, an empty list would name "the main agent" instead of its name.
@@ -545,6 +548,7 @@ export function AgentsGridClient() {
                   onToggleHidden={() => toggleHidden(g.project.slug)}
                   onEdited={() => void loadCore()}
                   pendingCommands={pendingFor(pendingCommands, g.project.slug)}
+                  current={boardPick !== null && boardPick === g.project.slug}
                 />
               ))}
             </div>

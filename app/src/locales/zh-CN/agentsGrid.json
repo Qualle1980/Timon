@@ -57,6 +57,7 @@
     "projectCount": "{count} 个项目",
     "loading": "正在加载…",
     "noMatchingProject": "没有符合筛选条件的项目。",
+    "currentProject": "这是在驾驶舱中选择的项目。",
     "newTask": "新建任务",
     "newProject": "新建项目",
     "newAgent": "新建智能体",

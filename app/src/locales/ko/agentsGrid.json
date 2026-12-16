@@ -57,6 +57,7 @@
     "projectCount": "프로젝트 {count}개",
     "loading": "불러오는 중…",
     "noMatchingProject": "필터와 일치하는 프로젝트가 없습니다.",
+    "currentProject": "조종석에서 선택한 프로젝트입니다.",
     "newTask": "새 작업",
     "newProject": "새 프로젝트",
     "newAgent": "새 에이전트",

@@ -1601,6 +1601,8 @@
     "showChainSteps": "Show individual steps",
     "resetFilters": "Reset filters",
     "filterHidesAll": "No task matches these filters.",
+    "projectEmpty": "No tasks in {project} yet.",
+    "showAllProjects": "All projects",
     "chain": {
       "step": {
         "code": "Code",

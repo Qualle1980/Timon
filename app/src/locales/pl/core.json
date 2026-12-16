@@ -1816,6 +1816,8 @@
     "filterSearchPlaceholder": "Szukaj zadań…",
     "resetFilters": "Wyczyść filtry",
     "filterHidesAll": "Żadne zadanie nie pasuje do tych filtrów.",
+    "projectEmpty": "W projekcie {project} nie ma jeszcze zadań.",
+    "showAllProjects": "Wszystkie projekty",
     "chain": {
       "delivery": {
         "title": "Dostawa",

@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   applyBoardFocus, BOARD_FOCUS_KEY, BOARD_NEW_PROJECT_KEY, boardFilter, boardFilterSlug, boardFocus, boardIsNew, boardRestoreHref,
   boardScope, effectiveProject, focusHref, newProjectHref, readBoardFocus, readBoardNewProject, resolveBoardProject,
-  writeBoardFocus, writeBoardNewProject,
+  writeBoardFocus, writeBoardNewProject, BOARD_PICK_EVENT,
 } from './board-project';
 
 function memoryStorage(): Storage {
@@ -166,4 +166,20 @@ test('"New project" survives a reload and ends with any pick or the created proj
   assert.equal(readBoardNewProject(broken), false);
   writeBoardNewProject(broken);
   assert.equal(boardRestoreHref(broken), null);
+});
+
+test('a pick made in the cockpit is announced to pages already open', () => {
+  const target = new EventTarget();
+  let heard = 0;
+  target.addEventListener(BOARD_PICK_EVENT, () => { heard += 1; });
+  (globalThis as { window?: unknown }).window = target;
+  try {
+    const storage = memoryStorage();
+    writeBoardFocus(storage, 'alpha');
+    writeBoardFocus(storage, null);
+    writeBoardNewProject(storage);
+    assert.equal(heard, 3);
+  } finally {
+    delete (globalThis as { window?: unknown }).window;
+  }
 });
