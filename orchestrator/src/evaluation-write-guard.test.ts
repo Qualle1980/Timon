@@ -41,7 +41,7 @@ test('only the evaluator modules write their tables', () => {
 });
 
 test('no route imports a writing function of the evaluator', () => {
-  const writers = /\b(evaluateChain|evaluateChainSafely|evaluatePlan|sweepEvaluations|recordIntegrationCi|recordVote|judgeJobs|judgeFinishedJobs|askTheModel|reviewWaitingLessons|adoptAdvice|discardAdvice|watchEvaluations)\b/;
+  const writers = /\b(evaluateChain|evaluateChainSafely|evaluatePlan|evaluateRun|sweepEvaluations|recordIntegrationCi|recordVote|judgeJobs|judgeRuns|judgeFinishedJobs|askTheModel|reviewWaitingLessons|adoptAdvice|discardAdvice|watchEvaluations)\b/;
   const offenders: string[] = [];
   for (const file of sources(join(src, 'plugins-bundled'))) {
     const rel = relative(src, file).split(sep).join('/');

@@ -71,6 +71,11 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     why: 'Claude Code sub-agent type ids the General is told to pass to the native Agent tool',
   },
   {
+    file: 'evaluation-run-facts.ts',
+    fragment: 'recherche',
+    why: 'Claude Code sub-agent type id counted among helper roles of a General run',
+  },
+  {
     file: 'agent-roles.ts',
     fragment: 'Comment long → ',
     why: 'rewrites a stale sentence inside reviewer briefs seeded in French before TODO #523: the fix keeps their language',

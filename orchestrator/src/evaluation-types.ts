@@ -9,6 +9,7 @@
  */
 
 import type { PlanFacts } from './evaluation-plan-rubric.js';
+import type { RunDimensionKey, RunFacts } from './evaluation-run-rubric.js';
 
 /** Version of the scoring rules. A change of weights is a new version; old rows keep theirs. */
 export const RUBRIC_VERSION = 2;
@@ -87,13 +88,13 @@ export interface Judgement {
 /** Builder and reviewer of a job; the General of a work plan. */
 export type EvaluationRole = 'builder' | 'reviewer' | 'general';
 
-/** What is evaluated: a job (its chain's root task) or a work plan (`plans`). */
-export type SubjectKind = 'chain' | 'plan';
+/** What is evaluated: a job (its chain's root task), a work plan, or a General helper run. */
+export type SubjectKind = 'chain' | 'plan' | 'run';
 
-/** The General's dimensions (`evaluation-plan-rubric.ts`). */
+/** The General's plan dimensions (`evaluation-plan-rubric.ts`). */
 export type PlanDimensionKey = 'steps' | 'orders' | 'planCorrections' | 'planSpeed' | 'context';
 
-/** Builder dimensions, the reviewer's two, then the General's. */
+/** Builder dimensions, the reviewer's two, then the General's plan and run ones. */
 export type DimensionKey =
   | 'outcome'
   | 'review'
@@ -105,7 +106,8 @@ export type DimensionKey =
   | 'judgement'
   | 'verdictReadable'
   | 'verdictHeld'
-  | PlanDimensionKey;
+  | PlanDimensionKey
+  | RunDimensionKey;
 
 /**
  * One scored dimension. `score` null = not scorable (left out, the other
@@ -175,12 +177,14 @@ export interface EvaluationSummary {
   recent: EvaluationListItem[];
   /** The General's work plans that ended in the window. */
   plans: { averageScore: number | null; evaluated: number; recent: EvaluationListItem[] };
-  /** Jobs a model was asked about today (UTC). `allowed`: the setting lets it be asked at all. */
+  /** The General's helper runs that ended in the window. */
+  runs: { averageScore: number | null; evaluated: number; recent: EvaluationListItem[] };
+  /** Jobs and runs a model was asked about today (UTC). `allowed`: the setting lets it be asked at all. */
   judgements: {
     today: number; cap: number; allowed: boolean;
     /** A pass is asking the model now. */
     running: boolean;
-    /** Jobs still to ask, as the next pass would pick them; 0 while the setting allows none. */
+    /** Jobs and runs still to ask, as the next pass would pick them; 0 while the setting allows none. */
     open: number;
     /** The configured model as the catalogue names it; null when it names none. */
     model: string | null;
@@ -192,12 +196,12 @@ export interface EvaluationSummary {
 export interface EvaluationDetail {
   item: EvaluationListItem;
   dimensions: Dimension[];
-  facts: ChainFacts | PlanFacts;
+  facts: ChainFacts | PlanFacts | RunFacts;
   /** A model's opinion is part of this score. */
   judged: boolean;
   /** The model's reason, masked; null without an opinion. */
   judgeReason: string | null;
-  /** The reader's own vote on this job; null until they gave one. Absent on a plan, which takes none. */
+  /** The reader's own vote on this job; null until they gave one. Absent on a plan or a run. */
   feedback?: EvaluationFeedback | null;
 }
 

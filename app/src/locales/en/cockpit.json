@@ -246,6 +246,10 @@
         "title": "The General's plans",
         "evaluated": "{count, plural, one {# plan evaluated} other {# plans evaluated}}"
       },
+      "runs": {
+        "title": "The General's helper runs",
+        "evaluated": "{count, plural, one {# run evaluated} other {# runs evaluated}}"
+      },
       "detailLoading": "Reading the evaluation…",
       "detailUnreadable": "This evaluation could not be read.",
       "judged": "With model judgement",
@@ -312,7 +316,11 @@
         "orders": "Quality of the jobs",
         "planCorrections": "Changes to the plan",
         "planSpeed": "Speed",
-        "context": "Context"
+        "context": "Context",
+        "helpers": "Helpers",
+        "concurrency": "Parallel helpers",
+        "runSpeed": "Speed",
+        "toolErrors": "Tool errors"
       },
       "outcome": {
         "merged": "merged",
@@ -359,7 +367,13 @@
         "firstWorker": "Until the first worker: {duration}",
         "firstWorkerUsual": "Until the first worker: {duration}, usually {usual}",
         "planSamples": "Compared plans: {n}",
-        "contextPeak": "Largest context: {n}k tokens (full points up to 100k)"
+        "contextPeak": "Largest context: {n}k tokens (full points up to 100k)",
+        "helperCalls": "Helper calls: {n}",
+        "failedHelpers": "Failed helpers: {n}",
+        "concurrency": "Minutes with helpers: 0 → {idle}, 1 → {one}, 2 → {two}, 3+ → {many}",
+        "firstBuilder": "Until the first builder: {duration}",
+        "firstBuilderUsual": "Until the first builder: {duration}, usually {usual}",
+        "toolErrors": "Tool errors: {n}"
       },
       "deduction": {
         "sentence": "Biggest deduction: {what}",
@@ -378,7 +392,9 @@
         "verdictBroke": "verdict did not hold",
         "steps": "{count, plural, one {# package not done} other {# packages not done}}",
         "planCorrections": "{count, plural, one {# change to the plan} other {# changes to the plan}}",
-        "context": "context up to {n}k tokens"
+        "context": "context up to {n}k tokens",
+        "failedHelpers": "{count, plural, one {# failed helper} other {# failed helpers}}",
+        "toolErrors": "{count, plural, one {# tool error} other {# tool errors}}"
       }
     }
   }

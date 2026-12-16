@@ -9,10 +9,12 @@
  *
  * A work plan of the General is scored the same way once it ended
  * (`evaluation-plan-facts.ts` → `evaluation-plan-rubric.ts`, subject `plan`).
+ * A General mission that built through a `bauer` or `helfer` helper is scored as a `run`
+ * (`evaluation-run-facts.ts` → `evaluation-run-rubric.ts`).
  *
- * A model adds its opinion on every job (`evaluation-judge.ts`) and looks once a
- * day at the wordings that wait (`evaluation-lessons.ts`), only while the person
- * allows it.
+ * A model adds its opinion on every job and every run (`evaluation-judge.ts`)
+ * and looks once a day at the wordings that wait (`evaluation-lessons.ts`), only
+ * while the person allows it.
  *
  * This file is the only one that writes `evaluations` (guarded by
  * `evaluation-write-guard.test.ts`). No route and no agent tool writes it. An
@@ -25,12 +27,15 @@ import { db, dbApi } from './db.js';
 import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
 import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
 import {
-  hasRecordEvidence, isStepOfJob, JUDGE_MAX_AGE_MS, judgeJobs, judgeModelLabel, judgementOf, judgeRunning, judgeUsage, jobsToJudge,
-  STEP_TYPES, wasAsked, type JudgeDeps, type StoredJudgement,
+  hasRecordEvidence, hasRunRecordEvidence, isStepOfJob, JUDGE_MAX_AGE_MS, judgeJobs, judgeModelLabel, judgementOf, judgementOfRun,
+  judgeRunning, judgeRuns, judgeUsage, jobsToJudge, runsToJudge, STEP_TYPES, wasAsked, wasRunAsked,
+  type JudgeDeps, type StoredJudgement,
 } from './evaluation-judge.js';
 import { reviewWaitingLessons } from './evaluation-lessons.js';
 import { listFinishedPlans, planOfChain, readPlanFacts } from './evaluation-plan-facts.js';
 import { scorePlan, type PlanFacts } from './evaluation-plan-rubric.js';
+import { listFinishedRuns, readRunFacts } from './evaluation-run-facts.js';
+import { scoreRun, type RunFacts } from './evaluation-run-rubric.js';
 import { scoreChain } from './evaluation-rubric.js';
 import { agreementRate, recordVote, voteOf } from './evaluation-feedback.js';
 import {
@@ -169,7 +174,7 @@ type NewEvaluation = {
   project: string | null;
   score: number | null;
   dimensions: readonly Dimension[];
-  facts: ChainFacts | PlanFacts;
+  facts: ChainFacts | PlanFacts | RunFacts;
   /** The model's opinion in this score, when there is one. */
   judged: StoredJudgement | null;
   ownerUserId: string | null;
@@ -279,6 +284,33 @@ export function evaluatePlan(planId: string, trigger: EvaluationTrigger, now: nu
   return written ? 1 : 0;
 }
 
+/**
+ * Scores the General on one ended helper run. A mission still running, one
+ * without a building helper, or one that is not the main agent's conversation
+ * is left alone. Returns how many rows were written.
+ */
+export function evaluateRun(missionId: string, trigger: EvaluationTrigger, now: number = Date.now()): number {
+  const facts = readRunFacts(missionId, { now });
+  if (!facts || facts.endedAt === null) return 0;
+  const judged = judgementOfRun(facts);
+  const { score, dimensions } = scoreRun(facts, judged?.judgement ?? null);
+  const written = db.transaction(() => appendEvaluation({
+    kind: 'run',
+    id: facts.missionId,
+    role: 'general',
+    agent: facts.agent,
+    backend: null,
+    model: null,
+    project: facts.project,
+    score,
+    dimensions,
+    facts,
+    judged,
+    ownerUserId: facts.ownerUserId,
+  }, trigger, now))();
+  return written ? 1 : 0;
+}
+
 function rootOf(taskId: string): string {
   return dbApi.getTask(taskId)?.verification_root_id ?? taskId;
 }
@@ -293,7 +325,7 @@ export function evaluateChainSafely(taskId: string, trigger: EvaluationTrigger):
   }
 }
 
-/** Catches up every job, then every plan, that ended since `sinceMs`; the events are only the fast path. */
+/** Catches up every job, then every plan, then every run, that ended since `sinceMs`; the events are only the fast path. */
 export function sweepEvaluations(sinceMs: number, now: number = Date.now()): number {
   let written = withdrawStepOpinions(now);
   for (const root of listFinishedChainRoots(sinceMs)) {
@@ -309,6 +341,13 @@ export function sweepEvaluations(sinceMs: number, now: number = Date.now()): num
       written += evaluatePlan(plan, 'sweep', now);
     } catch (err) {
       console.error(`[evaluation] sweep could not evaluate plan ${plan}: ${(err as Error).message}`);
+    }
+  }
+  for (const run of listFinishedRuns(sinceMs, now)) {
+    try {
+      written += evaluateRun(run, 'sweep', now);
+    } catch (err) {
+      console.error(`[evaluation] sweep could not evaluate run ${run}: ${(err as Error).message}`);
     }
   }
   return written;
@@ -378,16 +417,25 @@ function judgeCandidates(now: number): ChainFacts[] {
     .filter((f): f is ChainFacts => f !== null && f.outcome !== 'waiting' && f.outcome !== 'cancelled' && !wasAsked(f, now));
 }
 
-/**
- * How many jobs the next pass would ask about, as it would pick them (same selection as
- * `judgeFinishedJobs`; a job with no evidence is withheld and does not wait). Nothing is asked.
- */
-function openJudgements(now: number): number {
-  return jobsToJudge(judgeCandidates(now), now).filter((f) => hasRecordEvidence(f.rootTaskId)).length;
+/** The finished General runs of the last days the model has not looked at yet. */
+function judgeRunCandidates(now: number): RunFacts[] {
+  return listFinishedRuns(now - JUDGE_MAX_AGE_MS, now)
+    .map((id) => readRunFacts(id, { now }))
+    .filter((f): f is RunFacts => f !== null && f.endedAt !== null && !wasRunAsked(f, now));
 }
 
 /**
- * Asks the model about the last days' jobs, when it may, and scores
+ * How many jobs and runs the next pass would ask about, as it would pick them (same selection as
+ * `judgeFinishedJobs`; a subject with no evidence is withheld and does not wait). Nothing is asked.
+ */
+function openJudgements(now: number): number {
+  const jobs = jobsToJudge(judgeCandidates(now), now).filter((f) => hasRecordEvidence(f.rootTaskId)).length;
+  const runs = runsToJudge(judgeRunCandidates(now), now).filter((f) => hasRunRecordEvidence(f.missionId)).length;
+  return jobs + runs;
+}
+
+/**
+ * Asks the model about the last days' jobs and runs, when it may, and scores
  * those again. Returns how many now carry an opinion.
  */
 export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<number> {
@@ -396,7 +444,14 @@ export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<
   if (today >= cap) return 0;
   const judged = await judgeJobs(judgeCandidates(now), deps);
   rescore(judged, 'judge');
-  return judged.length;
+  if (deps.stopped?.()) return judged.length;
+  const { today: afterJobs, cap: stillCap } = judgeUsage(deps.now?.() ?? Date.now());
+  if (afterJobs >= stillCap) return judged.length;
+  // Runs share the day's cap; their progress is not mixed into the jobs' counter.
+  const { onProgress: _jobsProgress, ...runDeps } = deps;
+  const judgedRuns = await judgeRuns(judgeRunCandidates(deps.now?.() ?? Date.now()), runDeps);
+  for (const missionId of judgedRuns) evaluateRun(missionId, 'judge');
+  return judged.length + judgedRuns.length;
 }
 
 const selectLastBuilder = db.prepare(
@@ -492,11 +547,11 @@ const selectCurrent = db.prepare(
 );
 const selectFirstAt = db.prepare(`SELECT MIN(created_at) AS at FROM evaluations`);
 
-export type Current<F = ChainFacts | PlanFacts> = { row: EvaluationRow; facts: F; dimensions: Dimension[]; endedAt: number };
+export type Current<F = ChainFacts | PlanFacts | RunFacts> = { row: EvaluationRow; facts: F; dimensions: Dimension[]; endedAt: number };
 
 function parseCurrent(row: EvaluationRow): Current | null {
   try {
-    const facts = JSON.parse(row.facts) as ChainFacts | PlanFacts;
+    const facts = JSON.parse(row.facts) as ChainFacts | PlanFacts | RunFacts;
     const dimensions = JSON.parse(row.dimensions) as Dimension[];
     return { row, facts, dimensions, endedAt: facts.endedAt ?? row.created_at };
   } catch {
@@ -577,6 +632,7 @@ export function evaluationSummary(viewerId: string, now: number = Date.now()): E
     .sort((a, b) => b.endedAt - a.endedAt);
   const builders = ended.filter(isBuilder);
   const plans = ended.filter((c) => c.row.subject_kind === 'plan');
+  const runs = ended.filter((c) => c.row.subject_kind === 'run');
   const withCi = builders.filter((c) => c.facts.ci?.first != null);
   return {
     enabled: evaluationEnabled(),
@@ -590,6 +646,7 @@ export function evaluationSummary(viewerId: string, now: number = Date.now()): E
     agreementRate: agreementRate(viewerId, since),
     recent: builders.slice(0, RECENT).map(itemOf),
     plans: { averageScore: averageOf(plans), evaluated: plans.length, recent: plans.slice(0, RECENT).map(itemOf) },
+    runs: { averageScore: averageOf(runs), evaluated: runs.length, recent: runs.slice(0, RECENT).map(itemOf) },
     judgements: judgementsOf(now),
     chainIntact: verifyEvaluationChain(),
   };
@@ -603,9 +660,16 @@ export function listEvaluations(viewerId: string, limit = 50): EvaluationListIte
     .map(itemOf);
 }
 
-/** One job's current builder evaluation (its reviewer's when asked), or with `general` one plan's; null when there is none. */
-export function getEvaluation(viewerId: string, subjectId: string, role: EvaluationRole = 'builder'): EvaluationDetail | null {
-  const kind: SubjectKind = role === 'general' ? 'plan' : 'chain';
+/**
+ * One evaluation the viewer may see. `kind` selects the subject when the role
+ * alone is ambiguous (`general` covers both plans and runs).
+ */
+export function getEvaluation(
+  viewerId: string,
+  subjectId: string,
+  role: EvaluationRole = 'builder',
+  kind: SubjectKind = role === 'general' ? 'plan' : 'chain',
+): EvaluationDetail | null {
   const row = selectLatest.get(kind, subjectId, role) as EvaluationRow | undefined;
   if (!row) return null;
   if (row.owner_user_id !== null && row.owner_user_id !== viewerId) return null;

@@ -155,6 +155,36 @@ test('the General\'s plans have their own list, which opens without a vote; an o
   assert.ok(parseEvaluationSummary(summary()));
 });
 
+test('the General\'s helper runs have their own list; an older daemon sends none', () => {
+  const run = item({
+    subjectKind: 'run', subjectId: 'mission-1', role: 'general', title: 'Build a calculator', score: 82,
+    biggestDeduction: 'helpers', deductionDetail: { failedHelpers: 1, helperCalls: 4 },
+  });
+  const runs = { averageScore: 82, evaluated: 1, recent: [run] };
+  const detail: EvaluationDetailState = {
+    status: 'ready',
+    detail: {
+      item: run, judged: false, facts: {},
+      dimensions: [
+        { key: 'helpers', weight: 30, score: 75, lost: 7.5, detail: { helperCalls: 4, failedHelpers: 1 } },
+        { key: 'concurrency', weight: 20, score: 80, lost: 4, detail: { minutesIdle: 10, minutesOne: 30, minutesTwo: 5, minutesMany: 5 } },
+        { key: 'toolErrors', weight: 15, score: 100, lost: 0, detail: { toolErrors: 0 } },
+      ],
+    },
+  };
+  const text = html({
+    summary: summary({ evaluated: 0, recent: [], runs }), failed: false,
+    openId: 'mission-1', detail, onToggle: () => {}, onVote: async () => null,
+  });
+  assert.match(text, /1 run evaluated · Ø 82 points/);
+  assert.match(text, /Helper calls: 4/);
+  assert.match(text, /Failed helpers: 1/);
+  assert.match(text, /Minutes with helpers/);
+  assert.doesNotMatch(text, /Is this score right/);
+  assert.ok(parseEvaluationDetail(detail.detail));
+  assert.ok(parseEvaluationSummary(summary({ runs })));
+});
+
 test('an unreadable detail is one sentence, a closed row shows none', () => {
   const failedDetail = html({ summary: summary(), failed: false, openId: 'root-1', detail: { status: 'failed' }, onToggle: () => {} });
   assert.match(failedDetail, /This evaluation could not be read/);
@@ -175,6 +205,11 @@ test('the proxies forward to the daemon evaluation routes', () => {
 test('the plan proxy forwards to the daemon\'s plan evaluation', () => {
   const route = join(process.cwd(), 'src', 'app', 'api', 'ui', 'evaluations', 'plan', '[id]', 'route.ts');
   assert.match(readFileSync(route, 'utf8'), /\/api\/evaluations\/plan\/\$\{encodeURIComponent\(params\.id\)\}/);
+});
+
+test('the run proxy forwards to the daemon\'s run evaluation', () => {
+  const route = join(process.cwd(), 'src', 'app', 'api', 'ui', 'evaluations', 'run', '[id]', 'route.ts');
+  assert.match(readFileSync(route, 'utf8'), /\/api\/evaluations\/run\/\$\{encodeURIComponent\(params\.id\)\}/);
 });
 
 test('an open row takes a vote only when the daemon knows votes', () => {
