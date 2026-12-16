@@ -210,19 +210,6 @@ export function correctionKey(taskId: string, missionId: string | null, digest: 
   return `correction:task:${taskId}:${missionId ?? ''}:${digest}`;
 }
 
-/** One candidate per building helper that failed inside a General conversation. */
-export function helperFailureKey(missionId: string, helperId: string): string {
-  return `failure:helper:${missionId}:${helperId}`;
-}
-
-/**
- * One candidate per distinct correction in a General conversation.
- * Not `correction:task:`: there is no Kanban task, and the words are not a vote.
- */
-export function runCorrectionKey(missionId: string, digest: string): string {
-  return `correction:run:${missionId}:${digest}`;
-}
-
 /** The queue key of a rule's note: one per pattern. */
 export function ruleKey(patternId: string): string {
   return `rule:${patternId}`;
