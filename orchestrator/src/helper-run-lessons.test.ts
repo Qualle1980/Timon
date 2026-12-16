@@ -31,8 +31,8 @@ const OPENING = 'Bau die Startseite';
 const JOB = 'Baue die Suche in die App';
 const WISHES = [
   'Bitte bau jetzt noch eine Suche in die App ein',
-  'Super, und als nächstes hätte ich gern einen Export als PDF',
-  'Wie lange dauert das noch ungefähr?',
+  'Super, und als nächstes hätte ich gern einen Export als PDF', // french-ok: German, the owner's own words
+  'Wie lange dauert das noch ungefähr?', // french-ok: German, the owner's own words
 ] as const;
 const CORRECTION = 'Der Link muss immer sichtbar im Chat stehen, nicht nur im Werkzeug';
 const BEFORE = 'Der Entwurf zeigt den Link nur im Werkzeug.';
