@@ -105,6 +105,15 @@ function waitReady(handle: VaultGraphHandle, onReady: (api: VaultGraphApi) => vo
   return () => window.clearInterval(id);
 }
 
+/** Vendor bundles for the disc: started beside the fetch so transfer and download overlap. */
+function loadVaultGraphLibs() {
+  return Promise.all([
+    import('@/vendor/vault-graph/page.js'),
+    import('@/vendor/vault-graph/graphology.umd.min.js'),
+    import('@/vendor/vault-graph/sigma.min.js'),
+  ]);
+}
+
 export default function BrainDisc() {
   const hostRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLElement | null>(null);
@@ -116,6 +125,8 @@ export default function BrainDisc() {
   const themeRef = useRef(resolvedTheme);
   themeRef.current = resolvedTheme;
   const [error, setError] = useState<string | null>(null);
+  /** True until the first disc payload is mounted: the page must not stay blank. */
+  const [loading, setLoading] = useState(true);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const generation = useRef(0);
 
@@ -135,16 +146,16 @@ export default function BrainDisc() {
     [],
   );
 
-  const mount = useCallback(async (payload: VaultDiscData, theme: string | undefined) => {
+  const mount = useCallback(async (
+    payload: VaultDiscData,
+    theme: string | undefined,
+    libs?: Awaited<ReturnType<typeof loadVaultGraphLibs>>,
+  ) => {
     const host = hostRef.current;
     if (!host) return;
     const gen = ++generation.current;
 
-    const [{ mountVaultGraph }, graphology, sigmaNs] = await Promise.all([
-      import('@/vendor/vault-graph/page.js'),
-      import('@/vendor/vault-graph/graphology.umd.min.js'),
-      import('@/vendor/vault-graph/sigma.min.js'),
-    ]);
+    const [{ mountVaultGraph }, graphology, sigmaNs] = libs ?? await loadVaultGraphLibs();
     if (gen !== generation.current) return;
 
     cancelReadyRef.current?.();
@@ -209,27 +220,38 @@ export default function BrainDisc() {
     let cancelled = false;
     void (async () => {
       setError(null);
+      setLoading(true);
+      // Fetch and vendor imports together: either alone left the page blank for seconds.
+      const libsPromise = loadVaultGraphLibs();
       try {
         const res = await fetch('/api/ui/vault/disc', { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as VaultDiscData;
+        const libs = await libsPromise;
         if (cancelled) return;
         dataRef.current = json;
-        await mount(json, themeRef.current);
+        await mount(json, themeRef.current, libs);
+        if (!cancelled) setLoading(false);
       } catch (err: unknown) {
-        if (!cancelled) setError(err instanceof Error ? err.message : t('vault.loadFailed'));
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : t('vault.loadFailed'));
+          setLoading(false);
+        }
       }
     })();
     reloadRef.current = () => {
       void (async () => {
+        setLoading(true);
         try {
           const res = await fetch('/api/ui/vault/disc', { cache: 'no-store' });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const json = (await res.json()) as VaultDiscData;
           dataRef.current = json;
           await mount(json, themeRef.current);
+          setLoading(false);
         } catch (err: unknown) {
           setError(err instanceof Error ? err.message : t('vault.loadFailed'));
+          setLoading(false);
         }
       })();
     };
@@ -291,6 +313,15 @@ export default function BrainDisc() {
   return (
     <div className="relative min-h-0 flex-1 overflow-hidden">
       <div ref={hostRef} className="absolute inset-0" />
+      {loading && (
+        <div
+          className="absolute inset-0 z-10 flex items-center justify-center bg-background text-xs text-muted-foreground"
+          role="status"
+          data-brain-loading=""
+        >
+          {t('vault.loadingDisc')}
+        </div>
+      )}
       {openNoteId && (
         <VaultNotePanel
           noteId={openNoteId}
