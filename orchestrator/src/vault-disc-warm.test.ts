@@ -1,7 +1,7 @@
 /**
  * The Brain `/brain` disc is built once in the background after the daemon starts
- * (`warmVaultDisc`), so its first open reads the cache instead of walking every note
- * on the HTTP request. Measured here on a generated vault of a few thousand notes.
+ * (`warmVaultDisc`), cooperatively like the cockpit graph, so the daemon's event loop
+ * keeps answering while thousands of notes are walked.
  */
 import './test-home.js';
 import { test } from 'node:test';
@@ -10,9 +10,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setSetting } from './settings.js';
-import { getVaultDisc, warmVaultDisc } from './vault-disc.js';
+import { buildVaultDiscSync, getVaultDisc, warmVaultDisc } from './vault-disc.js';
 
 const NOTES = 2500;
+/** Large enough that a blocking sync walk would miss several 20 ms ticks. */
+const LOOP_NOTES = 2000;
 
 function fillVault(vault: string, n: number): void {
   const folder = join(vault, 'notes');
@@ -28,42 +30,51 @@ function fillVault(vault: string, n: number): void {
   }
 }
 
-test('warming builds the disc once and the first open gets the cached one', () => {
+function discShape(disc: Awaited<ReturnType<typeof getVaultDisc>>) {
+  return {
+    vault: disc.vault,
+    nodes: disc.nodes,
+    edges: disc.edges,
+    stats: { ...disc.stats, dates: { ...disc.stats.dates } },
+  };
+}
+
+test('warming builds the disc once and the first open gets the cached one', async () => {
   const vault = mkdtempSync(join(tmpdir(), 'timon-disc-warm-'));
   try {
     writeFileSync(join(vault, 'a.md'), '# A\nSee [[b]].\n');
     writeFileSync(join(vault, 'b.md'), '# B\n');
     setSetting('TIMON_BRAIN_VAULT', vault);
 
-    assert.equal(warmVaultDisc(), 2);
-    const first = getVaultDisc();
+    assert.equal(await warmVaultDisc(), 2);
+    const first = await getVaultDisc();
     assert.equal(first.stats.nodes, 2);
-    assert.equal(getVaultDisc(), first, 'the same cached disc, no second walk');
+    assert.equal(await getVaultDisc(), first, 'the same cached disc, no second walk');
   } finally {
     setSetting('TIMON_BRAIN_VAULT', '');
-    getVaultDisc();
+    await getVaultDisc();
     rmSync(vault, { recursive: true, force: true });
   }
 });
 
-test('without a vault warming does nothing and says so with 0', () => {
+test('without a vault warming does nothing and says so with 0', async () => {
   setSetting('TIMON_BRAIN_VAULT', '');
-  assert.equal(warmVaultDisc(), 0);
+  assert.equal(await warmVaultDisc(), 0);
 });
 
-test('cold disc build is the large cost; a warm cache removes it from the open', () => {
+test('cold disc build is the large cost; a warm cache removes it from the open', async () => {
   const vault = mkdtempSync(join(tmpdir(), 'timon-disc-bench-'));
   try {
     fillVault(vault, NOTES);
     setSetting('TIMON_BRAIN_VAULT', vault);
 
     const coldStarted = Date.now();
-    const cold = getVaultDisc();
+    const cold = await getVaultDisc();
     const coldMs = Date.now() - coldStarted;
     assert.equal(cold.stats.nodes, NOTES);
 
     const warmStarted = Date.now();
-    const warm = getVaultDisc();
+    const warm = await getVaultDisc();
     const warmMs = Date.now() - warmStarted;
     assert.equal(warm, cold);
 
@@ -73,7 +84,69 @@ test('cold disc build is the large cost; a warm cache removes it from the open',
     assert.ok(warmMs < Math.max(50, coldMs / 10), `cached open must drop the walk (cold ${coldMs}ms, warm ${warmMs}ms)`);
   } finally {
     setSetting('TIMON_BRAIN_VAULT', '');
-    getVaultDisc();
+    await getVaultDisc();
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('cooperative build matches the synchronous disc and keeps a 20ms timer firing', async () => {
+  const vault = mkdtempSync(join(tmpdir(), 'timon-disc-coop-'));
+  try {
+    fillVault(vault, LOOP_NOTES);
+    setSetting('TIMON_BRAIN_VAULT', vault);
+
+    const syncStarted = Date.now();
+    const syncDisc = buildVaultDiscSync();
+    const syncMs = Date.now() - syncStarted;
+    assert.equal(syncDisc.stats.nodes, LOOP_NOTES);
+
+    const gaps: number[] = [];
+    let last = Date.now();
+    let walkDone = false;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      gaps.push(now - last);
+      last = now;
+    }, 20);
+
+    const asyncStarted = Date.now();
+    const asyncDisc = await getVaultDisc();
+    const asyncMs = Date.now() - asyncStarted;
+    walkDone = true;
+    clearInterval(timer);
+
+    assert.equal(walkDone, true);
+    assert.equal(asyncDisc.stats.nodes, LOOP_NOTES);
+    assert.deepEqual(discShape(asyncDisc), discShape(syncDisc), 'async disc matches synchronous build');
+
+    const longestGap = gaps.length === 0 ? asyncMs : Math.max(...gaps);
+    console.log(
+      `[measure] vault-disc-coop sync=${syncMs}ms async=${asyncMs}ms notes=${LOOP_NOTES} `
+      + `timerTicks=${gaps.length} longestGapMs=${longestGap}`,
+    );
+    assert.ok(gaps.length >= 3, `a 20ms timer must keep firing during the walk (ticks=${gaps.length}, longest=${longestGap}ms)`);
+    // A sync walk stalls for the whole build (~syncMs). Cooperative must stay well below that.
+    assert.ok(longestGap < syncMs / 2, `longest gap ${longestGap}ms must be far below a blocking sync walk (${syncMs}ms)`);
+  } finally {
+    setSetting('TIMON_BRAIN_VAULT', '');
+    await getVaultDisc();
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('two callers share one build (wrong: each cold open starts its own walk)', async () => {
+  const vault = mkdtempSync(join(tmpdir(), 'timon-disc-share-'));
+  try {
+    writeFileSync(join(vault, 'a.md'), '# A\n');
+    writeFileSync(join(vault, 'b.md'), '# B\n');
+    setSetting('TIMON_BRAIN_VAULT', vault);
+
+    const [left, right] = await Promise.all([getVaultDisc(), getVaultDisc()]);
+    assert.equal(left, right, 'one shared walk for concurrent cold callers');
+    assert.equal(left.stats.nodes, 2);
+  } finally {
+    setSetting('TIMON_BRAIN_VAULT', '');
+    await getVaultDisc();
     rmSync(vault, { recursive: true, force: true });
   }
 });

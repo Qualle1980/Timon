@@ -4,10 +4,22 @@
  * Filesystem crawl of the knowledge vault, same shape as `src/build-graph.mjs`:
  * indexed nodes + edges {s,t,w}. Distinct from `vault-graph.ts` (cockpit 3D graph).
  */
-import { type FSWatcher, lstatSync, existsSync, readFileSync, readdirSync, statSync, watch } from 'node:fs';
+import {
+  type FSWatcher,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  watch,
+} from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join, sep } from 'node:path';
 import { VAULT_SKIP_DIRS, configuredVaultRoot } from './vault-root.js';
 import { dateTally, localDay, resolveCreated, type DateTally } from './vault-disc-dates.js';
+
+/** Notes read between two yields to the event loop (same slice as the cockpit graph). */
+const NOTES_PER_SLICE = 25;
+const yieldToLoop = (): Promise<void> => new Promise((done) => setImmediate(done));
 
 
 function vaultRoot(): string {
@@ -292,26 +304,51 @@ export function inferType(
   return type || 'note';
 }
 
-function walk(dir: string, acc: string[] = []): string[] {
-  let entries: string[] = [];
+function skippedDir(name: string): boolean {
+  return name.startsWith('.') || VAULT_SKIP_DIRS.has(name);
+}
+
+/** Absolute `.md` paths under `dir`, using Dirent so the walk needs no extra lstat. */
+function walkSync(dir: string, acc: string[] = []): string[] {
+  let entries;
   try {
-    entries = readdirSync(dir);
+    entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return acc;
   }
   for (const entry of entries) {
-    const p = join(dir, entry);
-    let st;
-    try {
-      st = lstatSync(p);
-      if (st.isSymbolicLink()) continue;
-    } catch {
-      continue;
+    if (entry.isSymbolicLink()) continue;
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!skippedDir(entry.name)) walkSync(p, acc);
+    } else if (
+      entry.isFile()
+      && entry.name.toLowerCase().endsWith('.md')
+      && !SKIP_FILES.has(entry.name.toLowerCase())
+    ) {
+      acc.push(p);
     }
-    if (st.isDirectory()) {
-      if (VAULT_SKIP_DIRS.has(entry) || entry.startsWith('.')) continue;
-      walk(p, acc);
-    } else if (entry.toLowerCase().endsWith('.md') && !SKIP_FILES.has(entry.toLowerCase())) {
+  }
+  return acc;
+}
+
+async function walkAsync(dir: string, acc: string[] = []): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!skippedDir(entry.name)) await walkAsync(p, acc);
+    } else if (
+      entry.isFile()
+      && entry.name.toLowerCase().endsWith('.md')
+      && !SKIP_FILES.has(entry.name.toLowerCase())
+    ) {
       acc.push(p);
     }
   }
@@ -349,43 +386,26 @@ interface RawNote {
   links: string[];
 }
 
-function buildDisc(): VaultDiscData {
-  const root = vaultRoot();
-  if (!existsSync(root)) return emptyDisc();
-
-  const tplDirs = templateDirs();
-  const daily = dailyDir();
-  const isTpl = (rel: string) => tplDirs.some((d) => under(rel, d));
-
-  const files = walk(root).filter((abs) => {
-    const rel = relativePosix(abs);
-    return !isTpl(rel);
-  });
-
-  const notes: RawNote[] = [];
-  const byKey = new Map<string, number>();
-  const dates = dateTally();
-
-  for (const abs of files) {
-    const relPath = relativePosix(abs);
-    let raw: string;
-    let st;
-    try {
-      raw = readFileSync(abs, 'utf8');
-      st = statSync(abs);
-    } catch {
-      continue;
-    }
-    const { fm, body } = parseFrontmatter(raw);
-    const name = basename(abs, '.md');
-    const dated = resolveCreated(fm, name, st.ctimeMs, st.mtimeMs);
-    dates[dated.source]++;
-
-    const tags = [...flattenFmList(fm.tags), ...flattenFmList(fm.tag)].filter(
-      (t, i, a) => a.indexOf(t) === i,
-    );
-    const dirs = paraDirs(relPath);
-    const note: RawNote = {
+function noteFromRaw(
+  abs: string,
+  raw: string,
+  ctimeMs: number,
+  mtimeMs: number,
+  daily: string,
+  isTpl: (rel: string) => boolean,
+  dates: ReturnType<typeof dateTally>,
+): { note: RawNote; aliasKeys: string[] } {
+  const relPath = relativePosix(abs);
+  const { fm, body } = parseFrontmatter(raw);
+  const name = basename(abs, '.md');
+  const dated = resolveCreated(fm, name, ctimeMs, mtimeMs);
+  dates[dated.source]++;
+  const tags = [...flattenFmList(fm.tags), ...flattenFmList(fm.tag)].filter(
+    (t, i, a) => a.indexOf(t) === i,
+  );
+  const dirs = paraDirs(relPath);
+  return {
+    note: {
       id: relPath,
       label: name,
       folder: paraFolder(relPath),
@@ -394,47 +414,29 @@ function buildDisc(): VaultDiscData {
       type: inferType(fm, relPath, tags, daily, isTpl),
       tags,
       created: dated.day,
-      touched: localDay(st.mtimeMs),
+      touched: localDay(mtimeMs),
       words: body.split(/\s+/).filter(Boolean).length,
       links: mineLinks(body, fm),
-    };
-    const idx = notes.push(note) - 1;
-    const keys = [name, note.id, note.id.replace(/\.md$/, ''), ...flattenFmList(fm.aliases), ...flattenFmList(fm.alias)];
-    for (const k of keys) {
-      const kk = String(k).toLowerCase().trim();
-      if (kk && !byKey.has(kk)) byKey.set(kk, idx);
-    }
-  }
-
-  const resolve = (target: string): number => {
-    const t = target.toLowerCase().trim().replace(/\.md$/, '');
-    const exact = byKey.get(t);
-    if (exact !== undefined) return exact;
-    const base = t.split('/').pop();
-    if (!base) return -1;
-    return byKey.get(base) ?? -1;
+    },
+    aliasKeys: [...flattenFmList(fm.aliases), ...flattenFmList(fm.alias)],
   };
+}
 
-  const edgeWeight = new Map<string, number>();
-  let unresolved = 0;
-
-  const addEdge = (i: number, j: number): void => {
-    if (i === j) return;
-    const key = i < j ? `${i} ${j}` : `${j} ${i}`;
-    edgeWeight.set(key, (edgeWeight.get(key) ?? 0) + 1);
-  };
-
-  for (let i = 0; i < notes.length; i++) {
-    for (const target of notes[i]!.links) {
-      const j = resolve(target);
-      if (j < 0) {
-        unresolved++;
-        continue;
-      }
-      addEdge(i, j);
-    }
+function indexNote(byKey: Map<string, number>, note: RawNote, idx: number, aliasKeys: string[]): void {
+  for (const k of [note.label, note.id, note.id.replace(/\.md$/, ''), ...aliasKeys]) {
+    const kk = String(k).toLowerCase().trim();
+    if (kk && !byKey.has(kk)) byKey.set(kk, idx);
   }
+}
 
+function finalizeDisc(
+  root: string,
+  fileCount: number,
+  notes: RawNote[],
+  dates: ReturnType<typeof dateTally>,
+  edgeWeight: Map<string, number>,
+  unresolved: number,
+): VaultDiscData {
   const edges: VaultDiscEdge[] = [...edgeWeight].map(([k, w]) => {
     const [a, b] = k.split(' ').map(Number);
     return { s: a ?? 0, t: b ?? 0, w };
@@ -469,7 +471,7 @@ function buildDisc(): VaultDiscData {
     nodes,
     edges,
     stats: {
-      files: files.length,
+      files: fileCount,
       nodes: nodes.length,
       edges: edges.length,
       unresolved,
@@ -481,7 +483,162 @@ function buildDisc(): VaultDiscData {
   };
 }
 
+function linkNotes(notes: RawNote[], byKey: Map<string, number>): { edgeWeight: Map<string, number>; unresolved: number } {
+  const resolve = (target: string): number => {
+    const t = target.toLowerCase().trim().replace(/\.md$/, '');
+    const exact = byKey.get(t);
+    if (exact !== undefined) return exact;
+    const base = t.split('/').pop();
+    if (!base) return -1;
+    return byKey.get(base) ?? -1;
+  };
+  const edgeWeight = new Map<string, number>();
+  let unresolved = 0;
+  const addEdge = (i: number, j: number): void => {
+    if (i === j) return;
+    const key = i < j ? `${i} ${j}` : `${j} ${i}`;
+    edgeWeight.set(key, (edgeWeight.get(key) ?? 0) + 1);
+  };
+  for (let i = 0; i < notes.length; i++) {
+    for (const target of notes[i]!.links) {
+      const j = resolve(target);
+      if (j < 0) {
+        unresolved++;
+        continue;
+      }
+      addEdge(i, j);
+    }
+  }
+  return { edgeWeight, unresolved };
+}
+
+async function linkNotesCooperative(
+  notes: RawNote[],
+  byKey: Map<string, number>,
+): Promise<{ edgeWeight: Map<string, number>; unresolved: number }> {
+  const resolve = (target: string): number => {
+    const t = target.toLowerCase().trim().replace(/\.md$/, '');
+    const exact = byKey.get(t);
+    if (exact !== undefined) return exact;
+    const base = t.split('/').pop();
+    if (!base) return -1;
+    return byKey.get(base) ?? -1;
+  };
+  const edgeWeight = new Map<string, number>();
+  let unresolved = 0;
+  const addEdge = (i: number, j: number): void => {
+    if (i === j) return;
+    const key = i < j ? `${i} ${j}` : `${j} ${i}`;
+    edgeWeight.set(key, (edgeWeight.get(key) ?? 0) + 1);
+  };
+  let sinceYield = 0;
+  for (let i = 0; i < notes.length; i++) {
+    if (++sinceYield >= NOTES_PER_SLICE * 8) {
+      sinceYield = 0;
+      await yieldToLoop();
+    }
+    for (const target of notes[i]!.links) {
+      const j = resolve(target);
+      if (j < 0) {
+        unresolved++;
+        continue;
+      }
+      addEdge(i, j);
+    }
+  }
+  return { edgeWeight, unresolved };
+}
+
+/**
+ * Synchronous disc build kept for the identity test against the cooperative path.
+ * One `stat` per note (the walk uses Dirent — no second lstat).
+ */
+export function buildVaultDiscSync(): VaultDiscData {
+  const root = vaultRoot();
+  if (!existsSync(root)) return emptyDisc();
+
+  const tplDirs = templateDirs();
+  const daily = dailyDir();
+  const isTpl = (rel: string) => tplDirs.some((d) => under(rel, d));
+  const files = walkSync(root).filter((abs) => !isTpl(relativePosix(abs)));
+
+  const notes: RawNote[] = [];
+  const byKey = new Map<string, number>();
+  const dates = dateTally();
+
+  for (const abs of files) {
+    let raw: string;
+    let st;
+    try {
+      // One filesystem stamp per note: read + single stat (no walk-time lstat).
+      st = statSync(abs);
+      raw = readFileSync(abs, 'utf8');
+    } catch {
+      continue;
+    }
+    const { note, aliasKeys } = noteFromRaw(abs, raw, st.ctimeMs, st.mtimeMs, daily, isTpl, dates);
+    const idx = notes.push(note) - 1;
+    indexNote(byKey, note, idx, aliasKeys);
+  }
+
+  const linked = linkNotes(notes, byKey);
+  return finalizeDisc(root, files.length, notes, dates, linked.edgeWeight, linked.unresolved);
+}
+
+/**
+ * Reads every note and links them. Asynchronous and sliced like the cockpit graph: a sync walk of
+ * ~2500 notes blocked the daemon for many seconds (no chat, no request answered).
+ */
+async function buildDisc(retries = 1): Promise<VaultDiscData> {
+  const root = vaultRoot();
+  if (!existsSync(root)) return emptyDisc();
+
+  const tplDirs = templateDirs();
+  const daily = dailyDir();
+  const isTpl = (rel: string) => tplDirs.some((d) => under(rel, d));
+  const listed = await walkAsync(root);
+  const files = listed.filter((abs) => !isTpl(relativePosix(abs)));
+
+  const notes: RawNote[] = [];
+  const byKey = new Map<string, number>();
+  const dates = dateTally();
+
+  let sinceYield = 0;
+  for (const abs of files) {
+    if (++sinceYield >= NOTES_PER_SLICE) {
+      sinceYield = 0;
+      await yieldToLoop();
+    }
+    let raw: string;
+    let st;
+    try {
+      st = await stat(abs);
+      raw = await readFile(abs, 'utf8');
+    } catch {
+      continue;
+    }
+    const { note, aliasKeys } = noteFromRaw(abs, raw, st.ctimeMs, st.mtimeMs, daily, isTpl, dates);
+    const idx = notes.push(note) - 1;
+    indexNote(byKey, note, idx, aliasKeys);
+  }
+
+  // Watcher is closed during the walk: if the listing changed, rebuild once so the change is not lost.
+  if (retries > 0) {
+    const again = (await walkAsync(root)).filter((abs) => !isTpl(relativePosix(abs)));
+    if (again.length !== files.length) return buildDisc(retries - 1);
+  }
+
+  const linked = await linkNotesCooperative(notes, byKey);
+  return finalizeDisc(root, files.length, notes, dates, linked.edgeWeight, linked.unresolved);
+}
+
 let cachedDisc: VaultDiscData | null = null;
+/** The walk in progress, shared by every caller that asks meanwhile: one walk at a time. */
+let building: Promise<VaultDiscData> | null = null;
+/** Bumped when the vault changes: a walk that started before must not refill the cache with old notes. */
+let generation = 0;
+/** True when the vault changed since the cached disc was built — serve the previous disc while a new one builds. */
+let dirty = false;
 let watchedRoot = '';
 let watcher: FSWatcher | null = null;
 let watchInitialized = false;
@@ -490,8 +647,16 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 function invalidateCache(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
-    cachedDisc = null;
+    // Keep cachedDisc so a request can still get the previous disc while the next walk runs.
+    dirty = true;
+    generation++;
   }, 2000);
+}
+
+function stopWatcher(): void {
+  watcher?.close();
+  watcher = null;
+  watchInitialized = false;
 }
 
 function initWatcher(): void {
@@ -506,33 +671,72 @@ function initWatcher(): void {
   }
 }
 
-export function getVaultDisc(): VaultDiscData {
-  const root = vaultRoot();
-  if (root !== watchedRoot) {
-    watcher?.close();
-    watcher = null;
-    watchInitialized = false;
-    cachedDisc = null;
-    watchedRoot = root;
-  }
-  if (!root) return emptyDisc();
-  initWatcher();
-  if (!cachedDisc) {
-    const disc = buildDisc();
-    if (disc.stats.nodes > 0) cachedDisc = disc;
+async function resetRoot(root: string): Promise<void> {
+  if (root === watchedRoot) return;
+  stopWatcher();
+  cachedDisc = null;
+  const previous = building;
+  building = null;
+  dirty = false;
+  generation++;
+  watchedRoot = root;
+  // Finish the orphaned walk before the caller deletes the old vault (Windows fs.watch aborts otherwise).
+  if (previous) await previous.catch(() => {});
+}
+
+function startBuild(root: string): Promise<VaultDiscData> {
+  const startedAt = generation;
+  // Watching while a cooperative walk reads thousands of notes aborts libuv on Windows
+  // (`fs-event.c` path assertion). The graph path could block the loop; we close instead.
+  stopWatcher();
+  const walk = buildDisc().then((disc) => {
+    if (generation === startedAt && root === vaultRoot()) {
+      if (disc.stats.nodes > 0) cachedDisc = disc;
+      dirty = false;
+    }
     return disc;
+  }).finally(() => {
+    if (building === walk) building = null;
+    if (vaultRoot() === root) initWatcher();
+    // A change during the walk was not lost: start the follow-up once this generation is superseded.
+    if (generation !== startedAt && vaultRoot() === root && !building) startBuild(root);
+  });
+  building = walk;
+  return walk;
+}
+
+export async function getVaultDisc(): Promise<VaultDiscData> {
+  const root = vaultRoot();
+  await resetRoot(root);
+  if (!root) return emptyDisc();
+  if (cachedDisc && !dirty) {
+    initWatcher();
+    return cachedDisc;
   }
-  return cachedDisc;
+  if (!building) startBuild(root);
+  // Previous disc while a rebuild runs; cold path waits on the shared walk.
+  if (cachedDisc) return cachedDisc;
+  return building ?? emptyDisc();
 }
 
 /**
  * Builds and caches the Brain disc in the background after the daemon starts, so the first
  * open of `/brain` reads the cache instead of walking every note on the request path.
- * Returns the number of notes; 0 without a vault.
+ * Returns the number of notes; 0 without a vault. Always waits for the walk in progress (or
+ * starts one), never returns a stale previous disc as "warm".
  */
-export function warmVaultDisc(): number {
+export async function warmVaultDisc(): Promise<number> {
   const started = Date.now();
-  const disc = getVaultDisc();
+  const root = vaultRoot();
+  await resetRoot(root);
+  if (!root) return 0;
+  if (cachedDisc && !dirty) {
+    initWatcher();
+    console.log(`[vault] disc ready: notes=${cachedDisc.stats.nodes} ms=${Date.now() - started}`);
+    return cachedDisc.stats.nodes;
+  }
+  if (!building) startBuild(root);
+  const disc = await (building ?? emptyDisc());
   if (disc.stats.nodes > 0) {
     console.log(`[vault] disc ready: notes=${disc.stats.nodes} ms=${Date.now() - started}`);
   }
