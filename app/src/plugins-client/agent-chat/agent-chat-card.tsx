@@ -9,7 +9,10 @@ import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { apiErrorMessage } from '@/lib/api-error';
 import { onFreshGeneralChat, onOpenProjectChat, takeQueuedFreshGeneralChat, takeQueuedOpenProjectChat } from '@/lib/fresh-general-chat';
-import { BOARD_VIEW, boardFocus, boardIsNew, readBoardFocus, useBoardScope } from '@/lib/board-project';
+import {
+  BOARD_VIEW, boardFocus, boardIsNew, newProjectChatIsBlank, readBoardFocus, readBoardNewProjectBase, useBoardScope, writeBoardNewProjectBase,
+} from '@/lib/board-project';
+import { fetchLatestMission } from '@/lib/latest-mission';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -48,6 +51,16 @@ function readInitialBoardProject(): string | null {
     return boardFocus(BOARD_VIEW, params) ?? readBoardFocus(machineScopedStorage(window.localStorage));
   } catch {
     return null;
+  }
+}
+
+/** Whether the page loads on the cockpit's "New project" state. */
+function readInitialBoardIsNew(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.location.pathname === BOARD_VIEW && boardIsNew(new URLSearchParams(window.location.search));
+  } catch {
+    return false;
   }
 }
 
@@ -161,14 +174,32 @@ export function AgentChatCard({
   // The board stands on a project when the page loads (`?focus=` or the remembered pick): the
   // card opens that project's chat at once, so a reload shows the same thing. Read once.
   const [initialProject] = useState(readInitialBoardProject);
-  const [held, setHeld] = useState(initialProject !== null);
+  // "New project" on load: the blank chat is stored nowhere, so the card starts blank again as
+  // long as the General's current chat is the one from before "New project" was opened.
+  const [initialNew] = useState(readInitialBoardIsNew);
+  const [held, setHeld] = useState(initialProject !== null || initialNew);
   useEffect(() => {
     if (!held) return;
-    if (agents.length > 0) { setHeld(false); return; }
+    if (agents.length > 0) {
+      if (!initialNew || !isMainCard) { setHeld(false); return; }
+      let cancelled = false;
+      void (async () => {
+        const storage = machineScopedStorage(window.localStorage);
+        const latest = await fetchLatestMission(instance.agent);
+        if (cancelled) return;
+        const base = readBoardNewProjectBase(storage);
+        if (base === null && latest !== undefined) writeBoardNewProjectBase(storage, latest?.id ?? null);
+        if (newProjectChatIsBlank(base, latest === undefined ? undefined : latest?.id ?? null)) {
+          setBlank((b) => ({ ...b, active: true, project: null, open: null }));
+        }
+        setHeld(false);
+      })();
+      return () => { cancelled = true; };
+    }
     // Without a list of agents the card cannot tell whether it is the General's: do not wait for good.
     const timer = setTimeout(() => setHeld(false), INITIAL_HOLD_MS);
     return () => clearTimeout(timer);
-  }, [held, agents.length]);
+  }, [held, agents.length, initialNew, isMainCard, instance.agent]);
   const showsMainAgent = findMainAgent(agents)?.toLowerCase() === agent.toLowerCase();
   const openProject = blank.open ?? (blank.turn === 0 && !blank.active && showsMainAgent ? initialProject : null);
   // A conversation opened on the board belongs to the board's project, unless "New project" is
@@ -180,6 +211,12 @@ export function AgentChatCard({
     const open = (project: string | null) => {
       setSelection(instance.agent);
       setBlank((b) => ({ turn: b.turn + 1, active: true, project, open: null }));
+      // "New project": note which chat is current now, to tell after a reload that nothing was written.
+      if (!project) {
+        void fetchLatestMission(instance.agent).then((latest) => {
+          if (latest !== undefined) writeBoardNewProjectBase(machineScopedStorage(window.localStorage), latest?.id ?? null);
+        });
+      }
     };
     const openProjectChat = (project: string) => {
       setSelection(instance.agent);

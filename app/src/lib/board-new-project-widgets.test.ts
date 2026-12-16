@@ -83,3 +83,34 @@ test('the picker names "New project" and ticks no other project', () => {
   // A project pick goes through `openProjectChat`, which writes the focus first.
   assert.match(src('lib', 'fresh-general-chat.ts'), /export function openProjectChat[\s\S]*?writeBoardFocus\(storage, slug\);/);
 });
+
+test('"New project" keeps its blank chat across a reload only while no chat was begun in it', async () => {
+  const {
+    newProjectChatIsBlank, readBoardNewProjectBase, writeBoardNewProject, writeBoardNewProjectBase, writeBoardFocus,
+  } = await import('./board-project');
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+    removeItem: (k: string) => { mem.delete(k); },
+  };
+  writeBoardNewProject(storage);
+  assert.equal(readBoardNewProjectBase(storage), null);
+  writeBoardNewProjectBase(storage, 'old-chat');
+  const base = readBoardNewProjectBase(storage);
+  assert.deepEqual(base, { id: 'old-chat' });
+  // Reload without a message: the General's current chat is still the old one -> blank.
+  assert.equal(newProjectChatIsBlank(base, 'old-chat'), true);
+  // A message was sent: the new chat is the current one -> shown, not a blank card.
+  assert.equal(newProjectChatIsBlank(base, 'new-chat'), false);
+  // No chat before, none begun: blank; one begun: shown.
+  writeBoardNewProjectBase(storage, null);
+  assert.equal(newProjectChatIsBlank(readBoardNewProjectBase(storage), null), true);
+  assert.equal(newProjectChatIsBlank(readBoardNewProjectBase(storage), 'new-chat'), false);
+  // Nothing recorded yet counts as untouched; a failed lookup keeps the usual behaviour.
+  assert.equal(newProjectChatIsBlank(null, 'whatever'), true);
+  assert.equal(newProjectChatIsBlank(base, undefined), false);
+  // Any pick ends the state and forgets the record.
+  writeBoardFocus(storage, 'alpha');
+  assert.equal(readBoardNewProjectBase(storage), null);
+});
