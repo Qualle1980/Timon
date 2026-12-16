@@ -154,7 +154,6 @@
     "mission_not_running": "No agent is running for this mission.",
     "turn_in_progress": "A turn is in progress: wait for it to finish, or stop it, before sending.",
     "general_busy_elsewhere": "The General is still working in another chat{named, select, yes { (\"{title}\")} other {}}. Wait until it is done, or stop it there. Your text stays in the box.",
-    "project_invalid": "Name a valid project.",
     "attachments_unsupported": "The backend of this conversation does not accept attached files: remove them to continue.",
     "input_required": "A message is required.",
     "steer_input_invalid": "Write a message of 1 to 20,000 characters.",
