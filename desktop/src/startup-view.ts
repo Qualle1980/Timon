@@ -33,6 +33,12 @@ export type ViewDeps = {
   /** No configuration yet: the waiting page takes the onboarding's look (`waitingPage`). */
   firstRun?: boolean;
   probe: (url: string) => Promise<boolean>;
+  /**
+   * True once the daemon says the first view can load its project and conversation
+   * (`/api/health.workspace`). Absent on an older daemon: treated as ready once
+   * the interface answers, so a browser-less or foreign probe still progresses.
+   */
+  workspaceReady?: () => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   /** The interface never answered within the budget. */
@@ -45,11 +51,17 @@ export type ViewDeps = {
 export const PROGRESS_POLL_MS = 1000;
 
 /**
+ * How long the workspace step may wait after the interface answers before the
+ * window opens anyway and says what is still loading. Never a trap.
+ */
+export const WORKSPACE_BUDGET_MS = 90_000;
+
+/**
  * What the window shows while Timon boots. The window used to open straight on
  * the interface address: Next binds its port after the daemon answers, so the
  * first load was refused and the window sat on its background colour. Here it
  * shows a local page with the step in progress and only navigates once the
- * interface answers.
+ * interface answers and the first view's project and conversation can load.
  */
 export class StartupView {
   state: ViewState = 'service';
@@ -58,6 +70,8 @@ export class StartupView {
   /** Set by `restart`: the waiting page says Timon restarts, and the interface reopens on this route. */
   private restarting: { route: string | null } | null = null;
   private shownProgress: BootStep | null = null;
+  /** Last paint said the app opens while something is still loading. */
+  private openedEarly = false;
 
   constructor(private target: ViewTarget, private url: string, private deps: ViewDeps) {}
 
@@ -67,19 +81,41 @@ export class StartupView {
   /** A service or interface start is still to come, or gave up: the caller may resume. */
   needsUi(): boolean { return this.state === 'service' || this.state === 'failed'; }
 
-  private show(step: WaitingStep): void {
+  private show(step: WaitingStep, opts: { stillLoading?: boolean } = {}): void {
     this.state = step;
     if (this.target.isDestroyed()) return;
-    const progress = step === 'service' ? this.shownProgress : null;
-    void this.target.loadURL(waitingUrl(this.deps.locale(), this.deps.scheme(), step, this.restarting !== null, this.deps.firstRun === true, progress)).catch(() => { /* superseded navigation */ });
+    const progress = step === 'service' || step === 'workspace' ? this.shownProgress : null;
+    void this.target.loadURL(waitingUrl(
+      this.deps.locale(),
+      this.deps.scheme(),
+      step,
+      this.restarting !== null,
+      this.deps.firstRun === true,
+      progress,
+      opts.stillLoading === true,
+    )).catch(() => { /* superseded navigation */ });
   }
 
   /** First paint: the service is being started. */
   start(): void {
     const run = ++this.run;
+    this.openedEarly = false;
     this.shownProgress = this.readProgress();
     this.show('service');
     void this.followProgress(run);
+  }
+
+  /**
+   * A second window, or a return to a TIMON that already answers: open the
+   * interface at once, no waiting page.
+   */
+  openImmediate(): void {
+    this.run++;
+    this.restarting = null;
+    this.openedEarly = false;
+    this.state = 'ready';
+    if (this.target.isDestroyed()) return;
+    void this.target.loadURL(this.url).catch(() => { /* did-fail-load reports it */ });
   }
 
   private readProgress(): BootStep | null {
@@ -91,11 +127,11 @@ export class StartupView {
     if (!this.deps.progress) return;
     for (;;) {
       await this.deps.sleep(PROGRESS_POLL_MS);
-      if (run !== this.run || this.state !== 'service' || this.target.isDestroyed()) return;
+      if (run !== this.run || (this.state !== 'service' && this.state !== 'workspace') || this.target.isDestroyed()) return;
       const next = this.readProgress();
       if (sameStep(next, this.shownProgress)) continue;
       this.shownProgress = next;
-      this.show('service');
+      this.show(this.state === 'workspace' ? 'workspace' : 'service');
     }
   }
 
@@ -108,21 +144,23 @@ export class StartupView {
     this.run++;
     this.restarting = { route };
     this.shownProgress = null;
+    this.openedEarly = false;
     this.show('service');
   }
 
   /** Startup cannot continue: say so instead of spinning. Only while still waiting for the service. */
   fail(): void {
-    if (this.state !== 'service') return;
+    if (this.state !== 'service' && this.state !== 'workspace') return;
     this.run++;
     this.show('failed');
   }
 
-  /** The service answers: wait for the interface, then load it. Restarts the budget after a give-up. */
+  /** The service answers: wait for the interface, then the workspace, then load it. */
   async begin(): Promise<void> {
-    if (this.state === 'interface') return;
+    if (this.state === 'interface' || this.state === 'workspace') return;
     const run = ++this.run;
     this.since = this.deps.now();
+    this.openedEarly = false;
     this.show('interface');
     await this.awaitUi(run);
   }
@@ -141,14 +179,42 @@ export class StartupView {
       if (this.elapsedMs() >= RELOAD_BUDGET_MS) return this.giveUp();
       if (await this.deps.probe(this.url)) {
         if (run !== this.run || this.target.isDestroyed()) return;
-        this.state = 'ready';
-        const route = this.restarting?.route;
-        this.restarting = null;
-        void this.target.loadURL(route ? new URL(route, this.url).href : this.url).catch(() => { /* did-fail-load reports it */ });
-        return;
+        return this.awaitWorkspace(run);
       }
       await this.deps.sleep(RELOAD_DELAY_MS / 2);
     }
+  }
+
+  /**
+   * The interface answers: keep the waiting page until the daemon says the
+   * first view can load its project and conversation, or the budget runs out.
+   */
+  private async awaitWorkspace(run: number): Promise<void> {
+    this.shownProgress = this.readProgress() ?? { phase: 'workspace' };
+    this.show('workspace');
+    void this.followProgress(run);
+    const started = this.deps.now();
+    const probe = this.deps.workspaceReady;
+    if (!probe) return this.openApp(run, false);
+    while (run === this.run && !this.target.isDestroyed()) {
+      if (await probe()) return this.openApp(run, false);
+      if (this.deps.now() - started >= WORKSPACE_BUDGET_MS) {
+        this.openedEarly = true;
+        this.show('workspace', { stillLoading: true });
+        await this.deps.sleep(PROGRESS_POLL_MS);
+        return this.openApp(run, true);
+      }
+      await this.deps.sleep(RELOAD_DELAY_MS / 2);
+    }
+  }
+
+  private openApp(run: number, early: boolean): void {
+    if (run !== this.run || this.target.isDestroyed()) return;
+    this.state = 'ready';
+    this.openedEarly = early;
+    const route = this.restarting?.route;
+    this.restarting = null;
+    void this.target.loadURL(route ? new URL(route, this.url).href : this.url).catch(() => { /* did-fail-load reports it */ });
   }
 
   /** Budget spent: leave the interface alone and say so, once (`failed` is not `ready`, so retry() ignores further failures). */

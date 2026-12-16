@@ -10,10 +10,11 @@ test('the waiting page paints the theme background of the scheme', () => {
   assert.ok(waitingPage('en', 'light', 'service').includes(LIGHT_THEME.background));
 });
 
-test('the service step is active first, the interface pending', () => {
+test('the service step is active first, the interface and project pending', () => {
   const html = waitingPage('en', 'dark', 'service');
   assert.match(html, /<li class="active">.*Starting the service…/);
   assert.match(html, /<li class="pending">.*Interface</);
+  assert.match(html, /<li class="pending">.*Project</);
   assert.match(html, /Starting Timon…/);
 });
 
@@ -21,6 +22,20 @@ test('once the service is ready the interface is the step in progress', () => {
   const html = waitingPage('en', 'dark', 'interface');
   assert.match(html, /<li class="done">.*Service ready/);
   assert.match(html, /<li class="active">.*Starting the interface…/);
+  assert.match(html, /<li class="pending">.*Project</);
+});
+
+test('once the interface answers the project step is in progress', () => {
+  const html = waitingPage('en', 'dark', 'workspace', false, false, { phase: 'workspace' });
+  assert.match(html, /<li class="done">.*Service ready/);
+  assert.match(html, /<li class="done">.*Interface ready/);
+  assert.match(html, /<li class="active">.*Opening your project…/);
+  assert.match(html, /Preparing your project and conversation/);
+});
+
+test('opening early names what is still loading', () => {
+  const html = waitingPage('en', 'dark', 'workspace', false, false, null, true);
+  assert.match(html, /Opening anyway — your project or conversation is still loading/);
 });
 
 test('French copy follows the locale', () => {
@@ -70,7 +85,7 @@ test('the release check of a first launch takes the same look', () => {
 });
 
 test('the steps never fill the window: a corner card, the centre empty', () => {
-  for (const step of ['verifying', 'service', 'interface'] as const) {
+  for (const step of ['verifying', 'service', 'interface', 'workspace'] as const) {
     const html = waitingPage('en', 'dark', step);
     assert.match(html, /\.card\{position:fixed;bottom:16px;inset-inline-end:16px/);
     assert.doesNotMatch(html, /<main>/, step);

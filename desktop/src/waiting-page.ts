@@ -3,8 +3,8 @@ import { FIRST_RUN_THEME } from './first-run-theme.js';
 import { shellText } from './shell-i18n.js';
 import { bootFraction, type BootStep } from './boot-progress.js';
 
-/** Where startup stands: the service is coming up, then the interface, or neither made it. */
-export type WaitingStep = 'service' | 'interface' | 'failed';
+/** Where startup stands: the service is coming up, then the interface, then the first view, or none made it. */
+export type WaitingStep = 'service' | 'interface' | 'workspace' | 'failed';
 /** What a page can show: the release check (TODO #439) comes before the window of the startup view. */
 export type PageStep = WaitingStep | 'verifying';
 
@@ -12,7 +12,11 @@ const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '
 
 export function waitingCopy(locale: string) {
   const t = shellText(locale);
-  const steps = (own: 'service' | 'interface') => ({ active: t(`waiting.${own}.active`), done: t(`waiting.${own}.done`), pending: t(`waiting.${own}.pending`) });
+  const steps = (own: 'service' | 'interface' | 'workspace') => ({
+    active: t(`waiting.${own}.active`),
+    done: t(`waiting.${own}.done`),
+    pending: t(`waiting.${own}.pending`),
+  });
   return {
     title: t('waiting.title'),
     hint: t('waiting.hint'),
@@ -20,8 +24,10 @@ export function waitingCopy(locale: string) {
     restartHint: t('waiting.restartHint'),
     verifying: t('waiting.verifying'),
     verifyingHint: t('waiting.verifyingHint'),
+    stillLoading: t('waiting.stillLoading'),
     service: steps('service'),
     interface: steps('interface'),
+    workspace: steps('workspace'),
     failedTitle: t('waiting.failedTitle'),
     failedDetail: t('waiting.failedDetail'),
     phase: (step: BootStep) => step.phase === 'modules' && step.total
@@ -41,25 +47,44 @@ export function waitingCopy(locale: string) {
  * slow computer used to stare at a full-window list of spinners. The centre
  * stays empty, except for the restart's sentence and a failure's explanation.
  */
-export function waitingPage(locale: string, scheme: 'light' | 'dark', step: PageStep, restart = false, firstRun = false, progress: BootStep | null = null): string {
+export function waitingPage(
+  locale: string,
+  scheme: 'light' | 'dark',
+  step: PageStep,
+  restart = false,
+  firstRun = false,
+  progress: BootStep | null = null,
+  stillLoading = false,
+): string {
   const THEME = firstRun ? FIRST_RUN_THEME[scheme] : themeFor(scheme);
   const copy = waitingCopy(locale);
-  const state = (own: 'service' | 'interface'): 'done' | 'active' | 'pending' =>
-    step === 'verifying' ? 'pending'
-      : step === 'interface' ? (own === 'service' ? 'done' : 'active') : own === 'service' ? 'active' : 'pending';
-  const row = (own: 'service' | 'interface') => {
+  const state = (own: 'service' | 'interface' | 'workspace'): 'done' | 'active' | 'pending' => {
+    if (step === 'verifying') return 'pending';
+    if (step === 'workspace') return own === 'workspace' ? 'active' : 'done';
+    if (step === 'interface') {
+      if (own === 'service') return 'done';
+      if (own === 'interface') return 'active';
+      return 'pending';
+    }
+    return own === 'service' ? 'active' : 'pending';
+  };
+  const row = (own: 'service' | 'interface' | 'workspace') => {
     const s = state(own);
     const line = `<li class="${s}"><span class="mark" aria-hidden="true"></span>${escape(copy[own][s])}</li>`;
-    // What the daemon is loading, while it boots: said instead of a spinner with no end in sight.
-    if (own !== 'service' || s !== 'active' || !progress) return line;
+    // What the daemon is loading, while it boots or readies the first view.
+    const detailFor = (own === 'service' && s === 'active') || (own === 'workspace' && s === 'active');
+    if (!detailFor || !progress) return line;
     const percent = Math.round(bootFraction(progress) * 100);
     return line + `<li class="detail"><span>${escape(copy.phase(progress))}</span>`
       + `<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></span></li>`;
   };
   const verifying = step === 'verifying' ? `<li class="active"><span class="mark" aria-hidden="true"></span>${escape(copy.verifying)}</li>` : '';
-  const hint = step === 'verifying' ? copy.verifyingHint : restart ? null : copy.hint;
+  const hint = stillLoading ? copy.stillLoading
+    : step === 'verifying' ? copy.verifyingHint
+      : restart ? null
+        : copy.hint;
   const card = `<aside class="card" role="status" aria-live="polite"><p class="card-title">${escape(restart ? copy.restartTitle : copy.title)}</p>`
-    + `<ul>${verifying}${row('service')}${row('interface')}</ul>${hint ? `<p class="muted">${escape(hint)}</p>` : ''}</aside>`;
+    + `<ul>${verifying}${row('service')}${row('interface')}${row('workspace')}</ul>${hint ? `<p class="muted">${escape(hint)}</p>` : ''}</aside>`;
   const body = step === 'failed'
     ? `<main><h1>${escape(copy.failedTitle)}</h1><p class="muted">${escape(copy.failedDetail)}</p></main>`
     : (restart ? `<main><h1>${escape(copy.restartTitle)}</h1><p class="muted">${escape(copy.restartHint)}</p></main>` : '') + card;
@@ -75,5 +100,13 @@ export function waitingPage(locale: string, scheme: 'light' | 'dark', step: Page
 </style>${body}</html>`;
 }
 
-export const waitingUrl = (locale: string, scheme: 'light' | 'dark', step: PageStep, restart = false, firstRun = false, progress: BootStep | null = null): string =>
-  `data:text/html;charset=utf-8,${encodeURIComponent(waitingPage(locale, scheme, step, restart, firstRun, progress))}`;
+export const waitingUrl = (
+  locale: string,
+  scheme: 'light' | 'dark',
+  step: PageStep,
+  restart = false,
+  firstRun = false,
+  progress: BootStep | null = null,
+  stillLoading = false,
+): string =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(waitingPage(locale, scheme, step, restart, firstRun, progress, stillLoading))}`;

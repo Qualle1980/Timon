@@ -14,6 +14,7 @@ const file = (record: unknown, alive = true) => ({
 test('the step of a booting daemon is read with its module count', () => {
   assert.deepEqual(readBootProgress('home', file({ pid: 7, phase: 'modules', done: 12, total: 40, startedAt: 0, at: 1 })), { phase: 'modules', done: 12, total: 40 });
   assert.deepEqual(readBootProgress('home', file({ pid: 7, phase: 'plugins', startedAt: 0, at: 1 })), { phase: 'plugins' });
+  assert.deepEqual(readBootProgress('home', file({ pid: 7, phase: 'workspace', startedAt: 0, at: 1 })), { phase: 'workspace' });
 });
 
 test('nothing is shown for a finished boot, a gone process or a broken file (wrong: an old step stays on screen)', () => {
@@ -32,6 +33,7 @@ test('the bar only moves forward through the steps', () => {
     { phase: 'plugins' as const },
     { phase: 'providers' as const },
     { phase: 'recovery' as const },
+    { phase: 'workspace' as const },
   ];
   const fractions = steps.map(bootFraction);
   for (let i = 1; i < fractions.length; i++) assert.ok(fractions[i]! > fractions[i - 1]!, `step ${i}`);

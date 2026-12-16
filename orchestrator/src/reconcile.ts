@@ -196,9 +196,18 @@ async function runRules(cadence: 'boot' | 'interval'): Promise<void> {
  * To call AFTER the zombie sweep and the registration of the listeners (dispatcher,
  * verification-loop, recovery): the boot pass corrects what those listeners
  * could not see, it does not replace them.
+ *
+ * Call AFTER the listen port is open: the boot pass (worktree-gc among others)
+ * used to race the first `/api/health` answers and leave the daemon silent for
+ * tens of seconds on a slow disk.
  */
-export function startReconcile(): () => void {
-  void runRules('boot').finally(() => { bootDone = true; });
+export function startReconcile(opts: { onBootDone?: () => void } = {}): () => void {
+  void runRules('boot').finally(() => {
+    bootDone = true;
+    try { opts.onBootDone?.(); } catch (err) {
+      console.error(`[reconcile] onBootDone failed: ${(err as Error).message}`);
+    }
+  });
 
   const timer = setInterval(() => {
     void runRules('interval');

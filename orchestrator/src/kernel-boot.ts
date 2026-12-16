@@ -43,6 +43,8 @@ import express from 'express';
 import { join } from 'node:path';
 import { DB_PATH, TIMON_HOME } from './paths.js';
 import { createBootProgress } from './boot-progress.js';
+import { markWorkspaceReady } from './boot-workspace.js';
+import { startEventLoopStallLog } from './event-loop-stall.js';
 import { setOAuthSessionServiceFactory } from './backends/provider-oauth-session.js';
 import { createOAuthSessionService } from './oauth-session/service.js';
 import * as oauthSessionStore from './oauth-session/store.js';
@@ -131,7 +133,10 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   loadSecretsAtBoot();
   // Tests boot without a port: no waiting page reads their temporary home.
   const progress = opts.listen === false ? null : createBootProgress(TIMON_HOME);
+  // Names the stretch that held the loop when a tick arrives late (USB home, sync I/O).
+  const stall = opts.listen === false ? null : startEventLoopStallLog();
   progress?.phase('core');
+  stall?.mark('core');
   // Provider plugins reach their OAuth session through ctx.provider.oauthSession;
   // the daemon's sealed store backs it (built lazily on the plugin's first call).
   setOAuthSessionServiceFactory((options) => createOAuthSessionService({ ...options, store: oauthSessionStore }));
@@ -220,11 +225,15 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   await ctx.plugin(Loader);
 
   const entries = toLoaderEntries(decisions);
+  stall?.mark('modules');
   for (const [index, entry] of entries.entries()) {
-    if (progress) await progress.module(entry.id, index, entries.length, () => ctx.loader.create(entry));
-    else await ctx.loader.create(entry);
+    if (progress) {
+      stall?.mark(`modules:${entry.id}`);
+      await progress.module(entry.id, index, entries.length, () => ctx.loader.create(entry));
+    } else await ctx.loader.create(entry);
   }
   progress?.phase('plugins');
+  stall?.mark('plugins');
 
   // An unsatisfied `inject` leaves a module PENDING **silently** (a pitfall
   // documented by Cordis and by dsh). The audit turns that silence into a
@@ -294,6 +303,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   // Before anything picks a default backend (main agent seeding waits on `providersLoaded`).
   setSignInEnv(mainAgentAuthEnv);
   progress?.phase('providers');
+  stall?.mark('providers');
   await primeProviderSignIn(backendNames());
   providersLoaded();
   // Said once the providers shipped as plugins are there: the CLIs the machine cannot run (`codex` among them),
@@ -324,6 +334,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
 
   // ── After the tree: the gestures that need EVERYTHING in place ──────────────
   progress?.phase('recovery');
+  stall?.mark('recovery');
   // A host tool call the previous daemon left running has an unknown outcome:
   // marked so (never run again) before any reattached driver can call again.
   try {
@@ -360,7 +371,6 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   }
 
   startReaper();
-  startReconcile();
   // Licence renewal loop, AFTER the tree: it publishes `license_changed` and
   // recomposes modules and plugins, which must exist.
   startLicenseRefresh({ app, recompose: applyLicensedSurfaces });
@@ -374,6 +384,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
     for (const extra of extraHosts) {
       console.warn(`[timon] daemon.listen.extraHosts: ${extra}:${port} is served without the exposed-host auth — container bridge only`);
     }
+    stall?.mark('listening');
     void listenAll(app, listenHost, port, console.warn, extraHosts).then((servers) => {
       const address = servers[0]!.address();
       recordBoundAddress(typeof address === 'object' && address ? address.address : null);
@@ -389,6 +400,17 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
       }
       progress?.phase('listening');
       console.log(`[timon] orchestrator (kernel) listening on http://localhost:${port}`);
+      // Reconciliation AFTER listen: its boot pass (worktree-gc) used to race the
+      // first health probes and leave them unanswered on a USB home.
+      progress?.phase('workspace');
+      stall?.mark('workspace');
+      startReconcile({
+        onBootDone: () => {
+          markWorkspaceReady();
+          progress?.phase('listening');
+          stall?.mark(null);
+        },
+      });
       // The app and the browser host start beside the daemon: give them time to offer the browser.
       setTimeout(() => {
         void refreshBuiltInBrowser().then((report) => {
@@ -405,6 +427,10 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
           process.exit(1);
         });
     });
+  } else {
+    // Tests with no port: nothing waits on the workspace flag.
+    markWorkspaceReady();
+    startReconcile();
   }
   return ctx;
 }

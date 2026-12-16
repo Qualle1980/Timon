@@ -37,6 +37,8 @@
       "verifyingHint": "Timon vérifie que ses fichiers sont intacts. Avec un antivirus, cela peut prendre jusqu’à une minute.",
       "service": { "active": "Démarrage du service…", "done": "Service prêt", "pending": "Service" },
       "interface": { "active": "Démarrage de l’interface…", "done": "Interface prête", "pending": "Interface" },
+      "workspace": { "active": "Ouverture de votre projet…", "done": "Projet prêt", "pending": "Projet" },
+      "stillLoading": "Ouverture quand même — votre projet ou la conversation charge encore.",
       "failedTitle": "Timon n’a pas démarré.",
       "failedDetail": "Consultez le message affiché, puis quittez et rouvrez Timon.",
       "phase": {
@@ -44,7 +46,8 @@
         "modules": "Chargement des modules ({done} sur {total})…",
         "plugins": "Chargement des extensions…",
         "providers": "Vérification des fournisseurs d’IA…",
-        "recovery": "Reprise des tâches en cours…"
+        "recovery": "Reprise des tâches en cours…",
+        "workspace": "Préparation de votre projet et de la conversation…"
       }
     },
     "startup": {

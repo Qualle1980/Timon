@@ -37,6 +37,8 @@
       "verifyingHint": "Timon 正在检查文件是否完整。如果安装了杀毒软件，检查可能需要一分钟。",
       "service": { "active": "正在启动服务…", "done": "服务已就绪", "pending": "服务" },
       "interface": { "active": "正在启动界面…", "done": "界面已就绪", "pending": "界面" },
+      "workspace": { "active": "正在打开你的项目…", "done": "项目已就绪", "pending": "项目" },
+      "stillLoading": "仍会打开 — 你的项目或对话仍在加载。",
       "failedTitle": "Timon 未能启动。",
       "failedDetail": "请阅读提示，然后退出并重新打开 Timon。",
       "phase": {
@@ -44,7 +46,8 @@
         "modules": "正在加载模块（{done}/{total}）…",
         "plugins": "正在加载插件…",
         "providers": "正在检查 AI 提供商…",
-        "recovery": "正在恢复运行中的任务…"
+        "recovery": "正在恢复运行中的任务…",
+        "workspace": "正在准备你的项目和对话…"
       }
     },
     "startup": {

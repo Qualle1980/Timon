@@ -611,6 +611,13 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
     // The machine's mode as recorded now: the account made during onboarding writes it.
     locale: uiLocale, scheme: () => windowScheme(desktopHome, machineId), firstRun,
     probe: probeUi,
+    workspaceReady: async () => {
+      if (!startupCfg) return true;
+      const health = await probeHealth(originOf(startupCfg.daemon.listen));
+      if (!health.ok || !isTimon(health, startupCfg.home)) return false;
+      // An older daemon has no `workspace` flag: once it answers as Timon, open.
+      return health.workspace !== false;
+    },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now,
     onGiveUp: () => {
@@ -713,11 +720,12 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
  * was left, or a new one opened on `url`. The page that was on screen stays
  * alive, hidden; the least recently shown beyond the limit closes.
  */
-function enterMachine(record: AppWindow, machineId: string | null, url: string, begin: 'service' | 'interface' = 'interface'): Page {
+function enterMachine(record: AppWindow, machineId: string | null, url: string, begin: 'service' | 'interface' | 'ready' = 'interface'): Page {
   const step = record.pages.enter(machineId, () => createPage(record, machineId, url));
   // Started once filed: the header must ride the very first load.
   if (step.created) {
     if (begin === 'service') step.entering.view.startup.start();
+    else if (begin === 'ready') step.entering.view.startup.openImmediate();
     else void step.entering.view.startup.begin();
   }
   showPage(record, step.entering);
@@ -799,7 +807,7 @@ function windowsHoldQuit(): boolean {
   return true;
 }
 
-function createWindow(url: string, begin: 'service' | 'interface', opening: WindowOpening): AppWindow {
+function createWindow(url: string, begin: 'service' | 'interface' | 'ready', opening: WindowOpening): AppWindow {
   // A real window exists from now on: a stale marker must not swallow its quit.
   releaseCheckWindowRetired = false;
   const scheme = windowScheme(desktopHome, opening.machineId);
@@ -886,7 +894,7 @@ function createWindow(url: string, begin: 'service' | 'interface', opening: Wind
  * Opens the remembered arrangement: every window of the last session, each on
  * its display, its machine and its page, or one window at the default place.
  */
-function openLayout(url: string, begin: 'service' | 'interface'): void {
+function openLayout(url: string, begin: 'service' | 'interface' | 'ready'): void {
   const layout = layoutKeeper?.current ?? { windows: [], lastMachine: null };
   const openings = placeSavedWindows(layout.windows, displayAreas());
   if (openings.length === 0) {
@@ -911,7 +919,8 @@ function showWindow(url: string): void {
     front.focus();
     return;
   }
-  openLayout(url, 'interface');
+  // Returning to a TIMON that already answers: no waiting page.
+  openLayout(url, daemonUp ? 'ready' : 'interface');
 }
 
 /**
@@ -925,7 +934,8 @@ function openNewWindow(machineId: string | null = null): void {
     return;
   }
   const from = frontWindow()?.window.getNormalBounds() ?? null;
-  const record = createWindow(interfaceUrl, daemonUp ? 'interface' : 'service', {
+  // A second window on a running TIMON skips the gate.
+  const record = createWindow(interfaceUrl, daemonUp ? 'ready' : 'service', {
     placement: cascadeFrom(from, displayAreas()),
     machineId: machineForNewWindow(machineId, layoutKeeper?.current.lastMachine ?? null),
   });
@@ -940,7 +950,7 @@ function openNewWindow(machineId: string | null = null): void {
 function openDetachedWindow(caller: AppWindow, url: string, machineId: string | null): boolean {
   if (releasePending || updateWindow || !interfaceUrl) return false;
   const from = caller.window.isDestroyed() ? null : caller.window.getNormalBounds();
-  const record = createWindow(url, daemonUp ? 'interface' : 'service', {
+  const record = createWindow(url, daemonUp ? 'ready' : 'service', {
     placement: cascadeFrom(from, displayAreas()),
     machineId,
   });

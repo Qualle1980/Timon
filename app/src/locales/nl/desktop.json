@@ -45,6 +45,12 @@
         "done": "Interface klaar",
         "pending": "Interface"
       },
+      "workspace": {
+        "active": "Je project openen…",
+        "done": "Project klaar",
+        "pending": "Project"
+      },
+      "stillLoading": "Toch openen — je project of gesprek laadt nog.",
       "failedTitle": "Timon is niet gestart.",
       "failedDetail": "Lees het getoonde bericht, sluit Timon af en open het opnieuw.",
       "phase": {
@@ -52,7 +58,8 @@
         "modules": "Modules worden geladen ({done} van {total})…",
         "plugins": "Plug-ins worden geladen…",
         "providers": "AI-aanbieders worden gecontroleerd…",
-        "recovery": "Lopende taken worden hervat…"
+        "recovery": "Lopende taken worden hervat…",
+        "workspace": "Je project en gesprek voorbereiden…"
       }
     },
     "startup": {

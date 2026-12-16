@@ -50,6 +50,12 @@
         "done": "Oberfläche bereit",
         "pending": "Oberfläche"
       },
+      "workspace": {
+        "active": "Dein Projekt wird geöffnet…",
+        "done": "Projekt bereit",
+        "pending": "Projekt"
+      },
+      "stillLoading": "Wird trotzdem geöffnet — dein Projekt oder die Unterhaltung lädt noch.",
       "failedTitle": "Timon ist nicht gestartet.",
       "failedDetail": "Lies die angezeigte Meldung, beende Timon und öffne es erneut.",
       "phase": {
@@ -57,7 +63,8 @@
         "modules": "Module werden geladen ({done} von {total})…",
         "plugins": "Erweiterungen werden geladen…",
         "providers": "KI-Anbieter werden geprüft…",
-        "recovery": "Laufende Aufträge werden fortgesetzt…"
+        "recovery": "Laufende Aufträge werden fortgesetzt…",
+        "workspace": "Projekt und Unterhaltung werden vorbereitet…"
       }
     },
     "startup": {

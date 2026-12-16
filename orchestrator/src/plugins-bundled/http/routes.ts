@@ -41,6 +41,7 @@ import { BRAND } from '../../brand.js';
 import { packagedDaemon } from '../../data-version.js';
 import { onboardingStep } from '../../onboarding-events.js';
 import { apiError } from '../../api-error.js';
+import { isWorkspaceReady } from '../../boot-workspace.js';
 import { alreadyCompleteBody, invalidIdentityBody, invalidPresetBody, mainAgentErrorBody, restartRefusalBody, restartRequiredBody, resumeErrorBody, teamErrorBody } from './setup-errors.js';
 
 export function registerRoutes(app: Router): void {
@@ -60,7 +61,15 @@ export function registerRoutes(app: Router): void {
     // `packaged` tells the desktop whether this daemon is one it can update: a
     // daemon run from the sources has no update routes and no update token, so
     // offering it a data migration could only end in a failure (TODO #477).
-    res.json({ ok: true, service: BRAND.id, instance: instanceId(TIMON_HOME), packaged: packagedDaemon() });
+    // `workspace`: the boot reconciliation that used to race this probe is
+    // done, so the first view can load its project and conversation.
+    res.json({
+      ok: true,
+      service: BRAND.id,
+      instance: instanceId(TIMON_HOME),
+      packaged: packagedDaemon(),
+      workspace: isWorkspaceReady(),
+    });
   });
 
   /**
