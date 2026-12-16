@@ -35,6 +35,11 @@
  * `lesson_draft` is allowed (`background-model-calls.ts`) and under the daily cap. Without it the
  * note holds the recorded facts, and the fingerprint alone recognises the error.
  *
+ * A General conversation that builds through its own helpers has no Kanban task. A building
+ * helper that failed, and a correction the owner wrote after that work, are queued the same
+ * way. Those rows carry `helperRun`, so this drafter does not ask a model about them. The
+ * evening run remains the only model look.
+ *
  * The tables are created on first use, so this module needs no hook in the schema boot of `db.ts`.
  */
 import { createHash } from 'node:crypto';
@@ -46,9 +51,13 @@ import { bus, type BusEvent } from './bus.js';
 import { decodeDaemonMessage } from './daemon-message.js';
 import { db, dbApi, isCodeOnlyPipeline, type TaskRow } from './db.js';
 import {
-  correctionKey, failureKey, fixedKey, lessonEvidence, lessonHeader, lessonNote, reviewKey, ruleKey,
+  correctionKey, failureKey, fixedKey, helperFailureKey, lessonEvidence, lessonHeader, lessonNote, reviewKey, ruleKey, runCorrectionKey,
   type LessonCandidate, type LessonEvent, type LessonTier,
 } from './general/remember.js';
+import { mainConversationRow } from './general-permission-ceiling.js';
+import { setHelperLessonObserver } from './helper-lesson-hook.js';
+import { emptyHelperLearnState, reduceHelperLearnEvent, replayHelperEvents, type HelperLearnState, type HelperLessonMark } from './helper-run-lessons.js';
+import { mainAgentName } from './main-agent.js';
 import { getHost } from './host/index.js';
 import { classFingerprint, fingerprintOf, splitFindings, type ErrorFingerprint } from './lesson-fingerprint.js';
 import {
@@ -113,6 +122,11 @@ type LessonFacts = {
   rule?: { patternId: string; label: string; advice: string; seen: number; taskIds: string[]; projects: string[] };
   /** The title or the reason looked like a secret: neither is on the row, and no model is asked. */
   withheld?: boolean;
+  /**
+   * The candidate came from a General helper run, not a Kanban task. The drafter writes the
+   * note from the recorded words and does not ask a model. The evening run is the model look.
+   */
+  helperRun?: boolean;
 };
 
 /** What the model is asked. Built here; a test replaces the call, never the gate in front of it. */
@@ -395,7 +409,17 @@ const enqueue = db.transaction((
 });
 
 /** The note of a pattern that just became a rule, queued like any candidate. */
-function enqueueRule(pattern: PatternRow, task: TaskRow, now: number): void {
+function enqueueRule(
+  pattern: PatternRow,
+  task: {
+    id: string;
+    type: string;
+    agent_name: string;
+    owner_user_id: string | null;
+    verification_root_id?: string | null;
+  },
+  now: number,
+): void {
   const events = patternEvents(pattern.id);
   const facts: LessonFacts = {
     taskTitle: task.id,
@@ -418,7 +442,7 @@ function enqueueRule(pattern: PatternRow, task: TaskRow, now: number): void {
     key: ruleKey(pattern.id),
     event: 'rule',
     task_id: task.id,
-    root_id: rootOf(task),
+    root_id: task.verification_root_id ?? task.id,
     mission_id: null,
     project: null,
     owner_user_id: task.owner_user_id,
@@ -749,8 +773,10 @@ function summaryOf(row: LessonRow, facts: LessonFacts, suggestion: Suggestion | 
 async function draft(row: LessonRow, root: string, deps: LessonDeps): Promise<void> {
   const facts = JSON.parse(row.facts) as LessonFacts;
   // A correction is the person's own words and a rule is Timon's count: no model rewrites either.
+  // A helper run is recorded from facts the daemon saw. Asking a model here would spend the
+  // daytime budget on the owner's conversation; the evening run is the only model look.
   const asks = row.event === 'failure' || row.event === 'review' || row.event === 'fixed';
-  let suggestion = asks && !facts.withheld ? await suggest(row, facts, deps) : null;
+  let suggestion = asks && !facts.withheld && !facts.helperRun ? await suggest(row, facts, deps) : null;
   const tier = await tierOf(row, facts, deps);
   const by = row.event === 'correction' ? row.owner_user_id : null;
   const at = new Date(row.created_at);
@@ -889,6 +915,194 @@ export function noteReviewFindingSafely(reviewTaskId: string, feedback: string |
     console.error(`[lessons] could not queue the finding of review ${reviewTaskId}: ${(err as Error).message}`);
   }
 }
+
+/* -- a General helper run, which has no Kanban task -------------------------- */
+
+const HELPER_LIVE_MAX = 500;
+
+type LiveHelperRun = {
+  ignore: boolean;
+  agent: string;
+  owner: string | null;
+  project: string | null;
+  learn: HelperLearnState;
+};
+
+/** One small state per conversation, least recently touched first. Not the transcript. */
+const liveHelperRuns = new Map<string, LiveHelperRun>();
+
+function rememberLive(missionId: string, row: LiveHelperRun): void {
+  liveHelperRuns.delete(missionId);
+  liveHelperRuns.set(missionId, row);
+  while (liveHelperRuns.size > HELPER_LIVE_MAX) {
+    const oldest = liveHelperRuns.keys().next().value;
+    if (oldest === undefined) break;
+    liveHelperRuns.delete(oldest);
+  }
+}
+
+function liveHelperRun(missionId: string): LiveHelperRun | null {
+  const cached = liveHelperRuns.get(missionId);
+  if (cached) {
+    rememberLive(missionId, cached);
+    return cached.ignore ? null : cached;
+  }
+  const mission = dbApi.getMission(missionId);
+  const project = mission?.memory_project && mission.memory_project.length > 0 ? mission.memory_project : null;
+  const row: LiveHelperRun = {
+    ignore: !mission || !mainConversationRow(mission, mainAgentName),
+    agent: mission?.agent_name ?? '',
+    owner: mission?.owner_user_id ?? null,
+    project,
+    learn: emptyHelperLearnState(),
+  };
+  rememberLive(missionId, row);
+  return row.ignore ? null : row;
+}
+
+type HelperLessonInput = {
+  key: string;
+  event: 'failure' | 'correction';
+  taskId: string;
+  missionId: string;
+  agent: string;
+  owner: string | null;
+  project: string | null;
+  title: string;
+  /** The words to store. Null when they looked like a secret: the row keeps no text. */
+  reason: string | null;
+  mark: Mark | null;
+  ruleAfter: 1 | 2;
+  now: number;
+};
+
+const insertHelperLesson = db.transaction((input: HelperLessonInput): LessonRow | null => {
+  const facts: LessonFacts = {
+    taskTitle: input.title,
+    taskType: 'general_run',
+    agent: input.agent,
+    reason: input.reason,
+    retries: 0,
+    failedMissionId: null,
+    commit: null,
+    helperRun: true,
+    ...(input.reason === null ? { withheld: true } : {}),
+  };
+  const done = insertRow.run({
+    key: input.key,
+    event: input.event,
+    task_id: input.taskId,
+    root_id: input.taskId,
+    mission_id: input.missionId,
+    project: input.project,
+    owner_user_id: input.owner,
+    facts: JSON.stringify(facts),
+    at: input.now,
+  });
+  // The same helper failure, or the same words, were already recorded.
+  if (done.changes === 0) return null;
+  if (input.mark && input.reason !== null) {
+    const seen: Occurrence = {
+      candidateKey: input.key,
+      taskId: input.taskId,
+      taskType: 'general_run',
+      project: input.project,
+      at: input.now,
+      ...(input.ruleAfter === 1 ? { ruleAfter: 1 as const } : {}),
+    };
+    for (const pattern of recordOccurrence(seen, [input.mark])) {
+      enqueueRule(pattern, {
+        id: input.taskId,
+        type: 'general_run',
+        agent_name: input.agent,
+        owner_user_id: input.owner,
+      }, input.now);
+    }
+  }
+  return getLesson(input.key) ?? null;
+});
+
+/**
+ * Queues one helper candidate. A secret is kept as a withheld row so a later pass does not
+ * try the same text again, and it counts in no pattern. No model is asked: `helperRun` skips
+ * the drafter's call, and the work itself is the insert.
+ */
+function storeHelperMark(
+  scope: { missionId: string; agent: string; owner: string | null; project: string | null },
+  mark: HelperLessonMark,
+  now: number,
+): void {
+  const words = factText(mark.text, SUMMARY_MAX);
+  if (!words) return;
+  const secret = scanForSecrets(words).length > 0;
+  // No anchors and no words left: nothing a later run could recognise.
+  const print = secret ? null : fingerprintOf(words);
+  if (!secret && !print) return;
+  const reason = secret ? null : words;
+  const digest = createHash('sha256').update(mark.text).digest('hex').slice(0, 12);
+  const failure = mark.event === 'failure';
+  const key = failure ? helperFailureKey(scope.missionId, mark.helperId) : runCorrectionKey(scope.missionId, digest);
+  const taskId = failure ? `helper:${scope.missionId}:${mark.helperId}` : `run:${scope.missionId}`;
+  const row = insertHelperLesson({
+    key,
+    event: mark.event,
+    taskId,
+    missionId: scope.missionId,
+    agent: scope.agent,
+    owner: scope.owner,
+    project: scope.project,
+    title: failure ? `${mark.role || 'helper'} failed` : 'correction',
+    reason,
+    mark: print && reason ? { ...print, advice: reason } : null,
+    ruleAfter: failure ? 2 : 1,
+    now,
+  });
+  if (row) drainSoon();
+}
+
+/**
+ * One event of a running General conversation. O(1): the mission row is read once and the
+ * reducer keeps only the helpers still open. Anything that is not a helper start, a helper
+ * end or a person's message returns before that. Learning off, or not the General's own
+ * conversation, records nothing.
+ */
+function observeHelperStream(missionId: string, type: string, payload: unknown): void {
+  if (type !== 'system' && type !== 'user' && type !== 'assistant') return;
+  if (!lessonsOn()) return;
+  const live = liveHelperRun(missionId);
+  if (!live) return;
+  const marks = reduceHelperLearnEvent(live.learn, type, payload);
+  const now = Date.now();
+  for (const mark of marks) {
+    storeHelperMark({ missionId, agent: live.agent, owner: live.owner, project: live.project }, mark, now);
+  }
+}
+
+/**
+ * The sweep's catch-up for a run that already ended. Replays the stored events once and
+ * inserts only what the live pass did not. Idempotent: a second sweep counts nothing again.
+ * Still-running conversations are not listed here; they use `observeHelperStream`.
+ */
+export function learnHelpersOfRun(missionId: string, now: number = Date.now()): void {
+  if (!lessonsOn()) return;
+  const mission = dbApi.getMission(missionId);
+  if (!mission || !mainConversationRow(mission, mainAgentName)) return;
+  const events = dbApi.scanMissionEvents(missionId, {
+    where: `type IN ('system', 'assistant', 'user')`,
+    order: 'ASC',
+    columns: 'type, payload',
+  }) as { type: string; payload: string }[];
+  const marks = replayHelperEvents(events.map((event) => {
+    let payload: unknown = null;
+    try { payload = JSON.parse(event.payload); } catch { payload = null; }
+    return { type: event.type, payload };
+  }));
+  const project = mission.memory_project && mission.memory_project.length > 0 ? mission.memory_project : null;
+  const scope = { missionId, agent: mission.agent_name, owner: mission.owner_user_id, project };
+  for (const mark of marks) storeHelperMark(scope, mark, now);
+}
+
+setHelperLessonObserver(observeHelperStream);
 
 /**
  * Queues a candidate for every block as it happens, and takes up the rows an earlier process left

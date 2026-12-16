@@ -32,6 +32,7 @@ import {
   type JudgeDeps, type StoredJudgement,
 } from './evaluation-judge.js';
 import { reviewWaitingLessons } from './evaluation-lessons.js';
+import { learnHelpersOfRun } from './lessons.js';
 import { listFinishedPlans, planOfChain, readPlanFacts } from './evaluation-plan-facts.js';
 import { scorePlan, type PlanFacts } from './evaluation-plan-rubric.js';
 import { listFinishedRuns, readRunFacts } from './evaluation-run-facts.js';
@@ -348,6 +349,13 @@ export function sweepEvaluations(sinceMs: number, now: number = Date.now()): num
       written += evaluateRun(run, 'sweep', now);
     } catch (err) {
       console.error(`[evaluation] sweep could not evaluate run ${run}: ${(err as Error).message}`);
+    }
+    // The same pass records a lesson from a helper that failed, when learning is on.
+    // Idempotent, and it does not ask a model. A throw here must not stop the scores.
+    try {
+      learnHelpersOfRun(run, now);
+    } catch (err) {
+      console.error(`[lessons] sweep could not record run ${run}: ${(err as Error).message}`);
     }
   }
   return written;

@@ -175,6 +175,7 @@ import {
   clearMissionHelpers, generalHelperNoticeMs, helperOverrunNoticeText, helpersDueForNotice,
   markHelperNoticed, missionHelpers, noteHelperEvent,
 } from './mission-helpers.js';
+import { observeHelperLesson } from './helper-lesson-hook.js';
 import {
   compactBoundaryOf, compactedKickoff, contextTokensOfAssistant, freshSessionKickoff, generalCompactInstruction,
   generalContextWindowEnv, generalContextWindowTokens, generalHandoffThresholdPct, generalHandoffThresholdTokens, handoffDue,
@@ -9778,6 +9779,9 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // The General's (and workers') Claude Code helpers: Jobs panel sub-rows
   // (mission-helpers.ts), derived from the same stream at no token cost.
   noteHelperEvent(agent.missionId, type, stored);
+  // Lessons from a helper that failed, or from the owner's correction. The hook returns
+  // before any note is written and never throws (helper-lesson-hook.ts).
+  observeHelperLesson(agent.missionId, type, stored);
   if (generalStore.isGeneralMission(agent.missionId)) noticeGeneralHelperOverruns(agent);
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
