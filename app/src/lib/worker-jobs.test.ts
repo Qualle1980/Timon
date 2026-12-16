@@ -292,3 +292,18 @@ test('a wake mission with helpers becomes a General card; without helpers it sta
   assert.equal(card.helpers.length, 1);
   assert.equal(card.helpers[0]?.role, 'frontend-pruefer');
 });
+
+test('a board waiting for a new project lists the work of agents of no project only', () => {
+  const missions = [
+    mission({ id: 'm1', agent_name: 'coder', started_at: 1, title: 'A' }),
+    mission({ id: 'm2', agent_name: 'ops', started_at: 2, title: 'B' }),
+    mission({ id: 'm3', agent_name: 'loose', started_at: 3, title: 'C' }),
+    mission({ id: 'm4', agent_name: 'stranger', started_at: 4, title: 'D' }),
+  ];
+  // The General's own chat (no project) stays; a project's workers and an agent the map does not know do not.
+  assert.deepEqual(workerJobCards(missions, projects, null, true).map((r) => r.missionId), ['m3']);
+  // Without the flag nothing changes.
+  assert.equal(workerJobCards(missions, projects, null, false).length, 4);
+  // Before the agent map is read, nothing is known to be project-less: nothing is shown.
+  assert.deepEqual(workerJobCards(missions, new Map(), null, true), []);
+});

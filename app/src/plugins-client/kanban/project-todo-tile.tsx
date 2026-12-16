@@ -81,6 +81,7 @@ export function ProjectTodoTile({
   realtime,
   titre,
   entete,
+  waitsForNewProject = false,
   handle,
   className,
   editing = false,
@@ -92,6 +93,9 @@ export function ProjectTodoTile({
    *  "Project TO DO" tile puts its picker when no chat gives it a project.
    *  The tile owns its chassis, nobody else can put it there. */
   entete?: ReactNode;
+  /** The board waits for a project that does not exist yet: the empty state says so
+   *  instead of asking to choose a project (there is no picker in this state). */
+  waitsForNewProject?: boolean;
 }) {
   // The rows of the view on screen only: the daemon caps a page, so the
   // totals come from `counts`, never from the length of this list.
@@ -356,7 +360,7 @@ export function ProjectTodoTile({
             <Lightbulb className="size-4 text-muted-foreground/60" aria-hidden />
             <span className="text-center text-[12.5px] text-muted-foreground">
               {inerte
-                ? t('projectTodo.chooseProject')
+                ? t(waitsForNewProject ? 'projectTodo.newProjectWaits' : 'projectTodo.chooseProject')
                 : filtreVide
                   ? t(landing ? 'projectTodo.emptyLandingFilter' : 'projectTodo.emptyFilter')
                   : projet

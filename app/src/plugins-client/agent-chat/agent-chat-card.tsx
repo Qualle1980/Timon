@@ -8,7 +8,7 @@ import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { apiErrorMessage } from '@/lib/api-error';
-import { onFreshGeneralChat } from '@/lib/fresh-general-chat';
+import { onFreshGeneralChat, takeQueuedFreshGeneralChat } from '@/lib/fresh-general-chat';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { AgentAdd } from './agent-add';
@@ -133,14 +133,20 @@ export function AgentChatCard({
   // "New project" in the cockpit's picker: the General's card remounts blank on its own
   // agent, like New conversation. A running mission is not stopped, only no longer shown.
   // Matched by agent, not by card id: a card the user added has a UUID for an id.
-  const [blank, setBlank] = useState({ turn: 0, active: false });
+  // `project`: the existing project the blank chat is for (one created by hand), told to the
+  // General with the first message. A "New project" chat has none: the project does not exist yet.
+  const [blank, setBlank] = useState<{ turn: number; active: boolean; project: string | null }>({ turn: 0, active: false, project: null });
   const isMainCard = findMainAgent(agents)?.toLowerCase() === instance.agent.toLowerCase();
   useEffect(() => {
     if (!isMainCard) return;
-    return onFreshGeneralChat(window, () => {
+    const open = (project: string | null) => {
       setSelection(instance.agent);
-      setBlank((b) => ({ turn: b.turn + 1, active: true }));
-    });
+      setBlank((b) => ({ turn: b.turn + 1, active: true, project }));
+    };
+    // A request made on another page (the Projects page) waits for this card to exist.
+    const queued = takeQueuedFreshGeneralChat();
+    if (queued) open(queued.project);
+    return onFreshGeneralChat(window, open);
   }, [isMainCard, instance.agent]);
 
   const changerAgent = useCallback((nom: string) => {
@@ -194,6 +200,7 @@ export function AgentChatCard({
               key={`${agent}:${blank.turn}`}
               forcedAgent={agent}
               initialFresh={blank.active}
+              startProject={blank.active ? blank.project : null}
               compact
               chromeComplet
             />

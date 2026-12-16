@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applyBoardFocus, BOARD_FOCUS_KEY, boardFocus, boardScope, effectiveProject, focusHref, readBoardFocus, resolveBoardProject,
-  writeBoardFocus,
+  applyBoardFocus, BOARD_FOCUS_KEY, BOARD_NEW_PROJECT_KEY, boardFilter, boardFilterSlug, boardFocus, boardIsNew, boardRestoreHref,
+  boardScope, effectiveProject, focusHref, newProjectHref, readBoardFocus, readBoardNewProject, resolveBoardProject,
+  writeBoardFocus, writeBoardNewProject,
 } from './board-project';
 
 function memoryStorage(): Storage {
@@ -107,4 +108,62 @@ test('the last pick is remembered, and a storage that throws is ignored', () => 
   assert.equal(readBoardFocus(broken), null);
   assert.doesNotThrow(() => writeBoardFocus(broken, 'alpha'));
   assert.equal(readBoardFocus(null), null);
+});
+
+test('"New project" is its own scope, never a project slug', () => {
+  assert.equal(newProjectHref(), '/?newproject=1');
+  assert.deepEqual(boardScope('/', params('newproject=1')), { kind: 'new' });
+  // The address carries no focus: nothing a widget could ask the server for.
+  assert.equal(boardFocus('/', params('newproject=1')), null);
+  assert.equal(boardIsNew(params('newproject=1')), true);
+  // Only the exact flag, only on the cockpit, and a real focus wins over it.
+  assert.equal(boardIsNew(params('newproject=0')), false);
+  assert.equal(boardIsNew(params('newproject=1&focus=alpha')), false);
+  assert.deepEqual(boardScope('/', params('newproject=1&focus=alpha')), { kind: 'one', project: 'alpha' });
+  assert.deepEqual(boardScope('/chat', params('newproject=1')), { kind: 'off' });
+  assert.deepEqual(boardScope('/', params('')), { kind: 'all' }, '"All projects" is unchanged');
+});
+
+test('every list a widget reads treats "New project" as nothing of any project, never as everything', () => {
+  assert.deepEqual(boardFilter(null, { kind: 'new' }), { kind: 'fresh' });
+  assert.deepEqual(boardFilter(null, { kind: 'all' }), { kind: 'all' });
+  assert.deepEqual(boardFilter(null, { kind: 'off' }), { kind: 'all' });
+  assert.deepEqual(boardFilter(null, { kind: 'one', project: 'alpha' }), { kind: 'one', project: 'alpha' });
+  // A chat with a project still decides.
+  assert.deepEqual(boardFilter('chat', { kind: 'new' }), { kind: 'one', project: 'chat' });
+  assert.equal(boardFilterSlug({ kind: 'fresh' }), null);
+  assert.equal(boardFilterSlug({ kind: 'one', project: 'alpha' }), 'alpha');
+  // The widget's own remembered pick does not stand on a board waiting for a project.
+  assert.equal(resolveBoardProject(null, { kind: 'new' }, 'picked'), null);
+});
+
+test('"New project" survives a reload and ends with any pick or the created project', () => {
+  const storage = memoryStorage();
+  writeBoardFocus(storage, 'old');
+  writeBoardNewProject(storage);
+  assert.equal(readBoardNewProject(storage), true);
+  assert.equal(readBoardFocus(storage), null, 'the old pick is forgotten: the bare cockpit must not return to it');
+  assert.equal(boardRestoreHref(storage), '/?newproject=1');
+  // "All projects" (and any other pick) ends it.
+  writeBoardFocus(storage, null);
+  assert.equal(readBoardNewProject(storage), false);
+  assert.equal(boardRestoreHref(storage), null);
+  writeBoardNewProject(storage);
+  writeBoardFocus(storage, 'alpha');
+  assert.equal(storage.getItem(BOARD_NEW_PROJECT_KEY), null);
+  assert.equal(boardRestoreHref(storage), '/?focus=alpha');
+  // The project the General created: the board moves to it and the state is over.
+  writeBoardNewProject(storage);
+  assert.equal(applyBoardFocus({ project: 'calc' }, '/', storage), '/?focus=calc');
+  assert.equal(readBoardNewProject(storage), false);
+  assert.equal(readBoardFocus(storage), 'calc');
+  // The same away from the cockpit: next visit opens on the project.
+  writeBoardNewProject(storage);
+  assert.equal(applyBoardFocus({ project: 'calc' }, '/settings', storage), null);
+  assert.equal(boardRestoreHref(storage), '/?focus=calc');
+  // A storage that throws changes nothing and does not throw.
+  const broken = { getItem: () => { throw new Error('x'); }, setItem: () => { throw new Error('x'); }, removeItem: () => { throw new Error('x'); } };
+  assert.equal(readBoardNewProject(broken), false);
+  writeBoardNewProject(broken);
+  assert.equal(boardRestoreHref(broken), null);
 });

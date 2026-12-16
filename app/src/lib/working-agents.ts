@@ -12,6 +12,7 @@
  */
 
 import type { ActiveAgent, ActiveState } from './agent-state';
+import { isProjectlessAgent } from './kanban-filters';
 import { isTabClosed, type ClosedTabs } from './strip-closed';
 import { orderStripTabs } from './strip-tabs';
 
@@ -213,7 +214,10 @@ export function agentsOfBoardProject<A extends { name: string }>(
   tabs: readonly A[],
   slug: string | null,
   projectByAgent: ReadonlyMap<string, string | null>,
+  /** The board waits for a new project: only the agents of no project (the General) stay. */
+  fresh = false,
 ): A[] {
+  if (fresh) return tabs.filter((a) => isProjectlessAgent(projectByAgent, a.name));
   if (!slug) return [...tabs];
   return tabs.filter((a) => (projectByAgent.get(a.name) ?? null) === slug);
 }

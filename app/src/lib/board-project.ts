@@ -13,6 +13,11 @@
  * show changes. No parameter means all projects: the widgets behave as they
  * do anywhere else.
  *
+ * "New project" is a state of the view too (`?newproject=1`, remembered in the
+ * browser like the pick), never a project: nothing of it reaches the daemon, and
+ * it carries no slug a widget could ask the server about. It ends when the main
+ * agent has created the project (`board_focus`) or the person picks anything else.
+ *
  * Each widget that follows a project asks, in this order: the chat's project
  * (in a chat's rail), then the board's, then its own pick.
  */
@@ -22,8 +27,12 @@ import { usePathname, useSearchParams } from 'next/navigation';
 /** The one view whose board has a project of its own: the cockpit. */
 export const BOARD_VIEW = '/';
 export const FOCUS_PARAM = 'focus';
+/** The board is waiting for a project that does not exist yet: the person opened "New project". */
+export const NEW_PROJECT_PARAM = 'newproject';
 /** The last pick, per browser and per machine, so the menu entry returns to it. */
 export const BOARD_FOCUS_KEY = 'timon.general.focus';
+/** Set while "New project" is the board's state, so a reload or another page and back keeps it. */
+export const BOARD_NEW_PROJECT_KEY = 'timon.general.new-project';
 
 type Params = Pick<URLSearchParams, 'get'>;
 
@@ -42,12 +51,45 @@ export function boardFocus(view: string | null | undefined, params: Params | nul
 export type BoardScope =
   | { kind: 'off' }
   | { kind: 'all' }
-  | { kind: 'one'; project: string };
+  | { kind: 'one'; project: string }
+  /** "New project": one project is coming and none exists yet. Its widgets show their empty state. */
+  | { kind: 'new' };
+
+/** Whether the address asks for the "New project" state; a focus on a real project wins over it. */
+export function boardIsNew(params: Params | null | undefined): boolean {
+  return params?.get(NEW_PROJECT_PARAM) === '1' && !params.get(FOCUS_PARAM)?.trim();
+}
 
 export function boardScope(view: string | null | undefined, params: Params | null | undefined): BoardScope {
   if (view !== BOARD_VIEW) return { kind: 'off' };
   const focus = params?.get(FOCUS_PARAM)?.trim() || null;
-  return focus ? { kind: 'one', project: focus } : { kind: 'all' };
+  if (focus) return { kind: 'one', project: focus };
+  return boardIsNew(params) ? { kind: 'new' } : { kind: 'all' };
+}
+
+/**
+ * What a widget that lists project work must show: one project, everything, or
+ * nothing of any existing project (the board's "New project"). A chat's project
+ * wins over the board's.
+ */
+export type BoardFilter =
+  | { kind: 'all' }
+  | { kind: 'one'; project: string }
+  | { kind: 'fresh' };
+
+export function boardFilter(chat: string | null | undefined, scope: BoardScope): BoardFilter {
+  if (chat) return { kind: 'one', project: chat };
+  if (scope.kind === 'one') return { kind: 'one', project: scope.project };
+  if (scope.kind === 'new') return { kind: 'fresh' };
+  return { kind: 'all' };
+}
+
+/**
+ * The slug to ask the server for, or null for "no project filter". NOT for a `fresh`
+ * filter: a widget must handle that one itself, a null slug there would show everything.
+ */
+export function boardFilterSlug(filter: BoardFilter): string | null {
+  return filter.kind === 'one' ? filter.project : null;
 }
 
 /**
@@ -78,13 +120,18 @@ export function resolveBoardProject<P>(
 ): string | P | null {
   if (chat) return chat;
   if (scope.kind === 'one') return scope.project;
-  if (scope.kind === 'all') return null;
+  if (scope.kind === 'all' || scope.kind === 'new') return null;
   return picked;
 }
 
 /** The address of the board focused on `slug`; the bare view for all projects. */
 export function focusHref(slug: string | null): string {
   return slug ? `${BOARD_VIEW}?${FOCUS_PARAM}=${encodeURIComponent(slug)}` : BOARD_VIEW;
+}
+
+/** The address of the board in its "New project" state. */
+export function newProjectHref(): string {
+  return `${BOARD_VIEW}?${NEW_PROJECT_PARAM}=1`;
 }
 
 /**
@@ -99,11 +146,38 @@ export function readBoardFocus(storage: Pick<Storage, 'getItem'> | null): string
   try { return storage?.getItem(BOARD_FOCUS_KEY) || null; } catch { return null; }
 }
 
+/**
+ * Any pick, including "All projects" (null), ends the "New project" state: it is only
+ * ever set again by `writeBoardNewProject`, after this.
+ */
 export function writeBoardFocus(storage: Pick<Storage, 'setItem' | 'removeItem'> | null, slug: string | null): void {
   try {
     if (slug) storage?.setItem(BOARD_FOCUS_KEY, slug);
     else storage?.removeItem(BOARD_FOCUS_KEY);
+    storage?.removeItem(BOARD_NEW_PROJECT_KEY);
   } catch { /* private mode: the pick just isn't kept */ }
+}
+
+export function readBoardNewProject(storage: Pick<Storage, 'getItem'> | null): boolean {
+  try { return storage?.getItem(BOARD_NEW_PROJECT_KEY) === '1'; } catch { return false; }
+}
+
+/** "New project" becomes the board's state: no project is picked, and the menu entry returns here. */
+export function writeBoardNewProject(storage: Pick<Storage, 'setItem' | 'removeItem'> | null): void {
+  try {
+    storage?.removeItem(BOARD_FOCUS_KEY);
+    storage?.setItem(BOARD_NEW_PROJECT_KEY, '1');
+  } catch { /* private mode: the state just isn't kept */ }
+}
+
+/**
+ * Where the bare cockpit goes back to: the project picked last, else "New project" while that is
+ * still the state, else nowhere (all projects).
+ */
+export function boardRestoreHref(storage: Pick<Storage, 'getItem'> | null): string | null {
+  const last = readBoardFocus(storage);
+  if (last) return focusHref(last);
+  return readBoardNewProject(storage) ? newProjectHref() : null;
 }
 
 /** The global stream's event: the main agent created a project and points the owner's board at it. */
@@ -123,13 +197,6 @@ export function applyBoardFocus(
   if (typeof project !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(project)) return null;
   writeBoardFocus(storage, project);
   return view === BOARD_VIEW ? focusHref(project) : null;
-}
-
-/** The board's project, on the cockpit only; null everywhere else (and on the cockpit with "All projects"). */
-export function useBoardProject(): string | null {
-  const view = usePathname();
-  const params = useSearchParams();
-  return boardFocus(view, params);
 }
 
 /** Whether the widget is on the cockpit, and which project that board shows. */

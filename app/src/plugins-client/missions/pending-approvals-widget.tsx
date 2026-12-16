@@ -18,7 +18,7 @@ import { ChatLink } from '@/components/chat/chat-link';
 import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
-import { effectiveProject, useBoardProject } from '@/lib/board-project';
+import { boardFilter, boardFilterSlug, useBoardScope } from '@/lib/board-project';
 import { chatHref } from '@/lib/chat-island-params';
 import { formatElapsed } from '@/lib/elapsed';
 import { t } from '@/lib/i18n';
@@ -38,8 +38,10 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
   const now = Math.max(ticked, readAt);
 
   // In a chat's rail the conversation's project decides, then the board's;
-  // anywhere else every project is shown.
-  const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
+  // anywhere else every project is shown. A board waiting for a new project
+  // still shows every card: what waits on the person is never hidden, and no
+  // existing project is "the" project of a card yet.
+  const slug = boardFilterSlug(boardFilter(useChatRail()?.slug ?? null, useBoardScope()));
   const agentProjects = useAgentProjects(slug);
 
   const rows = useMemo(() => pendingApprovalRows(missions, cards, agentProjects, slug), [missions, cards, agentProjects, slug]);

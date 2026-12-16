@@ -18,9 +18,11 @@ test('the cockpit page puts its header above the board', () => {
 });
 
 test('the header shows the picker, then the activity line, and returns to the last pick', () => {
-  const picker = header.indexOf('<BoardProjectPicker focus={focus} />');
+  const picker = header.indexOf('<BoardProjectPicker focus={focus} fresh={fresh} />');
   assert.ok(picker > 0 && picker < header.indexOf('<BoardActivityLine />'));
   assert.match(header, /boardFocus\(BOARD_VIEW, params\)/);
-  assert.match(header, /useRestoreBoardFocus\(focus, true\)/);
+  // "New project" in the address is not "no pick": it must not be sent back to the last project.
+  assert.match(header, /const fresh = boardIsNew\(params\)/);
+  assert.match(header, /useRestoreBoardFocus\(focus, true, fresh\)/);
   assert.match(header, /<WorkdayEndControls \/>/);
 });

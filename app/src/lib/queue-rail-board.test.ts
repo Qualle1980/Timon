@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveBoardProject, type BoardScope } from './board-project';
 import { ALL_FILTER } from './kanban-filters';
-import { filterQueueByProject } from './queue-rail-filter';
+import { filterQueueByProject, filterQueueForNewProject } from './queue-rail-filter';
 
 const projectByAgent = new Map<string, string | null>([
   ['timon.coder', 'timon'],
@@ -45,4 +45,14 @@ test('on /general focused on a project, only that project\'s queue shows', () =>
 test('off the board, the rail\'s own pick still stands', () => {
   assert.equal(scopeSlug(null, { kind: 'off' }, 'timon'), 'timon');
   assert.equal(scopeSlug(null, { kind: 'off' }, ALL_FILTER), ALL_FILTER);
+});
+
+test('on a board waiting for a new project the rail lists the General\'s own running work and no queued task', () => {
+  const byAgent = new Map<string, string | null>([...projectByAgent, ['nova', null]]);
+  const running = [...missions, { id: 'm3', agent_name: 'nova' }, { id: 'm4', agent_name: 'stranger' }];
+  const queued = [...tasks, { id: 't3', agent_name: 'nova', project: null }];
+  assert.equal(scopeSlug(null, { kind: 'new' }, 'timon'), ALL_FILTER, 'the rail\'s own pick does not stand');
+  const out = filterQueueForNewProject(running, queued, byAgent);
+  assert.deepEqual(out.missions.map((m) => m.id), ['m3']);
+  assert.deepEqual(out.tasks, []);
 });

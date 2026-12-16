@@ -86,6 +86,9 @@ export type StackProject = {
   projects: Project[];
   /** True while a project-less agent's work projects drive the stack. */
   fromWork: boolean;
+  /** True on the cockpit while "New project" is the board's state and the chat has no project:
+   *  no project exists yet, so `slug` is null and nothing is aggregated or picked. */
+  fresh: boolean;
 };
 
 type MissionRow = {
@@ -106,6 +109,7 @@ export function useStackProject(): StackProject {
   const boardScope = useBoardScope();
   const board = boardScope.kind === 'one' ? boardScope.project : null;
   const boardAll = boardScope.kind === 'all';
+  const boardNew = boardScope.kind === 'new';
   const picked = useSyncExternalStore(subscribe, readPicked, () => null);
   const workPicked = useSyncExternalStore(subscribe, readWorkPicked, () => null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -116,9 +120,9 @@ export function useStackProject(): StackProject {
   const active = useActiveAgents();
 
   // Project-less agent in a chat: resolve work projects (not on a focused board).
-  const needsWork = inChat && !context && !board && !boardAll;
-  // Nothing to pick while the chat (with a project), the board, or "all" decides.
-  const decided = !!context || !!board || boardAll;
+  const needsWork = inChat && !context && !board && !boardAll && !boardNew;
+  // Nothing to pick while the chat (with a project), the board, "all" or "New project" decides.
+  const decided = !!context || !!board || boardAll || boardNew;
 
   // Active mission ids: a new worker mission must refresh work projects (B6).
   const activeKey = useMemo(
@@ -189,6 +193,7 @@ export function useStackProject(): StackProject {
   const slug = context
     ?? board
     ?? (needsWork ? workSlug : (decided ? null : picked));
+  const fresh = boardNew && !context;
 
   const list: Project[] = decided
     ? []
@@ -205,6 +210,7 @@ export function useStackProject(): StackProject {
     slug: boardAll && !context ? null : slug,
     projects: list,
     fromWork,
+    fresh,
   };
 }
 
@@ -221,7 +227,7 @@ export function StackProjectPicker({ project, none, label, className }: {
     else pickStackProject(value);
   }, [project.fromWork]);
   // Chat with a project, board focus, or board "all": nothing to ask.
-  if (project.context || project.board || project.all) return null;
+  if (project.context || project.board || project.all || project.fresh) return null;
   // Work projects: show a picker only when several; one is already the slug.
   if (project.fromWork && project.projects.length < 2) return null;
   if (project.projects.length === 0 && !project.fromWork) {

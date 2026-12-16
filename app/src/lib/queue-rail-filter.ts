@@ -4,7 +4,7 @@
  * when it was created with one, else its agent's (same rule as the Kanban board,
  * `taskProject`).
  */
-import { ALL_FILTER, taskProject } from './kanban-filters';
+import { ALL_FILTER, isProjectlessAgent, taskProject } from './kanban-filters';
 
 /** Per browser, like the Project TO DO widget's choice. */
 export const QUEUE_RAIL_PROJECT_KEY = 'timon.queue-rail.project';
@@ -27,6 +27,22 @@ export function filterQueueByProject<M extends QueueMission, T extends QueueTask
   return {
     missions: missions.filter((m) => (projectByAgent.get(m.agent_name) ?? null) === slug),
     tasks: tasks.filter((t) => taskProject(t, projectByAgent) === slug),
+  };
+}
+
+/**
+ * The board waits for a project that does not exist yet: what runs is the work of agents of no
+ * project (the General's own chat and its helpers); no queued task is its own, so none is listed.
+ */
+export function filterQueueForNewProject<M extends QueueMission, T extends QueueTask>(
+  missions: readonly M[],
+  tasks: readonly T[],
+  projectByAgent: ReadonlyMap<string, string | null>,
+): { missions: M[]; tasks: T[] } {
+  void tasks;
+  return {
+    missions: missions.filter((m) => isProjectlessAgent(projectByAgent, m.agent_name)),
+    tasks: [],
   };
 }
 

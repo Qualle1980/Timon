@@ -14,7 +14,7 @@ import { ChatLink } from '@/components/chat/chat-link';
 import { useChatRail } from '@/components/chat/chat-rails';
 import { taskModelMark } from '@/lib/kanban-card';
 import { backendLabel, useBackendCatalog, type BackendCatalog, type BackendName } from '@/lib/backends';
-import { effectiveProject, useBoardProject } from '@/lib/board-project';
+import { boardFilter, boardFilterSlug, useBoardScope } from '@/lib/board-project';
 import { chatHref } from '@/lib/chat-island-params';
 import { formatElapsed } from '@/lib/elapsed';
 import { formatTime } from '@/lib/intl';
@@ -64,7 +64,11 @@ export function WorkerJobsPanel() {
   const [prByMission, setPrByMission] = useState<ReadonlyMap<string, PrWorkingLink>>(() => new Map());
   const [now, setNow] = useState(() => Date.now());
   const catalog = useBackendCatalog();
-  const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
+  // A board waiting for a new project (`fresh`) lists only the work of agents of no project:
+  // the General's own chat and its helpers. No existing project's job, preview or pull request.
+  const filter = boardFilter(useChatRail()?.slug ?? null, useBoardScope());
+  const slug = boardFilterSlug(filter);
+  const fresh = filter.kind === 'fresh';
 
   useEffect(() => {
     let alive = true;
@@ -129,7 +133,7 @@ export function WorkerJobsPanel() {
       try {
         const [tasksRes, pulls] = await Promise.all([
           fetch('/api/ui/tasks?status=IN_PROGRESS', { cache: 'no-store' }),
-          loadPullsForJobs(slug),
+          fresh ? Promise.resolve([]) : loadPullsForJobs(slug),
         ]);
         if (!alive) return;
         if (!tasksRes.ok) {
@@ -166,19 +170,19 @@ export function WorkerJobsPanel() {
       if (typeof window !== 'undefined') window.removeEventListener('timon:projects-changed', onProjects);
       for (const stop of stops) stop();
     };
-  }, [missions, slug]);
+  }, [missions, slug, fresh]);
 
   // Read again when a worker the map does not know shows up: the General creates them on the fly.
-  const agentProjects = useAgentProjects(!!slug, missions.map((m) => m.agent_name));
+  const agentProjects = useAgentProjects(!!slug || fresh, missions.map((m) => m.agent_name));
   const cards = useMemo(
-    () => workerJobCards(missions, agentProjects, slug),
-    [missions, agentProjects, slug],
+    () => workerJobCards(missions, agentProjects, slug, fresh),
+    [missions, agentProjects, slug, fresh],
   );
   const visiblePreviews = useMemo(
-    () => (slug && slug !== ALL_FILTER
+    () => (fresh ? [] : slug && slug !== ALL_FILTER
       ? previews.filter((p) => p.project === slug)
       : previews),
-    [previews, slug],
+    [previews, slug, fresh],
   );
 
   useEffect(() => {

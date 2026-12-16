@@ -35,6 +35,15 @@ export function taskProject(
   return task.project || projectByAgent.get(task.agent_name) || null;
 }
 
+/**
+ * An agent the map KNOWS to hold no project (the General, a free agent). An agent the map does not
+ * hold yet is unknown, not project-less: a view that keeps only project-less work must not show
+ * a stranger's before the map has been read.
+ */
+export function isProjectlessAgent(projectByAgent: ReadonlyMap<string, string | null>, agent: string): boolean {
+  return projectByAgent.has(agent) && !projectByAgent.get(agent);
+}
+
 export function isFiltered(filters: KanbanFilters): boolean {
   return filters.agent !== ALL_FILTER || filters.project !== ALL_FILTER || filters.q.trim() !== '';
 }
