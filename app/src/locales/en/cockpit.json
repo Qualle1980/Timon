@@ -105,6 +105,7 @@
       "title": "Waiting on you",
       "none": "No permission card or memory rule waits on you",
       "coveredByNeedsYou": "Permission cards and memory rules are listed in Needs you.",
+      "loading": "Reading…",
       "open": "Open the conversation at its card",
       "waitingFor": "Waiting for",
       "unknownTool": "Permission",

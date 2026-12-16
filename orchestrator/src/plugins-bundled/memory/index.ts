@@ -16,6 +16,7 @@ import { startMemoryCapture } from '../../memory-capture.js';
 import { startMemorySynthesizer } from '../../memory-synthesize.js';
 import { watchDocMissionWrites } from '../../vault-agent-writes.js';
 import { closeVaultSearch, warmVaultSearch } from '../../vault.js';
+import { warmVaultDisc } from '../../vault-disc.js';
 import { warmVaultGraph } from '../../vault-graph.js';
 import { runVaultDupeWeek } from '../../vault-dupe-week.js';
 
@@ -63,9 +64,12 @@ export function apply(ctx: Context): void {
     const timer = setTimeout(() => {
       void warmVaultSearch()
         .catch((err: unknown) => console.warn('[vault] search warm-up failed:', (err as Error).message))
-        // The Brain view's graph too, after the index: one walk at a time, before anyone opens it.
+        // The cockpit 3D graph, after the index: one walk at a time, before anyone opens it.
         .then(() => warmVaultGraph())
-        .catch((err: unknown) => console.warn('[vault] graph warm-up failed:', (err as Error).message));
+        .catch((err: unknown) => console.warn('[vault] graph warm-up failed:', (err as Error).message))
+        // The Brain `/brain` disc: without this the first open walks every note on the request.
+        .then(() => warmVaultDisc())
+        .catch((err: unknown) => console.warn('[vault] disc warm-up failed:', (err as Error).message));
     }, VAULT_WARM_DELAY_MS);
     timer.unref();
     return () => { clearTimeout(timer); closeVaultSearch(); };
