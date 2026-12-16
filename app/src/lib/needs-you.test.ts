@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { BlockerRow } from './blockers';
-import { needsYouView, type NeedsYouRule } from './needs-you';
+import {
+  NEEDS_YOU_WIDGET_ID,
+  WAITING_ON_YOU_WIDGET_ID,
+  needsYouView,
+  waitingCoveredByNeedsYou,
+  type NeedsYouRule,
+} from './needs-you';
 import type { PendingApprovalRow } from './pending-approvals';
 
 const permission = (missionId: string, since: number): PendingApprovalRow => ({
@@ -65,4 +73,14 @@ test('what is known shows even while another source still loads', () => {
   const view = needsYouView({ permissions: [], rules: [], blocked: [blocked('t1', 1, 'x')], sources: ['loading', 'failed', 'ready'] });
   assert.equal(view.status, 'items');
   assert.equal(view.total, 1);
+});
+
+test('when Needs you and Waiting on you are both placed, Waiting must not repeat the same rows', () => {
+  assert.equal(waitingCoveredByNeedsYou(new Set([NEEDS_YOU_WIDGET_ID, WAITING_ON_YOU_WIDGET_ID])), true);
+  assert.equal(waitingCoveredByNeedsYou(new Set([NEEDS_YOU_WIDGET_ID])), false);
+  assert.equal(waitingCoveredByNeedsYou(new Set([WAITING_ON_YOU_WIDGET_ID])), false);
+  assert.equal(waitingCoveredByNeedsYou(new Set()), false);
+  const widget = readFileSync(join(process.cwd(), 'src', 'plugins-client', 'missions', 'pending-approvals-widget.tsx'), 'utf8');
+  assert.match(widget, /waitingCoveredByNeedsYou\(usePlacedWidgetIds\(\)\)/);
+  assert.match(widget, /coveredByNeedsYou/);
 });
