@@ -369,8 +369,17 @@ export function createGenericHost(
     confine: (cmd, args, unit, target) => (windows ? confineInWindowsJob(cmd, args, unit, target, jobDeps) : { cmd, args }),
     services: {
       start(unit, cmd, args, cwd) {
+        // Refused before any process: a missing binary is a plain answer
+        // to the caller, which logs it and counts the attempt (#230).
+        // `spawn` itself never throws; this call is the caller's request.
+        bin(cmd);
         mkdirSync(unitsDir, { recursive: true });
+        // windowsHide is already applied by `spawn` through `hiddenWindow`.
         const child = spawn(cmd, args, { cwd, detached: true, stdio: 'ignore' });
+        // Without a listener, a spawn failure (ENOENT, EACCES) node reports
+        // through `error` is an uncaught exception that ends the daemon. The
+        // caller already hears of it through the throw below.
+        child.on('error', (err) => console.warn(`[services] unit "${unit}" failed to start: ${err.message}`));
         if (!child.pid) throw new Error(`cannot start unit "${unit}"`);
         writeFileSync(pidFile(unit), String(child.pid));
         child.unref();
@@ -383,6 +392,10 @@ export function createGenericHost(
       status(unit) {
         const pid = readPid(unit);
         return pid !== null && alive(pid) ? 'running' : 'stopped';
+      },
+      pid(unit) {
+        const pid = readPid(unit);
+        return pid !== null && alive(pid) ? pid : null;
       },
       self: () => ({ status: 'running' }),
       selfRestart: () => {},
