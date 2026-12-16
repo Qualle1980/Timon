@@ -327,7 +327,7 @@ import { chatHref } from '@/lib/chat-island-params';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { apiErrorMessage } from '@/lib/api-error';
 import { isFenceRefusal } from '@/lib/mission-isolation';
-import { isGeneralBusyRefusal } from '@/lib/general-busy';
+import { draftAfterBusyRefusal, isGeneralBusyRefusal } from '@/lib/general-busy';
 import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/lib/places';
 import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
@@ -5525,8 +5525,14 @@ export function ChatClient({
       }
     } catch (err) {
       if (slotBusy) void offerGeneralSlot(txt);
-      // The person's words are not lost: back into the box, to send again when the General is free.
-      if (generalBusy && !keepDraft) setInput(txt);
+      // Nothing of the person's message is lost: words, images, files and pasted blocks go back into
+      // the box, to send again when the General is free.
+      if (generalBusy && !keepDraft) {
+        const draft = draftAfterBusyRefusal(txt, imgs, files);
+        setInput(draft.input);
+        setPendingImages(draft.images);
+        setPendingFiles(draft.files);
+      }
       // A turn that ends here closes its bubble just like `result` does:
       // without the bump, the next one would keep writing into it.
       turnSeq.current += 1;

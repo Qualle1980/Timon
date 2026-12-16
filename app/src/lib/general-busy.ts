@@ -6,3 +6,28 @@
 export function isGeneralBusyRefusal(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as { code?: unknown }).code === 'general_busy_elsewhere';
 }
+
+/** What the composer held when a send was refused: the words, the images, the files and the pasted blocks. */
+export type SendDraft<I extends { mediaType: string; base64: string; previewUrl: string }, F> = {
+  input: string;
+  images: I[];
+  files: F[];
+};
+
+/**
+ * The composer after a `general_busy_elsewhere` refusal: everything the person had put in (text,
+ * images, files, pasted text blocks) comes back, to be sent again when the General is free. The
+ * thumbnails of the images are rebuilt from their bytes: the blob addresses of the first try were
+ * released when the message left the box.
+ */
+export function draftAfterBusyRefusal<I extends { mediaType: string; base64: string; previewUrl: string }, F>(
+  text: string,
+  images: readonly I[],
+  files: readonly F[],
+): SendDraft<I, F> {
+  return {
+    input: text,
+    images: images.map((image) => ({ ...image, previewUrl: `data:${image.mediaType};base64,${image.base64}` })),
+    files: [...files],
+  };
+}
