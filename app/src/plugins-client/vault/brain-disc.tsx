@@ -12,6 +12,7 @@ import type {
   VaultGraphHandle,
 } from '@/vendor/vault-graph/page';
 import '@/vendor/vault-graph/page.css';
+import { responseErrorMessage } from '@/lib/api-error';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { getLocale, t } from '@/lib/i18n';
 import { dateTimeFormat, formatDateTime } from '@/lib/intl';
@@ -225,7 +226,7 @@ export default function BrainDisc() {
       const libsPromise = loadVaultGraphLibs();
       try {
         const res = await fetch('/api/ui/vault/disc', { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new Error(await responseErrorMessage(res, t('vault.loadFailed')));
         const json = (await res.json()) as VaultDiscData;
         const libs = await libsPromise;
         if (cancelled) return;
@@ -244,7 +245,7 @@ export default function BrainDisc() {
         setLoading(true);
         try {
           const res = await fetch('/api/ui/vault/disc', { cache: 'no-store' });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) throw new Error(await responseErrorMessage(res, t('vault.loadFailed')));
           const json = (await res.json()) as VaultDiscData;
           dataRef.current = json;
           await mount(json, themeRef.current);
@@ -305,7 +306,7 @@ export default function BrainDisc() {
   if (error) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center text-xs text-destructive">
-        {t('vault.discError', { error })}
+        {error}
       </div>
     );
   }
