@@ -349,8 +349,8 @@ const recordAll = db.transaction((
 ): string[] => {
   const promoted: string[] = [];
   for (const mark of marks) {
-    // A verdict dump or raw JSON is no sentence of advice: it opens no pattern.
-    // Strip a trailing checks dump before storing so new rows keep the sentence only.
+    // A verdict dump, raw JSON, or a one-line file remark is no sentence of advice.
+    // A locator or a trailing checks dump is dropped so a new row keeps the sentence only.
     const advice = adviceText(mark.advice);
     if (!adviceUsable(advice)) continue;
     const name = `fp:${mark.fingerprint}`;

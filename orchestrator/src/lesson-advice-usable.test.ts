@@ -72,6 +72,47 @@ test('an existing bad rule stays in the table but is not shown or hinted', () =>
   assert.doesNotMatch(hint, /verdict: changes_requested/);
 });
 
+test('a one-line file remark creates no pattern and is not shown', () => {
+  const remark = 'src/slots.js:12 (medium): addDays(...)';
+  const made = recordOccurrence(
+    { candidateKey: `line-${Date.now()}`, taskId: 't-line', taskType: 'review', project: 'p', at: Date.now() },
+    [{ fingerprint: `fp-line-${Date.now()}`, label: 'slots.js:12', advice: remark }],
+  );
+  assert.deepEqual(made, []);
+  assert.equal(proposeRule(remark, { taskType: 'review', project: 'p' }), false);
+
+  const id = `line-rule-${Date.now()}`;
+  db.prepare(
+    `INSERT INTO lesson_patterns (id, label, advice, first_at, last_at, state, occurrences, rule_at)
+     VALUES (?, 'line', ?, 1, 1, 'rule', 2, 1)`,
+  ).run(id, remark);
+  assert.ok(listRules().some((row) => row.id === id));
+  assert.ok(!listShownRules().some((row) => row.id === id));
+  assert.ok(!lessonSummary(Date.now()).recentRules.some((row) => row.id === id));
+});
+
+test('a sentence after a line locator is stored without the line', () => {
+  const raw = 'src/slots.js:12 (medium): Check the date helper before calling addDays.';
+  const sentence = 'Check the date helper before calling addDays.';
+  const fp = `fp-line-sentence-${Date.now()}`;
+  const at = Date.now();
+  const key = `line-sentence-${at}`;
+  recordOccurrence(
+    { candidateKey: key, taskId: 't-line-sentence', taskType: 'review', project: 'p', at },
+    [{ fingerprint: fp, label: 'date helper', advice: raw }],
+  );
+  const stored = patternsOfCandidate(key);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0]!.advice, sentence);
+  // The second time it is the same mistake, it becomes a rule, still without the line.
+  const made = recordOccurrence(
+    { candidateKey: `${key}-2`, taskId: 't-line-sentence-2', taskType: 'review', project: 'p', at: at + 1 },
+    [{ fingerprint: fp, label: 'date helper', advice: raw }],
+  );
+  assert.equal(made.length, 1);
+  assert.equal(made[0]!.advice, sentence);
+});
+
 test('a trailing checks dump is stripped on write and on display; the stored dump row is untouched', () => {
   const withDump = 'Prefer an atomic rename. checks: git rev-parse HEAD ... -> pass';
   const fp = `fp-checks-${Date.now()}`;
