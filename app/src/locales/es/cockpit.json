@@ -20,7 +20,12 @@
       "resize": "Cambiar el tamaño de {title}",
       "centerZone": "Centro del Cockpit",
       "leftRail": "Carril izquierdo del Cockpit",
-      "rightRail": "Carril derecho del Cockpit"
+      "rightRail": "Carril derecho del Cockpit",
+      "activity": {
+        "externalRunning": "En curso",
+        "externalTesting": "Comprobando",
+        "externalRevising": "Corrigiendo"
+      }
     },
     "lessons": {
       "title": "Aprendizaje",

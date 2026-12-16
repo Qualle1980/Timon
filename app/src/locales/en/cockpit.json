@@ -95,7 +95,10 @@
         "workers": "Worker {used}/{total}",
         "showAll": "Show everything that runs",
         "listHelper": "{agent} → {role}: {text}",
-        "listMission": "{agent}: {text}"
+        "listMission": "{agent}: {text}",
+        "externalRunning": "Running",
+        "externalTesting": "Checking",
+        "externalRevising": "Revising"
       }
     },
     "pendingApprovals": {

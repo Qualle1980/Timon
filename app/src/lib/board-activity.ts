@@ -3,7 +3,9 @@
  * (the person, 13/12/2026: "I see only that the General thinks"; again
  * 15/12/2026: up to four jobs ran under one General mission and the line named
  * one). Pure: it reads the same running missions the Jobs tab reads, so the
- * line and the tab never disagree, and it is tested headless.
+ * line and the tab never disagree, and it is tested headless. A helper
+ * started outside Timon arrives on that same list, so it counts here
+ * without a tile of its own.
  */
 import type { PlaceBoard } from './places';
 import { workerJobHelpers, workerJobTitle, type WorkerJobMission } from './worker-jobs';

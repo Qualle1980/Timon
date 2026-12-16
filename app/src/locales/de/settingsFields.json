@@ -29,6 +29,10 @@
       "label": "Feed-URL für Timon-Ankündigungen",
       "description": "HTTPS-Adresse der signierten Ankündigungsliste (keine Zugangsdaten in der URL). Auf off setzen, um keine Ankündigungen abzufragen. Bei einem ungültigen Wert wird keine Anfrage gesendet und nie auf den offiziellen Feed zurückgegriffen. Nur eine angemeldete Person darf dies ändern."
     },
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "Ordner der externen Helfer",
+      "description": "Ordner mit einer JSON-Zustandsdatei je Helfer, den Timon nicht selbst gestartet hat, benannt mit seiner Kennung. Leer (Vorgabe) schaltet das aus, und Timon öffnet keinen Ordner. Ein Lauf erscheint nur, solange die Datei ihn als arbeitend nennt und sein Prozess noch lebt. Nur eine angemeldete Person darf das ändern."
+    },
     "TIMON_MAX_LIVE_MISSIONS": {
       "label": "Aktive Missionen (weiche Obergrenze)",
       "description": "Obergrenze, die autonome Starter (Dispatcher, Wake) berücksichtigen. Menschliche Chats prüfen sie nicht."
