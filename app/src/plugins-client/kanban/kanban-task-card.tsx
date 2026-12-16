@@ -213,7 +213,8 @@ export function KanbanTaskCard({
         </div>
       )}
       {t.blocked_reason && (
-        <div className="rounded bg-destructive/10 px-2 py-1 text-[11.5px] text-destructive">{daemonMessageText(t.blocked_reason_code, t.blocked_reason)}</div>
+        // A reason can carry JSON or a path with nowhere to break: it wraps inside the card.
+        <div className="rounded bg-destructive/10 px-2 py-1 text-[11.5px] text-destructive [overflow-wrap:anywhere]">{daemonMessageText(t.blocked_reason_code, t.blocked_reason)}</div>
       )}
       {reworkBadge && (
         <div data-chain-rework-badge="" className="rounded-md bg-warning/10 px-1.5 py-0.5 text-[11px] font-semibold text-warning">
