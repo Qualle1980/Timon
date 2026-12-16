@@ -328,3 +328,61 @@ test('one single file added after the card asks again (Wrong: a tolerance lets u
   assert.ok(again, 'a new card is open');
   resolvePermission(again!.id, { behavior: 'deny', message: 'no' }, 'user');
 });
+
+test('the asking General gets only its scratch folders; another running mission keeps its whole folder (Wrong: every mission folder is protected, or the exception is too wide)', () => {
+  const cwd = join(ROOT, `general-cwd-${randomUUID().slice(0, 6)}`);
+  const other = join(ROOT, `other-cwd-${randomUUID().slice(0, 6)}`);
+  for (const dir of [join(cwd, 'cache', 'receipts'), join(cwd, 'cache', 'npm'), join(cwd, 'memory'), join(other, 'cache', 'x')]) mkdirSync(dir, { recursive: true });
+  const asking = randomUUID();
+  const helper = randomUUID();
+  dbApi.createMission(asking, GENERAL, 'the General');
+  dbApi.createMission(helper, 'p.coder', 'a helper');
+  dbApi.setMissionCwdOverride(asking, cwd);
+  dbApi.setMissionCwdOverride(helper, other);
+  const own = buildProtectionContext({ missionId: asking });
+  assert.ok(own.ownWorkDirs?.includes(cwd));
+  assert.ok(!own.workDirs.includes(cwd), 'its own folder is not a plain mission folder any more');
+  assert.ok(own.workDirs.includes(other), 'a helper\'s folder is');
+  assert.ok(own.ownScratchDirs?.includes(join(cwd, 'cache')));
+  for (const name of ['npm', 'ms-playwright', 'provider-cache', 'grok-login']) assert.ok(own.runtimeDirs?.includes(join(cwd, 'cache', name)), name);
+  const blind = buildProtectionContext();
+  assert.ok(blind.workDirs.includes(cwd), 'with no asking mission the old rule stands');
+  assert.equal(blind.ownWorkDirs?.length, 0);
+});
+
+test('a leftover in the General\'s scratch folder gets a card; the check at the click refuses it once it became protected (Wrong: the click trusts the old check)', async () => {
+  const cwd = join(ROOT, `general-cwd-${randomUUID().slice(0, 6)}`);
+  const leftover = join(cwd, 'cache', 'receipts');
+  mkdirSync(leftover, { recursive: true });
+  writeFileSync(join(leftover, 'copy.pdf'), 'x');
+  mkdirSync(join(cwd, 'cache', 'npm'), { recursive: true });
+  mkdirSync(join(cwd, 'memory'), { recursive: true });
+  const g = general();
+  dbApi.setMissionCwdOverride(g.missionId, cwd);
+  let swapped = false;
+  const calls: Calls = { preflight: 0, trash: [] };
+  setPathDeleteDepsForTest({
+    context: (asking) => {
+      const real = buildProtectionContext(asking);
+      return { ...real, projectRoots: swapped ? [...real.projectRoots, leftover] : real.projectRoots, installDirs: [], timonHome: join(ROOT, 'home'), home: join(ROOT, 'users', 'pat') };
+    },
+    preflight: async (items) => items.map((i) => ({ path: i.path, ok: true })),
+    trash: async (items) => { calls.trash.push(items.map((i) => i.path)); return items.map((i) => { rmSync(i.path, { recursive: true, force: true }); return { path: i.path, ok: true }; }); },
+  });
+  const refusedNpm = await requestPathDelete(g, [join(cwd, 'cache', 'npm')], '');
+  assert.equal(refusedNpm.status, 'refused');
+  const refusedMix = await requestPathDelete(g, [leftover, join(cwd, 'memory')], '');
+  assert.equal(refusedMix.status, 'refused');
+  if (refusedMix.status === 'refused') {
+    assert.equal(refusedMix.refused.length, 1, 'only the refused path is reported');
+    assert.equal(refusedMix.refused[0]!.path, join(cwd, 'memory'));
+  }
+  const r = await requestPathDelete(g, [leftover], 'receipt copies');
+  assert.equal(r.status, 'waiting_for_person');
+  swapped = true; // between the card and the click the folder became a registered project
+  resolvePermission(cardOf(g.missionId)!.id, { behavior: 'allow' }, 'user');
+  const answer = await answerOf(g.missionId);
+  assert.match(answer, /NOT deleted, refused: .*registered/);
+  assert.ok(existsSync(join(leftover, 'copy.pdf')));
+  assert.equal(calls.trash.length, 0);
+});

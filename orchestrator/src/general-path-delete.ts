@@ -12,7 +12,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { dbApi } from './db.js';
 import { TIMON_HOME } from './paths.js';
@@ -22,7 +22,9 @@ import { settingStr } from './settings.js';
 import { messageDateTime } from './message-dates.js';
 import { WAKE_SENDER } from './user-origin.js';
 import { moveToTrash, trashPreflight, type TrashFn, type TrashItem, type TrashOutcome } from './host/recycle-bin.js';
+import { slotCacheRuntimeNames } from './backends/package-cache-env.js';
 import {
+  OWN_CACHE_EXTRA_RUNTIME_NAMES, OWN_SCRATCH_NAMES,
   changedSince, compareKey, inspectPath, nodeDisk, parseProtectedPaths, pathApiFor,
   type DiskApi, type PathSnapshot, type ProtectionContext,
 } from './path-delete-rules.js';
@@ -40,7 +42,8 @@ export type PathDeleteRequest =
 export type PathDeleteCardItem = Omit<PathSnapshot, 'identity' | 'longestPath'>;
 
 export type PathDeleteDeps = {
-  context: () => ProtectionContext;
+  /** `asking`: the mission whose own work folder gets the scratch exception (`path-delete-rules.ts`). */
+  context: (asking?: { missionId: string }) => ProtectionContext;
   disk: DiskApi;
   trash: TrashFn;
   preflight: (items: TrashItem[]) => Promise<TrashOutcome[]>;
@@ -50,8 +53,23 @@ function bestRealpath(path: string): string | null {
   try { return realpathSync.native(path); } catch { return null; }
 }
 
-/** Everything the rules compare against, read when it is needed. */
-export function buildProtectionContext(): ProtectionContext {
+/** A scratch folder that exists as a real folder, not a link, and resolves to itself. */
+function isRealFolder(path: string): boolean {
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    const real = bestRealpath(path);
+    return real !== null && compareKey(real, process.platform) === compareKey(path, process.platform);
+  } catch { return false; }
+}
+
+/**
+ * Everything the rules compare against, read when it is needed. `asking`: the mission that asks.
+ * Its own work folder is not in `workDirs` (every other running mission's is) but in `ownWorkDirs`,
+ * where only what lies below its scratch folders may go. A second running mission in the very same
+ * folder still protects all of it.
+ */
+export function buildProtectionContext(asking?: { missionId: string }): ProtectionContext {
   const platform = process.platform;
   const withReal = (paths: string[]): string[] => {
     const out = new Set<string>();
@@ -66,9 +84,26 @@ export function buildProtectionContext(): ProtectionContext {
   const projectRoots: string[] = [];
   for (const row of dbApi.listProjectRows()) if (row.cwd) projectRoots.push(row.cwd);
   const workDirs: string[] = [];
+  const ownDirs: string[] = [];
   for (const m of dbApi.listRunningMissions()) {
-    if (m.cwd_override) { workDirs.push(m.cwd_override); continue; }
-    try { const cwd = loadConfig(m.agent_name).cwd; if (cwd) workDirs.push(cwd); } catch { /* the agent is gone: nothing to protect */ }
+    let dir: string | undefined;
+    if (m.cwd_override) dir = m.cwd_override;
+    else { try { dir = loadConfig(m.agent_name).cwd; } catch { /* the agent is gone: nothing to protect */ } }
+    if (!dir) continue;
+    (asking && m.id === asking.missionId ? ownDirs : workDirs).push(dir);
+  }
+  const ownWorkDirs = withReal(ownDirs);
+  const api = pathApiFor(platform);
+  // The folders Timon itself creates in a work folder's cache come from the code that creates them.
+  const runtimeNames = [...slotCacheRuntimeNames(), ...OWN_CACHE_EXTRA_RUNTIME_NAMES];
+  const ownScratchDirs: string[] = [];
+  const runtimeDirs: string[] = [];
+  for (const dir of ownWorkDirs) {
+    for (const name of OWN_SCRATCH_NAMES) {
+      const scratch = api.join(dir, name);
+      if (isRealFolder(scratch)) ownScratchDirs.push(scratch);
+    }
+    for (const name of runtimeNames) runtimeDirs.push(api.join(dir, 'cache', name));
   }
   return {
     platform,
@@ -78,6 +113,9 @@ export function buildProtectionContext(): ProtectionContext {
     installDirs: withReal([fileURLToPath(new URL('../../', import.meta.url)), dirname(process.execPath), process.cwd()]),
     projectRoots: withReal(projectRoots),
     workDirs: withReal(workDirs),
+    ownWorkDirs,
+    ownScratchDirs,
+    runtimeDirs: withReal(runtimeDirs),
     configured: withReal(parseProtectedPaths(settingStr('TIMON_PROTECTED_PATHS'))),
   };
 }
@@ -168,11 +206,11 @@ function auditEntry(action: string, target: string): void {
 }
 
 /** Carries out what the card showed, after the person's yes. Every path is looked at again first. */
-async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps): Promise<{ results: PathResult[]; changed: string[] }> {
+async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps, asking: { missionId: string }): Promise<{ results: PathResult[]; changed: string[] }> {
   const results: PathResult[] = [];
   const changed: string[] = [];
   const ready: PathSnapshot[] = [];
-  const ctx = deps.context();
+  const ctx = deps.context(asking);
   for (const before of snapshots) {
     const now = inspectPath(before.path, ctx, deps.disk);
     if (!now.ok) { results.push({ path: before.path, outcome: 'refused', detail: now.reason }); continue; }
@@ -211,7 +249,7 @@ export async function requestPathDelete(
   injected: Partial<PathDeleteDeps> = {},
 ): Promise<PathDeleteRequest> {
   const deps: PathDeleteDeps = { ...defaultDeps(), ...injected };
-  const ctx = deps.context();
+  const ctx = deps.context(general);
   const key = requestKey(paths, ctx.platform);
   const open = openCard(general.missionId, key);
   if (open) return { status: 'waiting_for_person', request_id: open, reused: true };
@@ -252,7 +290,7 @@ export async function requestPathDelete(
     let newCard = false;
     if (answer.behavior === 'allow') {
       try {
-        const done = await carryOut(snapshots, deps);
+        const done = await carryOut(snapshots, deps, general);
         results = done.results;
         if (done.changed.length > 0) {
           // What changed after the card needs its own card, with what is there now.

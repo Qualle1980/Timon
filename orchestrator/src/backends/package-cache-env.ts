@@ -46,3 +46,22 @@ export function slotPackageCacheEnv(slotRoot: string): Record<string, string> {
     PIP_CACHE_DIR: win32.join(cache, 'pip'),
   };
 }
+
+/** The folder of a slot's `cache` that its missions share what their CLIs download again (`provider-cache`). */
+export const SLOT_PROVIDER_CACHE_DIR = 'provider-cache';
+
+/**
+ * The names of the folders Timon itself fills inside a slot's `cache` (read from `slotPackageCacheEnv`, so a
+ * new cache variable is covered at once, plus the shared provider cache). The General's `path_delete` never
+ * offers them: a running tool still uses them.
+ */
+export function slotCacheRuntimeNames(): string[] {
+  const root = 'slot';
+  const cache = win32.join(root, 'cache');
+  const names = new Set<string>([SLOT_PROVIDER_CACHE_DIR]);
+  for (const value of Object.values(slotPackageCacheEnv(root))) {
+    const first = win32.relative(cache, value).split('\\')[0];
+    if (first && first !== '..') names.add(first);
+  }
+  return [...names];
+}
