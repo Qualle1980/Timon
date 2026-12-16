@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js';
 import { missionProgressFields } from '../../mission-progress.js';
 import { missionHelperFields } from '../../mission-helpers.js';
-import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, missionStalledSince, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
+import { type ConversationClaim, BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, missionStalledSince, respawnWithResume, claimGeneralConversation, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { estimateCannotRelease } from '../../backends/quota-pool.js';
@@ -65,6 +65,7 @@ import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal }
 import { rejectGeneralForm } from '../../general-guard.js';
 import { isGeneralConversation, notePersonTurn } from '../../general-conversation.js';
 import { followHandover, validProjectSlug } from '../../project-conversations.js';
+import { GeneralBusyElsewhereError } from '../../general-busy-error.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
@@ -81,7 +82,7 @@ import { servedIconUrl } from '../../uploads.js';
 import { TitleModelBodySchema, effectiveTitleModel, instanceTitleModel, parseTitleModelChoice, serializeTitleModelChoice, titleBackends, titleChoiceRefusal } from '../../mission-title-model.js';
 import { apiError } from '../../api-error.js';
 import { missionReviewIndependenceRefusal } from '../../review-independence-chain.js';
-import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from '../../resources.js';
+import { generalBusyBody, launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
 import { taskMissionTurnRefusal } from '../../task-mission-turn.js';
 import {
@@ -483,6 +484,24 @@ const ContinueSessionSchema = z.object({
  * caller must be able to read that mission, as for `/send`; anything else
  * spawns as before.
  */
+/**
+ * `claimGeneralConversation` for a person's message; the busy case is answered here (409,
+ * `general_busy_elsewhere`) and reported as 'answered'. Nothing was changed in that case.
+ */
+async function claimForPerson(res: Response, missionId: string): Promise<ConversationClaim | null | 'answered'> {
+  try {
+    return await claimGeneralConversation(missionId);
+  } catch (err) {
+    if (err instanceof GeneralBusyElsewhereError) {
+      res.status(409).json(generalBusyBody(err));
+      return 'answered';
+    }
+    console.error(`[send] could not take the General's place for ${missionId.slice(0, 8)}: ${(err as Error).message}`);
+    res.status(launchErrorStatus(err, 500)).json(missionLaunchErrorBody(err));
+    return 'answered';
+  }
+}
+
 async function spawnOrContinueSession(req: Request, res: Response): Promise<void> {
   // The spawn route's own permission first: continuing never needs less than spawning.
   if (rejectIfDenied(req, res, 'missions:spawn')) return;
@@ -495,7 +514,18 @@ async function spawnOrContinueSession(req: Request, res: Response): Promise<void
   const input = parsed.data.mission ?? parsed.data.input ?? '';
   const origin = agentCallerOrigin(req);
   if (refusePersonToWorker(req, res, open.id, origin)) return;
-  const outcome = await sendMissionTurn(open, { input, images, attachments, pasted, voiceContext }, origin);
+  const claimed = personWrote(req, origin) ? await claimForPerson(res, open.id) : null;
+  if (claimed === 'answered') return;
+  let outcome: { status: number; body: Record<string, unknown> };
+  try {
+    outcome = await sendMissionTurn(open, { input, images, attachments, pasted, voiceContext }, origin);
+  } catch (err) {
+    claimed?.restore();
+    throw err;
+  } finally {
+    claimed?.release();
+  }
+  if (outcome.status >= 300) claimed?.restore();
   if (outcome.status >= 300) {
     res.status(outcome.status).json(outcome.body);
     return;
@@ -1508,9 +1538,22 @@ export function registerRoutes(
     }
     // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
     // decided for this call only — not for later automated turns of the mission.
-    const outcome = await (person
-      ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
-      : sendMissionTurn(m, body, origin));
+    // A person writing into an older General conversation takes the General's place from the one
+    // that holds it, or is told it is busy there. Only a person's own message does this.
+    const claimed = person ? await claimForPerson(res, m.id) : null;
+    if (claimed === 'answered') return;
+    let outcome: { status: number; body: Record<string, unknown> };
+    try {
+      outcome = await (person
+        ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
+        : sendMissionTurn(m, body, origin));
+    } catch (err) {
+      claimed?.restore();
+      throw err;
+    } finally {
+      claimed?.release();
+    }
+    if (outcome.status >= 300) claimed?.restore();
     if (outcome.status < 300 && person) notePersonMessage(m.id);
     res.status(outcome.status).json(outcome.body);
   });

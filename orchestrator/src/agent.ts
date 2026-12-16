@@ -168,6 +168,7 @@ import type { WindowsAccountFence } from './host/windows-fence.js';
 import { derivePlaceBoard, generalReleaseDue, generalWorkdayWaitNeeded, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation, isMainConversationOnly } from './general-conversation.js';
+import { GeneralBusyElsewhereError } from './general-busy-error.js';
 import { GENERAL_DETAILS_SKILL_ID, VAULT_NOTE_SECTIONS, chatShowMediaBullet, commandsBullet, timonBrowserBullet, uiRenderBullet } from './preamble-details.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
@@ -2359,6 +2360,12 @@ export type SpawnOptions = {
    * (`supersedeGeneralConversations`), so the new one gets the General's slot.
    */
   supersedeGeneral?: boolean;
+  /**
+   * With `supersedeGeneral`: when another General conversation of that owner is still working,
+   * refuse (`GeneralBusyElsewhereError`) instead of closing it. Set for a chat opened for a project,
+   * which must not cut the work of the chat the General is in.
+   */
+  refuseWhenGeneralBusy?: boolean;
 };
 
 /** Effective backend of a mission: its override, otherwise the agent's config. */
@@ -2631,9 +2638,11 @@ async function spawnAgentNow(
     opts.onCreated?.(missionId);
     bus.publish({ kind: 'mission_started', missionId, agent: agentName, channel: source?.channel ?? null, ownerUserId, at: Date.now() });
     // A person's new conversation with the General: the one it replaces gives up the slot first.
-    succession = supersedes ? await supersedeGeneralConversations(missionId) : null;
+    succession = supersedes ? await supersedeGeneralConversations(missionId, { refuseWhenBusy: opts.refuseWhenGeneralBusy === true }) : null;
   } catch (err) {
     endPreparation();
+    // Refused under the lock: the row exists but nothing will ever run in it.
+    if (err instanceof GeneralBusyElsewhereError) dbApi.finishMission(missionId, 'terminated', -1, null);
     throw err;
   }
   const launchWaitMs = opts.launchWaitMs ?? (succession ? freshSessionSlotWaitMs : 0);
@@ -4227,7 +4236,7 @@ export async function sendToAgent(
     announceSessionlessTurn(missionId, backendId, missionModel(m, cfg));
   }
   try {
-    await (replay ? spawnRecoveredTurn(nextTurn) : spawnTurn(nextTurn));
+    await launchWaitingForGeneralSlot(missionId, () => (replay ? spawnRecoveredTurn(nextTurn) : spawnTurn(nextTurn)));
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // The row was reopened above and no process will ever end it: close it, as every other
@@ -4562,9 +4571,23 @@ async function stopForSuccession(missionId: string): Promise<void> {
 function closeMovedConversation(from: string, to: string, payload: Record<string, unknown>): void {
   const row = dbApi.insertEvent(from, 'context_conversation_moved', { to, ...payload });
   bus.publish({ kind: 'event', missionId: from, type: 'context_conversation_moved', timestamp: row.timestamp, payload: { to, ...payload } });
+  endReplacedConversation(from);
+}
+
+/** The row of a replaced conversation ends (`terminated`); a person's stop that came first stays. */
+function endReplacedConversation(from: string): void {
   if (dbApi.getMission(from)?.status !== 'running') return;
   const reason = dbApi.finishMission(from, 'terminated', 0, 'killed');
   publishMissionComplete({ kind: 'mission_complete', missionId: from, status: 'terminated', exitCode: 0, reason });
+}
+
+/**
+ * A conversation gives up the General's place to the one a person returned to. No move event and no
+ * announcement: a window showing it stays where it is, nothing locks it, and a message of the
+ * person resumes it (a new chat's `person_new_chat` move reads the same way: paused, not closed).
+ */
+function pauseConversation(from: string): void {
+  endReplacedConversation(from);
 }
 
 /** The owner's screen follows the move: the window of the old conversation opens the new one. */
@@ -4578,7 +4601,7 @@ function announceConversationMove(ownerUserId: string | null, agent: string, fro
  * moved to it. Waits for a move under way first. The returned lock is released by the caller once
  * the new conversation launched (or failed to).
  */
-async function supersedeGeneralConversations(newId: string): Promise<{ release: () => void }> {
+async function supersedeGeneralConversations(newId: string, opts: { refuseWhenBusy?: boolean } = {}): Promise<{ release: () => void }> {
   const mission = dbApi.getMission(newId);
   const owner = mission?.owner_user_id ?? null;
   const agentName = mission?.agent_name ?? '';
@@ -4588,11 +4611,10 @@ async function supersedeGeneralConversations(newId: string): Promise<{ release: 
     taken = takeSuccession(owner, agentName, [newId]);
   }
   try {
+    const previous = otherGeneralConversations(owner, agentName, newId);
+    // Checked under the lock before anything is stopped or pointed elsewhere.
+    if (opts.refuseWhenBusy) throwIfWorking(previous);
     dbApi.setCurrentMainConversation(owner, newId);
-    const previous = dbApi.listRunningMissions().filter((m) => m.id !== newId
-      && (m.owner_user_id ?? null) === owner
-      && m.agent_name.toLowerCase() === agentName.toLowerCase()
-      && isGeneralConversation(m.id) && !generalStore.isGeneralMission(m.id));
     for (const old of previous) {
       taken.succession.missions.add(old.id);
       backendSwitches.add(old.id);
@@ -4609,6 +4631,127 @@ async function supersedeGeneralConversations(newId: string): Promise<{ release: 
     throw err;
   }
   return { release: taken.release };
+}
+
+/** The owner's other General conversations that still count as open (a person's chats with the main agent). */
+function otherGeneralConversations(owner: string | null, agentName: string, exceptId: string): MissionRow[] {
+  return dbApi.listRunningMissions().filter((m) => m.id !== exceptId
+    && (m.owner_user_id ?? null) === owner
+    && m.agent_name.toLowerCase() === agentName.toLowerCase()
+    && isGeneralConversation(m.id) && !generalStore.isGeneralMission(m.id));
+}
+
+/**
+ * Whether the General is working in this conversation: a turn, queued work, a question card or a
+ * helper of its own process (`generalWorkdayWaitNeeded`, as the reaper reads it). Workers it started
+ * run in their own places and do not count: their report goes to the current conversation anyway.
+ */
+function generalConversationWorking(missionId: string): boolean {
+  return running.has(missionId) ? missionNeedsWorkdayWait(missionId) : turnPreparing(missionId);
+}
+
+function throwIfWorking(conversations: readonly MissionRow[]): void {
+  const busy = conversations.find((m) => generalConversationWorking(m.id));
+  if (busy) throw new GeneralBusyElsewhereError(busy.id, busy.title ?? null);
+}
+
+/**
+ * The General conversation of this owner that is working, if any, other than `exceptId`: what a
+ * new chat for a project checks before it is started.
+ */
+export function generalBusyElsewhere(ownerUserId: string | null, agentName: string, exceptId = ''): { missionId: string; title: string | null } | null {
+  const busy = otherGeneralConversations(ownerUserId, agentName, exceptId).find((m) => generalConversationWorking(m.id));
+  return busy ? { missionId: busy.id, title: busy.title ?? null } : null;
+}
+
+/** Conversations a person's message is carrying back into the General's slot (they wait for it to drain). */
+const continuationClaims = new Set<string>();
+
+/** What a person's message into an older conversation holds while it takes the General's place. */
+export type ConversationClaim = {
+  /** Gives the lock back once the turn launched or failed. */
+  release: () => void;
+  /** The launch failed: the pointer of current conversation goes back to where it was. */
+  restore: () => void;
+};
+
+/**
+ * A person writes into a General conversation that has no process of its own (an older chat, one
+ * a newer chat replaced). Under the owner's succession lock, so two messages cannot both win:
+ *  - the other General conversation is working: nothing changes and `GeneralBusyElsewhereError`
+ *    says where (the person waits or stops it there);
+ *  - otherwise it gives up the place as for a new chat (orderly stop, `person_new_chat`, paused: it
+ *    stays writable), this conversation becomes the current one and its launch waits for the slot
+ *    to drain. Its window is not told to move: a screen showing the paused chat stays on it.
+ * Null when there is nothing to claim: not a General conversation, or its process already runs.
+ */
+export async function claimGeneralConversation(missionId: string): Promise<ConversationClaim | null> {
+  const first = dbApi.getMission(missionId);
+  if (!first || generalStore.isGeneralMission(missionId) || !isGeneralConversation(missionId) || running.has(missionId)) return null;
+  const owner = first.owner_user_id ?? null;
+  const agentName = first.agent_name;
+  let taken = takeSuccession(owner, agentName, [missionId]);
+  while (!taken) {
+    await generalSuccessions.get(successionKey(owner))?.done;
+    // Another message of this very chat won the move: it runs now, this one is a plain follow-up.
+    if (running.has(missionId)) return null;
+    taken = takeSuccession(owner, agentName, [missionId]);
+  }
+  try {
+    if (running.has(missionId)) { taken.release(); return null; }
+    const others = otherGeneralConversations(owner, agentName, missionId);
+    throwIfWorking(others);
+    const pointerBefore = dbApi.currentMainConversation(owner);
+    // First, so everything routed from here on (returns, notices) already reaches this conversation.
+    dbApi.setCurrentMainConversation(owner, missionId);
+    for (const old of others) {
+      taken.succession.missions.add(old.id);
+      backendSwitches.add(old.id);
+      try {
+        await stopForSuccession(old.id);
+        pauseConversation(old.id);
+      } finally {
+        backendSwitches.delete(old.id);
+      }
+    }
+    continuationClaims.add(missionId);
+    const release = taken.release;
+    return {
+      release: () => { continuationClaims.delete(missionId); release(); },
+      restore: () => {
+        if (pointerBefore && pointerBefore !== missionId && dbApi.getMission(pointerBefore)) dbApi.setCurrentMainConversation(owner, pointerBefore);
+      },
+    };
+  } catch (err) {
+    taken.release();
+    throw err;
+  }
+}
+
+/**
+ * Tries a launch again while the General's slot still drains, for a conversation a person's
+ * message carries back in (`claimGeneralConversation`). Any other launch runs once, as before.
+ */
+async function launchWaitingForGeneralSlot<T>(missionId: string, launch: () => Promise<T>): Promise<T> {
+  if (!continuationClaims.has(missionId)) return launch();
+  const waitUntil = Date.now() + freshSessionSlotWaitMs;
+  let waitNoted = false;
+  for (;;) {
+    try {
+      return await launch();
+    } catch (err) {
+      if (!isLaunchWait(err) || stoppedByPerson(missionId) || Date.now() >= waitUntil) throw err;
+      // A failed slot is handed to nobody until it is reset: waiting it out helps no one.
+      if (generalSlotFailed()) throw generalSlotFailedError();
+      if (!waitNoted) {
+        waitNoted = true;
+        noteGeneralSlotWait(missionId, freshSessionSlotWaitMs);
+      }
+      await new Promise((r) => setTimeout(r, freshSessionSlotRetryMs));
+      if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
+      if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
+    }
+  }
 }
 
 /**
@@ -5160,7 +5303,7 @@ export async function respawnWithResume(
   // P14 S2: a remote session that cannot be resumed died with its daemon: seeded, never empty.
   const lostWithDaemon = !!m.session_id && seededRecovery(m.backend_override ?? loadConfig(m.agent_name).backend ?? defaultBackendName());
   try {
-    await (m.session_id && !lostWithDaemon ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn));
+    await launchWaitingForGeneralSlot(missionId, () => (m.session_id && !lostWithDaemon ? spawnTurn(nextTurn) : spawnRecoveredTurn(nextTurn)));
   } catch (err) {
     if (stoppedByPerson(missionId)) throw new MissionStoppedError(missionId);
     // Nothing failed: nobody may start this turn any more, and the caller ends it.
