@@ -15,6 +15,11 @@ import { listProjects } from './projects.js';
 
 /** Settings key: present = the one-time backfill ran to the end. */
 export const PROJECT_CONVERSATIONS_BACKFILL_KEY = 'project_conversations.backfilled';
+/** Settings key: the last conversation id the backfill finished, so a restart continues after it. */
+export const PROJECT_CONVERSATIONS_BACKFILL_CURSOR_KEY = 'project_conversations.backfill_cursor';
+
+/** How long the missions module waits before the first pass, and between passes that are not done. */
+export const PROJECT_CONVERSATIONS_BACKFILL_DELAY_MS = 90_000;
 
 const SLUG_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -101,39 +106,93 @@ export function projectsOfConversation(payloads: readonly string[], known: Reado
 
 const BACKFILL_CHUNK = 25;
 
+/** `unreadable`: conversations this pass could not read. */
+export type ProjectConversationBackfill = { linked: number; complete: boolean; unreadable: number };
+
+/** Passes that met an unreadable conversation before the backfill ends without it. */
+export const PROJECT_CONVERSATIONS_BACKFILL_TRIES = 3;
+
 /**
- * One-time fill for the conversations that exist already. Runs in small chunks with a pause
- * between them, so the daemon is never held up; the marker is written only after a full pass, so a
- * restart in the middle simply starts over (links are idempotent).
+ * One pass over conversations that exist already. Small chunks, and a yield after each one, so a
+ * run of scans never holds the process. The cursor follows the conversations read, so a restart
+ * continues there; it stops before the first one that could not be read, while the pass goes on
+ * with the rest: one broken conversation must not keep the later ones unlinked. The done marker is
+ * written only when every conversation was read, or on the `lastTry`, as a conversation that never
+ * reads would otherwise be scanned forever. Links are idempotent.
  */
-export async function backfillProjectConversations(opts: { pauseMs?: number; chunk?: number } = {}): Promise<number> {
-  if (dbApi.getAllSettings()[PROJECT_CONVERSATIONS_BACKFILL_KEY]) return 0;
+export async function backfillProjectConversations(opts: { pauseMs?: number; chunk?: number; lastTry?: boolean } = {}): Promise<ProjectConversationBackfill> {
+  if (dbApi.getAllSettings()[PROJECT_CONVERSATIONS_BACKFILL_KEY]) return { linked: 0, complete: true, unreadable: 0 };
   const agent = mainAgentName();
-  if (!agent) return 0;
+  if (!agent) return { linked: 0, complete: false, unreadable: 0 };
   const known = new Set(listProjects());
   const chunk = opts.chunk ?? BACKFILL_CHUNK;
   let linked = 0;
-  let after = '';
+  let unreadable = 0;
+  let after = dbApi.getAllSettings()[PROJECT_CONVERSATIONS_BACKFILL_CURSOR_KEY] ?? '';
   for (;;) {
     const ids = dbApi.listPlainConversationIdsAfter(agent, after, chunk);
     if (!ids.length) break;
     for (const id of ids) {
-      after = id;
       try {
-        if (!isGeneralConversation(id)) continue;
-        for (const slug of projectsOfConversation(dbApi.listTimonToolCallPayloads(id), known)) {
-          dbApi.linkProjectConversation(slug, id);
-          linked += 1;
+        if (isGeneralConversation(id)) {
+          for (const slug of projectsOfConversation(dbApi.listTimonToolCallPayloads(id), known)) {
+            dbApi.linkProjectConversation(slug, id);
+            linked += 1;
+          }
         }
       } catch (err) {
-        console.warn(`[project-conversations] backfill skipped ${id.slice(0, 8)}: ${(err as Error).message}`);
+        console.warn(`[project-conversations] backfill could not read ${id.slice(0, 8)}: ${(err as Error).message}`);
+        unreadable += 1;
       }
+      after = id;
+      if (unreadable === 0) dbApi.setSetting(PROJECT_CONVERSATIONS_BACKFILL_CURSOR_KEY, after);
+      await new Promise((resolve) => setImmediate(resolve));
     }
     await new Promise((r) => setTimeout(r, opts.pauseMs ?? 50));
   }
+  if (unreadable > 0 && !opts.lastTry) return { linked, complete: false, unreadable };
   dbApi.setSetting(PROJECT_CONVERSATIONS_BACKFILL_KEY, String(Date.now()));
   if (linked > 0) console.log(`[project-conversations] ${linked} past conversation link(s) filled in, once`);
-  return linked;
+  return { linked, complete: true, unreadable };
+}
+
+let backfillTimer: ReturnType<typeof setTimeout> | null = null;
+let backfillToken = 0;
+
+function clearBackfillTimer(): void {
+  if (backfillTimer) clearTimeout(backfillTimer);
+  backfillTimer = null;
+}
+
+/**
+ * Runs the backfill after `delayMs`, and again after the same delay while it is not finished
+ * (the main agent is not known yet, or a conversation could not be read; the latter at most
+ * `PROJECT_CONVERSATIONS_BACKFILL_TRIES` times in all). The returned function
+ * stops the loop, including a pass that is already running.
+ */
+export function armProjectConversationBackfill(delayMs = PROJECT_CONVERSATIONS_BACKFILL_DELAY_MS, failedPasses = 0): () => void {
+  const token = ++backfillToken;
+  clearBackfillTimer();
+  const timer = setTimeout(() => {
+    if (token !== backfillToken) return;
+    backfillTimer = null;
+    backfillProjectConversations({ lastTry: failedPasses + 1 >= PROJECT_CONVERSATIONS_BACKFILL_TRIES })
+      .then((result) => {
+        if (token !== backfillToken) return;
+        if (!result.complete) armProjectConversationBackfill(delayMs, failedPasses + (result.unreadable > 0 ? 1 : 0));
+      })
+      .catch((err: unknown) => {
+        if (token !== backfillToken) return;
+        console.warn(`[project-conversations] backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+        armProjectConversationBackfill(delayMs, failedPasses);
+      });
+  }, delayMs);
+  timer.unref?.();
+  backfillTimer = timer;
+  return () => {
+    backfillToken += 1;
+    clearBackfillTimer();
+  };
 }
 
 function parseMove(raw: string): { to?: unknown; reason?: unknown } | null {

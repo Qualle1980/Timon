@@ -23,6 +23,7 @@ const WITNESS_CLI = witnessCli(tmpdir());
 
 const {
   spawnAgent, upsertAgent, killAgent, isRunning, setFreshSessionSlotWaitForTest, setGeneralSlotPhaseForTest,
+  claimGeneralConversation,
 } = await import('./agent.js');
 const { LaunchRefusedError } = await import('./launch-boundary.js');
 const { dbApi } = await import('./db.js');
@@ -272,4 +273,64 @@ test('two messages at once into two old chats never leave two Generals running',
   assert.ok([one.status, two.status].every((s) => s === 200 || s === 409), `${one.status} ${two.status}`);
   const running = dbApi.listRunningMissions().filter((m) => m.agent_name === GENERAL && m.owner_user_id === person.id);
   assert.equal(running.length, 1, 'one General at a time');
+});
+
+test('a reply to a missing message is refused before the idle chat is stopped', async () => {
+  await quiet();
+  const a = await chat();
+  const b = await chat();
+  const refused = await post(`/api/agents/${a}/send`, { input: 'about that', reply_to: { event_id: 9_999_999 } });
+  assert.equal(refused.status, 422, JSON.stringify(refused.json));
+  assert.equal(refused.json.code, 'reply_target_not_found');
+  assert.ok(isRunning(b), 'the idle General was not stopped');
+  assert.equal(dbApi.getMission(b)?.status, 'running');
+  assert.equal(dbApi.currentMainConversation(person.id), b, 'the pointer did not move');
+  assert.equal(dbApi.getMission(a)?.status, 'terminated');
+  assert.equal(dbApi.listEvents(a).filter((e) => e.type === 'user').length, 1, 'the text was not recorded');
+});
+
+test('a failed launch restores the pointer only while it still names this mission', async () => {
+  await quiet();
+  const a = await chat();
+  const b = await chat();
+  const claim = await claimGeneralConversation(a);
+  assert.ok(claim, 'the idle chat was claimed');
+  const history = dbApi.listEvents(b).map((e) => e.id);
+  const later = 'continue-pointer-moved';
+  dbApi.createMission(later, GENERAL, 'a later message', { channel: 'web' }, person.id);
+  dbApi.setCurrentMainConversation(person.id, later);
+  try {
+    claim.restore();
+    assert.equal(dbApi.currentMainConversation(person.id), later, 'a pointer that moved on is left alone');
+    assert.deepEqual(dbApi.listEvents(b).map((e) => e.id), history, 'the stopped chat keeps its history');
+    assert.equal(dbApi.getMission(b)?.status, 'terminated');
+    assert.ok(!isRunning(b), 'a failed claim does not start the stopped chat again');
+  } finally {
+    claim.release();
+  }
+});
+
+test('a launch that fails leaves the stopped chat intact, and the next message starts it again', async () => {
+  await quiet();
+  const a = await chat();
+  const b = await chat();
+  const history = new Set(dbApi.listEvents(b).map((e) => e.id));
+  setFreshSessionSlotWaitForTest({ waitMs: 100, retryMs: 20 });
+  busyLaunches = 1_000_000;
+  try {
+    const failed = await send(a, 'this cannot start');
+    assert.ok(failed.status >= 400, `answered ${failed.status}`);
+    assert.equal(dbApi.currentMainConversation(person.id), b, 'the pointer is back');
+    assert.equal(dbApi.getMission(b)?.status, 'terminated');
+    assert.ok(!isRunning(b), 'the stopped chat is not started again on its own');
+    const left = dbApi.listEvents(b);
+    for (const id of history) assert.ok(left.some((e) => e.id === id), 'its history is intact');
+  } finally {
+    busyLaunches = 0;
+    setFreshSessionSlotWaitForTest({ waitMs: null, retryMs: null });
+  }
+  const again = await send(b, 'continue the stopped chat');
+  assert.equal(again.status, 200, JSON.stringify(again.json));
+  assert.ok(isRunning(b), 'the next message starts the stopped chat');
+  assert.ok(dbApi.listEvents(b).some((e) => JSON.stringify(e.payload).includes('continue the stopped chat')));
 });

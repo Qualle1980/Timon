@@ -4671,7 +4671,7 @@ const continuationClaims = new Set<string>();
 export type ConversationClaim = {
   /** Gives the lock back once the turn launched or failed. */
   release: () => void;
-  /** The launch failed: the pointer of current conversation goes back to where it was. */
+  /** The launch failed: the pointer goes back, only while it still names this mission. */
   restore: () => void;
 };
 
@@ -4718,8 +4718,14 @@ export async function claimGeneralConversation(missionId: string): Promise<Conve
     const release = taken.release;
     return {
       release: () => { continuationClaims.delete(missionId); release(); },
+      // The caller runs this before `release`, still inside the succession lock. A pointer that
+      // no longer names this mission was taken by a later message: writing the old one back would
+      // drop that message's conversation.
       restore: () => {
-        if (pointerBefore && pointerBefore !== missionId && dbApi.getMission(pointerBefore)) dbApi.setCurrentMainConversation(owner, pointerBefore);
+        if (dbApi.currentMainConversation(owner) !== missionId) return;
+        if (pointerBefore && pointerBefore !== missionId && dbApi.getMission(pointerBefore)) {
+          dbApi.setCurrentMainConversation(owner, pointerBefore);
+        }
       },
     };
   } catch (err) {

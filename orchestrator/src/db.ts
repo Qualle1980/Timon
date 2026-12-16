@@ -10135,8 +10135,12 @@ export const dbApi = {
     }
   },
   deleteProjectRow(slug: string): void {
-    db.prepare(`DELETE FROM project_conversations WHERE project = ?`).run(slug);
-    db.prepare(`DELETE FROM projects WHERE slug = ?`).run(slug);
+    // The project and its chat links go together: a crash between the two statements used to
+    // leave the project with no links.
+    db.transaction(() => {
+      db.prepare(`DELETE FROM project_conversations WHERE project = ?`).run(slug);
+      db.prepare(`DELETE FROM projects WHERE slug = ?`).run(slug);
+    })();
   },
   /** A removed project's waiting cards are decided with it: a card for it, for one of its
    *  rules or moving a rule into it would otherwise wait for a later project of that name. */

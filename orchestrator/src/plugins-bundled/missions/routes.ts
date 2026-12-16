@@ -476,14 +476,31 @@ const ContinueSessionSchema = z.object({
 });
 
 /**
- * `POST /api/missions` asking to resume a session that an open mission of the
- * same agent already carries continues that mission instead of starting a twin:
- * two live missions on one session split the thread and its Kanban returns
- * (TIM-0167). The chat ends up here when its `/send` failed while the reaper
- * was stopping the process, or when the view lost the mission it showed. The
- * caller must be able to read that mission, as for `/send`; anything else
- * spawns as before.
+ * What can be refused without the General's one slot: a bad answer target, a task that has moved
+ * on, files the backend cannot take. Run BEFORE `claimGeneralConversation`, which stops the idle
+ * chat. `deliverMissionTurn` repeats the same checks.
  */
+function refusalBeforeGeneralClaim(
+  m: MissionRow,
+  body: Pick<MissionTurnBody, 'reply_to' | 'attachments'>,
+): { status: number; body: Record<string, unknown> } | null {
+  const reply = resolveReplyTo(m.id, body.reply_to);
+  if (!reply.ok) return { status: reply.status, body: { error: reply.error, code: reply.code } };
+  const stale = taskMissionTurnRefusal(m);
+  if (stale?.code === 'mission_task_moved_on') {
+    return { status: 409, body: { ...apiError('mission_task_moved_on', stale.message, { current_mission: stale.currentMissionId }) } };
+  }
+  if (stale?.code === 'mission_result_submitted') {
+    return { status: 409, body: { ...apiError('mission_result_submitted', stale.message) } };
+  }
+  const sendBackend = m.backend_override
+    ?? (() => { try { return loadConfig(m.agent_name).backend; } catch { return undefined; } })()
+    ?? defaultBackendName();
+  const attachmentRefusal = attachmentsRefusal(sendBackend, body.attachments);
+  if (attachmentRefusal) return { status: 400, body: { ...apiError('attachments_unsupported', attachmentRefusal) } };
+  return null;
+}
+
 /**
  * `claimGeneralConversation` for a person's message; the busy case is answered here (409,
  * `general_busy_elsewhere`) and reported as 'answered'. Nothing was changed in that case.
@@ -502,6 +519,15 @@ async function claimForPerson(res: Response, missionId: string): Promise<Convers
   }
 }
 
+/**
+ * `POST /api/missions` asking to resume a session that an open mission of the
+ * same agent already carries continues that mission instead of starting a twin:
+ * two live missions on one session split the thread and its Kanban returns
+ * (TIM-0167). The chat ends up here when its `/send` failed while the reaper
+ * was stopping the process, or when the view lost the mission it showed. The
+ * caller must be able to read that mission, as for `/send`; anything else
+ * spawns as before.
+ */
 async function spawnOrContinueSession(req: Request, res: Response): Promise<void> {
   // The spawn route's own permission first: continuing never needs less than spawning.
   if (rejectIfDenied(req, res, 'missions:spawn')) return;
@@ -514,18 +540,29 @@ async function spawnOrContinueSession(req: Request, res: Response): Promise<void
   const input = parsed.data.mission ?? parsed.data.input ?? '';
   const origin = agentCallerOrigin(req);
   if (refusePersonToWorker(req, res, open.id, origin)) return;
+  const turnBody = { input, images, attachments, pasted, voiceContext };
+  // Refusals that need no slot, before the claim stops the idle chat.
+  if (personWrote(req, origin)) {
+    const refused = refusalBeforeGeneralClaim(open, turnBody);
+    if (refused) {
+      res.status(refused.status).json(refused.body);
+      return;
+    }
+  }
   const claimed = personWrote(req, origin) ? await claimForPerson(res, open.id) : null;
   if (claimed === 'answered') return;
-  let outcome: { status: number; body: Record<string, unknown> };
+  let outcome: { status: number; body: Record<string, unknown> } | undefined;
   try {
-    outcome = await sendMissionTurn(open, { input, images, attachments, pasted, voiceContext }, origin);
+    outcome = await sendMissionTurn(open, turnBody, origin);
   } catch (err) {
     claimed?.restore();
     throw err;
   } finally {
+    // Still holding the succession lock: put the pointer back only for a turn that was not stored.
+    if (outcome && outcome.status >= 300) claimed?.restore();
     claimed?.release();
   }
-  if (outcome.status >= 300) claimed?.restore();
+  if (!outcome) return;
   if (outcome.status >= 300) {
     res.status(outcome.status).json(outcome.body);
     return;
@@ -1542,9 +1579,18 @@ export function registerRoutes(
     // decided for this call only — not for later automated turns of the mission.
     // A person writing into an older General conversation takes the General's place from the one
     // that holds it, or is told it is busy there. Only a person's own message does this.
+    // Answer target, attachments and the task check need no slot: refuse them before the claim
+    // stops the idle chat. There is one slot, so the stop itself cannot wait until after launch.
+    if (person) {
+      const refused = refusalBeforeGeneralClaim(m, body);
+      if (refused) {
+        res.status(refused.status).json(refused.body);
+        return;
+      }
+    }
     const claimed = person ? await claimForPerson(res, m.id) : null;
     if (claimed === 'answered') return;
-    let outcome: { status: number; body: Record<string, unknown> };
+    let outcome: { status: number; body: Record<string, unknown> } | undefined;
     try {
       outcome = await (person
         ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
@@ -1553,9 +1599,11 @@ export function registerRoutes(
       claimed?.restore();
       throw err;
     } finally {
+      // Restore before release, so a second message cannot take the pointer in between.
+      if (outcome && outcome.status >= 300) claimed?.restore();
       claimed?.release();
     }
-    if (outcome.status >= 300) claimed?.restore();
+    if (!outcome) return;
     if (outcome.status < 300 && person) notePersonMessage(m.id);
     res.status(outcome.status).json(outcome.body);
   });
