@@ -35,7 +35,7 @@ import { normalizeAgentName } from '../../agent-name.js';
 import { normalizeAgentNameParam } from '../../agent-name-param.js';
 import { buildInjections } from '../../prompt-injections.js';
 import { chooseMainAgent, mainAgentName, mainSeatRemovalRefusal, mainSeatState, renameAgentKeepingSeat } from '../../main-agent.js';
-import { missionLiveness, type MissionLiveness } from '../../mission-liveness.js';
+import { deliveredItsTask, missionLiveness, type MissionLiveness } from '../../mission-liveness.js';
 import { checkReportsTo } from '../../reports-to.js';
 import { orchestratesSchema, mayDelegate } from '../../agent-orchestration.js';
 import { delegatingAgent, delegationRefusal, effectiveOrchestration, tokenMission, UNKNOWN_CALLER } from '../../delegation-guard.js';
@@ -808,6 +808,7 @@ export function registerRoutes(app: express.IRouter): void {
         status: m.status, process_alive: turn !== null, turn_active: view.turnActive,
         turn_complete: view.turnComplete, interrupted_reason: reason,
         released_after_turn: row?.released_after_turn === 1,
+        task_done: row ? deliveredItsTask(row, dbApi.getTaskByMission) : false,
       });
       return {
         liveness: fine.liveness,

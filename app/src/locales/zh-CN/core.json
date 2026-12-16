@@ -1845,6 +1845,7 @@
     "filterSearch": "搜索",
     "filterSearchPlaceholder": "搜索任务…",
     "resetFilters": "重置筛选条件",
+    "filterHidesAll": "没有任务符合这些筛选条件。",
     "chain": {
       "delivery": {
         "title": "交付",

@@ -157,6 +157,19 @@ export function useWidgetEditing(): boolean {
   return useContext(WidgetHostContext)?.editing ?? false;
 }
 
+/** Ids of widgets currently placed on a mounted zone. Empty outside a host. */
+export function usePlacedWidgetIds(): ReadonlySet<string> {
+  const host = useContext(WidgetHostContext);
+  if (!host) return EMPTY_PLACED_IDS;
+  const ids = new Set<string>();
+  for (const zone of host.zones) {
+    for (const widget of host.widgetsOf(zone.id)) ids.add(widget.id);
+  }
+  return ids;
+}
+
+const EMPTY_PLACED_IDS: ReadonlySet<string> = new Set();
+
 /** What the hand holds: a copy of the widget's frame, shrunk so it never
  *  covers more than a third of the window, scaled around the grab point so the
  *  pointer stays on the spot it picked up. `dx`/`dy` place the frame relative to

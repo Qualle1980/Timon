@@ -44,6 +44,21 @@ export type NeedsYouInput<R extends NeedsYouRule> = {
   sources: readonly NeedsYouSource[];
 };
 
+/** Placement id of the combined inbox on the widget host. */
+export const NEEDS_YOU_WIDGET_ID = 'plugin:@timon/missions:needs-you';
+
+/** Placement id of the permission-card tile ("Waiting on you"). */
+export const WAITING_ON_YOU_WIDGET_ID = 'plugin:@timon/missions:pending-approvals';
+
+/**
+ * When both tiles sit on the layout, the permission and rule rows must appear
+ * only once. The combined inbox keeps them; the Waiting on you tile stays
+ * mounted but lists none of those rows.
+ */
+export function waitingCoveredByNeedsYou(placedIds: ReadonlySet<string>): boolean {
+  return placedIds.has(NEEDS_YOU_WIDGET_ID) && placedIds.has(WAITING_ON_YOU_WIDGET_ID);
+}
+
 const oldestFirst = <T extends { since: number; key: string }>(a: T, b: T) => a.since - b.since || a.key.localeCompare(b.key);
 
 export function needsYouView<R extends NeedsYouRule>(input: NeedsYouInput<R>): NeedsYouView<R> {

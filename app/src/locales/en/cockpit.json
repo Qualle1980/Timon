@@ -100,7 +100,8 @@
     },
     "pendingApprovals": {
       "title": "Waiting on you",
-      "none": "Nothing is waiting on you",
+      "none": "No permission card or memory rule waits on you",
+      "coveredByNeedsYou": "Permission cards and memory rules are listed in Needs you.",
       "loading": "Reading…",
       "open": "Open the conversation at its card",
       "waitingFor": "Waiting for",
@@ -112,7 +113,7 @@
     },
     "needsYou": {
       "title": "Needs you",
-      "none": "Nothing is waiting on you",
+      "none": "Nothing waits on you right now",
       "loading": "Reading…",
       "unreadable": "What waits on you could not be read.",
       "group": {

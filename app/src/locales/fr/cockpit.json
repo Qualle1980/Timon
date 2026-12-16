@@ -91,7 +91,8 @@
     },
     "pendingApprovals": {
       "title": "En attente de vous",
-      "none": "Rien ne vous attend",
+      "none": "Aucune carte d’autorisation ni règle de mémoire ne vous attend",
+      "coveredByNeedsYou": "Les cartes d’autorisation et les règles de mémoire sont listées dans « Attend votre réponse ».",
       "open": "Ouvrir la conversation sur sa carte",
       "waitingFor": "En attente depuis",
       "unknownTool": "Autorisation",
@@ -102,7 +103,7 @@
     },
     "needsYou": {
       "title": "Attend votre réponse",
-      "none": "Rien ne vous attend",
+      "none": "Rien ne vous attend pour le moment",
       "loading": "Lecture…",
       "unreadable": "Ce qui vous attend n’a pas pu être lu.",
       "group": {

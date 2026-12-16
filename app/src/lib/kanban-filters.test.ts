@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   ALL_FILTER,
@@ -8,6 +10,7 @@ import {
   boardTaskQuery,
   filterBoardTasks,
   filterTodoItems,
+  filtersHideAllTasks,
   isFiltered,
   projectOptions,
   readKanbanFilters,
@@ -50,6 +53,24 @@ test('a task\'s project is its own, else its agent\'s', () => {
 test('no filter keeps every task', () => {
   assert.deepEqual(ids(filterBoardTasks(tasks, DEFAULT_KANBAN_FILTERS, projectByAgent)), ids(tasks));
   assert.equal(isFiltered(DEFAULT_KANBAN_FILTERS), false);
+});
+
+test('a remembered filter that matches no task is an empty-board state with Reset filters', () => {
+  const lonely = { agent: ALL_FILTER, project: 'ghost', q: '' };
+  const visible = filterBoardTasks(tasks, lonely, projectByAgent);
+  assert.equal(visible.length, 0);
+  assert.equal(filtersHideAllTasks(lonely, visible.length), true);
+  assert.equal(filtersHideAllTasks(DEFAULT_KANBAN_FILTERS, 0), false, 'an unfiltered empty board is not a filter miss');
+  assert.equal(filtersHideAllTasks(lonely, 3), false, 'matching cards are not a miss');
+});
+
+test('the Kanban page keeps native columns and offers Reset filters when a filter hides every task', () => {
+  const page = readFileSync(join(process.cwd(), 'src', 'plugins-client', 'kanban', 'kanban-page.tsx'), 'utf8');
+  assert.match(page, /filtersHideAllTasks\(filters, filtered\.length\)/);
+  assert.match(page, /data-kanban-filter-empty/);
+  assert.match(page, /kanbanPage\.filterHidesAll/);
+  assert.match(page, /COLUMNS\.map\(\(col\) =>/);
+  assert.equal((page.match(/COLUMNS\.map/g) ?? []).length, 1, 'native columns stay one always-on map');
 });
 
 test('the project filter alone keeps that project\'s tasks, explicit project included', () => {
