@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js';
 import { missionProgressFields } from '../../mission-progress.js';
 import { missionHelperFields } from '../../mission-helpers.js';
+import { currentTurnStart } from '../../turn-start.js';
 import { type ConversationClaim, BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, missionStalledSince, respawnWithResume, claimGeneralConversation, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
@@ -1022,6 +1023,9 @@ export function registerRoutes(
         // mission (its own SSE stream), showing just one of two active missions.
         turn_active: turnActive,
         turn_complete: turnComplete,
+        // When the turn running now began (the person's message, a wake): what a running time is
+        // counted from. `started_at` is the chat's first start, days ago for an old chat.
+        turn_started_at: alive ? currentTurnStart(getTurnState(m.id)) : null,
         // A worker silent mid-turn past TIMON_STALL_NOTICE_MS: its last sign of
         // life, else null. Only a live mission inside a turn pays for the read.
         stalled_since: alive && turnActive ? missionStalledSince(m.id, enrichNow) : null,

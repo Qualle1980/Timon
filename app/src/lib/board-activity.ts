@@ -8,7 +8,7 @@
  * without a tile of its own.
  */
 import type { PlaceBoard } from './places';
-import { workerJobHelpers, workerJobTitle, type WorkerJobMission } from './worker-jobs';
+import { missionRunStart, workerJobHelpers, workerJobTitle, type WorkerJobMission } from './worker-jobs';
 
 /** One running job: a helper of a mission, or a mission that runs no helper. */
 export type ActivityItem = {
@@ -66,7 +66,8 @@ export function boardActivity(missions: readonly WorkerJobMission[], now: number
         agent: m.agent_name,
         role: null,
         text: workerJobTitle(m, 60),
-        startedAt: m.started_at,
+        // The turn running now, not the chat's first start (a chat from yesterday read "1332 min").
+        startedAt: missionRunStart(m),
       });
     }
   }

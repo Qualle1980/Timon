@@ -13,7 +13,8 @@ import { applyMainAgent, mainAgentStatus, MainAgentSchema, MainAgentSetupError, 
  */
 import type { Router } from 'express';
 import { capabilitiesPayload } from '../../kernel/capabilities.js';
-import { isRunning, liveMissionCount } from '../../agent.js';
+import { getTurnState, isRunning, liveMissionCount } from '../../agent.js';
+import { currentTurnStart } from '../../turn-start.js';
 import { dbApi } from '../../db.js';
 import { resourceHealth } from '../../resources.js';
 import { daemonMemory } from '../../daemon-memory.js';
@@ -437,6 +438,8 @@ export function registerRoutes(app: Router): void {
       activeMissions: stats.activeMissions.map((m) => ({
         ...m,
         running: isRunning(m.id),
+        // Counted from the turn running now, not from the mission's first start (see turn-start.ts).
+        turn_started_at: currentTurnStart(getTurnState(m.id)),
       })),
     });
   });

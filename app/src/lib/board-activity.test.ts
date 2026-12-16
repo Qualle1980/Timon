@@ -86,3 +86,41 @@ test('worker places: unknown is null, never 0', () => {
   assert.equal(workerSeats(null), null);
   assert.equal(workerSeats(board([place('g', 'free')])), null);
 });
+
+test('an old chat with a new turn counts from that turn, not from the chat\'s first start', () => {
+  const day = 1332 * 60_000;
+  const now = day + 5 * 60_000;
+  const act = boardActivity([
+    m({ id: 'g', agent_name: 'Jarvis', started_at: 0, turn_active: true, turn_started_at: now - 2 * 60_000 }),
+  ], now);
+  assert.equal(act.kind, 'busy');
+  if (act.kind !== 'busy') return;
+  assert.equal(act.minutes, 2, 'wrong variant: 1337 min, counted from the first start');
+  assert.equal(act.latest.startedAt, now - 2 * 60_000);
+});
+
+test('after a reload the same list gives the same minutes, a second window agrees', () => {
+  const missions = [m({ id: 'g', agent_name: 'Jarvis', started_at: 0, turn_active: true, turn_started_at: 8 * 60_000 })];
+  const first = boardActivity(missions, NOW);
+  const reloaded = boardActivity(JSON.parse(JSON.stringify(missions)) as typeof missions, NOW);
+  assert.deepEqual(reloaded, first);
+  assert.equal(first.kind === 'busy' ? first.minutes : -1, 2);
+});
+
+test('no turn running: the mission\'s own start stays, and a helper keeps its own duration', () => {
+  const idle = boardActivity([m({ id: 'g', agent_name: 'Jarvis', started_at: 60_000, turn_active: false, turn_started_at: null })], NOW);
+  assert.equal(idle.kind === 'busy' ? idle.minutes : -1, 9);
+  // A stale turn start next to turn_active false is not used.
+  const stale = boardActivity([m({ id: 'g', agent_name: 'Jarvis', started_at: 60_000, turn_active: false, turn_started_at: 5 * 60_000 })], NOW);
+  assert.equal(stale.kind === 'busy' ? stale.minutes : -1, 9);
+  const withHelper = boardActivity([
+    m({ id: 'g', agent_name: 'Jarvis', started_at: 0, turn_active: true, turn_started_at: 9 * 60_000, helpers: [helper('h', 4 * 60_000)] }),
+  ], NOW);
+  assert.equal(withHelper.kind === 'busy' ? withHelper.latest.startedAt : -1, 4 * 60_000, 'the helper\'s own start, not the turn\'s');
+  assert.equal(withHelper.kind === 'busy' ? withHelper.total : -1, 1);
+});
+
+test('an older daemon that sends no turn start keeps the mission\'s start', () => {
+  const act = boardActivity([m({ id: 'g', agent_name: 'Jarvis', started_at: 2 * 60_000 })], NOW);
+  assert.equal(act.kind === 'busy' ? act.minutes : -1, 8);
+});

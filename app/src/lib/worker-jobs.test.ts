@@ -4,6 +4,7 @@ import { ALL_FILTER } from './kanban-filters';
 import {
   formatWorkerJobTokens,
   formatWorkerJobUsd,
+  missionRunStart,
   workerJobCards,
   workerJobCost,
   workerJobHelpers,
@@ -306,4 +307,18 @@ test('a board waiting for a new project lists the work of agents of no project o
   assert.equal(workerJobCards(missions, projects, null, false).length, 4);
   // Before the agent map is read, nothing is known to be project-less: nothing is shown.
   assert.deepEqual(workerJobCards(missions, new Map(), null, true), []);
+});
+
+test('a Jobs card of an old chat counts from the turn running now', () => {
+  const [card] = workerJobCards([
+    mission({ id: 'old', agent_name: 'coder', started_at: 1_000, turn_active: true, turn_started_at: 900_000 }),
+  ], projects, ALL_FILTER);
+  assert.equal(card?.startedAt, 900_000);
+});
+
+test('missionRunStart: the running turn, else the mission\'s start', () => {
+  assert.equal(missionRunStart({ started_at: 1, turn_active: true, turn_started_at: 50 }), 50);
+  assert.equal(missionRunStart({ started_at: 1, turn_active: false, turn_started_at: 50 }), 1, 'no turn running');
+  assert.equal(missionRunStart({ started_at: 1, turn_active: true, turn_started_at: null }), 1);
+  assert.equal(missionRunStart({ started_at: 1 }), 1, 'an older daemon');
 });
