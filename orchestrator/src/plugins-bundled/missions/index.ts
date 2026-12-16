@@ -21,6 +21,7 @@ import { registerFenceGrantRoutes } from './fence-grant-routes.js';
 import { registerMissionExportRoutes } from '../../mission-export.js';
 import { watchMissionDurations } from '../../mission-forecast.js';
 import { runHourlyMissionPurge } from './purge.js';
+import { backfillProjectConversations } from '../../project-conversations.js';
 
 export { missionLifetime } from './lifetime.js';
 export { runHourlyMissionPurge } from './purge.js';
@@ -42,6 +43,8 @@ const PURGE_EVERY_MS = 3_600_000;
  * boot for 5 to 9 s on a slow disk (14/12/2026), with the app's window waiting on it.
  */
 const PURGE_FIRST_DELAY_MS = 5 * 60_000;
+/** The backfill of project links waits until the daemon has settled. */
+const BACKFILL_DELAY_MS = 90_000;
 export function apply(ctx: Context): void {
   // Mounted at the root: the routes already carry their public prefix,
   // moving them would break the front proxy, the CLI and the agents.
@@ -67,6 +70,17 @@ export function apply(ctx: Context): void {
 
   // Missions' outbound traffic, journaled per mission, never blocked (TODO #590).
   ctx.effect(() => startEgressProxy());
+
+  // Once, late and in small chunks: past General conversations are linked to their projects.
+  ctx.effect(() => {
+    const t = setTimeout(() => {
+      backfillProjectConversations().catch((err: unknown) => {
+        console.warn(`[project-conversations] backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }, BACKFILL_DELAY_MS);
+    t.unref?.();
+    return () => clearTimeout(t);
+  });
 
   ctx.effect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;

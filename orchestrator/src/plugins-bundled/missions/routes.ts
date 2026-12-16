@@ -64,6 +64,7 @@ import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
 import { rejectGeneralForm } from '../../general-guard.js';
 import { isGeneralConversation, notePersonTurn } from '../../general-conversation.js';
+import { followHandover, validProjectSlug } from '../../project-conversations.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
@@ -1027,6 +1028,37 @@ export function registerRoutes(
     }
     const viewer = viewerFromRequest(req);
     const scope = scopedDb(viewer);
+    // A project asks for ITS last chat: only the conversations linked to it, by latest activity.
+    // The current-conversation pointer does not count there, and nothing else is offered instead.
+    const projectQuery = req.query.project;
+    if (projectQuery !== undefined) {
+      if (!validProjectSlug(projectQuery)) {
+        res.status(400).json(apiError('project_invalid', 'expected ?project=SLUG'));
+        return;
+      }
+      const candidates = scope.listLatestMissionCandidates(agent, 2000, archiveOwner(req) ?? undefined, projectQuery);
+      const first = candidates[0];
+      const byId = new Map(candidates.map((c) => [c.id, c] as const));
+      const chosen = first
+        ? followHandover(first, (id) => byId.get(id) ?? (() => {
+            const row = scope.getMission(id);
+            return row ? { id: row.id, agent_name: row.agent_name, status: row.status, started_at: row.started_at, source_channel: row.source_channel ?? null, last_event_at: dbApi.lastEventAt(id) ?? null } : undefined;
+          })())
+        : undefined;
+      res.json({
+        mission: chosen
+          ? {
+              id: chosen.id,
+              agent_name: chosen.agent_name,
+              status: chosen.status,
+              started_at: chosen.started_at,
+              last_event_at: chosen.last_event_at ?? null,
+              running: isRunning(chosen.id),
+            }
+          : null,
+      });
+      return;
+    }
     // The General: the owner's current conversation first (it moves on a handoff, before its
     // first event), the most recent activity only when none is noted or it is not this agent's.
     const current = dbApi.currentMainConversation(req.auth?.user?.id ?? (viewer && !viewer.isSuperadmin ? viewer.id : null));

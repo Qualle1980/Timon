@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { channelReceipt, findChannelMission, serializeReceipt } from './channel-receipts.js';
 import { loadConfig, spawnAgent } from './agent.js';
+import { linkStartedProjectChat } from './project-conversations.js';
 import { canonicalAgentName } from './agent-config.js';
 import { dbApi } from './db.js';
 import { expandSlashCommand } from './slash.js';
@@ -382,6 +383,8 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
           }
         }
       }
+      // The chat opened for a project belongs to it (best effort: never fails the start).
+      if (person) linkStartedProjectChat(startProject, missionId);
       // A person who starts a conversation with the General now looks at it: the
       // General's returns go there from now on. After the lineage: a child is no General.
       if (person) {
