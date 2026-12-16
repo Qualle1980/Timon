@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftAfterBusyRefusal, isGeneralBusyRefusal } from './general-busy';
+import { draftAfterBusyRefusal, draftAfterUnstoredSend, isGeneralBusyRefusal, sendKey, sendOutcomeUnknown, textWithReturned } from './general-busy';
 import { apiErrorMessage } from './api-error';
 
 test('only the daemon\'s general_busy_elsewhere code is the busy refusal', () => {
@@ -30,12 +30,47 @@ test('after the refusal the words, images, files and pasted blocks all come back
   assert.equal(draft.images[0]!.previewUrl, 'data:image/png;base64,QUJD', 'a thumbnail that still exists');
 });
 
-test('the composer restores on both refusals: a send into an old chat and a new chat for a project', async () => {
+test('a turn that was not stored brings the answer target back with the draft', () => {
+  const reply = { eventId: 3, role: 'agent' as const, excerpt: 'earlier' };
+  const draft = draftAfterUnstoredSend('build it', [], [{ id: 'p1' }], reply);
+  assert.equal(draft.input, 'build it');
+  assert.deepEqual(draft.files, [{ id: 'p1' }]);
+  assert.equal(draft.reply, reply);
+});
+
+test('the same message twice is one send, another message is its own', () => {
+  const image = { base64: 'QUJD' };
+  assert.equal(sendKey('hello', [image], [{ id: 'f' }]), sendKey('hello', [image], [{ id: 'f' }]));
+  assert.notEqual(sendKey('hello', [], []), sendKey('hello there', [], []));
+  assert.notEqual(sendKey('hello', [], []), sendKey('hello', [image], []));
+  assert.notEqual(sendKey('', [], [{ id: 'f' }]), sendKey('', [], [{ id: 'g' }]));
+});
+
+test('a returning text never overwrites what was typed meanwhile', () => {
+  assert.equal(textWithReturned('first', ''), 'first');
+  assert.equal(textWithReturned('first', '  '), 'first');
+  assert.equal(textWithReturned('first', 'second'), 'first\n\nsecond');
+  assert.equal(textWithReturned('', 'second'), 'second');
+});
+
+test('every unstored send restores the draft, and a refusal during a turn is always queued', async () => {
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const chat = readFileSync(join(process.cwd(), 'src', 'app', 'chat', 'chat-client.tsx'), 'utf8');
-  // The spawn (new project chat) and the send path both raise the flag the catch restores from.
-  assert.match(chat, /if \(isGeneralBusyRefusal\(body\)\) \{ generalBusy = true;/);
-  assert.match(chat, /if \(isGeneralBusyRefusal\(refusal\)\) \{\s*generalBusy = true;/);
-  assert.match(chat, /draftAfterBusyRefusal\(txt, imgs, files\)[\s\S]*?setPendingImages\(draft\.images\);\s*setPendingFiles\(draft\.files\)/);
+  assert.match(chat, /if \(!keepDraft && sendsInFlight\.current\.has\(wireKey\)\) return;\s*sendsInFlight\.current\.add\(wireKey\);/);
+  assert.match(chat, /finally \{\s*sendsInFlight\.current\.delete\(wireKey\);/);
+  assert.match(chat, /if \(!stored && !keepDraft\)/);
+  assert.match(chat, /setInput\(\(now\) => textWithReturned\(draft\.input, now\)\)/);
+  assert.match(chat, /unknown whether the steer was stored/);
+  // A second "go on" typed on purpose, or a message into a turn TIMON started by itself, is queued.
+  const refusal = chat.slice(chat.indexOf('if (res.status === 409) {'), chat.indexOf('if (res.status === 429) {'));
+  assert.equal(refusal.match(/throw new Error/g)?.length, 1, 'only the busy General gives the message back');
+  assert.match(refusal, /queuedTurns\.current = \[\.\.\.queuedTurns\.current, \{ txt, imgs, files, reply: replyTo \}\]/);
+});
+
+test('a dropped connection is an unknown outcome, a daemon refusal is not', () => {
+  assert.equal(sendOutcomeUnknown(new TypeError('Failed to fetch')), true);
+  assert.equal(sendOutcomeUnknown(Object.assign(new Error('aborted'), { name: 'AbortError' })), true);
+  assert.equal(sendOutcomeUnknown(new Error('Spawn failed: 503')), false);
+  assert.equal(sendOutcomeUnknown(null), false);
 });

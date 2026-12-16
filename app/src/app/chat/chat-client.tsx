@@ -211,7 +211,7 @@ import { t as i18n } from '@/lib/i18n';
 import { regionalTag } from '@/lib/intl';
 import { BRAND } from '@/lib/brand';
 import { formatMsgTime } from '@/lib/message-time';
-import { draftKey, useComposerDraft } from '@/lib/composer-draft';
+import { draftKey, loadDraft, saveDraft, useComposerDraft } from '@/lib/composer-draft';
 import {
   attachmentPreviewUrl,
   attachmentsForTurn,
@@ -327,7 +327,7 @@ import { chatHref } from '@/lib/chat-island-params';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { apiErrorMessage } from '@/lib/api-error';
 import { isFenceRefusal } from '@/lib/mission-isolation';
-import { draftAfterBusyRefusal, isGeneralBusyRefusal } from '@/lib/general-busy';
+import { draftAfterUnstoredSend, isGeneralBusyRefusal, sendKey, sendOutcomeUnknown, textWithReturned } from '@/lib/general-busy';
 import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/lib/places';
 import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
@@ -1415,6 +1415,14 @@ export function ChatClient({
   const cacheEpoch = useRef(chatCacheEpoch());
   /** Bumped by every bind: an overtaken one stops writing. */
   const bindGeneration = useRef(0);
+  /** What is on the wire from this view: a second click on the same message does not send it again. */
+  const sendsInFlight = useRef(new Set<string>());
+  /** The person typed, picked a chat, or sent. A late project bind must not replace that. */
+  const bindEngaged = useRef(false);
+  /** False once this view has unmounted. */
+  const alive = useRef(true);
+  /** What the bind effect last ran for: a run where only the project differs is a late project. */
+  const lastBind = useRef<{ host: string | null | undefined; mission: string | null | undefined; round: number } | null>(null);
   const committedChat = useRef<CommittedChat | null>(null);
   const [loadingOlderHistory, setLoadingOlderHistory] = useState(false);
   const loadingOlder = useRef(false);
@@ -1878,6 +1886,15 @@ export function ChatClient({
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   /** null = next send POSTs a brand-new mission with resume_session_id explicitly null */
   const freshStart = useRef(false);
+  /** The project's chat could not be looked up. Not a blank chat: a send must not start one. */
+  const [projectChatUnopened, setProjectChatUnopened] = useState(false);
+  /** Bumped by "try again": the bind effect looks the project's chat up once more. */
+  const [projectLookupRound, setProjectLookupRound] = useState(0);
+  const retryProjectLookup = useCallback(() => {
+    // The person asked for the project's chat: that overrides an earlier keystroke.
+    bindEngaged.current = false;
+    setProjectLookupRound((n) => n + 1);
+  }, []);
   /** `contextPrefix` already joined to a turn: it belongs to the thread, not
    *  to each message. */
   const contextSent = useRef(false);
@@ -3179,6 +3196,7 @@ export function ChatClient({
   // useCallback so the rail context keeps a stable reference and the cards
   // that read it skip re-renders on every keystroke.
   const newConversation = useCallback(() => {
+    bindEngaged.current = true;
     const agent = hostAgentId || agentId;
     // Page chat owns the address bar: navigate to a blank conversation so the
     // key drops the old mission (ChatRoute keys on agent:mission).
@@ -3221,11 +3239,34 @@ export function ChatClient({
     setMissionAgent(null);
     setCurrentSessionId(null);
     freshStart.current = true;
+    setProjectChatUnopened(false);
     // A conversation opened for a project tells the new thread about it again.
     contextSent.current = false;
     onFreshConversation?.();
     taRef.current?.focus();
   }, [resetStream, hostAgentId, agentId, forcedAgent, forcedMission, compact, inIsland, router, onFreshConversation]);
+
+  // Typing or attaching after the first paint counts as the person choosing this chat.
+  // The values already in the box on mount do not: a restored draft is not a pick.
+  const composerSeen = useRef(false);
+  useEffect(() => {
+    if (!composerSeen.current) {
+      composerSeen.current = true;
+      return;
+    }
+    if (input.trim() || pendingImages.length > 0 || pendingFiles.length > 0 || reply) bindEngaged.current = true;
+  }, [input, pendingImages, pendingFiles, reply]);
+
+  // Declared BEFORE the bind effect: React runs the cleanups of one component in declaration
+  // order, so on unmount `alive` is already false when the bind cleanup decides whether to
+  // stop an in-flight bind.
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  // A pinned mission or a blank start has no project to look up: one that arrives changes nothing.
+  const bindProject = missionParam || initialFresh ? null : openProject;
 
   // On mount (and whenever the agent or pinned mission changes), load the
   // mission list and bind either the URL-pinned mission or the most recent /
@@ -3237,20 +3278,43 @@ export function ChatClient({
   // still triggers a rebind — previously agentId didn't change so the effect
   // was skipped and the view stayed on the old conversation.
   useEffect(() => {
+    let cancelled = false;
+    // A bind still reading history cannot open a stream after this.
+    const dropBind = () => {
+      bindGeneration.current += 1;
+      activeStream.current?.close();
+      activeStream.current = null;
+    };
+    // Only on leaving the card. A rerun may keep the conversation it finds on screen, and that
+    // one needs its stream.
+    const leave = () => {
+      cancelled = true;
+      if (!alive.current) dropBind();
+    };
+    const last = lastBind.current;
+    const projectArrived = last !== null && last.host === hostAgentId && last.mission === missionParam && last.round === projectLookupRound;
+    lastBind.current = { host: hostAgentId, mission: missionParam, round: projectLookupRound };
+    if (projectArrived) {
+      // The agent list came late. The conversation on screen stays when the person already
+      // typed, picked or sent in it, or when no project is open after all.
+      const bound = activeMissionId.current !== null || freshStart.current;
+      if (bound && (bindEngaged.current || !bindProject)) return leave;
+      dropBind();
+    }
     if (initialFresh && !missionParam) {
+      setProjectChatUnopened(false);
       setMissionAgent(null);
       freshStart.current = true;
       markConversationShown();
       void refreshMissions(); // populate the sidebar list without binding
-      return;
+      return leave;
     }
     // Already showing the requested mission — just refresh the sidebar list,
     // no need to rebind and re-replay the full event log.
     if (missionParam && activeMissionId.current === missionParam) {
       void refreshMissions();
-      return;
+      return leave;
     }
-    let cancelled = false;
     (async () => {
       try {
         await bindInitialMission();
@@ -3276,8 +3340,19 @@ export function ChatClient({
         const latest = await fetchLatestMission(hostAgentId, openProject);
         if (cancelled) return;
         void refreshMissions();
-        if (latest) { await bindMission(latest.id); return; }
-        // No chat for this project yet (null), or the lookup failed (undefined): blank, for it.
+        if (latest) {
+          setProjectChatUnopened(false);
+          await bindMission(latest.id);
+          return;
+        }
+        // Confirmed: this project has no chat. A failed lookup (undefined) is not that.
+        if (latest === undefined) {
+          setProjectChatUnopened(true);
+          setMissionAgent(null);
+          freshStart.current = false;
+          return;
+        }
+        setProjectChatUnopened(false);
         setMissionAgent(null);
         freshStart.current = true;
         return;
@@ -3286,6 +3361,7 @@ export function ChatClient({
         const latest = await fetchLatestMission(hostAgentId);
         if (cancelled) return;
         if (latest !== undefined) {
+          setProjectChatUnopened(false);
           void refreshMissions();
           if (latest) await bindMission(latest.id);
           else {
@@ -3310,13 +3386,12 @@ export function ChatClient({
         freshStart.current = true;
       }
     }
-    return () => {
-      cancelled = true;
-    };
+    return leave;
     // The host agent, not the view's: the view switching to the agent of the
-    // mission it just bound must not bind again.
+    // mission it just bound must not bind again. `bindProject` is here so a
+    // list of agents that arrives after the hold still binds that project's chat.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostAgentId, missionParam]);
+  }, [hostAgentId, missionParam, bindProject, projectLookupRound]);
 
   // Deep-link consumer: once a permission card matching the pending target
   // is in the DOM, scroll it into view and pulse it briefly so the user can
@@ -5203,10 +5278,24 @@ export function ChatClient({
       toast.error(i18n('chatPage.attachmentsUnsupported', { backend: effBackend }));
       return;
     }
+    // A failed lookup must not start a blank chat that could replace the General.
+    if (projectChatUnopened && !activeMissionId.current) {
+      toast.error(i18n('chatSurface.projectChatUnopened'));
+      return;
+    }
+    // The same message clicked twice: the second does not send. Another message still goes its way.
+    const wireKey = sendKey(txt, imgs, files);
+    if (!keepDraft && sendsInFlight.current.has(wireKey)) return;
+    sendsInFlight.current.add(wireKey);
+    bindEngaged.current = true;
+    let stored = false;
+    // The connection broke after the request left: the daemon may or may not have stored it.
+    let unknownOutcome = false;
 
     // Speaking is asking to come back to the end, wherever one was reading.
     stickToBottom.current = true;
 
+    try {
     if (!keepDraft) {
       setInput('');
       // Revoke the preview URLs we minted on paste — the base64 lives in
@@ -5224,6 +5313,7 @@ export function ChatClient({
     const workingMid = activeMissionId.current;
     if (mode && thinking && workingMid && replay === null && spoken === null) {
       const queueIt = (notice: string): void => {
+        stored = true;
         queuedTurns.current = [...queuedTurns.current, { txt, imgs, files, reply: replyTo }];
         setMessages((m) => [
           ...m,
@@ -5245,7 +5335,10 @@ export function ChatClient({
             ...replyField(replyTo),
           }),
         });
-        if (res.ok) return;
+        if (res.ok) {
+          stored = true;
+          return;
+        }
         const j = await res.json().catch(() => ({}) as Record<string, unknown>);
         if (isReplyRefusal(j)) {
           toast.error(i18n('chatPage.replyRefused'));
@@ -5257,7 +5350,8 @@ export function ChatClient({
           return;
         }
       } catch {
-        queueIt(i18n('chatPage.steerUnavailableQueued'));
+        // No answer: it is unknown whether the steer was stored, so it is not sent again.
+        unknownOutcome = true;
         return;
       }
     }
@@ -5300,8 +5394,6 @@ export function ChatClient({
 
     // Set when the launch was refused because a slot is taken for now: the catch below offers the way out.
     let slotBusy = false;
-    // Set when the General works in another chat and refused: nothing was sent, the text comes back.
-    let generalBusy = false;
     /** Build the spawn body with the right resume policy + image attachments. */
     // The daemon says WHY a spawn failed (binary missing, CLI too old, no
     // credentials…); a bare status hid that from the tester (TIM-0009).
@@ -5313,7 +5405,7 @@ export function ChatClient({
         try {
           const body: unknown = JSON.parse(text);
           if (isSlotBusyRefusal(body)) slotBusy = true;
-          if (isGeneralBusyRefusal(body)) { generalBusy = true; return apiErrorMessage(body, { status: res.status }); }
+          if (isGeneralBusyRefusal(body)) return apiErrorMessage(body, { status: res.status });
           // A refusal the reader can act on is said in their words, not as a failed spawn.
           if (isFenceRefusal(body)) return apiErrorMessage(body, { status: res.status });
           detail = String((body as { error?: unknown }).error ?? text);
@@ -5381,6 +5473,7 @@ export function ChatClient({
           body: JSON.stringify(spawnBody()),
         });
         if (!res.ok) throw new Error(await spawnFailure(res));
+        stored = true;
         const j = await res.json();
         noteSkippedAttachments(j);
         activeMissionId.current = j.mission_id;
@@ -5414,6 +5507,7 @@ export function ChatClient({
           res = await postSend();
         }
         if (res.ok) {
+          stored = true;
           contextSent.current = true;
           // The mission may have died (restart / crash) and was just
           // resumed IN PLACE by the /send route (respawnWithResume, same
@@ -5443,9 +5537,9 @@ export function ChatClient({
           // and the text goes back into the composer (catch below).
           const refusal: unknown = await res.clone().json().catch(() => null);
           if (isGeneralBusyRefusal(refusal)) {
-            generalBusy = true;
             throw new Error(apiErrorMessage(refusal, { status: res.status }));
           }
+          stored = true;
           queuedTurns.current = [...queuedTurns.current, { txt, imgs, files, reply: replyTo }];
           setMessages((m) => [
             ...m,
@@ -5465,6 +5559,7 @@ export function ChatClient({
         // conversation itself is intact: it will resume as-is once
         // reopened.
         if (res.status === 429) {
+          stored = true;
           const j = await res.json().catch(() => ({}) as Record<string, unknown>);
           queuedTurns.current = [...queuedTurns.current, { txt, imgs, files, reply: replyTo }];
           setMessages((m) => [
@@ -5512,6 +5607,7 @@ export function ChatClient({
             body: JSON.stringify(spawnBody()),
           });
           if (!fresh.ok) throw new Error(await spawnFailure(fresh));
+          stored = true;
           const j = await fresh.json();
           noteSkippedAttachments(j);
           activeMissionId.current = j.mission_id;
@@ -5524,15 +5620,8 @@ export function ChatClient({
         }
       }
     } catch (err) {
+      if (sendOutcomeUnknown(err)) unknownOutcome = true;
       if (slotBusy) void offerGeneralSlot(txt);
-      // Nothing of the person's message is lost: words, images, files and pasted blocks go back into
-      // the box, to send again when the General is free.
-      if (generalBusy && !keepDraft) {
-        const draft = draftAfterBusyRefusal(txt, imgs, files);
-        setInput(draft.input);
-        setPendingImages(draft.images);
-        setPendingFiles(draft.files);
-      }
       // A turn that ends here closes its bubble just like `result` does:
       // without the bump, the next one would keep writing into it.
       turnSeq.current += 1;
@@ -5553,6 +5642,25 @@ export function ChatClient({
         },
       ]);
     }
+    } finally {
+      sendsInFlight.current.delete(wireKey);
+      // Not stored: the words, images, files, pasted blocks and the answer target come back.
+      // Unknown outcomes (a network error) come back too, and are never sent again on their own.
+      // A launch can take minutes: what was typed or attached meanwhile stays, after what returns.
+      if (!stored && !keepDraft) {
+        const draft = draftAfterUnstoredSend(txt, imgs, files, replyTo);
+        if (draftOwnerRef.current === draftOwner) {
+          setInput((now) => textWithReturned(draft.input, now));
+          setPendingImages((now) => [...draft.images, ...now]);
+          setPendingFiles((now) => [...draft.files, ...now]);
+          if (!replyRef.current) setReply(draft.reply);
+        } else {
+          // Another conversation is on screen: its box is not the place for this text.
+          saveDraft(draftOwner, textWithReturned(draft.input, loadDraft(draftOwner)));
+        }
+        if (unknownOutcome) toast.warning(i18n('chatSurface.sendOutcomeUnknown'));
+      }
+    }
     // The LLM overrides (pending* from the picker, mission* of the
     // current thread) are read from the closure: without them in the
     // deps, a fallback spawn would restart on a stale value — exactly the
@@ -5561,7 +5669,7 @@ export function ChatClient({
     input, pendingImages, pendingFiles, draftOwner, agentId, currentSessionId, refreshMissions,
     pendingModelOverride, pendingBackendOverride, pendingReasoningEffort,
     missionModel, missionBackend, missionReasoningEffort, contextPrefix, startProject, acceptsFiles, effBackend, thinking,
-    offerGeneralSlot,
+    offerGeneralSlot, projectChatUnopened,
   ]);
 
   // Browser annotations posted from the bubble or the address bar reached a conversation of this
@@ -5587,6 +5695,7 @@ export function ChatClient({
    *  fire the scroll effect via a forced ref reset. */
   const pickMission = useCallback(
     (id: string, permId?: string | null) => {
+      bindEngaged.current = true;
       if (permId) pendingDeepLinkPermId.current = permId;
       if (id === activeMissionId.current && permId) {
         // Already on this mission: re-run the deep-link effect, which also
@@ -6608,9 +6717,18 @@ export function ChatClient({
               )}
               {!purge && messages.length === 0 && !thinking && (
                 <p className="my-12 text-center text-[12.5px] text-muted-foreground/70">
-                  {freshStart.current
-                    ? i18n('chatSurface.newConversationEmpty')
-                    : i18n('chatSurface.missionEmpty', { agent: agent.name })}
+                  {projectChatUnopened
+                    ? (
+                      <>
+                        {i18n('chatSurface.projectChatUnopened')}{' '}
+                        <button type="button" onClick={retryProjectLookup} className="underline underline-offset-2 hover:text-foreground">
+                          {i18n('chatSurface.projectChatRetry')}
+                        </button>
+                      </>
+                    )
+                    : freshStart.current
+                      ? i18n('chatSurface.newConversationEmpty')
+                      : i18n('chatSurface.missionEmpty', { agent: agent.name })}
                 </p>
               )}
               {(threadStart > 0 || hasOlderHistory) && (
@@ -6738,7 +6856,12 @@ export function ChatClient({
             <GeneralSlotOfferBar
               offer={slotOffer.offer}
               onDismiss={() => setSlotOffer(null)}
-              onRetry={() => { replayTurnText.current = slotOffer.text; void sendRef.current(); }}
+              onRetry={() => {
+                // The refused message is back in the box, attachments included: send that one,
+                // not a second copy of its text.
+                if (!slotOffer.text || !input.includes(slotOffer.text)) replayTurnText.current = slotOffer.text;
+                void sendRef.current();
+              }}
             />
           )}
           {/* What is running, docked on the composer's tab: the tool in
