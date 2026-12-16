@@ -2,7 +2,7 @@
  * Client shapes and pure display logic for the end-of-workday (Feierabend) UI.
  */
 
-export type WorkdayStepId = 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'backup';
+export type WorkdayStepId = 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'backup';
 export type WorkdayStepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'timeout';
 export type WorkdayRunState = 'running' | 'ready' | 'cancelled' | 'interrupted';
 

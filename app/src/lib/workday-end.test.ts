@@ -61,10 +61,11 @@ test('orderReportSteps puts a failed backup first, then other failures, then don
     step({ id: 'judge', state: 'failed' }),
     step({ id: 'cleanup', state: 'skipped' }),
     step({ id: 'cli-update', state: 'timeout' }),
+    step({ id: 'note-links', state: 'done' }),
     step({ id: 'backup', state: 'failed' }),
   ]);
   assert.deepEqual(ordered.map((s) => s.id), [
-    'backup', 'judge', 'cli-update', 'missions', 'cleanup',
+    'backup', 'judge', 'cli-update', 'missions', 'cleanup', 'note-links',
   ]);
 });
 

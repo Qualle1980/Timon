@@ -42,7 +42,7 @@
     "workdayEnd": {
       "button": "Feierabend",
       "confirmTitle": "Jetzt Feierabend machen?",
-      "confirmBody": "TIMON erledigt die Hintergrundarbeit der Reihe nach: offene Missionen, Bewertung, Aufräumen, ggf. ein CLI-Update, danach die nächtliche Sicherung.",
+      "confirmBody": "TIMON erledigt die Hintergrundarbeit der Reihe nach: offene Missionen, Bewertung, Aufräumen, ggf. ein CLI-Update, Verknüpfen unverbundener Notizen wenn das eingeschaltet ist, danach die nächtliche Sicherung.",
       "confirmPowerOff": "Wenn das fertig ist, schaltet sich dieser PC aus.",
       "confirmUnsaved": "Offene Programme werden geschlossen. Ungespeicherte Arbeit darin geht verloren.",
       "probe": "Probelauf (PC bleibt an)",
@@ -66,6 +66,7 @@
         "judge": "Bewertung",
         "cleanup": "Aufräumen",
         "cliUpdate": "CLI-Update",
+        "noteLinks": "Notiz-Links",
         "backup": "Sicherung"
       },
       "stepState": {

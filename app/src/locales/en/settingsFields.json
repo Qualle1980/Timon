@@ -389,6 +389,10 @@
       "label": "Weekly duplicate check of the vault",
       "description": "Once a week Timon looks for notes in the vault that likely say the same thing and opens at most ten proposals for you: a copy is proposed to be marked as replaced (gilt: nein), a similar note to be compared, two notes that may contradict each other are marked as a conflict. Nothing is deleted and no note changes until you approve. A pair you refused is not proposed again while both notes stay the same. Off (default) = no pass runs."
     },
+    "TIMON_WORKDAY_NOTE_LINKS": {
+      "label": "Link orphan notes at end of day",
+      "description": "During end of day, before the nightly backup, Timon looks at vault notes that have no link yet. With a checkable reason (same project and an existing project index, or a named note or issue that exists) it can add a wikilink in its own marked block at the end of the note; the rest of the note stays as you wrote it. Off (default) = the step only reports what it would link, and writes nothing. Turn it on after you have checked a preview."
+    },
     "TIMON_VAULT_DUPES_SKIP": {
       "label": "Folders the duplicate check skips",
       "description": "Vault folders the weekly duplicate check leaves out, separated by commas, written from the vault's top folder (for example sync/history). Use it for folders a tool fills with generated notes, such as logs or copies of a history. Notes whose front matter says status: checkpoint are always left out. Empty (default) = only the backup and system folders the search skips anyway."

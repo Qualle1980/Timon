@@ -3,9 +3,13 @@
  * no approval card. Never overwrites, moves or deletes; never leaves the vault.
  * Every note is recorded as agent-written first, so a search reports it as
  * `agent` (unreviewed) and not as a person's.
+ * When a project is known and its `60-Projekte/<Project>/00_INDEX.md` exists,
+ * the note also gets a wikilink to that index in Timon's own marked block.
  */
 import { existsSync } from 'node:fs';
 import { VaultError, atomicWrite, recordAgentWrite, resolveVaultNote, scanForSecrets } from './vault.js';
+import { isSafeProjectName, projectIndexWikilink, resolveProjectIndex } from './vault-project-index.js';
+import { formatNoteLinksBlock } from './vault-note-links-block.js';
 
 export const REMEMBER_DIR = '90-Inbox/TIMON';
 
@@ -31,6 +35,11 @@ export interface RememberInput {
   tags?: unknown;
   /** 'decision' | 'approval' | 'lesson' | 'fact' (default 'fact') */
   kind?: unknown;
+  /**
+   * Optional project the note belongs to. When set and that project's index note
+   * exists, a wikilink to it is added. Never invents a project or an index.
+   */
+  project?: unknown;
 }
 
 export interface RememberedNote {
@@ -93,6 +102,8 @@ function buildBody(opts: {
   header: readonly NoteHeaderField[];
   title: string;
   text: string;
+  /** Wikilink target to the project index when one exists; null skips the block. */
+  indexLink: string | null;
 }): string {
   const lines = [
     '---',
@@ -118,7 +129,23 @@ function buildBody(opts: {
     }
   }
   lines.push('---', '', `# ${opts.title}`, '', opts.text.endsWith('\n') ? opts.text.slice(0, -1) : opts.text, '');
+  if (opts.indexLink) {
+    lines.push(formatNoteLinksBlock(opts.indexLink).trimEnd(), '');
+  }
   return lines.join('\n');
+}
+
+/**
+ * Project name for a new note: explicit `project` on the input, else `gilt_fuer`
+ * in the added header (lessons). Unsafe or empty names are ignored.
+ */
+function resolveRememberProject(input: RememberInput, header: readonly NoteHeaderField[]): string | null {
+  if (typeof input.project === 'string' && isSafeProjectName(input.project)) return input.project.trim();
+  for (const [key, value] of header) {
+    if (key !== 'gilt_fuer' || typeof value !== 'string') continue;
+    if (isSafeProjectName(value)) return value.trim();
+  }
+  return null;
 }
 
 function parseTags(raw: unknown): string[] {
@@ -206,7 +233,12 @@ export function prepareNote(
     }
   }
 
-  const body = buildBody({ created, kind, by, tags, header: added, title, text });
+  const project = resolveRememberProject(input, added);
+  let indexLink: string | null = null;
+  if (project && resolveProjectIndex(root, project)) {
+    indexLink = projectIndexWikilink(project);
+  }
+  const body = buildBody({ created, kind, by, tags, header: added, title, text, indexLink });
   return { path: rel, created, kind, body };
 }
 
