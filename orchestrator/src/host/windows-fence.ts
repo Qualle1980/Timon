@@ -34,7 +34,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFil
 import { release as osRelease } from 'node:os';
 import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { z } from 'zod';
-import { slotPackageCacheEnv } from '../backends/package-cache-env.js';
+import { SLOT_PROVIDER_CACHE_DIR, slotPackageCacheEnv } from '../backends/package-cache-env.js';
 import { TIMON_HOME } from '../paths.js';
 import { runFenceWitness } from './fence.js';
 import type { FenceLaunchBinding, HostFence, HostFenceProbe, HostFenceWitness } from './types.js';
@@ -1186,7 +1186,7 @@ export function createWindowsAccountFence(deps: WindowsAccountFenceDeps): Window
       const manifest = readManifest();
       if (!manifest) return null;
       const site = (slot: WindowsFenceManifest['slots'][number], dir: string): WinfenceMissionHome => ({
-        slot, dir, reach: reachOf(manifest, slot), cacheDir: win32.join(normalizeWinPath(slot.root), 'cache', 'provider-cache'),
+        slot, dir, reach: reachOf(manifest, slot), cacheDir: win32.join(normalizeWinPath(slot.root), 'cache', SLOT_PROVIDER_CACHE_DIR),
       });
       const holders = slotsHoldingMission(slotsOf(manifest, isGeneral(missionId)), missionId, slotFs);
       if (mode === 'find') {

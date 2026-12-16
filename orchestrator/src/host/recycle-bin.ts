@@ -62,7 +62,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName Microsoft.VisualBasic
 $mode = $env:TIMON_TRASH_MODE
-$items = @($env:TIMON_TRASH_ITEMS | ConvertFrom-Json)
+# Assign first, then wrap: piping the parsed array into @() leaves it ONE object on Windows PowerShell 5.1.
+$parsed = ConvertFrom-Json $env:TIMON_TRASH_ITEMS
+$items = @($parsed)
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $results = New-Object System.Collections.ArrayList
 
