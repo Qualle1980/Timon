@@ -1965,6 +1965,17 @@ export function resolvePermission(
 }
 
 /**
+ * Result of trying to answer an open question from chat.
+ * - `answered`: the card closed with the person's text/files.
+ * - `empty`: a card was open, but nothing usable remained (every attachment
+ *   skipped, no text) — the card stays open so the person can retry.
+ * - `null`: no question card was waiting.
+ */
+export type ChatQuestionFromChatResult =
+  | { answered: true; id: string; skipped: SkippedAttachment[] }
+  | { answered: false; reason: 'empty'; skipped: SkippedAttachment[] };
+
+/**
  * L13-8 / Package 0: the person answered an open question card in the chat
  * (text, and optionally pictures or files). A chat card never times out; with
  * attachments the former path stored the message and left the tool waiting.
@@ -1979,14 +1990,14 @@ export function resolvePermission(
  * Kanban plan, no card a General decides. The caller makes sure the message
  * is the person's own.
  *
- * @returns the answered card id and any skipped attachments, or `null`.
+ * @returns see `ChatQuestionFromChatResult`.
  */
 export function answerOpenQuestionFromChat(
   missionId: string,
   text: string,
   resolvedBy?: QuestionActor,
   media?: ChatQuestionMedia,
-): { id: string; skipped: SkippedAttachment[] } | null {
+): ChatQuestionFromChatResult | null {
   const typed = text.trim();
   const imageInputs = imageAttachmentInputs(media?.images);
   const hasFiles = Array.isArray(media?.attachments) && (media!.attachments as unknown[]).length > 0;
@@ -2006,6 +2017,12 @@ export function answerOpenQuestionFromChat(
     ...persistedFiles.map((f) => toAnswerAttachment(f, 'file')),
   ];
 
+  // Nothing reached the tool: keep the card open and let the route tell the
+  // person which files were left out (composer keeps its content).
+  if (!typed && attached.length === 0) {
+    return { answered: false, reason: 'empty', skipped };
+  }
+
   const questions = (card.input as { questions: Array<{ question: string; options?: unknown[]; multiSelect?: boolean }> }).questions;
   const answers: Record<string, unknown> = {};
   questions.forEach((q, i) => {
@@ -2016,7 +2033,7 @@ export function answerOpenQuestionFromChat(
   const id = resolvePermission(card.id, { behavior: 'allow', updatedInput: { answers } }, 'chat_message', resolvedBy)
     ? card.id
     : null;
-  return id ? { id, skipped } : null;
+  return id ? { answered: true, id, skipped } : null;
 }
 
 function imageAttachmentInputs(
@@ -2069,7 +2086,13 @@ export function formatAskAnswer(a: unknown): string {
     const picked = Array.isArray(choices) ? choices.map(String).join(', ') : typeof choice === 'string' ? choice : '';
     const typed = typeof text === 'string' ? text.trim() : '';
     const files = formatAnswerAttachments(attachments);
-    const body = picked && typed ? `${picked} — with this remark: ${typed}` : (picked || typed);
+    // Free text alone (no pick) stays marked as the person's own words — even
+    // when those words equal an option label — so a relaunched turn never
+    // reads them as a chosen option.
+    const ownWords = typed ? `in their own words: "${typed}"` : '';
+    const body = picked && typed
+      ? `${picked} — with this remark: ${typed}`
+      : (picked || ownWords);
     if (body && files) return `${body} — ${files}`;
     return body || files || '(no answer)';
   }

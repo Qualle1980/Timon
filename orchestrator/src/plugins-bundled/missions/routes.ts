@@ -386,9 +386,9 @@ function answerQuestionFromChat(
   missionId: string,
   text: string,
   media?: ChatQuestionMedia,
-): { id: string; skipped: SkippedAttachment[] } | null {
+): ReturnType<typeof answerOpenQuestionFromChat> {
   const userId = req.auth?.user?.id ?? null;
-  const answered = runAttendedByPerson(
+  const result = runAttendedByPerson(
     missionId,
     () => answerOpenQuestionFromChat(
       missionId,
@@ -398,8 +398,8 @@ function answerQuestionFromChat(
     ),
     { userId },
   );
-  if (answered) notePersonMessage(missionId);
-  return answered;
+  if (result?.answered) notePersonMessage(missionId);
+  return result;
 }
 
 /** Kanban sentence for a DELETE stop: the General's token vs a person at the screen. */
@@ -1620,8 +1620,30 @@ export function registerRoutes(
         images: body.images,
         attachments: body.attachments,
       });
-      if (answered) {
+      if (answered?.answered) {
         res.json({ ok: true, answered_question: true, ...skippedAttachmentsField(answered.skipped) });
+        return;
+      }
+      // Attachments were all refused and there was no text: keep the card open,
+      // tell the person which files were left out, leave the composer as it is.
+      if (answered && !answered.answered) {
+        res.status(400).json({
+          ...apiError(
+            'question_attachments_skipped',
+            'none of the attachments could be kept; the question is still open',
+          ),
+          ...skippedAttachmentsField(answered.skipped),
+        });
+        return;
+      }
+      // UI thought a question was open (files while the turn runs) but the card
+      // is already gone: wait for the turn's end — never a parallel delivery.
+      const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+      if (hasAttachments && isRunning(m.id) && clientTurnState(m.id, false).turnActive) {
+        res.status(409).json(apiError(
+          'turn_in_progress',
+          'a turn is in progress — wait for it to finish (or stop it) before sending',
+        ));
         return;
       }
     }
@@ -1692,8 +1714,18 @@ export function registerRoutes(
       const answered = answerQuestionFromChat(req, owned.id, parsed.data.input, {
         images: parsed.data.images,
       });
-      if (answered) {
+      if (answered?.answered) {
         res.json({ ok: true, method: 'question_answered', ...skippedAttachmentsField(answered.skipped) });
+        return;
+      }
+      if (answered && !answered.answered) {
+        res.status(400).json({
+          ...apiError(
+            'question_attachments_skipped',
+            'none of the attachments could be kept; the question is still open',
+          ),
+          ...skippedAttachmentsField(answered.skipped),
+        });
         return;
       }
     }

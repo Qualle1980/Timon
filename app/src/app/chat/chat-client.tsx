@@ -295,8 +295,10 @@ import { nextHeaderScrollState } from '@/lib/header-scroll';
 import { projectSlugOf } from '@/lib/project-slug';
 import {
   buildAskAnswers,
+  formStateFromAskAnswers,
   type AskUserQuestion,
 } from '@/lib/ask-user-answers';
+import { questionCardMessages, showFormPreambleInThread } from '@/lib/form-preamble-visible';
 import type {
   Agent,
   AgentTodo,
@@ -535,6 +537,9 @@ type Msg = {
    *  citations live in `tools` so they can be merged across the whole turn
    *  and paired with their tool_result. */
   text?: string[];
+  /** Posted form preamble (`question` / `kanban_plan`): visibility is decided
+   *  when drawing (`showFormPreambleInThread`), not when the event arrives. */
+  formPreamble?: 'question' | 'kanban_plan';
   /** The agent's reasoning for this bubble, every piece of the step folded
    *  into one plain-text block and shown collapsed. */
   thinking?: string;
@@ -584,6 +589,8 @@ type Msg = {
     state: PermissionState;
     /** How the card was answered (`chat_message` = typed in the composer). */
     origin?: PermissionOrigin;
+    /** Answers from `permission_resolved.decision`, for reload of the card. */
+    answers?: Record<string, unknown>;
     /** Wider answers than "this once" the agent behind the card understands. */
     scopes?: ApprovalScope[];
     /** What a wider Allow covers when Timon keeps it (`Bash(npm test)`). */
@@ -1375,6 +1382,9 @@ export function ChatClient({
    *  model) the display depends on. Single request, module-cached. */
   const backendCatalog = useBackendCatalog();
   const [messages, setMessages] = useState<Msg[]>([]);
+  /** Live thread for callbacks that must not rebuild on every streamed piece. */
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   /** First mounted message of the thread (`lib/thread-window.ts`): a long
    *  mission only mounts its tail. `null` = the tail, not yet pinned. */
   const [threadAnchor, setThreadAnchor] = useState<string | null>(null);
@@ -4324,9 +4334,14 @@ export function ChatClient({
       // A paste keeps `behavior: 'deny'` for older readers; `choice` says what was clicked.
       const p = payload as {
         id?: string; behavior?: 'allow' | 'deny'; choice?: string; script_changed?: unknown; origin?: string;
+        decision?: { updatedInput?: { answers?: unknown } };
       };
       if (!p.id) return;
       const changed = scriptChangedOf(p.script_changed);
+      const rawAnswers = p.decision?.updatedInput?.answers;
+      const answers = rawAnswers && typeof rawAnswers === 'object' && !Array.isArray(rawAnswers)
+        ? rawAnswers as Record<string, unknown>
+        : undefined;
       setMessages((m) =>
         m.map((x) => {
           if (!x.perm || x.perm.request_id !== p.id) return x;
@@ -4337,6 +4352,7 @@ export function ChatClient({
               ...x.perm,
               state,
               ...(typeof p.origin === 'string' ? { origin: p.origin } : {}),
+              ...(answers ? { answers } : {}),
               ...(changed.length ? { script_changed: changed } : {}),
             },
           };
@@ -4690,12 +4706,13 @@ export function ChatClient({
       // unless we already have an assistant reply queued (rare for replay).
       setThinking(true);
     } else if (payload.type === 'assistant') {
-      // Form preamble (`question` / `kanban_plan` message): kept on the card
-      // and posted for search. Showing it again in the thread would be twice
-      // (Package 0). History still holds the event.
-      if (payload.timon_posted === 'question' || payload.timon_posted === 'kanban_plan') {
-        return;
-      }
+      // Form preamble (`question` / `kanban_plan`): kept in the thread; whether
+      // it is drawn is decided later (`showFormPreambleInThread`) so a kanban
+      // plan and older question cards without `message` still show it.
+      const formPreamble: Msg['formPreamble'] =
+        payload.timon_posted === 'question' || payload.timon_posted === 'kanban_plan'
+          ? payload.timon_posted
+          : undefined;
       // The agent speaks again: the retry series it was waiting on is over.
       const recovered = lineOnOutput(retryLineRef.current?.line ?? null);
       if (recovered) showRetryLine(recovered, meta.timestamp);
@@ -4752,6 +4769,7 @@ export function ChatClient({
           // closed it since. Tag-bearing bubbles shouldn't merge because the
           // tag belongs to a single payload.
           const sameTurn =
+            !formPreamble &&
             !!last &&
             last.role === 'agent' &&
             !last.tag &&
@@ -4798,6 +4816,7 @@ export function ChatClient({
               step: sameTurn ? (last!.step ?? 1) + 1 : 1,
               danger: hasSubagentCall || undefined,
               eventId: textBlocks.length ? meta.id : undefined,
+              ...(formPreamble ? { formPreamble } : {}),
             },
           ];
         });
@@ -5347,7 +5366,7 @@ export function ChatClient({
     // An open question card is different: text and attachments answer it now
     // (Package 0), including through `/send` when files need a path on disk.
     const workingMid = activeMissionId.current;
-    const openQuestion = awaitingUser && messages.some((m) =>
+    const openQuestion = awaitingUser && messagesRef.current.some((m) =>
       m.perm?.state === 'pending'
       && (m.perm.tool_name === 'ask_user' || m.perm.tool_name === 'AskUserQuestion')
       && !(m.perm.input as { form?: unknown } | undefined)?.form,
@@ -5632,6 +5651,12 @@ export function ChatClient({
         if (res.status === 400 || res.status === 422) {
           const j = await res.clone().json().catch(() => ({}) as Record<string, unknown>);
           if (isReplyRefusal(j)) throw new Error(i18n('chatPage.replyRefused'));
+          // Question still open: every attachment was refused. Composer keeps
+          // its content (`stored` stays false); say which files were left out.
+          if ((j as { code?: unknown }).code === 'question_attachments_skipped') {
+            noteSkippedAttachments(j);
+            throw new Error(apiErrorMessage(j, { status: res.status }));
+          }
         }
         // The mission still exists: a fresh spawn would run a twin of it on
         // the same session and split the thread (TIM-0167). Say what failed.
@@ -5709,12 +5734,13 @@ export function ChatClient({
     // The LLM overrides (pending* from the picker, mission* of the
     // current thread) are read from the closure: without them in the
     // deps, a fallback spawn would restart on a stale value — exactly the
-    // downgrade we're trying to prevent.
+    // downgrade we're trying to prevent. `messages` is read via messagesRef
+    // so a streamed piece does not rebuild this callback.
   }, [
     input, pendingImages, pendingFiles, draftOwner, agentId, currentSessionId, refreshMissions,
     pendingModelOverride, pendingBackendOverride, pendingReasoningEffort,
     missionModel, missionBackend, missionReasoningEffort, contextPrefix, startProject, acceptsFiles, effBackend, thinking,
-    offerGeneralSlot, projectChatUnopened, awaitingUser, messages,
+    offerGeneralSlot, projectChatUnopened, awaitingUser,
   ]);
 
   // Browser annotations posted from the bubble or the address bar reached a conversation of this
@@ -6022,8 +6048,6 @@ export function ChatClient({
   const gptLiveInformRef = useRef<((text: string) => void) | null>(null);
   // What of the agent's written bubbles the voice was already given; null outside a session.
   const spokenMarks = useRef<SpokenMarks | null>(null);
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
   const sendRef = useRef(send);
   sendRef.current = send;
   /** Retry button of an exhausted retry line: the last human message again,
@@ -6788,7 +6812,18 @@ export function ChatClient({
                     : loadingOlderHistory ? i18n('chatPage.loadingOlderMessages') : i18n('chatPage.loadOlderMessages')}
                 </button>
               )}
-              {messages.slice(threadStart).filter((m) => !(setup && m.id === firstUserId)).map((m) => (
+              {messages.slice(threadStart).filter((m) => {
+                if (setup && m.id === firstUserId) return false;
+                if (!m.formPreamble) return true;
+                const cardTexts = questionCardMessages(
+                  messages.flatMap((row) => (row.perm ? [row.perm] : [])),
+                );
+                return showFormPreambleInThread(
+                  m.formPreamble,
+                  (m.text ?? []).join('\n'),
+                  cardTexts,
+                );
+              }).map((m) => (
                 <Message
                   key={m.id}
                   msg={m}
@@ -6809,6 +6844,12 @@ export function ChatClient({
                   hideToolNoise={setup}
                   owner={shownOwner}
                   onRetryTurn={m.id === retryableLineId ? retryTurn : undefined}
+                  onPermInputRecovered={(requestId, input) => {
+                    setMessages((rows) => rows.map((row) => {
+                      if (!row.perm || row.perm.request_id !== requestId) return row;
+                      return { ...row, perm: { ...row.perm, input: { ...(row.perm.input as object), ...input } } };
+                    }));
+                  }}
                 />
               ))}
               {streamText && (
@@ -7557,6 +7598,7 @@ function MessageBody({
   hideToolNoise = false,
   owner = null,
   onRetryTurn,
+  onPermInputRecovered,
 }: {
   msg: Msg;
   /** Thread's mission — only permission cards use it (retrieving the
@@ -7587,6 +7629,8 @@ function MessageBody({
   /** Re-sends the last message after the provider gave up (TODO #459); set on
    *  the latest retry line only. */
   onRetryTurn?: () => void;
+  /** A recovered ask_user payload: patch the thread card so preamble draw can see `message`. */
+  onPermInputRecovered?: (requestId: string, input: AskUserInput) => void;
 }) {
   // Read before the early returns: a notice, a handover card and a bubble are
   // three exits of the SAME component, and a hook may not sit behind one.
@@ -7648,7 +7692,7 @@ function MessageBody({
     );
   }
   if (msg.role === 'permission' && msg.perm) {
-    return <PermissionCard msg={msg} missionId={missionId} agentName={agentName} accent={accent} highlighted={highlighted} iconUrl={iconUrl} iconFallback={iconFallback} roleKey={roleKey} terminalScope={terminalScope} hideToolNoise={hideToolNoise} />;
+    return <PermissionCard msg={msg} missionId={missionId} agentName={agentName} accent={accent} highlighted={highlighted} iconUrl={iconUrl} iconFallback={iconFallback} roleKey={roleKey} terminalScope={terminalScope} hideToolNoise={hideToolNoise} onPermInputRecovered={onPermInputRecovered} />;
   }
   if (msg.role === 'avatar' && msg.avatarRequest) {
     return (
@@ -7985,6 +8029,7 @@ function PermissionCard({
   roleKey,
   terminalScope = null,
   hideToolNoise = false,
+  onPermInputRecovered,
 }: {
   msg: Msg;
   /** Mission carrying the card — used to re-request the payload from the
@@ -8002,6 +8047,7 @@ function PermissionCard({
   roleKey?: string | null;
   /** Setup conversation: a question, not a permission (see `Message`). */
   hideToolNoise?: boolean;
+  onPermInputRecovered?: (requestId: string, input: AskUserInput) => void;
 }) {
   const perm = msg.perm!;
   const [busy, setBusy] = useState(false);
@@ -8044,8 +8090,15 @@ function PermissionCard({
   // A form that expired comes back as a new card: same questions, same
   // mission → it starts from what the user had already ticked and typed.
   const [draft] = useState(() => (isAskUser ? loadAskDraft(sessionDraftStorage(), missionId, askQuestions) : null));
+  const answeredState = useMemo(
+    () => (isAskUser ? formStateFromAskAnswers(askQuestions, perm.answers) : null),
+    // askQuestions identity changes each render; answers + tool gate are enough.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isAskUser, perm.answers],
+  );
   const [picks, setPicks] = useState<Record<string, string | string[]>>(() => {
     if (draft) return draft.picks;
+    if (answeredState && effectiveState !== 'pending') return answeredState.picks;
     const init: Record<string, string | string[]> = {};
     // Nothing ticked by default: a preselected option is a choice the user
     // never made, and a radio cannot be unticked back to "only my text".
@@ -8055,13 +8108,29 @@ function PermissionCard({
     return init;
   });
   // Free text typed in each question's own field (its answer, or a remark on the pick).
-  const [custom, setCustom] = useState<Record<string, string>>(() => draft?.custom ?? {});
+  const [custom, setCustom] = useState<Record<string, string>>(() => {
+    if (draft?.custom) return draft.custom;
+    if (answeredState && effectiveState !== 'pending') return answeredState.custom;
+    return {};
+  });
+  const [attachmentNames, setAttachmentNames] = useState<Record<string, string[]>>(
+    () => (answeredState && effectiveState !== 'pending' ? answeredState.attachmentNames : {}),
+  );
   useEffect(() => {
     if (!isAskUser || effectiveState !== 'pending') return;
     saveAskDraft(sessionDraftStorage(), missionId, askQuestions, { picks, custom });
     // `askQuestions` is rebuilt every render; the draft follows what the user changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picks, custom]);
+  // After reload (or a chat answer): apply stored answers once they land on the card.
+  useEffect(() => {
+    if (!isAskUser || effectiveState === 'pending' || !perm.answers) return;
+    const next = formStateFromAskAnswers(askQuestions, perm.answers);
+    setPicks(next.picks);
+    setCustom(next.custom);
+    setAttachmentNames(next.attachmentNames);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAskUser, effectiveState, perm.answers]);
   const [recovering, setRecovering] = useState(false);
   const [recoverFailed, setRecoverFailed] = useState(false);
 
@@ -8186,8 +8255,12 @@ function PermissionCard({
       const input = mine?.input as AskUserInput | undefined;
       const questions = input?.questions;
       const form = input?.form;
+      const message = typeof input?.message === 'string' ? input.message : undefined;
       if (!form && (!questions || questions.length === 0)) throw new Error('payload not found');
-      setRecovered({ questions, form });
+      const recoveredInput: AskUserInput = { questions, form, ...(message !== undefined ? { message } : {}) };
+      setRecovered(recoveredInput);
+      // Patch the thread card so preamble visibility can re-decide at draw time.
+      onPermInputRecovered?.(perm.request_id, recoveredInput);
     } catch {
       setRecoverFailed(true);
     } finally {
@@ -8324,6 +8397,7 @@ function PermissionCard({
                   : null
               }
               answeredInChat={perm.origin === 'chat_message'}
+              attachmentNames={attachmentNames}
             />
           ) : (
             <>

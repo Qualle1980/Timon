@@ -7,9 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  answerAttachmentNames,
   askFormComplete,
   askQuestionAnswered,
   buildAskAnswers,
+  formStateFromAskAnswers,
   isFreeTextQuestion,
   optionActor,
   type AskUserQuestion,
@@ -83,4 +85,23 @@ test('only the two listed actors give a badge', () => {
   assert.equal(optionActor({ label: 'a', actor: 'user' }), 'user');
   assert.equal(optionActor({ label: 'a' }), null);
   assert.equal(optionActor({ label: 'a', actor: 'Agent' as never }), null);
+});
+
+test('after reload: answers rebuild picks, free text and file names (never paths)', () => {
+  const restored = formStateFromAskAnswers(
+    [open, choice, multi],
+    {
+      [open.question]: { text: 'mails', attachments: [{ name: 'receipt.png', path: 'C:\\secret\\receipt.png', kind: 'image' }] },
+      [choice.question]: { text: 'Both' },
+      [multi.question]: { choices: ['lint'], text: 'types later', attachments: [{ name: 'invoice.pdf', path: '/tmp/invoice.pdf', kind: 'file' }] },
+    },
+  );
+  assert.equal(restored.custom[open.question], 'mails');
+  assert.equal(restored.custom[choice.question], 'Both');
+  assert.equal(restored.picks[choice.question], '');
+  assert.deepEqual(restored.picks[multi.question], ['lint']);
+  assert.equal(restored.custom[multi.question], 'types later');
+  assert.deepEqual(restored.attachmentNames[open.question], ['receipt.png']);
+  assert.deepEqual(restored.attachmentNames[multi.question], ['invoice.pdf']);
+  assert.deepEqual(answerAttachmentNames({ attachments: [{ path: '/only/path' }] }), []);
 });

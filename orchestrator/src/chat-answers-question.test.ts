@@ -233,3 +233,26 @@ test('a daemon token never answers the card (anonymous / non-person)', async () 
   assert.notEqual(steer.body.method, 'question_answered');
   assert.equal(listPending(missionId).length, 1, 'a non-person must not close the card');
 });
+
+test('attachments all skipped and no text: the card stays open and the person learns why', async () => {
+  const missionId = chatMission();
+  void ask(missionId, [OPEN]);
+  assert.equal(listPending(missionId).length, 1);
+  // Empty payload → skipped as `empty`; nothing usable reaches the tool.
+  const r = await post(`/api/agents/${missionId}/send`, {
+    input: '  ',
+    attachments: [{ name: 'broken.pdf', mime: 'application/pdf', data: '' }],
+  });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'question_attachments_skipped');
+  assert.ok(Array.isArray(r.body.skipped_attachments));
+  assert.equal((r.body.skipped_attachments as Array<{ name: string }>)[0]?.name, 'broken.pdf');
+  assert.equal(listPending(missionId).length, 1, 'the card must stay open');
+});
+
+test('free text to an option question is marked as the person\'s own words for the replay', async () => {
+  const { formatAskAnswer } = await import('./permissions.js');
+  assert.equal(formatAskAnswer({ text: 'Blue' }), 'in their own words: "Blue"');
+  assert.equal(formatAskAnswer({ text: 'Green, actually' }), 'in their own words: "Green, actually"');
+  assert.equal(formatAskAnswer({ choice: 'Blue', text: 'navy' }), 'Blue — with this remark: navy');
+});

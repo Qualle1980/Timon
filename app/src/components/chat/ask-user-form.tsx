@@ -58,6 +58,7 @@ export function AskUserForm({
   preamble = true,
   message = null,
   answeredInChat = false,
+  attachmentNames = {},
 }: {
   questions: AskUserQuestion[];
   picks: Picks;
@@ -74,6 +75,8 @@ export function AskUserForm({
   message?: string | null;
   /** True when the person answered this card in the composer below. */
   answeredInChat?: boolean;
+  /** File names attached to each question's answer after reload (never paths). */
+  attachmentNames?: Record<string, string[]>;
 }) {
   const pending = state === 'pending';
   const [tab, setTab] = useState(0);
@@ -245,6 +248,16 @@ export function AskUserForm({
           <p className="text-[11.5px] leading-snug text-muted-foreground">
             {t('chatPage.askAnswerBelowHint')}
           </p>
+        )}
+        {!pending && (attachmentNames[q.question]?.length ?? 0) > 0 && (
+          <ul
+            data-ask-attachments
+            className="mt-1 flex flex-col gap-0.5 text-[12px] text-muted-foreground"
+          >
+            {attachmentNames[q.question]!.map((name) => (
+              <li key={name} className="truncate [overflow-wrap:anywhere]">{name}</li>
+            ))}
+          </ul>
         )}
       </div>
       <div className="flex items-center gap-2 pt-1">

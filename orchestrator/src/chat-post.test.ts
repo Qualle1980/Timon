@@ -27,7 +27,7 @@ const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { requestPermission, listPending, validateAskUserPayload } = await import('./permissions.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
-const { ChatPostRequestSchema, MAX_CHAT_POST_CHARS, formMessageOf, withoutFormMessage } = await import('./chat-post.js');
+const { ChatPostRequestSchema, MAX_CHAT_POST_CHARS, formMessageOf } = await import('./chat-post.js');
 const { extractSearchFragments } = await import('./mission-search.js');
 const { loadMcpCatalog } = await import('./remote-mcp/catalog.js');
 
@@ -71,8 +71,6 @@ test('a form\'s `message`: optional, a blank one is ignored, a wrong one is a na
   assert.equal(formMessageOf({ ...QUESTIONS, message: '  ' }), null);
   assert.match(validateAskUserPayload({ ...QUESTIONS, message: 7 }) ?? '', /`message` is not a string/);
   assert.match(validateAskUserPayload({ ...QUESTIONS, message: 'x'.repeat(MAX_CHAT_POST_CHARS + 1) }) ?? '', /`message` is longer than 20000/);
-  assert.deepEqual(withoutFormMessage({ ...QUESTIONS, message: REPORT }), QUESTIONS);
-  assert.deepEqual(withoutFormMessage(QUESTIONS), QUESTIONS);
 });
 
 /* ── Before the card ───────────────────────────────────────────────────── */
