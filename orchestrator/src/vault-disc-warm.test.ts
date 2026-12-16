@@ -6,11 +6,19 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setSetting } from './settings.js';
-import { buildVaultDiscSync, getVaultDisc, warmVaultDisc } from './vault-disc.js';
+import {
+  buildVaultDiscSync,
+  DISC_FOLLOW_UP_GAP_MS,
+  getVaultDisc,
+  vaultDiscBuildsStarted,
+  warmVaultDisc,
+} from './vault-disc.js';
+
+const delay = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 const NOTES = 2500;
 /** Large enough that a blocking sync walk would miss several 20 ms ticks. */
@@ -144,6 +152,112 @@ test('two callers share one build (wrong: each cold open starts its own walk)', 
     const [left, right] = await Promise.all([getVaultDisc(), getVaultDisc()]);
     assert.equal(left, right, 'one shared walk for concurrent cold callers');
     assert.equal(left.stats.nodes, 2);
+  } finally {
+    setSetting('TIMON_BRAIN_VAULT', '');
+    await getVaultDisc();
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('a note edited during the build shows its new tags on a later read (no further vault change)', async () => {
+  const vault = mkdtempSync(join(tmpdir(), 'timon-disc-edit-mid-'));
+  try {
+    // Enough notes that the cooperative walk is still running when we edit.
+    fillVault(vault, 600);
+    const target = join(vault, 'notes', 'note-0.md');
+    writeFileSync(target, '---\ntags: [before-edit]\n---\n# Note 0\n\nshort\n');
+    setSetting('TIMON_BRAIN_VAULT', vault);
+
+    const pending = getVaultDisc();
+    await delay(20);
+    writeFileSync(
+      target,
+      '---\ntags: [after-edit-unique]\n---\n# Note 0\n\n' + `${'word '.repeat(80)}\n`,
+    );
+    await pending;
+
+    // No further vault writes: the stamp check marks dirty; wait out the gap then await the follow-up.
+    await delay(DISC_FOLLOW_UP_GAP_MS + 100);
+    await warmVaultDisc();
+    const later = await getVaultDisc();
+    const node = later.nodes.find((n) => n.id === 'notes/note-0.md');
+    assert.ok(node, 'note-0 stays on the disc');
+    assert.ok(
+      node.tags.includes('after-edit-unique'),
+      `expected after-edit-unique tags, got ${JSON.stringify(node.tags)}`,
+    );
+  } finally {
+    setSetting('TIMON_BRAIN_VAULT', '');
+    await getVaultDisc();
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('a remove plus an add during the build is picked up (same file count would look clean)', async () => {
+  const vault = mkdtempSync(join(tmpdir(), 'timon-disc-swap-mid-'));
+  try {
+    fillVault(vault, 600);
+    writeFileSync(join(vault, 'notes', 'note-0.md'), '---\ntags: [keep-count]\n---\n# Note 0\n');
+    setSetting('TIMON_BRAIN_VAULT', vault);
+
+    const pending = getVaultDisc();
+    await delay(20);
+    unlinkSync(join(vault, 'notes', 'note-0.md'));
+    writeFileSync(
+      join(vault, 'notes', 'note-swap-new.md'),
+      '---\ntags: [swap-added]\n---\n# Swap new\n',
+    );
+    await pending;
+
+    await delay(DISC_FOLLOW_UP_GAP_MS + 100);
+    await warmVaultDisc();
+    const later = await getVaultDisc();
+    const ids = new Set(later.nodes.map((n) => n.id));
+    assert.equal(ids.has('notes/note-0.md'), false, 'removed note must leave the disc');
+    assert.equal(ids.has('notes/note-swap-new.md'), true, 'added note must appear');
+    const added = later.nodes.find((n) => n.id === 'notes/note-swap-new.md');
+    assert.ok(added?.tags.includes('swap-added'));
+  } finally {
+    setSetting('TIMON_BRAIN_VAULT', '');
+    await getVaultDisc();
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('constant edits during a walk do not start builds back to back', async () => {
+  const vault = mkdtempSync(join(tmpdir(), 'timon-disc-throttle-'));
+  try {
+    fillVault(vault, 500);
+    const target = join(vault, 'notes', 'note-0.md');
+    writeFileSync(target, '---\ntags: [v0]\n---\n# Note 0\n');
+    setSetting('TIMON_BRAIN_VAULT', vault);
+
+    const before = vaultDiscBuildsStarted();
+    const pending = getVaultDisc();
+    // Edit while the watcher is closed for the walk (open recursive watch + writes abort libuv on Windows).
+    let n = 1;
+    const chatter = setInterval(() => {
+      writeFileSync(target, `---\ntags: [v${n++}]\n---\n# Note 0\nedit ${n}\n`);
+    }, 30);
+    await delay(250);
+    clearInterval(chatter);
+    await pending;
+    const afterFirst = vaultDiscBuildsStarted();
+    assert.equal(afterFirst, before + 1, 'the cold open starts exactly one walk');
+
+    await delay(Math.floor(DISC_FOLLOW_UP_GAP_MS / 2));
+    assert.equal(
+      vaultDiscBuildsStarted(),
+      afterFirst,
+      'the stamp mismatch must not start another walk before the gap',
+    );
+
+    await delay(Math.ceil(DISC_FOLLOW_UP_GAP_MS / 2) + 500);
+    assert.equal(
+      vaultDiscBuildsStarted(),
+      afterFirst + 1,
+      'exactly one automatic follow-up after the gap',
+    );
   } finally {
     setSetting('TIMON_BRAIN_VAULT', '');
     await getVaultDisc();

@@ -585,13 +585,53 @@ export function buildVaultDiscSync(): VaultDiscData {
   return finalizeDisc(root, files.length, notes, dates, linked.edgeWeight, linked.unresolved);
 }
 
+interface NoteStamp {
+  mtimeMs: number;
+  size: number;
+}
+
+function stampsEqual(a: Map<string, NoteStamp>, b: Map<string, NoteStamp>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [rel, left] of a) {
+    const right = b.get(rel);
+    if (!right || right.mtimeMs !== left.mtimeMs || right.size !== left.size) return false;
+  }
+  return true;
+}
+
+/** Fresh path → mtime/size listing; yields like the note walk so the check does not stall the daemon. */
+async function listNoteStamps(
+  root: string,
+  isTpl: (rel: string) => boolean,
+): Promise<Map<string, NoteStamp>> {
+  const listed = await walkAsync(root);
+  const out = new Map<string, NoteStamp>();
+  let sinceYield = 0;
+  for (const abs of listed) {
+    if (++sinceYield >= NOTES_PER_SLICE) {
+      sinceYield = 0;
+      await yieldToLoop();
+    }
+    const rel = relativePosix(abs);
+    if (isTpl(rel)) continue;
+    try {
+      const st = await stat(abs);
+      out.set(rel, { mtimeMs: Math.round(st.mtimeMs), size: st.size });
+    } catch {
+      // Gone while listing — omit; the walk's stamp set will disagree if it had the path.
+    }
+  }
+  return out;
+}
+
 /**
  * Reads every note and links them. Asynchronous and sliced like the cockpit graph: a sync walk of
  * ~2500 notes blocked the daemon for many seconds (no chat, no request answered).
+ * Returns the disc and the path/mtime/size set actually read (watcher is closed during the walk).
  */
-async function buildDisc(retries = 1): Promise<VaultDiscData> {
+async function buildDisc(): Promise<{ disc: VaultDiscData; stamps: Map<string, NoteStamp> }> {
   const root = vaultRoot();
-  if (!existsSync(root)) return emptyDisc();
+  if (!existsSync(root)) return { disc: emptyDisc(), stamps: new Map() };
 
   const tplDirs = templateDirs();
   const daily = dailyDir();
@@ -602,6 +642,7 @@ async function buildDisc(retries = 1): Promise<VaultDiscData> {
   const notes: RawNote[] = [];
   const byKey = new Map<string, number>();
   const dates = dateTally();
+  const stamps = new Map<string, NoteStamp>();
 
   let sinceYield = 0;
   for (const abs of files) {
@@ -617,19 +658,18 @@ async function buildDisc(retries = 1): Promise<VaultDiscData> {
     } catch {
       continue;
     }
+    const rel = relativePosix(abs);
+    stamps.set(rel, { mtimeMs: Math.round(st.mtimeMs), size: st.size });
     const { note, aliasKeys } = noteFromRaw(abs, raw, st.ctimeMs, st.mtimeMs, daily, isTpl, dates);
     const idx = notes.push(note) - 1;
     indexNote(byKey, note, idx, aliasKeys);
   }
 
-  // Watcher is closed during the walk: if the listing changed, rebuild once so the change is not lost.
-  if (retries > 0) {
-    const again = (await walkAsync(root)).filter((abs) => !isTpl(relativePosix(abs)));
-    if (again.length !== files.length) return buildDisc(retries - 1);
-  }
-
   const linked = await linkNotesCooperative(notes, byKey);
-  return finalizeDisc(root, files.length, notes, dates, linked.edgeWeight, linked.unresolved);
+  return {
+    disc: finalizeDisc(root, files.length, notes, dates, linked.edgeWeight, linked.unresolved),
+    stamps,
+  };
 }
 
 let cachedDisc: VaultDiscData | null = null;
@@ -643,6 +683,37 @@ let watchedRoot = '';
 let watcher: FSWatcher | null = null;
 let watchInitialized = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+/** Spaced automatic rebuild after a walk that finished while the vault had moved. */
+let followUpTimer: ReturnType<typeof setTimeout> | null = null;
+let lastBuildEndedAt = 0;
+let buildsStarted = 0;
+
+/**
+ * Minimum idle time after a walk before an automatic follow-up rebuild.
+ * A request may start a rebuild sooner; constant vault edits must not chain walks back to back.
+ */
+export const DISC_FOLLOW_UP_GAP_MS = 2_000;
+
+/** How many disc walks have been started (tests prove follow-ups are spaced). */
+export function vaultDiscBuildsStarted(): number {
+  return buildsStarted;
+}
+
+function clearFollowUp(): void {
+  if (!followUpTimer) return;
+  clearTimeout(followUpTimer);
+  followUpTimer = null;
+}
+
+function scheduleFollowUp(root: string): void {
+  if (followUpTimer) return;
+  const wait = Math.max(0, DISC_FOLLOW_UP_GAP_MS - (Date.now() - lastBuildEndedAt));
+  followUpTimer = setTimeout(() => {
+    followUpTimer = null;
+    if (vaultRoot() !== root || building || !dirty) return;
+    startBuild(root);
+  }, wait);
+}
 
 function invalidateCache(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
@@ -673,6 +744,7 @@ function initWatcher(): void {
 
 async function resetRoot(root: string): Promise<void> {
   if (root === watchedRoot) return;
+  clearFollowUp();
   stopWatcher();
   cachedDisc = null;
   const previous = building;
@@ -685,21 +757,39 @@ async function resetRoot(root: string): Promise<void> {
 }
 
 function startBuild(root: string): Promise<VaultDiscData> {
+  clearFollowUp();
+  buildsStarted++;
   const startedAt = generation;
   // Watching while a cooperative walk reads thousands of notes aborts libuv on Windows
   // (`fs-event.c` path assertion). The graph path could block the loop; we close instead.
   stopWatcher();
-  const walk = buildDisc().then((disc) => {
+  const walk = buildDisc().then(async ({ disc, stamps }) => {
     if (generation === startedAt && root === vaultRoot()) {
       if (disc.stats.nodes > 0) cachedDisc = disc;
       dirty = false;
     }
+
+    // Stamp check while the watcher is still closed: a cooperative listing under an open
+    // recursive watch aborts libuv on Windows (`fs-event.c`). Re-arm immediately after so
+    // the unwatched window is only the sync initWatcher call that follows the compare.
+    if (generation === startedAt && root === vaultRoot()) {
+      const tplDirs = templateDirs();
+      const isTpl = (rel: string) => tplDirs.some((d) => under(rel, d));
+      const fresh = await listNoteStamps(root, isTpl);
+      if (generation === startedAt && root === vaultRoot() && !stampsEqual(stamps, fresh)) {
+        // Serve the disc just built; a spaced follow-up picks up what the closed watcher missed.
+        dirty = true;
+      }
+    }
+    if (vaultRoot() === root) initWatcher();
     return disc;
   }).finally(() => {
+    lastBuildEndedAt = Date.now();
     if (building === walk) building = null;
     if (vaultRoot() === root) initWatcher();
-    // A change during the walk was not lost: start the follow-up once this generation is superseded.
-    if (generation !== startedAt && vaultRoot() === root && !building) startBuild(root);
+    // Stamp mismatch or a generation bump: exactly one spaced follow-up (or the next request).
+    if (generation !== startedAt) dirty = true;
+    if (dirty && vaultRoot() === root && !building) scheduleFollowUp(root);
   });
   building = walk;
   return walk;
