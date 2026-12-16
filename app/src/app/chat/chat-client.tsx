@@ -371,6 +371,8 @@ const PASTILLE_COLONNE =
 /** `pasted`: a shell command card answered "Paste into a terminal" — refused
  *  to the agent, typed (without Enter) in the user's terminal instead. */
 type PermissionState = 'pending' | 'allowed' | 'denied' | 'expired' | 'pasted';
+/** Decision origin on a resolved permission card (`permission_resolved.origin`). */
+type PermissionOrigin = string;
 
 
 /** Tool invocation rendered inside an assistant bubble. We keep the raw id
@@ -580,6 +582,8 @@ type Msg = {
     tool_name: string;
     input: unknown;
     state: PermissionState;
+    /** How the card was answered (`chat_message` = typed in the composer). */
+    origin?: PermissionOrigin;
     /** Wider answers than "this once" the agent behind the card understands. */
     scopes?: ApprovalScope[];
     /** What a wider Allow covers when Timon keeps it (`Bash(npm test)`). */
@@ -4318,14 +4322,24 @@ export function ChatClient({
     }
     if (meta.type === 'permission_resolved') {
       // A paste keeps `behavior: 'deny'` for older readers; `choice` says what was clicked.
-      const p = payload as { id?: string; behavior?: 'allow' | 'deny'; choice?: string; script_changed?: unknown };
+      const p = payload as {
+        id?: string; behavior?: 'allow' | 'deny'; choice?: string; script_changed?: unknown; origin?: string;
+      };
       if (!p.id) return;
       const changed = scriptChangedOf(p.script_changed);
       setMessages((m) =>
         m.map((x) => {
           if (!x.perm || x.perm.request_id !== p.id) return x;
           const state: PermissionState = p.choice === 'paste' ? 'pasted' : p.behavior === 'allow' ? 'allowed' : 'denied';
-          return { ...x, perm: { ...x.perm, state, ...(changed.length ? { script_changed: changed } : {}) } };
+          return {
+            ...x,
+            perm: {
+              ...x.perm,
+              state,
+              ...(typeof p.origin === 'string' ? { origin: p.origin } : {}),
+              ...(changed.length ? { script_changed: changed } : {}),
+            },
+          };
         }),
       );
       // Clear the "action requise" badge in the sidebar as soon as the
@@ -4676,6 +4690,12 @@ export function ChatClient({
       // unless we already have an assistant reply queued (rare for replay).
       setThinking(true);
     } else if (payload.type === 'assistant') {
+      // Form preamble (`question` / `kanban_plan` message): kept on the card
+      // and posted for search. Showing it again in the thread would be twice
+      // (Package 0). History still holds the event.
+      if (payload.timon_posted === 'question' || payload.timon_posted === 'kanban_plan') {
+        return;
+      }
       // The agent speaks again: the retry series it was waiting on is over.
       const recovered = lineOnOutput(retryLineRef.current?.line ?? null);
       if (recovered) showRetryLine(recovered, meta.timestamp);
@@ -5324,7 +5344,14 @@ export function ChatClient({
 
     // The agent is working (TODO #488): the message either redirects the turn
     // now or waits for its end, as the user chose — never a parallel turn.
+    // An open question card is different: text and attachments answer it now
+    // (Package 0), including through `/send` when files need a path on disk.
     const workingMid = activeMissionId.current;
+    const openQuestion = awaitingUser && messages.some((m) =>
+      m.perm?.state === 'pending'
+      && (m.perm.tool_name === 'ask_user' || m.perm.tool_name === 'AskUserQuestion')
+      && !(m.perm.input as { form?: unknown } | undefined)?.form,
+    );
     if (mode && thinking && workingMid && replay === null && spoken === null) {
       const queueIt = (notice: string): void => {
         stored = true;
@@ -5334,39 +5361,43 @@ export function ChatClient({
           { id: crypto.randomUUID(), role: 'notice', t: nowTime(), content: '', notice },
         ]);
       };
-      // A file is announced by its path through `/send`, which a steer skips.
-      if (mode === 'queue' || files.length > 0) {
+      // A file is announced by its path through `/send`, which a steer skips —
+      // except when a question card is open: `/send` answers that card.
+      if (openQuestion && files.length > 0) {
+        // Fall through to `/send` below so attachments reach the waiting tool.
+      } else if (!openQuestion && (mode === 'queue' || files.length > 0)) {
         queueIt(i18n('chatPage.messageQueuedInline'));
         return;
-      }
-      try {
-        const res = await fetch(`/api/ui/missions/${encodeURIComponent(workingMid)}/steer`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            input: txt,
-            ...(imgs.length ? { images: imgs.map((i) => ({ media_type: i.mediaType, data: i.base64 })) } : {}),
-            ...replyField(replyTo),
-          }),
-        });
-        if (res.ok) {
-          stored = true;
+      } else if (!(openQuestion && files.length > 0)) {
+        try {
+          const res = await fetch(`/api/ui/missions/${encodeURIComponent(workingMid)}/steer`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              input: txt,
+              ...(imgs.length ? { images: imgs.map((i) => ({ media_type: i.mediaType, data: i.base64 })) } : {}),
+              ...replyField(replyTo),
+            }),
+          });
+          if (res.ok) {
+            stored = true;
+            return;
+          }
+          const j = await res.json().catch(() => ({}) as Record<string, unknown>);
+          if (isReplyRefusal(j)) {
+            toast.error(i18n('chatPage.replyRefused'));
+            return;
+          }
+          // The turn ended meanwhile: an ordinary message does it, below.
+          if (j.code !== 'no_turn_to_steer') {
+            queueIt(i18n('chatPage.steerUnavailableQueued'));
+            return;
+          }
+        } catch {
+          // No answer: it is unknown whether the steer was stored, so it is not sent again.
+          unknownOutcome = true;
           return;
         }
-        const j = await res.json().catch(() => ({}) as Record<string, unknown>);
-        if (isReplyRefusal(j)) {
-          toast.error(i18n('chatPage.replyRefused'));
-          return;
-        }
-        // The turn ended meanwhile: an ordinary message does it, below.
-        if (j.code !== 'no_turn_to_steer') {
-          queueIt(i18n('chatPage.steerUnavailableQueued'));
-          return;
-        }
-      } catch {
-        // No answer: it is unknown whether the steer was stored, so it is not sent again.
-        unknownOutcome = true;
-        return;
       }
     }
     setThinking(true);
@@ -5683,7 +5714,7 @@ export function ChatClient({
     input, pendingImages, pendingFiles, draftOwner, agentId, currentSessionId, refreshMissions,
     pendingModelOverride, pendingBackendOverride, pendingReasoningEffort,
     missionModel, missionBackend, missionReasoningEffort, contextPrefix, startProject, acceptsFiles, effBackend, thinking,
-    offerGeneralSlot, projectChatUnopened,
+    offerGeneralSlot, projectChatUnopened, awaitingUser, messages,
   ]);
 
   // Browser annotations posted from the bubble or the address bar reached a conversation of this
@@ -6878,6 +6909,7 @@ export function ChatClient({
               }}
             />
           )}
+          <OpenQuestionNotice messages={messages} />
           {/* What is running, docked on the composer's tab: the tool in
               flight, then what the pilot still waits for (the same hook as
               the rail's card). */}
@@ -7904,7 +7936,7 @@ function MessageBody({
  *  collect the user's picks, then resolve the permission as "allow" with
  *  the picks encoded in updatedInput so claude reads them as the tool
  *  result. Deny just cancels. */
-type AskUserInput = { questions?: AskUserQuestion[]; form?: SeriesPlanFormPayload };
+type AskUserInput = { questions?: AskUserQuestion[]; form?: SeriesPlanFormPayload; message?: string };
 
 /* ── Refusal reasons, one per CAUSE ───────────────────────────────────────────
  * INCIDENT 2026-08-21, mission e6893b9e: an `ask_user` whose form never
@@ -8286,6 +8318,12 @@ function PermissionCard({
                 resolve('deny', { origin: 'ui_form_cancel', message: DENY_FORM_CANCELLED })
               }
               preamble={!hideToolNoise}
+              message={
+                typeof (recovered?.message ?? (perm.input as AskUserInput)?.message) === 'string'
+                  ? String(recovered?.message ?? (perm.input as AskUserInput)?.message)
+                  : null
+              }
+              answeredInChat={perm.origin === 'chat_message'}
             />
           ) : (
             <>
@@ -8543,6 +8581,52 @@ const StreamingBubble = memo(function StreamingBubble({
   );
 });
 
+/**
+ * When a question card is open but scrolled out of view, a line above the
+ * composer says so and jumps to it (Package 0).
+ */
+function OpenQuestionNotice({ messages }: { messages: Msg[] }) {
+  const pending = messages.find((m) =>
+    m.perm?.state === 'pending'
+    && (m.perm.tool_name === 'ask_user' || m.perm.tool_name === 'AskUserQuestion')
+    && !(m.perm.input as { form?: unknown } | undefined)?.form,
+  );
+  const [outOfView, setOutOfView] = useState(false);
+  useEffect(() => {
+    if (!pending?.perm?.request_id) {
+      setOutOfView(false);
+      return;
+    }
+    const el = document.getElementById(`perm-${pending.perm.request_id}`);
+    if (!el || typeof IntersectionObserver !== 'function') {
+      setOutOfView(false);
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => setOutOfView(!(entry?.isIntersecting ?? true)),
+      { root: null, threshold: 0.15 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [pending?.perm?.request_id]);
+  if (!pending?.perm || !outOfView) return null;
+  return (
+    <button
+      type="button"
+      data-ask-waiting-notice
+      className="mx-2 mb-1 rounded-md bg-[hsl(var(--warning)/0.12)] px-3 py-1.5 text-left text-[12px] font-medium text-[hsl(var(--warning))]"
+      onClick={() => {
+        document.getElementById(`perm-${pending.perm!.request_id}`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      }}
+    >
+      {i18n('chatPage.askWaitingAboveComposer')}
+    </button>
+  );
+}
+
 const Thinking = memo(function Thinking({
   agentName,
   accent,
@@ -8563,9 +8647,12 @@ const Thinking = memo(function Thinking({
   wide?: boolean;
 }) {
   // Show the current activity (last tool name) when available so the
-  // user sees what claude is actually doing between bubbles — otherwise
-  // a long stretch of "thinking" looks like a frozen UI.
-  const label = hint ? `running ${toolLabel(hint)}` : 'thinking';
+  // user sees what the agent is actually doing between bubbles — otherwise
+  // a long stretch of "thinking" looks like a frozen UI. The waiting word
+  // always goes through the locale (Package 0: a German window said "thinking").
+  const label = hint
+    ? i18n('chatPage.runningTool', { tool: toolLabel(hint) })
+    : i18n('chatSurface.activeState.thinking');
   // Same skin as the agent bubbles it stands in for: a frame here while the
   // replies are flat made the indicator the only boxed thing in the thread.
   const { flatBubbles } = useChatAppearance();

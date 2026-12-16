@@ -35,7 +35,7 @@ import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-ori
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { personOnlyReason } from '../../general/person-only.js';
-import { answerOpenQuestionFromChat, decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, PERSON_ONLY_TOOLS, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
+import { answerOpenQuestionFromChat, decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, PERSON_ONLY_TOOLS, requestDigest, requestPermission, resolvePermission, type ChatQuestionMedia, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { queryPersonOk } from '../general/routes.js';
 import { resolve, settingStr } from '../../settings.js';
@@ -377,19 +377,29 @@ function notePersonMessage(missionId: string): void {
 
 /**
  * The person's own chat message, as the answer to the open question card of
- * `missionId` (`answerOpenQuestionFromChat`). Attended like an answer given in
- * the card: a replay into an idle mission is the person's turn. False when no
- * question card was open: the message then goes its usual way.
+ * `missionId` (`answerOpenQuestionFromChat`). Text and attachments both count.
+ * Attended like an answer given in the card. Null when no question card was
+ * open: the message then goes its usual way.
  */
-function answerQuestionFromChat(req: Pick<Request, 'auth'>, missionId: string, text: string): boolean {
+function answerQuestionFromChat(
+  req: Pick<Request, 'auth'>,
+  missionId: string,
+  text: string,
+  media?: ChatQuestionMedia,
+): { id: string; skipped: SkippedAttachment[] } | null {
   const userId = req.auth?.user?.id ?? null;
   const answered = runAttendedByPerson(
     missionId,
-    () => answerOpenQuestionFromChat(missionId, text, userId ? { kind: 'user', id: userId } : undefined),
+    () => answerOpenQuestionFromChat(
+      missionId,
+      text,
+      userId ? { kind: 'user', id: userId } : undefined,
+      media,
+    ),
     { userId },
   );
   if (answered) notePersonMessage(missionId);
-  return answered !== null;
+  return answered;
 }
 
 /** Kanban sentence for a DELETE stop: the General's token vs a person at the screen. */
@@ -1037,6 +1047,9 @@ export function registerRoutes(
         event_count: m.event_count,
         pending_action_at: pa?.created_at ?? null,
         pending_action_id: pa?.id ?? null,
+        // Projects this conversation is linked to (`project_conversations`): the
+        // Needs-you inbox keeps a General question when that project is chosen.
+        conversation_projects: dbApi.projectsOfConversation(m.id),
         task_id: m.task_id,
         task_title: m.task_title,
         title: m.title ?? null,
@@ -1600,11 +1613,17 @@ export function registerRoutes(
     const origin = agentCallerOrigin(req);
     if (refusePersonToWorker(req, res, m.id, origin)) return;
     const person = personWrote(req, origin);
-    // A plain message of the person answers the question card the turn waits on (L13-8).
-    if (person && !body.images?.length && body.attachments == null && body.pasted == null
-      && answerQuestionFromChat(req, m.id, body.input)) {
-      res.json({ ok: true, answered_question: true });
-      return;
+    // A message of the person (text and/or attachments) answers the open question
+    // card the turn waits on (L13-8 / Package 0). Pasted blocks still start a turn.
+    if (person && body.pasted == null) {
+      const answered = answerQuestionFromChat(req, m.id, body.input, {
+        images: body.images,
+        attachments: body.attachments,
+      });
+      if (answered) {
+        res.json({ ok: true, answered_question: true, ...skippedAttachmentsField(answered.skipped) });
+        return;
+      }
     }
     // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
     // decided for this call only — not for later automated turns of the mission.
@@ -1668,11 +1687,15 @@ export function registerRoutes(
       ? composeChatTurn({ expanded: parsed.data.input }, [], undefined, undefined, reply.target)
       : { text: parsed.data.input, presentation: undefined };
     // Typed into the chat while the turn waits on a question card: the message
-    // answers the card, as the form would (L13-8), instead of waiting behind it.
-    if (personWrote(req, agentCallerOrigin(req)) && !parsed.data.images?.length
-      && answerQuestionFromChat(req, owned.id, parsed.data.input)) {
-      res.json({ ok: true, method: 'question_answered' });
-      return;
+    // (and its pictures) answers the card, as the form would (L13-8 / Package 0).
+    if (personWrote(req, agentCallerOrigin(req))) {
+      const answered = answerQuestionFromChat(req, owned.id, parsed.data.input, {
+        images: parsed.data.images,
+      });
+      if (answered) {
+        res.json({ ok: true, method: 'question_answered', ...skippedAttachmentsField(answered.skipped) });
+        return;
+      }
     }
     try {
       const origin = agentCallerOrigin(req);

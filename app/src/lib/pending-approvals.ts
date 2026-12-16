@@ -19,6 +19,12 @@ export type ApprovalMission = {
   pending_action_id?: string | null;
   pending_action_at?: number | null;
   title?: string | null;
+  /**
+   * Projects this conversation is linked to (`project_conversations`). A
+   * General belongs to no agent project; its open question still shows when
+   * one of these projects is chosen (Package 0).
+   */
+  conversation_projects?: readonly string[] | null;
 };
 
 export type ApprovalCard = {
@@ -44,7 +50,8 @@ export type PendingApprovalRow = {
 /**
  * `slug` is the project to keep; `ALL_FILTER` (or null) keeps everything. An
  * agent absent from `projectByAgent` belongs to no project and is hidden while
- * a project is selected.
+ * a project is selected — unless its conversation is linked to that project
+ * (`conversation_projects` / `project_conversations`).
  */
 export function pendingApprovalRows(
   missions: readonly ApprovalMission[],
@@ -58,6 +65,11 @@ export function pendingApprovalRows(
     const list = cardsByMission.get(c.mission_id);
     if (list) list.push(c);
     else cardsByMission.set(c.mission_id, [c]);
+  }
+
+  const conversationProjects = new Map<string, readonly string[]>();
+  for (const m of missions) {
+    if (m.conversation_projects?.length) conversationProjects.set(m.id, m.conversation_projects);
   }
 
   const rows: PendingApprovalRow[] = [];
@@ -92,6 +104,9 @@ export function pendingApprovalRows(
 
   const keep = !slug || slug === ALL_FILTER
     ? rows
-    : rows.filter((r) => (projectByAgent.get(r.agent) ?? null) === slug);
+    : rows.filter((r) => {
+      if ((projectByAgent.get(r.agent) ?? null) === slug) return true;
+      return (conversationProjects.get(r.missionId) ?? []).includes(slug);
+    });
   return keep.sort((a, b) => a.since - b.since || a.missionId.localeCompare(b.missionId));
 }

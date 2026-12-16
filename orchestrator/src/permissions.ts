@@ -63,8 +63,29 @@ import {
 import type { PushFanoutResult } from './notifications.js';
 import { ownerCanPaste, pasteReply, shellCommandOf } from './plugins-bundled/terminal-web/command-requests.js';
 import { emitQuestionEvent, type QuestionActor, type QuestionSnapshot } from './question-bus.js';
-import { formMessageOf, postAgentMessage, withoutFormMessage } from './chat-post.js';
+import { formMessageOf, postAgentMessage } from './chat-post.js';
+import {
+  persistChatAttachments,
+  skippedAttachmentsField,
+  type PersistedAttachment,
+  type SkippedAttachment,
+} from './chat-attachments.js';
 import { rememberGeneralCard } from './general-remember.js';
+
+/** Images and files the person sent with a chat answer to an open question. */
+export type ChatQuestionMedia = {
+  images?: Array<{ media_type: string; data: string }>;
+  attachments?: unknown;
+};
+
+/** One file the person attached when answering in the chat, as the agent opens it. */
+export type ChatAnswerAttachment = {
+  name: string;
+  path: string;
+  mime: string;
+  /** `image`: open as a picture; anything else: open as a file. */
+  kind: 'image' | 'file';
+};
 
 /**
  * Auto-resolution timeout for permission cards on AUTONOMOUS missions
@@ -1382,10 +1403,10 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
   // 2 bis. Typed form: we attach WHAT APPLIES TODAY (role model, current
   //    fallback). Neither the agent nor the UI can know it — without this,
   //    "keep the global fallback" is a blind choice.
-  // The `message` of a form is posted in the chat, never shown inside the card.
+  // The `message` of a form is posted for search/history, and also kept on the
+  // card so the person still has it when the thread scrolls (Package 0).
   const formMessage = input.tool_name === 'ask_user' ? formMessageOf(input.input) : null;
-  const cardInput = formMessage ? { ...input, input: withoutFormMessage(input.input) } : input;
-  const effectiveInput = withSeriesPlanDefaults(cardInput);
+  const effectiveInput = withSeriesPlanDefaults(input);
   // A shell command the owner could paste into their own terminal: the card
   // gets a third button. Checked now, not at click time only: a card must not
   // show a button its owner cannot use.
@@ -1944,39 +1965,93 @@ export function resolvePermission(
 }
 
 /**
- * L13-8 (live test 13/12/2026): the person typed their answer into the chat
- * instead of the open question card. A chat card never times out and the
- * message only reached the agent once the tool returned: a standstill until
- * the text was typed again in the card. The person's own chat message now
- * answers the oldest open `question` card of the mission, as the form would:
- * the text answers the first question, the others go back skipped (`''`, `[]`
- * on a multi-select, as `buildAskAnswers` in the app writes them).
+ * L13-8 / Package 0: the person answered an open question card in the chat
+ * (text, and optionally pictures or files). A chat card never times out; with
+ * attachments the former path stored the message and left the tool waiting.
+ * The person's own chat message now answers the oldest open `question` card
+ * of the mission: text and attachments go to the waiting tool once, never as
+ * a second turn. Free text stays free text (never mapped to an option or a
+ * "yes"). Pictures and other files are written under the mission's chat
+ * attachments folder and named by path in the answer so the agent opens a
+ * picture as a picture and any other file as a file.
  *
  * Only a `question` form the person answers themselves: no tool approval, no
- * Kanban plan (a text is not a plan), no card a General decides. The caller
- * makes sure the message is the person's own.
+ * Kanban plan, no card a General decides. The caller makes sure the message
+ * is the person's own.
  *
- * @returns the id of the answered card, or `null` when none was open.
+ * @returns the answered card id and any skipped attachments, or `null`.
  */
-export function answerOpenQuestionFromChat(missionId: string, text: string, resolvedBy?: QuestionActor): string | null {
+export function answerOpenQuestionFromChat(
+  missionId: string,
+  text: string,
+  resolvedBy?: QuestionActor,
+  media?: ChatQuestionMedia,
+): { id: string; skipped: SkippedAttachment[] } | null {
   const typed = text.trim();
-  if (!typed) return null;
+  const imageInputs = imageAttachmentInputs(media?.images);
+  const hasFiles = Array.isArray(media?.attachments) && (media!.attachments as unknown[]).length > 0;
+  if (!typed && imageInputs.length === 0 && !hasFiles) return null;
   let card: Pending | undefined;
   for (const p of PENDING.values()) {
     if (p.mission_id !== missionId || p.general || questionKindOf(p) !== 'question') continue;
     if (!card || p.created_at < card.created_at) card = p;
   }
   if (!card) return null;
+
+  const skipped: SkippedAttachment[] = [];
+  const persistedImages = persistChatAttachments(missionId, imageInputs, skipped);
+  const persistedFiles = persistChatAttachments(missionId, media?.attachments, skipped);
+  const attached: ChatAnswerAttachment[] = [
+    ...persistedImages.map((f) => toAnswerAttachment(f, 'image')),
+    ...persistedFiles.map((f) => toAnswerAttachment(f, 'file')),
+  ];
+
   const questions = (card.input as { questions: Array<{ question: string; options?: unknown[]; multiSelect?: boolean }> }).questions;
   const answers: Record<string, unknown> = {};
   questions.forEach((q, i) => {
     const free = !q.options || q.options.length === 0;
-    if (i === 0) answers[q.question] = free ? typed : { text: typed };
+    if (i === 0) answers[q.question] = firstChatAnswer(free, typed, attached);
     else answers[q.question] = !free && q.multiSelect ? [] : '';
   });
-  return resolvePermission(card.id, { behavior: 'allow', updatedInput: { answers } }, 'chat_message', resolvedBy)
+  const id = resolvePermission(card.id, { behavior: 'allow', updatedInput: { answers } }, 'chat_message', resolvedBy)
     ? card.id
     : null;
+  return id ? { id, skipped } : null;
+}
+
+function imageAttachmentInputs(
+  images: Array<{ media_type: string; data: string }> | undefined,
+): Array<{ name: string; mime: string; data: string }> {
+  if (!images?.length) return [];
+  return images.map((img, i) => ({
+    name: `image-${i + 1}.${imageExt(img.media_type)}`,
+    mime: img.media_type || 'application/octet-stream',
+    data: img.data,
+  }));
+}
+
+function imageExt(mime: string): string {
+  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
+  if (mime === 'image/gif') return 'gif';
+  if (mime === 'image/webp') return 'webp';
+  if (mime === 'image/svg+xml') return 'svg';
+  return 'png';
+}
+
+function toAnswerAttachment(file: PersistedAttachment, kind: 'image' | 'file'): ChatAnswerAttachment {
+  return { name: file.name, path: file.path, mime: file.mime, kind };
+}
+
+/** First question's answer from a chat message: free text stays literal words. */
+function firstChatAnswer(
+  free: boolean,
+  typed: string,
+  attached: readonly ChatAnswerAttachment[],
+): unknown {
+  if (attached.length === 0) return free ? typed : { text: typed };
+  if (free && !typed) return { text: '', attachments: attached };
+  if (free) return { text: typed, attachments: attached };
+  return { text: typed, attachments: attached };
 }
 
 /**
@@ -1988,13 +2063,33 @@ export function answerOpenQuestionFromChat(missionId: string, text: string, reso
 export function formatAskAnswer(a: unknown): string {
   if (Array.isArray(a)) return a.map(String).join(', ');
   if (typeof a === 'object' && a !== null) {
-    const { choice, choices, text } = a as { choice?: unknown; choices?: unknown; text?: unknown };
+    const { choice, choices, text, attachments } = a as {
+      choice?: unknown; choices?: unknown; text?: unknown; attachments?: unknown;
+    };
     const picked = Array.isArray(choices) ? choices.map(String).join(', ') : typeof choice === 'string' ? choice : '';
     const typed = typeof text === 'string' ? text.trim() : '';
-    if (picked && typed) return `${picked} — with this remark: ${typed}`;
-    return picked || typed || '(no answer)';
+    const files = formatAnswerAttachments(attachments);
+    const body = picked && typed ? `${picked} — with this remark: ${typed}` : (picked || typed);
+    if (body && files) return `${body} — ${files}`;
+    return body || files || '(no answer)';
   }
   return String(a);
+}
+
+function formatAnswerAttachments(raw: unknown): string {
+  if (!Array.isArray(raw) || raw.length === 0) return '';
+  const parts: string[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const { name, path, kind } = item as { name?: unknown; path?: unknown; kind?: unknown };
+    if (typeof path !== 'string' || !path) continue;
+    const label = typeof name === 'string' && name ? name : path;
+    parts.push(kind === 'image' ? `picture "${label}" at ${path}` : `file "${label}" at ${path}`);
+  }
+  if (parts.length === 0) return '';
+  return parts.length === 1
+    ? `attached ${parts[0]} (open it)`
+    : `attached: ${parts.join('; ')} (open each)`;
 }
 
 /**

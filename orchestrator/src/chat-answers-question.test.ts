@@ -1,10 +1,10 @@
 /**
- * L13-8 (live test 13, 13/12/2026): the General asked a question card, the
- * person typed the answer into the chat instead. The message waited behind
- * the card, which never expires in a chat: five minutes of standstill. The
- * person's own chat message now answers an open `question` card of the mission
- * (`answerOpenQuestionFromChat`), through `/steer` and `/send` alike — and
- * nothing else: no card open, a tool approval, a token's message.
+ * L13-8 / Package 0: the General asked a question card, the person answered
+ * in the chat instead (text, and pictures or files). The person's own chat
+ * message answers an open `question` card (`answerOpenQuestionFromChat`),
+ * through `/steer` and `/send` alike — once, with attachments on disk for the
+ * agent to open. Nothing else: no card open, a tool approval, a token's
+ * message. Free text stays free text.
  *
  * `npm test -- src/chat-answers-question.test.ts`
  */
@@ -34,6 +34,11 @@ app.use((req, _res, next) => {
   if (kind === 'agent') {
     req.auth = { kind: 'api-token', user: person, isSuperadmin: true, missionId: tokenMission, permissions: ['*'] };
   }
+  // Daemon token: not a person. Without this header the open first-run API
+  // still counts as the person (`anonymousCallerIsPerson`).
+  if (kind === 'daemon') {
+    req.auth = { kind: 'api-token', user: person, isSuperadmin: true, permissions: ['*'] };
+  }
   next();
 });
 registerRoutes(app);
@@ -42,7 +47,7 @@ await once(server, 'listening');
 after(() => { server.close(); });
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-async function post(path: string, body: unknown, auth: 'person' | 'agent' = 'person') {
+async function post(path: string, body: unknown, auth: 'person' | 'agent' | 'daemon' = 'person') {
   const r = await fetch(`${base}${path}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-test-auth': auth }, body: JSON.stringify(body),
   });
@@ -133,4 +138,98 @@ test("a token's message (an agent, a wake) never answers the card", async () => 
   const r = await post(`/api/missions/${missionId}/steer`, { input: 'worker done' }, 'agent');
   assert.notEqual(r.body.method, 'question_answered', "an agent's message answered the person's question");
   assert.equal(listPending(missionId).length, 1, 'the card closed on a message that was not the person\'s own');
+});
+
+test('a picture with the chat message answers the card once, as a file the agent can open', async () => {
+  const missionId = chatMission();
+  const decision = ask(missionId, [OPEN]);
+  const before = userEvents(missionId);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]).toString('base64');
+  const r = await post(`/api/agents/${missionId}/send`, {
+    input: 'here is the receipt from the real app',
+    images: [{ media_type: 'image/png', data: png }],
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.answered_question, true);
+  assert.equal(listPending(missionId).length, 0);
+  const final = await decision;
+  assert.equal(final.behavior, 'allow');
+  const answers = final.behavior === 'allow'
+    ? (final.updatedInput as { answers: Record<string, unknown> }).answers
+    : {};
+  const first = answers['What do you need first?'] as { text?: string; attachments?: Array<{ kind?: string; path?: string; mime?: string }> };
+  assert.equal(first.text, 'here is the receipt from the real app');
+  assert.equal(first.attachments?.length, 1);
+  assert.equal(first.attachments?.[0]?.kind, 'image');
+  assert.equal(first.attachments?.[0]?.mime, 'image/png');
+  assert.ok(typeof first.attachments?.[0]?.path === 'string' && first.attachments[0]!.path!.length > 0);
+  assert.equal(userEvents(missionId), before, 'the chat answer must not also start a user turn');
+});
+
+test('an attachment alone answers the card; a second send with no card open is not a question answer', async () => {
+  const missionId = chatMission();
+  const decision = ask(missionId, [PICK]);
+  const file = Buffer.from('invoice-bytes').toString('base64');
+  const first = await post(`/api/agents/${missionId}/send`, {
+    input: ' ',
+    attachments: [{ name: 'invoice.pdf', mime: 'application/pdf', data: file }],
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.answered_question, true);
+  const final = await decision;
+  const answers = final.behavior === 'allow'
+    ? (final.updatedInput as { answers: Record<string, unknown> }).answers
+    : {};
+  const firstAnswer = answers['Which colour?'] as { text?: string; attachments?: Array<{ kind?: string; name?: string }> };
+  assert.equal(firstAnswer.text, '');
+  assert.equal(firstAnswer.attachments?.[0]?.kind, 'file');
+  assert.equal(firstAnswer.attachments?.[0]?.name, 'invoice.pdf');
+  assert.equal(listPending(missionId).length, 0);
+
+  const second = await post(`/api/missions/${missionId}/steer`, { input: 'again' });
+  assert.notEqual(second.body.method, 'question_answered');
+  assert.equal(second.status, 409);
+  assert.equal(second.body.code, 'no_turn_to_steer');
+});
+
+test('two quick sends: only the first answers the open card', async () => {
+  const missionId = chatMission();
+  const decision = ask(missionId, [OPEN]);
+  const first = await post(`/api/agents/${missionId}/send`, { input: 'first answer' });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.answered_question, true);
+  const final = await decision;
+  assert.deepEqual(
+    final.behavior === 'allow' ? final.updatedInput : null,
+    { answers: { 'What do you need first?': 'first answer' } },
+  );
+  assert.equal(listPending(missionId).length, 0);
+  // A second send with no card open must not claim to answer a question.
+  const second = await post(`/api/missions/${missionId}/steer`, { input: 'second answer' });
+  assert.notEqual(second.body.method, 'question_answered');
+  assert.equal(second.body.answered_question, undefined);
+});
+
+test('an expired question is not answered by a later chat message', async () => {
+  const { expirePendingForMission } = await import('./permissions.js');
+  const missionId = chatMission();
+  void ask(missionId, [OPEN]);
+  assert.equal(listPending(missionId).length, 1);
+  expirePendingForMission(missionId);
+  assert.equal(listPending(missionId).length, 0);
+  const r = await post(`/api/missions/${missionId}/steer`, { input: 'too late' });
+  assert.notEqual(r.body.method, 'question_answered');
+  assert.equal(r.status, 409);
+  assert.equal(r.body.code, 'no_turn_to_steer');
+});
+
+test('a daemon token never answers the card (anonymous / non-person)', async () => {
+  // Steer only: /send without a person would start a turn and hang this harness
+  // (no LLM). The agent-token case above already covers a non-person on both
+  // routes for the card-stays-open property.
+  const missionId = chatMission();
+  void ask(missionId, [OPEN]);
+  const steer = await post(`/api/missions/${missionId}/steer`, { input: 'daemon says yes' }, 'daemon');
+  assert.notEqual(steer.body.method, 'question_answered');
+  assert.equal(listPending(missionId).length, 1, 'a non-person must not close the card');
 });

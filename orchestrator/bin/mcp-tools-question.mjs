@@ -9,8 +9,8 @@
  */
 
 /**
- * The `message` both forms take. Posted by the daemon as a NORMAL chat message
- * right above the card, never inside it: a long text a model writes in its turn
+ * The `message` both forms take. Shown inside the form card above the question
+ * (and kept in the chat for search). A long text a model writes in its turn
  * right before the call can end up in its reasoning and never be shown, while
  * a tool's arguments always arrive whole. Bound: `MAX_CHAT_POST_CHARS`
  * (`orchestrator/src/chat-post.ts`).
@@ -19,16 +19,18 @@ export const MESSAGE_PROPERTY = {
   type: 'string',
   maxLength: 20000,
   description:
-    'Optional. A normal message (markdown: headings, lists, tables) posted in the chat right ABOVE the form, so the '
-    + 'human has every piece of information needed to choose well: your report, a comparison, a table of the options. '
-    + 'Put it here rather than in your turn\'s text: text written right before a tool call may never reach the human. '
-    + 'Max 20000 characters.',
+    'Optional. Context the human must know to answer, shown INSIDE the form card above the question (and stored in the '
+    + 'chat for search). Use markdown: headings, lists, tables; mark only the one decisive part with **bold**, not whole '
+    + 'sentences. Name the exact thing asked for (which file, which place) and what happens on yes and on no — e.g. the '
+    + 'receipt in the real app, not a picture already in the chat. Put it here rather than in your turn\'s text: text '
+    + 'written right before a tool call may never reach the human. Max 20000 characters.',
 };
 
 export const MESSAGE_HINT =
-  'To give the human what they need to choose (a report, a comparison table), put it in `message`: it is posted as a '
-  + 'normal chat message right above the form. The text you write in your turn right before this call may never reach '
-  + 'the human (it can end up in your reasoning, which is not shown), so do not rely on it. ';
+  'To give the human what they need to choose (a report, a comparison table), put it in `message`: it appears inside the '
+  + 'form card above the question. Name the exact thing (which file, which place) and what yes / no do; mark only the '
+  + 'decisive words in **bold**. The text you write in your turn right before this call may never reach the human '
+  + '(it can end up in your reasoning, which is not shown), so do not rely on it. ';
 
 const NOT_FOR_PLANNING = 'NOT for planning work: to create or dispatch Kanban tasks, start a chantier or a series of tasks, run work in parallel, or choose models and fallbacks, call `kanban_plan`. ';
 
@@ -61,7 +63,13 @@ export function questionTool({ planForm = true } = {}) {
           items: {
             type: 'object',
             properties: {
-              question: { type: 'string', description: 'Full question text, ending with `?`.' },
+              question: {
+                type: 'string',
+                description:
+                  'Full question text, ending with `?`. You may mark the one decisive part with **bold** (not whole sentences). '
+                  + 'Name the exact thing asked for and what happens on yes and on no.',
+              },
+
               header: { type: 'string', description: 'Very short label (max 12 chars), shown as a chip above the question.' },
               multiSelect: { type: 'boolean', default: false },
               placeholder: { type: 'string', description: 'Free-text question only: hint shown in the empty text field.' },
