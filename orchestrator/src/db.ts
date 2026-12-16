@@ -8147,11 +8147,21 @@ export const dbApi = {
   reindexMissionSearch(batch = 500): {
     scanned: number; indexed: number; cursor: number; maxEventId: number; done: boolean;
   } {
-    // Mission prompts first: a few thousand rows, once, and it is the most
-    // discriminating field of a search.
+    // Mission prompts first: chunked like events so a cold home of a few
+    // thousand missions does not hold the event loop for one long stretch.
     if (!(getSearchStateStmt.get('prompts_done') as { v: number } | undefined)?.v) {
-      const rows = unindexedMissionsStmt.all() as { id: string; mission: string; started_at: number }[];
+      const promptBatch = Math.max(1, Math.min(500, batch));
+      const rows = db.prepare(
+        `SELECT id, mission, started_at FROM missions m
+          WHERE NOT EXISTS (SELECT 1 FROM mission_search s WHERE s.mission_id = m.id AND s.event_id IS NULL)
+          LIMIT ?`,
+      ).all(promptBatch) as { id: string; mission: string; started_at: number }[];
       for (const m of rows) dbApi.indexMissionPrompt(m.id, m.mission, m.started_at);
+      if (rows.length >= promptBatch) {
+        const maxEventId = (maxEventIdStmt.get() as { id: number }).id;
+        const cursor = ((getSearchStateStmt.get('event_cursor') as { v: number } | undefined)?.v) ?? 0;
+        return { scanned: rows.length, indexed: rows.length, cursor, maxEventId, done: false };
+      }
       setSearchStateStmt.run('prompts_done', 1);
     }
     const cursor = ((getSearchStateStmt.get('event_cursor') as { v: number } | undefined)?.v) ?? 0;

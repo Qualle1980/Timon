@@ -6,19 +6,20 @@ export type Identity = 'timon' | 'foreign';
 
 export type HealthResult =
   /** `packaged` is absent before 0.1.6: unknown, never read as "not packaged". */
-  | { ok: true; status: number; identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean }
+  | { ok: true; status: number; identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean; workspace?: boolean }
   | { ok: false; status: number | null; error?: string };
 
 /** The daemon's own id, as `plugins-bundled/http/routes.ts` publishes it. */
 export const SERVICE_ID = 'timon';
 
-async function identify(res: Response): Promise<{ identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean }> {
+async function identify(res: Response): Promise<{ identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean; workspace?: boolean }> {
   if (!res.ok) return { identity: 'foreign' };
   try {
-    const body = await res.json() as { service?: unknown; instance?: unknown; status?: unknown; packaged?: unknown } | null;
+    const body = await res.json() as { service?: unknown; instance?: unknown; status?: unknown; packaged?: unknown; workspace?: unknown } | null;
     if (body?.service !== SERVICE_ID) return { identity: 'foreign' };
     return { identity: 'timon', ...(body.status === 'update_pending' ? { updatePending: true } : {}), ...(typeof body.instance === 'string' ? { instance: body.instance } : {}),
-      ...(typeof body.packaged === 'boolean' ? { packaged: body.packaged } : {}) };
+      ...(typeof body.packaged === 'boolean' ? { packaged: body.packaged } : {}),
+      ...(typeof body.workspace === 'boolean' ? { workspace: body.workspace } : {}) };
   } catch { return { identity: 'foreign' }; }
 }
 

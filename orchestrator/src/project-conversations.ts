@@ -12,6 +12,7 @@ import { boardOwnerOfMainAgentRequest } from './board-focus.js';
 import { isGeneralConversation } from './general-conversation.js';
 import { mainAgentName } from './main-agent.js';
 import { listProjects } from './projects.js';
+import { bootStallMark } from './boot-stall-mark.js';
 
 /** Settings key: present = the one-time backfill ran to the end. */
 export const PROJECT_CONVERSATIONS_BACKFILL_KEY = 'project_conversations.backfilled';
@@ -121,39 +122,44 @@ export const PROJECT_CONVERSATIONS_BACKFILL_TRIES = 3;
  * reads would otherwise be scanned forever. Links are idempotent.
  */
 export async function backfillProjectConversations(opts: { pauseMs?: number; chunk?: number; lastTry?: boolean } = {}): Promise<ProjectConversationBackfill> {
-  if (dbApi.getAllSettings()[PROJECT_CONVERSATIONS_BACKFILL_KEY]) return { linked: 0, complete: true, unreadable: 0 };
-  const agent = mainAgentName();
-  if (!agent) return { linked: 0, complete: false, unreadable: 0 };
-  const known = new Set(listProjects());
-  const chunk = opts.chunk ?? BACKFILL_CHUNK;
-  let linked = 0;
-  let unreadable = 0;
-  let after = dbApi.getAllSettings()[PROJECT_CONVERSATIONS_BACKFILL_CURSOR_KEY] ?? '';
-  for (;;) {
-    const ids = dbApi.listPlainConversationIdsAfter(agent, after, chunk);
-    if (!ids.length) break;
-    for (const id of ids) {
-      try {
-        if (isGeneralConversation(id)) {
-          for (const slug of projectsOfConversation(dbApi.listTimonToolCallPayloads(id), known)) {
-            dbApi.linkProjectConversation(slug, id);
-            linked += 1;
+  bootStallMark('project-conversations:backfill');
+  try {
+    if (dbApi.getAllSettings()[PROJECT_CONVERSATIONS_BACKFILL_KEY]) return { linked: 0, complete: true, unreadable: 0 };
+    const agent = mainAgentName();
+    if (!agent) return { linked: 0, complete: false, unreadable: 0 };
+    const known = new Set(listProjects());
+    const chunk = opts.chunk ?? BACKFILL_CHUNK;
+    let linked = 0;
+    let unreadable = 0;
+    let after = dbApi.getAllSettings()[PROJECT_CONVERSATIONS_BACKFILL_CURSOR_KEY] ?? '';
+    for (;;) {
+      const ids = dbApi.listPlainConversationIdsAfter(agent, after, chunk);
+      if (!ids.length) break;
+      for (const id of ids) {
+        try {
+          if (isGeneralConversation(id)) {
+            for (const slug of projectsOfConversation(dbApi.listTimonToolCallPayloads(id), known)) {
+              dbApi.linkProjectConversation(slug, id);
+              linked += 1;
+            }
           }
+        } catch (err) {
+          console.warn(`[project-conversations] backfill could not read ${id.slice(0, 8)}: ${(err as Error).message}`);
+          unreadable += 1;
         }
-      } catch (err) {
-        console.warn(`[project-conversations] backfill could not read ${id.slice(0, 8)}: ${(err as Error).message}`);
-        unreadable += 1;
+        after = id;
+        if (unreadable === 0) dbApi.setSetting(PROJECT_CONVERSATIONS_BACKFILL_CURSOR_KEY, after);
+        await new Promise((resolve) => setImmediate(resolve));
       }
-      after = id;
-      if (unreadable === 0) dbApi.setSetting(PROJECT_CONVERSATIONS_BACKFILL_CURSOR_KEY, after);
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((r) => setTimeout(r, opts.pauseMs ?? 50));
     }
-    await new Promise((r) => setTimeout(r, opts.pauseMs ?? 50));
+    if (unreadable > 0 && !opts.lastTry) return { linked, complete: false, unreadable };
+    dbApi.setSetting(PROJECT_CONVERSATIONS_BACKFILL_KEY, String(Date.now()));
+    if (linked > 0) console.log(`[project-conversations] ${linked} past conversation link(s) filled in, once`);
+    return { linked, complete: true, unreadable };
+  } finally {
+    bootStallMark(null);
   }
-  if (unreadable > 0 && !opts.lastTry) return { linked, complete: false, unreadable };
-  dbApi.setSetting(PROJECT_CONVERSATIONS_BACKFILL_KEY, String(Date.now()));
-  if (linked > 0) console.log(`[project-conversations] ${linked} past conversation link(s) filled in, once`);
-  return { linked, complete: true, unreadable };
 }
 
 let backfillTimer: ReturnType<typeof setTimeout> | null = null;

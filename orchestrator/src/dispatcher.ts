@@ -2893,8 +2893,17 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
    *  keyed by series also means one switchover, hence one notification, for a
    *  series that lost ten tasks to the same outage. */
   const outages = new Map<string, { reason: string; pilotMissionId: string | null }>();
-  for (const t of dbApi.listTasks()) {
-    if (t.status !== 'IN_PROGRESS' || !t.mission_id) continue;
+  // Narrow to IN_PROGRESS in SQL when possible: listing every DONE task on a
+  // large home held the event loop for tens of seconds on a USB disk.
+  const candidates = dbApi.listTasks('IN_PROGRESS');
+  let sinceYield = 0;
+  for (const t of candidates) {
+    if (!t.mission_id) continue;
+    sinceYield += 1;
+    if (sinceYield >= 25) {
+      sinceYield = 0;
+      await new Promise<void>((r) => setImmediate(r));
+    }
     const m = dbApi.getMission(t.mission_id);
     if (graceMs > 0 && (m?.ended_at ?? 0) > cutoff) continue;
     if (!m) continue;

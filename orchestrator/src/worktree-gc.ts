@@ -123,6 +123,10 @@ async function collectFromTasks(tally: GcTally, graceMs: number, now: number): P
   const open = new Set(
     tasks.filter((t) => t.status !== 'DONE' && t.worktree_path).map((t) => t.worktree_path),
   );
+  // One probe set per folder: a code→review→merge chain shares one worktree
+  // across several DONE rows. Re-probing each row (git status, merge-base, …)
+  // used to storm the event loop at boot and starve `/api/health` (issue #342).
+  const seen = new Set<string>();
 
   for (const listed of tasks) {
     if (!listed.worktree_path || !listed.branch_name) continue;
@@ -131,6 +135,10 @@ async function collectFromTasks(tally: GcTally, graceMs: number, now: number): P
     // A freshly closed task is still in the hands of the merger and of the doc
     // task that follows it; the ground is not pulled from under its feet.
     if (now - listed.updated_at < graceMs) continue;
+    if (seen.has(listed.worktree_path)) continue;
+    seen.add(listed.worktree_path);
+    // Hand the event loop back between folders so a health probe can land.
+    await new Promise<void>((r) => setImmediate(r));
 
     const repo = repoOfAgent(listed.agent_name);
     if (!repo) continue;

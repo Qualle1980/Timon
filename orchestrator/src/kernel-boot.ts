@@ -43,6 +43,10 @@ import express from 'express';
 import { join } from 'node:path';
 import { DB_PATH, TIMON_HOME } from './paths.js';
 import { createBootProgress } from './boot-progress.js';
+import { markWorkspaceReady, primeFirstView } from './boot-workspace.js';
+import { armBootWorkLimit, whenBootWorkAllowed } from './deferred-boot.js';
+import { startEventLoopStallLog } from './event-loop-stall.js';
+import { setBootStallMarker } from './boot-stall-mark.js';
 import { setOAuthSessionServiceFactory } from './backends/provider-oauth-session.js';
 import { createOAuthSessionService } from './oauth-session/service.js';
 import * as oauthSessionStore from './oauth-session/store.js';
@@ -131,7 +135,11 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   loadSecretsAtBoot();
   // Tests boot without a port: no waiting page reads their temporary home.
   const progress = opts.listen === false ? null : createBootProgress(TIMON_HOME);
+  // Names the stretch that held the loop when a tick arrives late (USB home, sync I/O).
+  const stall = opts.listen === false ? null : startEventLoopStallLog();
+  setBootStallMarker(stall);
   progress?.phase('core');
+  stall?.mark('core');
   // Provider plugins reach their OAuth session through ctx.provider.oauthSession;
   // the daemon's sealed store backs it (built lazily on the plugin's first call).
   setOAuthSessionServiceFactory((options) => createOAuthSessionService({ ...options, store: oauthSessionStore }));
@@ -220,11 +228,15 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   await ctx.plugin(Loader);
 
   const entries = toLoaderEntries(decisions);
+  stall?.mark('modules');
   for (const [index, entry] of entries.entries()) {
-    if (progress) await progress.module(entry.id, index, entries.length, () => ctx.loader.create(entry));
-    else await ctx.loader.create(entry);
+    if (progress) {
+      stall?.mark(`modules:${entry.id}`);
+      await progress.module(entry.id, index, entries.length, () => ctx.loader.create(entry));
+    } else await ctx.loader.create(entry);
   }
   progress?.phase('plugins');
+  stall?.mark('plugins');
 
   // An unsatisfied `inject` leaves a module PENDING **silently** (a pitfall
   // documented by Cordis and by dsh). The audit turns that silence into a
@@ -294,6 +306,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   // Before anything picks a default backend (main agent seeding waits on `providersLoaded`).
   setSignInEnv(mainAgentAuthEnv);
   progress?.phase('providers');
+  stall?.mark('providers');
   await primeProviderSignIn(backendNames());
   providersLoaded();
   // Said once the providers shipped as plugins are there: the CLIs the machine cannot run (`codex` among them),
@@ -324,6 +337,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
 
   // ── After the tree: the gestures that need EVERYTHING in place ──────────────
   progress?.phase('recovery');
+  stall?.mark('recovery');
   // A host tool call the previous daemon left running has an unknown outcome:
   // marked so (never run again) before any reattached driver can call again.
   try {
@@ -360,11 +374,11 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   }
 
   startReaper();
-  startReconcile();
   // Licence renewal loop, AFTER the tree: it publishes `license_changed` and
   // recomposes modules and plugins, which must exist.
   startLicenseRefresh({ app, recompose: applyLicensedSurfaces });
-  startMissionSearchBackfill();
+  // Mission search catch-up yields every batch; mark each so a stall names it.
+  startMissionSearchBackfill(stall);
 
   if (opts.listen !== false) {
     const port = apiPort();
@@ -374,6 +388,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
     for (const extra of extraHosts) {
       console.warn(`[timon] daemon.listen.extraHosts: ${extra}:${port} is served without the exposed-host auth — container bridge only`);
     }
+    stall?.mark('listening');
     void listenAll(app, listenHost, port, console.warn, extraHosts).then((servers) => {
       const address = servers[0]!.address();
       recordBoundAddress(typeof address === 'object' && address ? address.address : null);
@@ -389,6 +404,17 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
       }
       progress?.phase('listening');
       console.log(`[timon] orchestrator (kernel) listening on http://localhost:${port}`);
+      stall?.listening();
+      // First-view prime: project list + General conversation + event-loop ticks.
+      // Reconcile / vault / purge wait on the flag (or DEFER_BOOT_WORK_MS).
+      progress?.phase('workspace');
+      armBootWorkLimit(DEFER_BOOT_WORK_MS);
+      whenBootWorkAllowed(() => {
+        startReconcile({ mark: (step) => stall?.mark(step) });
+      });
+      void primeFirstView({ mark: (step) => stall?.mark(step) }).then(() => {
+        progress?.phase('listening');
+      });
       // The app and the browser host start beside the daemon: give them time to offer the browser.
       setTimeout(() => {
         void refreshBuiltInBrowser().then((report) => {
@@ -405,12 +431,23 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
           process.exit(1);
         });
     });
+  } else {
+    // Tests with no port: nothing waits on the workspace flag.
+    markWorkspaceReady();
+    startReconcile();
   }
   return ctx;
 }
 
 /** How long after the listen the start-up log says who provides the built-in browser. */
 const BROWSER_BOOT_REPORT_DELAY_MS = 30_000;
+
+/**
+ * If the first-view flag is still unset, start reconcile and the other deferred
+ * warm-ups anyway so a stuck prime cannot leave them forever. Shorter than the
+ * desktop's 90 s gate.
+ */
+const DEFER_BOOT_WORK_MS = 45_000;
 
 /**
  * A failing third-party plugin must show: the daemon carries on, but the human
@@ -428,17 +465,20 @@ function notifyPluginFailure(id: string, message: string): void {
  * sweep, which would freeze the event loop — hence every mission in flight —
  * for a minute on a large database.
  */
-function startMissionSearchBackfill(): () => void {
+function startMissionSearchBackfill(stall: { mark(step: string | null): void } | null): () => void {
   let pending: NodeJS.Timeout;
   const step = () => {
     try {
+      stall?.mark('mission-search');
       const r = dbApi.reindexMissionSearch(500);
+      stall?.mark(null);
       if (r.done) {
         const p = dbApi.missionSearchProgress();
         console.log(`[timon] mission search index up to date (${p.fragments} fragments)`);
         return;
       }
     } catch (err) {
+      stall?.mark(null);
       console.warn('[timon] mission search backfill:', (err as Error).message);
       return; // no runaway loop on a broken database: `timon mission reindex` will pick it up
     }

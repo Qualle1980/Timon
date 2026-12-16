@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { FIRST_RUN_THEME } from './first-run-theme.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { StartupView, probeUi, type ViewTarget } from './startup-view.js';
+import { StartupView, probeUi, STILL_LOADING_DWELL_MS, WORKSPACE_BUDGET_MS, type ViewTarget } from './startup-view.js';
 import { RELOAD_BUDGET_MS } from './window-load.js';
 
 const UI = 'http://127.0.0.1:3101';
@@ -168,6 +168,83 @@ test('the handover page speaks the language and wears the mode chosen during the
   const html = decodeURIComponent(loaded.at(-1)!.slice('data:text/html;charset=utf-8,'.length));
   assert.match(html, /Timon redémarre…/); // french-ok: the French locale under test
   assert.match(html, /color-scheme:dark/);
+});
+
+test('the gate closes once the workspace is ready', async () => {
+  const loaded: string[] = [];
+  let ready = false;
+  const view = new StartupView({ isDestroyed: () => false, loadURL: async (u) => { loaded.push(u); } }, UI, {
+    locale: () => 'en', scheme: () => 'dark',
+    probe: async () => true,
+    workspaceReady: async () => ready,
+    sleep: async () => { ready = true; },
+    now: () => 0,
+    onGiveUp: () => {},
+  });
+  await view.begin();
+  assert.equal(view.state, 'ready');
+  assert.equal(loaded.at(-1), UI);
+  assert.ok(loaded.some((u) => decodeURIComponent(u).includes('Opening your project')));
+});
+
+test('after the maximum time the app opens and says what is still loading', async () => {
+  let clock = 0;
+  const loaded: string[] = [];
+  const view = new StartupView({ isDestroyed: () => false, loadURL: async (u) => { loaded.push(u); } }, UI, {
+    locale: () => 'en', scheme: () => 'dark',
+    probe: async () => true,
+    workspaceReady: async () => false,
+    sleep: async (ms) => { clock += ms; },
+    now: () => clock,
+    onGiveUp: () => {},
+  });
+  await view.begin();
+  assert.equal(view.state, 'ready');
+  assert.equal(loaded.at(-1), UI);
+  assert.ok(loaded.some((u) => decodeURIComponent(u).includes('Opening anyway')));
+  assert.ok(clock >= WORKSPACE_BUDGET_MS + STILL_LOADING_DWELL_MS);
+});
+
+test('a second window opens with no gate when the interface already answers', async () => {
+  const loaded: string[] = [];
+  const view = new StartupView({ isDestroyed: () => false, loadURL: async (u) => { loaded.push(u); } }, UI, {
+    locale: () => 'en', scheme: () => 'dark',
+    probe: async () => true, sleep: async () => {}, now: () => 0, onGiveUp: () => {},
+  });
+  view.openImmediate();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.state, 'ready');
+  assert.deepEqual(loaded, [UI]);
+});
+
+test('a second window recovers by itself when the interface is not up yet', async () => {
+  let clock = 0;
+  const loaded: string[] = [];
+  const answers = [false, false, true];
+  const view = new StartupView({ isDestroyed: () => false, loadURL: async (u) => { loaded.push(u); } }, UI, {
+    locale: () => 'en', scheme: () => 'dark',
+    probe: async () => answers.length > 1 ? answers.shift()! : answers[0]!,
+    sleep: async (ms) => { clock += ms; },
+    now: () => clock,
+    onGiveUp: () => {},
+  });
+  view.openImmediate();
+  for (let i = 0; i < 20 && view.state !== 'ready'; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(loaded.some((u) => decodeURIComponent(u).includes('will open by itself')));
+  assert.equal(view.state, 'ready');
+  assert.equal(loaded.at(-1), UI);
+});
+
+test('an error keeps the failed page', () => {
+  const loaded: string[] = [];
+  const view = new StartupView({ isDestroyed: () => false, loadURL: async (u) => { loaded.push(u); } }, UI, {
+    locale: () => 'en', scheme: () => 'dark',
+    probe: async () => false, sleep: async () => {}, now: () => 0, onGiveUp: () => {},
+  });
+  view.start();
+  view.fail();
+  assert.equal(view.state, 'failed');
+  assert.match(decodeURIComponent(loaded.at(-1)!), /Timon did not start/);
 });
 
 test('the waiting page follows the boot step and stops once the service answers (wrong: one spinner for minutes)', async () => {

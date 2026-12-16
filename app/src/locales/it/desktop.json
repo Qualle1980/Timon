@@ -45,6 +45,12 @@
         "done": "Interfaccia pronta",
         "pending": "Interfaccia"
       },
+      "workspace": {
+        "active": "Apertura del progetto…",
+        "done": "Progetto pronto",
+        "pending": "Progetto"
+      },
+      "stillLoading": "Si apre comunque — il progetto o la conversazione sta ancora caricando.",
       "failedTitle": "Timon non si è avviato.",
       "failedDetail": "Leggi il messaggio mostrato, poi chiudi e riapri Timon.",
       "phase": {
@@ -52,8 +58,10 @@
         "modules": "Caricamento dei moduli ({done} di {total})…",
         "plugins": "Caricamento dei plugin…",
         "providers": "Verifica dei fornitori di IA…",
-        "recovery": "Ripresa delle attività in corso…"
-      }
+        "recovery": "Ripresa delle attività in corso…",
+        "workspace": "Preparazione del progetto e della conversazione…"
+      },
+      "recovering": "L’interfaccia sta partendo: questa finestra si aprirà da sola."
     },
     "startup": {
       "failed": "Avvio non riuscito.",
