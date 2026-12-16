@@ -3,6 +3,7 @@
  * steps, guard contract file. Never issues a shutdown or power-off command.
  */
 import { existsSync, statSync } from 'node:fs';
+import { missionNeedsWorkdayWait } from './agent.js';
 import { backgroundCallStillAllowed } from './background-model-calls.js';
 import { dbApi } from './db.js';
 import { askTheModel, evaluationEnabled } from './evaluation.js';
@@ -98,6 +99,8 @@ export type WorkdayEndDeps = {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   listRunningMissions?: () => ReadonlyArray<{ id: string }>;
+  /** Whether a listed mission still needs waiting; defaults to `missionNeedsWorkdayWait`. */
+  missionNeedsWait?: (missionId: string) => boolean;
   startGuardTask?: (name: string) => Promise<{ ok: boolean; detail: string }>;
   runCliUpdateTask?: (
     name: string,
@@ -296,7 +299,9 @@ async function withStepTimeout<T>(
 async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
   const list = deps().listRunningMissions
     ?? (() => dbApi.listRunningMissions().map((m) => ({ id: m.id })));
-  const initial = list();
+  const needsWait = deps().missionNeedsWait ?? missionNeedsWorkdayWait;
+  const waiting = () => list().filter((m) => needsWait(m.id));
+  const initial = waiting();
   const total = initial.length;
   patchStepCounts(run, 'missions', epoch, 0, total, total === 0 ? 'no running missions' : `waiting on ${total} mission(s)`);
   if (total === 0) {
@@ -308,7 +313,7 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   const outcome = await withStepTimeout(limit, runDeadline, async (deadline) => {
     while (nowMs() < deadline) {
       if (stopped(run)) return 'cancelled' as const;
-      const still = list().filter((m) => ids.has(m.id));
+      const still = waiting().filter((m) => ids.has(m.id));
       patchStepCounts(run, 'missions', epoch, total - still.length, total,
         still.length ? `${still.length} still running` : 'missions finished');
       if (still.length === 0) return 'done' as const;
@@ -318,7 +323,7 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   });
   if (stopped(run)) return;
   if (outcome.timedOut || outcome.value === 'timeout') {
-    const still = list().filter((m) => ids.has(m.id)).length;
+    const still = waiting().filter((m) => ids.has(m.id)).length;
     finishStep(run, 'missions', epoch, 'timeout',
       `${still} mission(s) still running after the limit; left as they are`,
       { done: total - still, total });
