@@ -165,7 +165,7 @@ import { missionProcessDir, trackMissionProcess } from './host/mission-processes
 import { GENERAL_SLOT_ID } from './host/windows-fence-manifest.js';
 import { SLOT_DRAIN_LIMIT_MS, SLOT_SETTLE_INTERVAL_MS, type SlotPhase } from './host/windows-slots.js';
 import type { WindowsAccountFence } from './host/windows-fence.js';
-import { derivePlaceBoard, generalReleaseDue, type PlaceBoard, type PlaceLive } from './places.js';
+import { derivePlaceBoard, generalReleaseDue, generalWorkdayWaitNeeded, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation, isMainConversationOnly } from './general-conversation.js';
 import { GENERAL_DETAILS_SKILL_ID, VAULT_NOTE_SECTIONS, chatShowMediaBullet, commandsBullet, timonBrowserBullet, uiRenderBullet } from './preamble-details.js';
@@ -6971,6 +6971,28 @@ export type AgentReload = { stopped: number; deferred: number };
  *  or its session holds one that has not started. */
 function processBusy(ra: RunningAgent): boolean {
   return ra.turnActive || !!ra.followUpOwed || !!ra.session?.busy;
+}
+
+/**
+ * Whether end-of-workday should keep waiting on this mission. Workers always wait.
+ * An idle General conversation (no turn, no queued work, no helper, no permission
+ * card) does not: same busy signals as the reaper / `generalWorkdayWaitNeeded`.
+ * Unknown live state waits.
+ */
+export function missionNeedsWorkdayWait(missionId: string): boolean {
+  const live = running.get(missionId);
+  if (!live) return true;
+  const general = holdsGeneralSlot(live) || isGeneralConversation(missionId);
+  if (!general) return true;
+  return generalWorkdayWaitNeeded({
+    turnActive: live.turnActive,
+    // Same busy construction as the reaper's call into `generalReleaseDue`, plus
+    // `session.busy` (a turn starting or still owed) from `processBusy`.
+    busy: !!live.followUpOwed || !!live.session?.hasQueuedTurn || !!live.session?.busy
+      || !!live.switching || !!live.terminationIntent,
+    pendingQuestion: missionHasPendingPermission(missionId),
+    helpers: missionHelpers(missionId).length,
+  });
 }
 
 /**

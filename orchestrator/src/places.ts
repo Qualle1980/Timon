@@ -222,3 +222,15 @@ export function generalReleaseDue(i: GeneralReleaseInput): boolean {
   if (i.helpers > 0 && i.idleMs < i.helperCeilingMs) return false;
   return i.liveChildren === 0 && i.openTasks === 0 && !i.pendingQuestion;
 }
+
+/**
+ * Whether end-of-workday should keep waiting on a live General conversation.
+ * Same busy signals as `generalReleaseDue` / the reaper: a turn, the busy flag
+ * (queued follow-up, queued turn, switch, stop), a pending permission, or a
+ * running helper. An idle open conversation is not waited for; nothing is stopped.
+ */
+export function generalWorkdayWaitNeeded(
+  i: Pick<GeneralReleaseInput, 'turnActive' | 'busy' | 'pendingQuestion' | 'helpers'>,
+): boolean {
+  return i.turnActive || i.busy || i.pendingQuestion || i.helpers > 0;
+}

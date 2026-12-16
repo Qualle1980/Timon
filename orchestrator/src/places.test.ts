@@ -8,7 +8,7 @@
 import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { derivePlaceBoard, generalReleaseDue, type PlaceLive, type PlaceSlot } from './places.js';
+import { derivePlaceBoard, generalReleaseDue, generalWorkdayWaitNeeded, type PlaceLive, type PlaceSlot } from './places.js';
 
 const NOW = 1_000_000_000;
 const MIN = 60_000;
@@ -122,4 +122,22 @@ test('never during a turn, before the limit, while busy, outside wg, or with the
   assert.equal(generalReleaseDue({ ...idleGeneral, busy: true }), false);
   assert.equal(generalReleaseDue({ ...idleGeneral, holdsGeneralSlot: false }), false, 'wrong variant: a worker slot gets the General rule');
   assert.equal(generalReleaseDue({ ...idleGeneral, limitMs: 0 }), false);
+});
+
+test('end-of-workday waits on a General only while it is busy (wrong: an idle open conversation blocks Feierabend)', () => {
+  assert.equal(generalWorkdayWaitNeeded({
+    turnActive: false, busy: false, pendingQuestion: false, helpers: 0,
+  }), false);
+  assert.equal(generalWorkdayWaitNeeded({
+    turnActive: true, busy: false, pendingQuestion: false, helpers: 0,
+  }), true);
+  assert.equal(generalWorkdayWaitNeeded({
+    turnActive: false, busy: true, pendingQuestion: false, helpers: 0,
+  }), true);
+  assert.equal(generalWorkdayWaitNeeded({
+    turnActive: false, busy: false, pendingQuestion: true, helpers: 0,
+  }), true);
+  assert.equal(generalWorkdayWaitNeeded({
+    turnActive: false, busy: false, pendingQuestion: false, helpers: 2,
+  }), true);
 });

@@ -45,14 +45,12 @@ const sleepers: Array<{ at: number; resolve: () => void }> = [];
 
 function advance(ms: number): void {
   clock += ms;
-  const due = sleepers.splice(0, sleepers.length).filter((s) => {
-    if (s.at <= clock) { s.resolve(); return false; }
-    return true;
-  });
-  void due;
+  const remaining: typeof sleepers = [];
   for (const s of sleepers.splice(0, sleepers.length)) {
-    if (s.at > clock) sleepers.push(s);
+    if (s.at <= clock) s.resolve();
+    else remaining.push(s);
   }
+  sleepers.push(...remaining);
 }
 
 async function flush(): Promise<void> {
@@ -363,6 +361,76 @@ test('dispatcher source respects the workday-end hold gate', () => {
   const dispatcher = readFileSync(new URL('./dispatcher.ts', import.meta.url), 'utf8');
   assert.match(dispatcher, /workdayEndAllowsDispatch/);
   assert.match(dispatcher, /workday-end hold/);
+});
+
+test('missions step skips an idle General conversation and still waits on busy work', async () => {
+  let running: Array<{ id: string }> = [{ id: 'idle-general' }, { id: 'busy-worker' }];
+  const seen: string[] = [];
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => running,
+    missionNeedsWait: (id) => {
+      seen.push(id);
+      return id !== 'idle-general';
+    },
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => ({ detail: 'ok', done: 0, total: 0 }),
+    runCleanup: async () => ({ detail: 'ok' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'ok', timedOut: false }),
+    runBackup: async () => {
+      const out = join(process.env.TIMON_HOME!, 'backups', 'idle-g.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  // Without the skip, the missions step would wait the full 30 minutes on idle-general.
+  let polls = 0;
+  await waitUntil(() => {
+    polls += 1;
+    if (polls > 2) running = [{ id: 'idle-general' }];
+    return latestWorkdayRun()?.steps.find((s) => s.id === 'missions')?.state === 'done';
+  }, 'missions finishes without waiting on the idle General');
+  const missions = latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!;
+  assert.equal(missions.total, 1, 'only the busy mission was counted');
+  assert.equal(missions.done, 1);
+  assert.ok(seen.includes('idle-general'));
+  assert.ok(seen.includes('busy-worker'));
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish the run');
+});
+
+test('missions step with only an idle General finishes at once', async () => {
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [{ id: 'only-idle-general' }],
+    missionNeedsWait: () => false,
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => ({ detail: 'ok', done: 0, total: 0 }),
+    runCleanup: async () => ({ detail: 'ok' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'ok', timedOut: false }),
+    runBackup: async () => {
+      const out = join(process.env.TIMON_HOME!, 'backups', 'only-idle.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.steps.find((s) => s.id === 'missions')?.state === 'done', 'missions done at once');
+  const missions = latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!;
+  assert.equal(missions.total, 0);
+  assert.match(missions.detail, /no running missions/);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish');
 });
 
 test('contract file is written under TIMON_HOME/tmp', async () => {

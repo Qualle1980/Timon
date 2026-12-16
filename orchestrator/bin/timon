@@ -1211,8 +1211,9 @@ Resources (anti-saturation guard for the machine):
   timon doctor --report [--save F]           diagnostic report to paste in a support request
   timon doctor --accept-winfence [--run-c F] write the Windows fence readiness binding after a green
                                              self-test (requires Lauf C protocol file; local CLI only)
-  timon doctor --unlock-slot ID              lift the daemon's lock of a worker slot whose broker saw a
-                                             process outside its job (after checking it; local CLI only)
+  timon doctor --unlock-slot ID              lift the daemon's lock of a fence slot (w1, w2, w3, or wg)
+                                             whose broker saw a process outside its job (after checking
+                                             it; local CLI only)
   timon doctor --browser [--wait S] [--json] does the built-in browser answer? if not, why and the
                                              command that repairs it; waits up to S seconds (exit 1: no)
   timon logs [--desktop|--prompts|--supervisor] [-n N]
@@ -5980,10 +5981,11 @@ async function cmdAcceptWinfence(argv) {
 }
 
 /**
- * `timon doctor --unlock-slot <id>`: lift the daemon's own lock of a worker slot
- * whose broker once saw a process outside its job (`TIMON_HOME\winfence\out-of-job-locks.json`).
- * The broker is reset on its own; this is the operator's word that the sighting was checked.
- * Local CLI under the operator only, never a mission.
+ * `timon doctor --unlock-slot <id>`: lift the daemon's own lock of a fence slot
+ * (`FENCE_SLOT_IDS`: w1..w3 and the General's wg) whose broker once saw a process outside
+ * its job (`TIMON_HOME\winfence\out-of-job-locks.json`). The broker is reset on its own;
+ * this is the operator's word that the sighting was checked. Local CLI under the operator
+ * only, never a mission.
  */
 async function cmdUnlockSlot(argv) {
   if (process.env.TIMON_MISSION_ID) {
@@ -5991,9 +5993,9 @@ async function cmdUnlockSlot(argv) {
     process.exit(2);
   }
   const slot = takeFlag(argv.slice(), 'unlock-slot');
-  const { WORKER_SLOT_IDS } = await loadDist('host/windows-fence-manifest');
-  if (!slot || !WORKER_SLOT_IDS.includes(slot)) {
-    process.stderr.write(`timon doctor --unlock-slot: expected a worker slot id (${WORKER_SLOT_IDS.join(', ')}), got "${String(slot ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, 40)}"\n`);
+  const { FENCE_SLOT_IDS } = await loadDist('host/windows-fence-manifest');
+  if (!slot || !FENCE_SLOT_IDS.includes(slot)) {
+    process.stderr.write(`timon doctor --unlock-slot: expected a fence slot id (${FENCE_SLOT_IDS.join(', ')}), got "${String(slot ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, 40)}"\n`);
     process.exit(2);
   }
   const { createOutsideJournal } = await loadDist('host/windows-outside-journal');

@@ -35,7 +35,7 @@ import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-ori
 import { parseTimeBound } from '../../mission-search.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { personOnlyReason } from '../../general/person-only.js';
-import { answerOpenQuestionFromChat, decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
+import { answerOpenQuestionFromChat, decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, PERSON_ONLY_TOOLS, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { queryPersonOk } from '../general/routes.js';
 import { resolve } from '../../settings.js';
@@ -215,9 +215,6 @@ function communicationAllowed(req: Request, res: Response): boolean {
   }
   return true;
 }
-
-/** Cards whose Allow only a signed-in person gives (P24.3, P24.4). */
-const PERSON_ONLY_CARDS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start']);
 
 const InboxTidySchema = z.object({ to: z.string().trim().min(1).max(200) }).strict();
 
@@ -2323,12 +2320,10 @@ export function registerRoutes(
       res.status(404).json(apiError('permission_request_gone', 'permission request not found (already resolved or expired)'));
       return;
     }
-    // A post-merge Docker rebuild and a project browser start act outside the
-    // mission (P24.3, P24.4). The daemon token sits on the machine the agents
-    // run on: only a signed-in person allows those two cards. Deny stays open.
-    // PR B (2026-12-02): every person-only action too, or an agent holding the
-    // token could allow its own deletion or push.
-    const personOnlyCard = PERSON_ONLY_CARDS.has(pending.tool_name) || personOnlyReason(pending.tool_name, pending.input) !== null;
+    // Person-only tools (`PERSON_ONLY_TOOLS` in permissions.ts) and every other
+    // person-only action (`personOnlyReason`): only a signed-in person allows.
+    // The daemon token sits on the machine the agents run on. Deny stays open.
+    const personOnlyCard = PERSON_ONLY_TOOLS.has(pending.tool_name) || personOnlyReason(pending.tool_name, pending.input) !== null;
     if (personOnlyCard && decision.behavior !== 'deny' && !isPersonAuth(req.auth)) {
       forbidden(req, res, {
         kind: 'scope',
