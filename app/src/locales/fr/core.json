@@ -1600,6 +1600,7 @@
     "filterSearchPlaceholder": "Rechercher une task…",
     "showChainSteps": "Afficher chaque étape",
     "resetFilters": "Réinitialiser les filtres",
+    "filterHidesAll": "Aucune tâche ne correspond à ces filtres.",
     "chain": {
       "step": {
         "code": "Code",

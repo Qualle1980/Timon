@@ -32,6 +32,7 @@ import {
   agentOptions,
   boardTaskQuery,
   filterBoardTasks,
+  filtersHideAllTasks,
   isFiltered,
   projectOptions,
   readKanbanFilters,
@@ -458,8 +459,26 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
         </div>
       </header>
 
+      {/* A remembered project/agent/keyword that matches nothing: say so once,
+          keep every native column painted, and offer Reset filters beside the
+          sentence. The columns themselves stay reachable either way. */}
+      {filtersHideAllTasks(filters, filtered.length) && (
+        <p className="mb-3 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground" data-kanban-filter-empty="">
+          <span>{i18n('kanbanPage.filterHidesAll')}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => changeFilters(DEFAULT_KANBAN_FILTERS)}
+            className="h-8 px-2.5 text-[12.5px] text-muted-foreground"
+          >
+            {i18n('kanbanPage.resetFilters')}
+          </Button>
+        </p>
+      )}
+
       {/* Columns are islands on the chrome fill: the gutter between them is
-          the only line, no border draws it. */}
+          the only line, no border draws it. Native status columns always
+          render below, even when a filter left every lane empty. */}
       <div
         className={cn(
           'timon-island-backdrop flex min-h-0 flex-1 gap-[var(--timon-island-gap)] overflow-x-auto overflow-y-hidden rounded-[var(--timon-island-radius)] p-[var(--timon-island-gap)] [-webkit-overflow-scrolling:touch] md:grid md:overflow-hidden',

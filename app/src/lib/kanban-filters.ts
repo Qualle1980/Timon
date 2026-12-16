@@ -48,6 +48,14 @@ export function isFiltered(filters: KanbanFilters): boolean {
   return filters.agent !== ALL_FILTER || filters.project !== ALL_FILTER || filters.q.trim() !== '';
 }
 
+/**
+ * A remembered or active filter left the board with no task card. The native
+ * columns stay painted; the page should say so and offer Reset filters.
+ */
+export function filtersHideAllTasks(filters: KanbanFilters, visibleTaskCount: number): boolean {
+  return isFiltered(filters) && visibleTaskCount === 0;
+}
+
 export function filterBoardTasks<T extends FilterableTask>(
   tasks: readonly T[],
   filters: KanbanFilters,

@@ -1815,6 +1815,7 @@
     "filterSearch": "Pesquisar",
     "filterSearchPlaceholder": "Pesquisar tarefas…",
     "resetFilters": "Redefinir filtros",
+    "filterHidesAll": "Nenhuma tarefa corresponde a estes filtros.",
     "chain": {
       "delivery": {
         "title": "Entrega",
