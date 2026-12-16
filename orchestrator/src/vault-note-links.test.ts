@@ -245,3 +245,12 @@ test('a tag naming a project is a reason, spelled like its folder; another claim
   assert.equal(at('inbox/listed.md')?.link, '60-Projekte/Acme/00_INDEX');
   assert.equal(at('inbox/other.md')?.action, 'left_without_reason');
 });
+
+test('a note in a collection folder goes to the project its front matter names', () => {
+  const vault = tempVault();
+  writeNote(vault, '60-Projekte/Acme-Tool/Acme-Tool.md', '# Acme Tool\n');
+  writeNote(vault, '60-Projekte/Learnings/Acme-Tool/one.md', '---\nproject: "Acme Tool"\n---\n# One\n');
+  const report = runNoteLinks({ root: vault, write: false });
+  assert.equal(report.items.find((i) => i.path.endsWith('one.md'))?.link, '60-Projekte/Acme-Tool/Acme-Tool');
+  assert.ok(!report.items.some((i) => i.path.endsWith('Acme-Tool.md') && i.action === 'linked'), 'never itself');
+});

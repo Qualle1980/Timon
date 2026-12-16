@@ -1,10 +1,11 @@
 /**
- * Project index notes in a PARA-style vault: `60-Projekte/<Project>/00_INDEX.md`.
+ * Project index notes in a PARA-style vault: `60-Projekte/<Project>/00_INDEX.md`, or else the folder
+ * note `60-Projekte/<Project>/<Project>.md`.
  * Shared by immediate remember (Part A) and the evening note-link step (Part B).
  * Never invents a project folder or an index note.
  */
 import { readdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { VAULT_SKIP_DIRS, pathInsideOrSame } from './vault-root.js';
 
 /** Vault-relative folder that holds one project and its `00_INDEX.md`. */
@@ -26,37 +27,44 @@ export function isSafeProjectName(name: string): boolean {
   return PROJECT_NAME_RE.test(trimmed);
 }
 
-/** Vault-relative path of the project's index note, or null when the name is unsafe. */
-export function projectIndexRel(project: string): string | null {
-  if (!isSafeProjectName(project)) return null;
-  return `${VAULT_PROJECTS_DIR}/${project.trim()}/${PROJECT_INDEX_NAME}`;
+/** One spelling for `Gie\u00DFplan`, `giessplan`, `Claude Code` and `claude-code`. */
+function projectKey(name: string): string {
+  return name.trim().normalize('NFC').toLowerCase()
+    .replace(/\u00E4/g, 'ae').replace(/\u00F6/g, 'oe').replace(/\u00FC/g, 'ue').replace(/\u00DF/g, 'ss')
+    .replace(/[\s_.-]+/g, '-');
+}
+
+/** The project folders `project` can mean, best first: the same name, then the longest one it extends (`acme-2`). */
+function projectFolders(root: string, project: string): string[] {
+  let names: string[];
+  try { names = readdirSync(join(root, VAULT_PROJECTS_DIR)).filter(isSafeProjectName); } catch { return []; }
+  const key = projectKey(project);
+  const exact = names.filter((name) => name === project.trim());
+  const same = exact.length ? exact : names.filter((name) => projectKey(name) === key);
+  if (same.length) return same.slice(0, 1);
+  return names.filter((name) => key.startsWith(`${projectKey(name)}-`))
+    .sort((x, y) => projectKey(y).length - projectKey(x).length).slice(0, 1);
 }
 
 /**
- * Absolute path of an existing project index inside `root`, or null when the
- * name is unsafe, the note is missing, or a junction/symlink leaves the vault.
+ * The existing index note of a project inside `root`, spelled like on disk because the graph compares
+ * ids exactly (Wrong: a link to `acme` misses `Acme`). Null when the name is unsafe, there is no such
+ * note, or a junction/symlink leaves the vault.
  */
 export function resolveProjectIndex(root: string, project: string): { abs: string; rel: string } | null {
   if (!isSafeProjectName(project)) return null;
-  // The folder's own spelling: the graph compares ids exactly (Wrong: a link to `acme` misses `Acme`).
-  const wanted = project.trim().toLowerCase();
-  let folders: string[];
-  try { folders = readdirSync(join(root, VAULT_PROJECTS_DIR)); } catch { return null; }
-  const folder = folders.find((name) => name === project.trim()) ?? folders.find((name) => name.toLowerCase() === wanted);
-  const rel = folder ? projectIndexRel(folder) : null;
-  if (!rel) return null;
-  const abs = resolve(root, ...rel.split('/'));
-  try {
-    if (!statSync(abs).isFile()) return null;
-    const real = realpathSync(abs);
-    if (!pathInsideOrSame(root, real)) return null;
-    // A junction on a parent that leaves the vault is refused.
-    const parentReal = realpathSync(dirname(abs));
-    if (!pathInsideOrSame(root, parentReal)) return null;
-  } catch {
-    return null;
+  for (const folder of projectFolders(root, project)) {
+    for (const file of [PROJECT_INDEX_NAME, `${folder}.md`]) {
+      const abs = join(root, VAULT_PROJECTS_DIR, folder, file);
+      try {
+        if (!statSync(abs).isFile()) continue;
+        // The note or a parent may be a link that leaves the vault.
+        if (!pathInsideOrSame(root, realpathSync(abs)) || !pathInsideOrSame(root, realpathSync(dirname(abs)))) continue;
+      } catch { continue; }
+      return { abs, rel: `${VAULT_PROJECTS_DIR}/${folder}/${file}` };
+    }
   }
-  return { abs, rel };
+  return null;
 }
 
 /** Wikilink target (no `.md`) of the project's existing index, spelled like its folder; null when there is none. */

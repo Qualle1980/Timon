@@ -194,17 +194,13 @@ function selectLink(
   const { data } = parseFrontMatter(note.body);
   const fromPath = projectFromNotePath(note.rel);
   const fromFm = projectFromFrontMatter(data);
-  const project = fromPath ?? fromFm;
-  if (project) {
-    const index = resolveProjectIndex(root, project);
-    if (index) {
-      // Never link the index to itself.
-      if (note.rel.replace(/\\/g, '/') === index.rel) return null;
-      return {
-        link: index.rel.replace(/\.md$/i, ''),
-        reason: fromPath ? 'same project folder' : 'project in front matter',
-      };
-    }
+  // The folder first; a folder that is no project of its own (a collection) leaves it to the claim.
+  for (const [project, reason] of [[fromPath, 'same project folder'], [fromFm, 'project in front matter']] as const) {
+    const index = project ? resolveProjectIndex(root, project) : null;
+    if (!index) continue;
+    // Never link the index to itself.
+    if (note.rel === index.rel) return null;
+    return { link: index.rel.replace(/\.md$/i, ''), reason };
   }
 
   // A tag that is a project's name. A project claimed in the front matter wins over it, also when that

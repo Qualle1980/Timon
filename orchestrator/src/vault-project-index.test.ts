@@ -16,7 +16,6 @@ const {
   notePathForbidden,
   projectFromFrontMatter,
   projectFromNotePath,
-  projectIndexRel,
   projectIndexWikilink,
   resolveProjectIndex,
 } = await import('./vault-project-index.js');
@@ -27,7 +26,6 @@ test('safe project names and index paths', () => {
   assert.equal(isSafeProjectName('../x'), false);
   assert.equal(isSafeProjectName('.hidden'), false);
   assert.equal(isSafeProjectName('a/b'), false);
-  assert.equal(projectIndexRel('Acme'), '60-Projekte/Acme/00_INDEX.md');
 });
 
 test('resolveProjectIndex only when the file exists inside the vault', () => {
@@ -50,4 +48,19 @@ test('project from path and front matter', () => {
   assert.equal(notePathForbidden('_raw/a.md'), true);
   assert.equal(notePathForbidden('backups/a.md'), true);
   assert.equal(notePathForbidden('90-Inbox/TIMON/a.md'), false);
+});
+
+test('the folder note is the index when there is no 00_INDEX; spellings and follow-up names match', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'timon-proj-names-')));
+  for (const name of ['Gie\u00DFplan', 'Claude-Code', 'Acme', 'Acme Shop', 'Empty']) mkdirSync(join(root, '60-Projekte', name), { recursive: true });
+  for (const name of ['Gie\u00DFplan', 'Claude-Code', 'Acme', 'Acme Shop']) writeFileSync(join(root, '60-Projekte', name, `${name}.md`), '# x\n');
+  const link = (project: string) => projectIndexWikilink(root, project);
+  assert.equal(link('giessplan'), '60-Projekte/Gie\u00DFplan/Gie\u00DFplan');
+  assert.equal(link('Claude Code'), '60-Projekte/Claude-Code/Claude-Code');
+  assert.equal(link('acme-2'), '60-Projekte/Acme/Acme');
+  assert.equal(link('acme-shop-2'), '60-Projekte/Acme Shop/Acme Shop', 'the longest project name wins');
+  assert.equal(link('acmeshop'), null, 'a name that only begins alike is another project');
+  assert.equal(link('Empty'), null);
+  writeFileSync(join(root, '60-Projekte', 'Acme', '00_INDEX.md'), '# x\n');
+  assert.equal(link('acme'), '60-Projekte/Acme/00_INDEX');
 });
