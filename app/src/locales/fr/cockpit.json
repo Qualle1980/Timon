@@ -114,7 +114,15 @@
       "group": {
         "permissions": "Autorisations · {count}",
         "rules": "Règles de mémoire · {count}",
-        "blocked": "Tâches bloquées · {count}"
+        "blocked": "Tâches bloquées · {count}",
+        "leftovers": "Restes · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# reste} other {# restes}}, {size}",
+        "folder": "dossier",
+        "file": "fichier",
+        "askGeneral": "Demander au Général",
+        "dismiss": "Écarter"
       }
     },
     "blockers": {

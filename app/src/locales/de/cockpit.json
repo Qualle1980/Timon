@@ -127,7 +127,15 @@
       "group": {
         "permissions": "Freigaben · {count}",
         "rules": "Merkregeln · {count}",
-        "blocked": "Blockierte Tasks · {count}"
+        "blocked": "Blockierte Tasks · {count}",
+        "leftovers": "Reste · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# Rest} other {# Reste}}, {size}",
+        "folder": "Ordner",
+        "file": "Datei",
+        "askGeneral": "Den General fragen",
+        "dismiss": "Weglegen"
       }
     },
     "blockers": {

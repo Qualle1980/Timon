@@ -55,6 +55,25 @@
       "skillSave": "Salvar",
       "skillApprove": "Aprovar",
       "skillRevoke": "Revogar"
+    },
+    "needsYou": {
+      "title": "Precisa de você",
+      "none": "Nada espera por você agora",
+      "loading": "Lendo…",
+      "unreadable": "Não foi possível ler o que espera por você.",
+      "group": {
+        "permissions": "Permissões · {count}",
+        "rules": "Regras de memória · {count}",
+        "blocked": "Tarefas bloqueadas · {count}",
+        "leftovers": "Sobras · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# sobra} other {# sobras}}, {size}",
+        "folder": "pasta",
+        "file": "arquivo",
+        "askGeneral": "Pedir ao General",
+        "dismiss": "Dispensar"
+      }
     }
   }
 }

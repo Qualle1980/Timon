@@ -21,6 +21,29 @@ export type WorkdayContractState = 'running' | 'ready' | 'cancelled';
 /** Stored run states (includes restart recovery). */
 export type WorkdayRunState = WorkdayContractState | 'interrupted';
 
+/** Optional structured result of a step (cleanup stores the leftover list here). */
+export type WorkdayStepResult = {
+  leftovers?: {
+    forgottenCount: number;
+    forgottenBytes: number;
+    recentCount: number;
+    truncated: boolean;
+    workDir: string | null;
+    entries: ReadonlyArray<{
+      path: string;
+      name: string;
+      kind: 'file' | 'directory';
+      bytes: number;
+      age: 'recent' | 'forgotten';
+      under: string;
+      mtimeMs: number;
+      files: number;
+      dirs: number;
+      empty: boolean;
+    }>;
+  };
+};
+
 export type WorkdayStep = {
   id: WorkdayStepId;
   state: WorkdayStepState;
@@ -29,6 +52,7 @@ export type WorkdayStep = {
   detail: string;
   done: number | null;
   total: number | null;
+  result?: WorkdayStepResult | null;
 };
 
 export type WorkdayRun = {

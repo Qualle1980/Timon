@@ -38,10 +38,31 @@ test('one count for every item, and one per group', () => {
     permissions: [permission('m1', 1)],
     rules: [rule(1, 1), rule(2, 2)],
     blocked: [blocked('t1', 1, 'x'), blocked('t2', 2, 'y'), blocked('t3', 3, 'z')],
-    sources: ['ready', 'ready', 'ready'],
+    leftovers: {
+      listedAt: new Date(1).toISOString(),
+      workDir: null,
+      count: 3,
+      bytes: 177_000_000,
+      detail: '3 leftovers, 177 MB',
+      entries: [],
+    },
+    sources: ['ready', 'ready', 'ready', 'ready'],
   });
-  assert.equal(view.total, 6);
-  assert.deepEqual(view.counts, { permissions: 1, rules: 2, blocked: 3 });
+  assert.equal(view.total, 7);
+  assert.deepEqual(view.counts, { permissions: 1, rules: 2, blocked: 3, leftovers: 1 });
+});
+
+test('no leftover line when the notice is empty or missing', () => {
+  const empty = needsYouView({
+    permissions: [], rules: [], blocked: [], leftovers: null, sources: ['ready'],
+  });
+  assert.equal(empty.counts.leftovers, 0);
+  const zero = needsYouView({
+    permissions: [], rules: [], blocked: [],
+    leftovers: { listedAt: new Date().toISOString(), workDir: null, count: 0, bytes: 0, detail: '', entries: [] },
+    sources: ['ready'],
+  });
+  assert.equal(zero.counts.leftovers, 0);
 });
 
 test('a blocked task keeps its reason and its blocked time', () => {

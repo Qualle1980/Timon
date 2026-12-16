@@ -35,6 +35,11 @@ import {
 } from './workday-end-store.js';
 import { runScheduledTaskAndWait, startScheduledTask } from './workday-end-tasks.js';
 import {
+  leftoversDetail,
+  listOwnScratchLeftovers,
+} from './own-scratch-list.js';
+import { saveLeftoversNotice } from './own-scratch-leftovers-store.js';
+import {
   CONTRACT_HEARTBEAT_MS,
   RUN_LIMIT_MS,
   STEP_LIMIT_MS,
@@ -110,7 +115,7 @@ export type WorkdayEndDeps = {
     onProgress: (done: number, total: number) => void;
     stopped: () => boolean;
   }) => Promise<{ detail: string; done: number | null; total: number | null }>;
-  runCleanup?: () => Promise<{ detail: string }>;
+  runCleanup?: () => Promise<{ detail: string; leftovers?: ReturnType<typeof listOwnScratchLeftovers> }>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
   evaluationOn?: () => boolean;
   judgeOn?: () => boolean;
@@ -239,6 +244,7 @@ function finishStep(
   state: WorkdayStep['state'],
   detail: string,
   counts?: { done: number | null; total: number | null },
+  result?: WorkdayStep['result'],
 ): void {
   if (epoch !== stepEpoch || stopped(run)) return;
   const step = stepById(run, id);
@@ -250,6 +256,7 @@ function finishStep(
     step.done = counts.done;
     step.total = counts.total;
   }
+  if (result !== undefined) step.result = result;
   persist(run);
 }
 
@@ -375,13 +382,24 @@ async function stepJudge(run: WorkdayRun, epoch: number, runDeadline: number): P
   finishStep(run, 'judge', epoch, 'done', value.detail, { done: value.done, total: value.total });
 }
 
-async function defaultCleanup(): Promise<{ detail: string }> {
+async function defaultCleanup(): Promise<{ detail: string; leftovers?: ReturnType<typeof listOwnScratchLeftovers> }> {
   runHourlyMissionPurge();
   const dupe = runVaultDupeWeek();
-  if (!dupe.ran) return { detail: `mission purge done; vault dupes skipped (${dupe.reason})` };
-  return {
-    detail: `mission purge done; vault dupes week ${dupe.week}: ${dupe.proposed}/${dupe.candidates} proposed`,
-  };
+  const purge = dupe.ran
+    ? `mission purge done; vault dupes week ${dupe.week}: ${dupe.proposed}/${dupe.candidates} proposed`
+    : `mission purge done; vault dupes skipped (${dupe.reason})`;
+  // List only: never delete, never ask. A failure here must not stop backup or shutdown.
+  let leftovers: ReturnType<typeof listOwnScratchLeftovers> | undefined;
+  let leftoversLine = 'leftovers list skipped';
+  try {
+    leftovers = listOwnScratchLeftovers();
+    saveLeftoversNotice(leftovers);
+    leftoversLine = leftoversDetail(leftovers);
+  } catch (err) {
+    console.error(`[workday-end] leftovers list failed: ${(err as Error).message}`);
+    leftoversLine = 'leftovers list failed';
+  }
+  return { detail: `${purge}; ${leftoversLine}`, leftovers };
 }
 
 async function stepCleanup(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
@@ -396,7 +414,30 @@ async function stepCleanup(run: WorkdayRun, epoch: number, runDeadline: number):
     finishStep(run, 'cleanup', epoch, 'failed', outcome.error);
     return;
   }
-  finishStep(run, 'cleanup', epoch, 'done', outcome.value!.detail);
+  const value = outcome.value!;
+  const leftovers = value.leftovers;
+  finishStep(
+    run,
+    'cleanup',
+    epoch,
+    'done',
+    value.detail,
+    leftovers
+      ? { done: leftovers.forgottenCount, total: leftovers.entries.length }
+      : undefined,
+    leftovers
+      ? {
+          leftovers: {
+            forgottenCount: leftovers.forgottenCount,
+            forgottenBytes: leftovers.forgottenBytes,
+            recentCount: leftovers.recentCount,
+            truncated: leftovers.truncated,
+            workDir: leftovers.workDir,
+            entries: leftovers.forgotten,
+          },
+        }
+      : undefined,
+  );
 }
 
 async function stepCliUpdate(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {

@@ -122,7 +122,15 @@
       "group": {
         "permissions": "Permissions · {count}",
         "rules": "Memory rules · {count}",
-        "blocked": "Blocked tasks · {count}"
+        "blocked": "Blocked tasks · {count}",
+        "leftovers": "Leftovers · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# leftover} other {# leftovers}}, {size}",
+        "folder": "folder",
+        "file": "file",
+        "askGeneral": "Ask the General",
+        "dismiss": "Dismiss"
       }
     },
     "blockers": {

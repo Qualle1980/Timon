@@ -55,6 +55,25 @@
       "skillSave": "Salva",
       "skillApprove": "Approva",
       "skillRevoke": "Revoca"
+    },
+    "needsYou": {
+      "title": "Ha bisogno di te",
+      "none": "Niente ti aspetta in questo momento",
+      "loading": "Lettura…",
+      "unreadable": "Non è stato possibile leggere ciò che ti aspetta.",
+      "group": {
+        "permissions": "Autorizzazioni · {count}",
+        "rules": "Regole di memoria · {count}",
+        "blocked": "Attività bloccate · {count}",
+        "leftovers": "Resti · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# resto} other {# resti}}, {size}",
+        "folder": "cartella",
+        "file": "file",
+        "askGeneral": "Chiedi al Generale",
+        "dismiss": "Ignora"
+      }
     }
   }
 }

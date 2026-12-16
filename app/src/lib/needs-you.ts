@@ -7,13 +7,15 @@
  * (the briefing's snapshot said 3 while the live cards said none). The inbox
  * reads the same live sources as the two cards and orders them by urgency:
  * the permission cards first (a mission is stopped on them), then the memory
- * rule proposals, then the blocked tasks; inside each group the oldest first.
+ * rule proposals, then the blocked tasks, then the evening leftover notice;
+ * inside each group the oldest first.
  *
  * Nothing is claimed before it is known: while a source has not answered yet
  * and nothing else waits, the state is `loading`, never `empty`; a source that
  * failed and left the list empty makes it `unreadable`.
  */
 import type { BlockerRow } from './blockers';
+import type { LeftoversNotice } from './own-scratch-leftovers';
 import type { PendingApprovalRow } from './pending-approvals';
 
 /** Where one source stands: not answered yet, answered, or its last read failed before any answer. */
@@ -25,7 +27,8 @@ export type NeedsYouRule = { id: number; since: number };
 export type NeedsYouItem<R extends NeedsYouRule> =
   | { kind: 'permission'; key: string; since: number; row: PendingApprovalRow }
   | { kind: 'rule'; key: string; since: number; row: R }
-  | { kind: 'blocked'; key: string; since: number; row: BlockerRow };
+  | { kind: 'blocked'; key: string; since: number; row: BlockerRow }
+  | { kind: 'leftovers'; key: string; since: number; row: LeftoversNotice };
 
 export type NeedsYouView<R extends NeedsYouRule> = {
   /** `items` as soon as one thing waits, whatever the other sources say. */
@@ -33,13 +36,15 @@ export type NeedsYouView<R extends NeedsYouRule> = {
   items: NeedsYouItem<R>[];
   /** The header's count: every item of every group. */
   total: number;
-  counts: { permissions: number; rules: number; blocked: number };
+  counts: { permissions: number; rules: number; blocked: number; leftovers: number };
 };
 
 export type NeedsYouInput<R extends NeedsYouRule> = {
   permissions: readonly PendingApprovalRow[];
   rules: readonly R[];
   blocked: readonly BlockerRow[];
+  /** Evening leftover notice still present after a restart; null when none. */
+  leftovers?: LeftoversNotice | null;
   /** The state of each source read; their order does not matter. */
   sources: readonly NeedsYouSource[];
 };
@@ -71,7 +76,16 @@ export function needsYouView<R extends NeedsYouRule>(input: NeedsYouInput<R>): N
   const blocked = input.blocked
     .map((row) => ({ kind: 'blocked' as const, key: `blocked:${row.taskId}`, since: row.since, row }))
     .sort(oldestFirst);
-  const items: NeedsYouItem<R>[] = [...permissions, ...rules, ...blocked];
+  const leftoversNotice = input.leftovers && input.leftovers.count > 0 ? input.leftovers : null;
+  const leftovers = leftoversNotice
+    ? [{
+        kind: 'leftovers' as const,
+        key: 'leftovers:current',
+        since: Date.parse(leftoversNotice.listedAt) || 0,
+        row: leftoversNotice,
+      }]
+    : [];
+  const items: NeedsYouItem<R>[] = [...permissions, ...rules, ...blocked, ...leftovers];
   const total = items.length;
   const status = total > 0
     ? 'items'
@@ -82,6 +96,11 @@ export function needsYouView<R extends NeedsYouRule>(input: NeedsYouInput<R>): N
     status,
     items,
     total,
-    counts: { permissions: permissions.length, rules: rules.length, blocked: blocked.length },
+    counts: {
+      permissions: permissions.length,
+      rules: rules.length,
+      blocked: blocked.length,
+      leftovers: leftovers.length,
+    },
   };
 }
