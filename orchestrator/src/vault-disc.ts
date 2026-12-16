@@ -524,3 +524,17 @@ export function getVaultDisc(): VaultDiscData {
   }
   return cachedDisc;
 }
+
+/**
+ * Builds and caches the Brain disc in the background after the daemon starts, so the first
+ * open of `/brain` reads the cache instead of walking every note on the request path.
+ * Returns the number of notes; 0 without a vault.
+ */
+export function warmVaultDisc(): number {
+  const started = Date.now();
+  const disc = getVaultDisc();
+  if (disc.stats.nodes > 0) {
+    console.log(`[vault] disc ready: notes=${disc.stats.nodes} ms=${Date.now() - started}`);
+  }
+  return disc.stats.nodes;
+}
