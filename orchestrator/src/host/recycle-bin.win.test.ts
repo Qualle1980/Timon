@@ -47,6 +47,48 @@ test('a single file goes the same way', { skip }, async () => {
   assert.equal(existsSync(file), false);
 });
 
+test('three items in one call (two folders, one file) all pass the check and all move (Wrong: a list of two or more answers "no answer for this path")', { skip }, async () => {
+  const root = scratchRoot();
+  const a = join(root, 'multi a');
+  const b = join(root, 'multi b');
+  const f = join(root, 'multi c.txt');
+  for (const d of [a, b]) { mkdirSync(d); writeFileSync(join(d, 'x.txt'), 'x'); }
+  writeFileSync(f, 'x');
+  const items: TrashItem[] = [
+    { path: a, kind: 'directory', bytes: 1, longestPath: join(a, 'x.txt').length },
+    { path: b, kind: 'directory', bytes: 1, longestPath: join(b, 'x.txt').length },
+    { path: f, kind: 'file', bytes: 1, longestPath: f.length },
+  ];
+  const pre = await trashPreflight(items);
+  assert.deepEqual(pre, items.map((i) => ({ path: i.path, ok: true })), JSON.stringify(pre));
+  assert.ok([a, b, f].every((p) => existsSync(p)), 'the check moves nothing');
+  const out = await moveToTrash(items);
+  assert.deepEqual(out, items.map((i) => ({ path: i.path, ok: true })), JSON.stringify(out));
+  for (const p of [a, b, f]) assert.equal(existsSync(p), false, p);
+});
+
+test('in a mixed list the refused item stays untouched while the others move (Wrong: one refusal stops the rest or takes the refused one too)', { skip }, async () => {
+  const root = scratchRoot();
+  const ok1 = join(root, 'mixed ok 1');
+  const big = join(root, 'mixed too big');
+  const ok2 = join(root, 'mixed ok 2.txt');
+  mkdirSync(ok1);
+  writeFileSync(join(ok1, 'x.txt'), 'x');
+  mkdirSync(big);
+  writeFileSync(join(big, 'x.txt'), 'x');
+  writeFileSync(ok2, 'x');
+  const out = await moveToTrash([
+    { path: ok1, kind: 'directory', bytes: 1, longestPath: 60 },
+    { path: big, kind: 'directory', bytes: 50 * 1024 ** 4, longestPath: 60 },
+    { path: ok2, kind: 'file', bytes: 1, longestPath: ok2.length },
+  ]);
+  assert.deepEqual(out.map((o) => o.ok), [true, false, true], JSON.stringify(out));
+  assert.match(out[1]!.error ?? '', /too big for the Recycle Bin/);
+  assert.equal(existsSync(ok1), false);
+  assert.equal(existsSync(ok2), false);
+  assert.ok(existsSync(join(big, 'x.txt')), 'the refused item is untouched');
+});
+
 test('what the bin cannot hold is refused and left where it is (Wrong: the shell deletes it for good)', { skip }, async () => {
   const root = scratchRoot();
   const big = join(root, 'pretend-huge');

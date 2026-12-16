@@ -24,6 +24,17 @@ export const COUNT_MAX_MS = 4_000;
 /** How many paths one call may name. */
 export const MAX_PATHS = 20;
 
+/**
+ * The folders directly in the asking General's own work folder that hold only leftovers of its jobs:
+ * what lies below one of them may be offered on the approval card. The one place for this list.
+ */
+export const OWN_SCRATCH_NAMES: readonly string[] = ['cache', 'tmp', 'scratch'];
+/**
+ * Folders of the scratch `cache` that no tool of this code creates but that a tool run there does
+ * (a CLI's login). The folders Timon itself creates come from `slotCacheRuntimeNames`, not from here.
+ */
+export const OWN_CACHE_EXTRA_RUNTIME_NAMES: readonly string[] = ['grok-login'];
+
 export type ProtectionContext = {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
@@ -35,8 +46,17 @@ export type ProtectionContext = {
   installDirs: string[];
   /** Root folders of the projects registered in Timon. */
   projectRoots: string[];
-  /** Folders a running mission works in. */
+  /** Folders another running mission works in (the asking mission's own folder is `ownWorkDirs`). */
   workDirs: string[];
+  /**
+   * The folder the asking mission works in (a General). Everything in it is refused except what lies
+   * strictly below one of its scratch folders (`OWN_SCRATCH_NAMES`, only those in `ownScratchDirs`).
+   */
+  ownWorkDirs?: string[];
+  /** The scratch folders directly in `ownWorkDirs` that exist as real folders (never links). */
+  ownScratchDirs?: string[];
+  /** Folders Timon's own tools use inside the asking mission's cache (npm, browsers, logins ...). */
+  runtimeDirs?: string[];
   /** `TIMON_PROTECTED_PATHS`. */
   configured: string[];
 };
@@ -149,7 +169,7 @@ export function protectedPaths(ctx: ProtectionContext, candidate: string): { tre
   tree.push({ path: ctx.timonHome, label: 'the Timon home folder' });
   for (const dir of ctx.installDirs) tree.push({ path: dir, label: 'the running Timon installation' });
   for (const dir of ctx.configured) tree.push({ path: dir, label: 'a path protected by TIMON_PROTECTED_PATHS' });
-  for (const dir of ctx.workDirs) tree.push({ path: dir, label: 'a folder a running mission works in' });
+  for (const dir of ctx.workDirs) tree.push({ path: dir, label: 'a folder another running mission works in (it can go once that mission has ended, or by hand)' });
   for (const dir of ctx.projectRoots) whole.push({ path: dir, label: 'a registered Timon project (or a folder that holds one)' });
   return { tree, whole };
 }
@@ -167,6 +187,55 @@ export function protectionRefusal(real: string, ctx: ProtectionContext): string 
   }
   for (const p of whole) {
     if (isWithin(p.path, real, ctx.platform)) return compareKey(p.path, ctx.platform) === compareKey(real, ctx.platform) ? `it is ${p.label}` : `it holds ${p.label}`;
+  }
+  return ownFolderRefusal(real, ctx);
+}
+
+const OWN_BY_HAND = 'the person can delete it by hand';
+
+/** The scratch folder of an own work folder that is verified as a real folder, or null. */
+function verifiedScratch(dir: string, name: string, ctx: ProtectionContext): string | null {
+  const api = pathApiFor(ctx.platform);
+  const scratch = api.join(dir, name);
+  const key = compareKey(scratch, ctx.platform);
+  return (ctx.ownScratchDirs ?? []).some((s) => compareKey(s, ctx.platform) === key) ? scratch : null;
+}
+
+/**
+ * The asking mission's own work folder: refused whole, except what lies strictly below one of its
+ * scratch folders. Even there: the folders Timon's tools run in, registered projects and other
+ * running missions stay out of reach (the latter is already refused by `workDirs`).
+ */
+function ownFolderRefusal(real: string, ctx: ProtectionContext): string | null {
+  const api = pathApiFor(ctx.platform);
+  for (const dir of ctx.ownWorkDirs ?? []) {
+    if (!isWithin(real, dir, ctx.platform)) {
+      if (isWithin(dir, real, ctx.platform)) return `it holds the folder this General works in: ${OWN_BY_HAND}`;
+      continue;
+    }
+    if (compareKey(real, ctx.platform) === compareKey(dir, ctx.platform)) {
+      return `it is the work folder of this General itself, which stays: only what lies below ${OWN_SCRATCH_NAMES.join(', ')} in it can be offered, or ${OWN_BY_HAND}`;
+    }
+    const scratchName = OWN_SCRATCH_NAMES.find((name) => isWithin(real, api.join(dir, name), ctx.platform));
+    if (!scratchName) {
+      return `it is part of this General's own work folder (rules, handbook, memory, missions, notes, tools, repo): only what lies below ${OWN_SCRATCH_NAMES.join(', ')} in it can be offered, or ${OWN_BY_HAND}`;
+    }
+    const scratch = api.join(dir, scratchName);
+    if (compareKey(real, ctx.platform) === compareKey(scratch, ctx.platform)) {
+      return `it is the scratch folder "${scratchName}" of this General itself, which stays: name what is inside it, or ${OWN_BY_HAND}`;
+    }
+    if (!verifiedScratch(dir, scratchName, ctx)) {
+      return `the scratch folder "${scratchName}" of this General is missing, is a link or does not resolve to itself, so nothing inside it is offered: ${OWN_BY_HAND}`;
+    }
+    for (const run of ctx.runtimeDirs ?? []) {
+      if (isWithin(real, run, ctx.platform) || isWithin(run, real, ctx.platform)) {
+        return `it is, or lies in, a folder Timon's tools use while they run (${api.basename(run)}: package downloads, browsers, a login): it can go once nothing runs, or ${OWN_BY_HAND}`;
+      }
+    }
+    for (const root of ctx.projectRoots) {
+      if (isWithin(real, root, ctx.platform)) return 'it lies inside a registered Timon project: remove the project first, or the person can delete it by hand';
+    }
+    return null; // strictly below a real scratch folder: allowed as far as this rule goes
   }
   return null;
 }
@@ -213,6 +282,29 @@ function identityOf(path: string): string {
 export type Inspection = { ok: true; snapshot: PathSnapshot } | { ok: false; reason: string };
 
 /**
+ * Extra checks for a path in the asking General's own work folder, which the pure rules cannot
+ * make: a link on the way that leads out of it, and a git repository the path sits in.
+ */
+function ownScratchRefusal(given: string, real: string, ctx: ProtectionContext, disk: DiskApi): string | null {
+  const own = ctx.ownWorkDirs ?? [];
+  if (own.length === 0) return null;
+  const inOwn = (p: string): boolean => own.some((d) => isWithin(p, d, ctx.platform));
+  if (inOwn(given) && !inOwn(real)) return `a folder on the way is a link or junction that leads out of the General's own work folder (it resolves to ${real}): a link is never followed`;
+  const api = pathApiFor(ctx.platform);
+  const scratch = (ctx.ownScratchDirs ?? []).find((s) => isWithin(real, s, ctx.platform) && compareKey(real, ctx.platform) !== compareKey(s, ctx.platform));
+  if (!scratch) return null;
+  if (api.basename(real) === '.git') return 'it is a git repository folder: repositories are never deleted this way';
+  // From the folder holding the path up to the scratch folder: a repository anywhere on the way keeps the path.
+  for (let dir = api.dirname(real); ; dir = api.dirname(dir)) {
+    let hasGit = true;
+    try { disk.lstat(api.join(dir, '.git')); } catch { hasGit = false; }
+    if (hasGit) return `it lies inside a git repository (${dir}): repositories are never deleted this way, the person can delete it by hand`;
+    if (compareKey(dir, ctx.platform) === compareKey(scratch, ctx.platform) || api.dirname(dir) === dir) break;
+  }
+  return null;
+}
+
+/**
  * Looks at one path the General named: refuses what must never go, and measures what would.
  * `limits` are the tests' way to see the bound without 20 000 files.
  */
@@ -237,6 +329,8 @@ export function inspectPath(
   if (again) return { ok: false, reason: `its real location is not allowed: ${again}` };
   const late = protectionRefusal(real, ctx);
   if (late) return { ok: false, reason: late };
+  const own = ownScratchRefusal(given, real, ctx, disk);
+  if (own) return { ok: false, reason: own };
   let st: Stats;
   try { st = disk.lstat(real); } catch { return { ok: false, reason: 'it does not exist' }; }
   if (st.isSymbolicLink()) return { ok: false, reason: 'it is a link or junction: a link is never followed or deleted' };

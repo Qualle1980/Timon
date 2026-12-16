@@ -184,3 +184,96 @@ test('changedSince: a replaced, grown or no longer empty path is not the one sho
   assert.match(changedSince(empty, { ...empty, files: 1, empty: false }) ?? '', /was empty/);
   assert.match(changedSince(base, { ...base, path: 'D:\\y' }) ?? '', /somewhere else/);
 });
+
+// The asking General's own work folder: only what lies strictly below its scratch folders may go.
+function ownFixture(): { cwd: string; ctx: (over?: Partial<ProtectionContext>) => ProtectionContext } {
+  const cwd = join(ROOT, `wg-${Math.random().toString(36).slice(2, 8)}`);
+  for (const dir of ['cache/receipts', 'cache/npm/_cacache', 'cache/grok-login', 'cache/ms-playwright', 'cache/provider-cache', 'cache/tmp/old', 'tmp/job', 'scratch', 'memory', 'missions', 'repo']) {
+    mkdirSync(join(cwd, ...dir.split('/')), { recursive: true });
+  }
+  writeFileSync(join(cwd, 'rules.md'), 'rules');
+  writeFileSync(join(cwd, 'cache', 'receipts', 'copy.pdf'), 'x');
+  writeFileSync(join(cwd, 'cache', 'tmp', 'old', 'note.txt'), 'x');
+  writeFileSync(join(cwd, 'tmp', 'job', 'a.txt'), 'x');
+  const runtime = ['npm', 'ms-playwright', 'provider-cache', 'grok-login'].map((n) => join(cwd, 'cache', n));
+  const ctx = (over: Partial<ProtectionContext> = {}): ProtectionContext => HERE({
+    ownWorkDirs: [cwd], ownScratchDirs: ['cache', 'tmp', 'scratch'].map((n) => join(cwd, n)), runtimeDirs: runtime, ...over,
+  });
+  return { cwd, ctx };
+}
+
+const reasonOf = (r: ReturnType<typeof inspectPath>): string => (r.ok ? '' : r.reason);
+
+test('own scratch: what lies below cache, tmp and scratch is offered (Wrong: the General can never clean up after itself)', () => {
+  const { cwd, ctx } = ownFixture();
+  for (const p of [join(cwd, 'cache', 'receipts'), join(cwd, 'cache', 'receipts', 'copy.pdf'), join(cwd, 'cache', 'tmp', 'old'), join(cwd, 'tmp', 'job')]) {
+    assert.equal(inspectPath(p, ctx()).ok, true, `${p}: ${reasonOf(inspectPath(p, ctx()))}`);
+  }
+});
+
+test('own scratch: the work folder, the scratch folders and everything else in it stay refused with a reason (Wrong: the exception swallows the rule)', () => {
+  const { cwd, ctx } = ownFixture();
+  for (const p of [cwd, join(cwd, 'cache'), join(cwd, 'tmp'), join(cwd, 'scratch'), join(cwd, 'rules.md'), join(cwd, 'memory'), join(cwd, 'missions'), join(cwd, 'repo')]) {
+    const r = inspectPath(p, ctx());
+    assert.equal(r.ok, false, p);
+    assert.match(reasonOf(r), /by hand|which stays|holds the folder/, p);
+  }
+});
+
+test('own scratch: a folder that holds the work folder is refused (Wrong: deleting the parent takes the General with it)', () => {
+  const { cwd, ctx } = ownFixture();
+  assert.match(reasonOf(inspectPath(join(cwd, '..'), ctx({ env: { LOCALAPPDATA: join(ROOT, 'nowhere') } }))), /holds/);
+});
+
+test('own scratch: the runtime folders in cache are refused with everything inside them (Wrong: a login or the npm cache goes)', () => {
+  const { cwd, ctx } = ownFixture();
+  for (const p of ['npm', 'ms-playwright', 'provider-cache', 'grok-login', 'npm/_cacache']) {
+    const r = inspectPath(join(cwd, 'cache', ...p.split('/')), ctx());
+    assert.equal(r.ok, false, p);
+    assert.match(reasonOf(r), /tools use while they run/, p);
+  }
+});
+
+test('own scratch: another running mission stays protected inside the scratch folder, and so does a mission in the same folder (Wrong: the exception opens a busy folder)', () => {
+  const { cwd, ctx } = ownFixture();
+  const helper = join(cwd, 'cache', 'receipts');
+  assert.equal(inspectPath(join(helper, 'copy.pdf'), ctx({ workDirs: [helper] })).ok, false);
+  assert.match(reasonOf(inspectPath(helper, ctx({ workDirs: [helper] }))), /another running mission/);
+  assert.equal(inspectPath(join(cwd, 'cache', 'receipts'), ctx({ workDirs: [cwd] })).ok, false, 'a second mission in the very same folder');
+});
+
+test('own scratch: a registered project or a git repository inside the scratch folder is refused (Wrong: a project is deleted as a leftover)', () => {
+  const { cwd, ctx } = ownFixture();
+  const proj = join(cwd, 'cache', 'receipts');
+  assert.equal(inspectPath(join(proj, 'copy.pdf'), ctx({ projectRoots: [proj] })).ok, false, 'a file inside a project');
+  assert.match(reasonOf(inspectPath(join(proj, 'copy.pdf'), ctx({ projectRoots: [proj] }))), /registered/);
+  const repo = join(cwd, 'tmp', 'clone');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  mkdirSync(join(repo, 'src'));
+  assert.match(reasonOf(inspectPath(repo, ctx())), /git repository/);
+  assert.match(reasonOf(inspectPath(join(repo, 'src'), ctx())), /inside a git repository/);
+});
+
+test('own scratch: a link in the scratch folder, and a path through one, is refused (Wrong: a link out of the scratch folder is followed)', () => {
+  const { cwd, ctx } = ownFixture();
+  const outside = join(ROOT, `outside-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(join(outside, 'inner'), { recursive: true });
+  const link = join(cwd, 'cache', 'out-link');
+  symlinkSync(outside, link, 'junction');
+  assert.match(reasonOf(inspectPath(link, ctx())), /link or junction/);
+  const through = inspectPath(join(link, 'inner'), ctx());
+  assert.equal(through.ok, false);
+  assert.match(reasonOf(through), /leads out/);
+});
+
+test('own scratch: a scratch folder that is itself a link offers nothing (Wrong: the exception trusts a link as scratch)', () => {
+  const { cwd, ctx } = ownFixture();
+  const noScratch = ctx({ ownScratchDirs: [join(cwd, 'tmp')] });
+  assert.match(reasonOf(inspectPath(join(cwd, 'cache', 'receipts'), noScratch)), /missing, is a link/);
+});
+
+test('own scratch: without an own folder the rules are as before (Wrong: the exception leaks into other contexts)', () => {
+  const { cwd } = ownFixture();
+  assert.equal(inspectPath(join(cwd, 'cache', 'receipts'), HERE({ workDirs: [cwd] })).ok, false);
+  assert.equal(inspectPath(join(cwd, 'cache', 'receipts'), HERE()).ok, true, 'a folder nobody protects');
+});
