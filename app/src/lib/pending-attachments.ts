@@ -208,6 +208,22 @@ export function removePendingAttachments(box: string, ids?: readonly string[]): 
   if (kept.length !== items.length) write(box, kept);
 }
 
+/** Moves a box to the conversation that opens in its place, after what waits
+ *  there. An item past the target's limits stays where it was. */
+export function movePendingAttachments(from: string, to: string): void {
+  if (!from || !to || from === to) return;
+  let target = read(to);
+  const moved = new Set<string>();
+  for (const item of read(from)) {
+    if (target.length >= MAX_BOX_ITEMS || totalBytes(target) + item.size > MAX_BOX_BYTES) continue;
+    target = [...target, item];
+    moved.add(item.id);
+  }
+  if (moved.size === 0) return;
+  write(to, target);
+  removePendingAttachments(from, [...moved]);
+}
+
 export function subscribePendingAttachments(box: string, listener: () => void): () => void {
   read(box);
   let set = listeners.get(box);

@@ -211,11 +211,12 @@ import { t as i18n } from '@/lib/i18n';
 import { regionalTag } from '@/lib/intl';
 import { BRAND } from '@/lib/brand';
 import { formatMsgTime } from '@/lib/message-time';
-import { draftKey, loadDraft, saveDraft, useComposerDraft } from '@/lib/composer-draft';
+import { draftKey, loadDraft, moveDraft, saveDraft, useComposerDraft } from '@/lib/composer-draft';
 import {
   attachmentPreviewUrl,
   attachmentsForTurn,
   listPendingAttachments,
+  movePendingAttachments,
   removePendingAttachments,
 } from '@/lib/pending-attachments';
 import { anchorRevealing, anchorToPin, olderAnchor, THREAD_WINDOW_STEP, threadWindowStart } from '@/lib/thread-window';
@@ -1890,9 +1891,12 @@ export function ChatClient({
   const [projectChatUnopened, setProjectChatUnopened] = useState(false);
   /** Bumped by "try again": the bind effect looks the project's chat up once more. */
   const [projectLookupRound, setProjectLookupRound] = useState(0);
+  /** "Try again" was pressed: what was written meanwhile is for the project's chat. */
+  const retryCarriesDraft = useRef(false);
   const retryProjectLookup = useCallback(() => {
     // The person asked for the project's chat: that overrides an earlier keystroke.
     bindEngaged.current = false;
+    retryCarriesDraft.current = true;
     setProjectLookupRound((n) => n + 1);
   }, []);
   /** `contextPrefix` already joined to a turn: it belongs to the thread, not
@@ -3279,6 +3283,9 @@ export function ChatClient({
   // was skipped and the view stayed on the old conversation.
   useEffect(() => {
     let cancelled = false;
+    // Only the run the retry starts: picking another project afterwards takes no text along.
+    const carriesDraft = retryCarriesDraft.current;
+    retryCarriesDraft.current = false;
     // A bind still reading history cannot open a stream after this.
     const dropBind = () => {
       bindGeneration.current += 1;
@@ -3342,6 +3349,13 @@ export function ChatClient({
         void refreshMissions();
         if (latest) {
           setProjectChatUnopened(false);
+          if (carriesDraft) {
+            // Before the bind names the new draft owner, which reads its draft at once.
+            // Images and files attached here are not per conversation: they stay on screen.
+            const opened = draftKey(hostAgentId, latest.id);
+            moveDraft(draftOwnerRef.current, opened);
+            movePendingAttachments(draftOwnerRef.current, opened);
+          }
           await bindMission(latest.id);
           return;
         }

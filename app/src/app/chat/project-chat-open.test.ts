@@ -33,6 +33,12 @@ test('leaving a card while its history loads opens no event stream afterwards', 
   assert.match(chat, /alive\.current = false/);
 });
 
+test('"try again" takes what was written along, before the project chat is bound', () => {
+  assert.match(chat, /retryCarriesDraft\.current = true;/);
+  assert.match(chat, /const carriesDraft = retryCarriesDraft\.current;\s*retryCarriesDraft\.current = false;/);
+  assert.match(chat, /if \(carriesDraft\) \{[\s\S]*?moveDraft\(draftOwnerRef\.current, opened\);\s*movePendingAttachments\(draftOwnerRef\.current, opened\);\s*\}\s*await bindMission\(latest\.id\);/);
+});
+
 test('"try again" looks the project chat up once more, and the unmount flag is cleared before the bind cleanup runs', () => {
   assert.match(chat, /\[hostAgentId, missionParam, bindProject, projectLookupRound\]/);
   assert.match(chat, /onClick=\{retryProjectLookup\}/);
