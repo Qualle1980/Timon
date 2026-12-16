@@ -55,6 +55,25 @@
       "skillSave": "Opslaan",
       "skillApprove": "Goedkeuren",
       "skillRevoke": "Intrekken"
+    },
+    "needsYou": {
+      "title": "Heeft je nodig",
+      "none": "Er wacht nu niets op je",
+      "loading": "Lezen…",
+      "unreadable": "Wat op je wacht kon niet worden gelezen.",
+      "group": {
+        "permissions": "Machtigingen · {count}",
+        "rules": "Geheugenregels · {count}",
+        "blocked": "Geblokkeerde taken · {count}",
+        "leftovers": "Resten · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# rest} other {# resten}}, {size}",
+        "folder": "map",
+        "file": "bestand",
+        "askGeneral": "Vraag de Generaal",
+        "dismiss": "Sluiten"
+      }
     }
   }
 }

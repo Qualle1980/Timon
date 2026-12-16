@@ -42,8 +42,8 @@ export type PathDeleteRequest =
 export type PathDeleteCardItem = Omit<PathSnapshot, 'identity' | 'longestPath'>;
 
 export type PathDeleteDeps = {
-  /** `asking`: the mission whose own work folder gets the scratch exception (`path-delete-rules.ts`). */
-  context: (asking?: { missionId: string }) => ProtectionContext;
+  /** `asking`: whose own work folder gets the scratch exception (`path-delete-rules.ts`). */
+  context: (asking?: ProtectionAsking) => ProtectionContext;
   disk: DiskApi;
   trash: TrashFn;
   preflight: (items: TrashItem[]) => Promise<TrashOutcome[]>;
@@ -64,12 +64,20 @@ function isRealFolder(path: string): boolean {
 }
 
 /**
- * Everything the rules compare against, read when it is needed. `asking`: the mission that asks.
- * Its own work folder is not in `workDirs` (every other running mission's is) but in `ownWorkDirs`,
- * where only what lies below its scratch folders may go. A second running mission in the very same
- * folder still protects all of it.
+ * Who gets the scratch exception in `ownWorkDirs`.
+ * - `{ missionId }`: the asking General mission (its cwd), as before.
+ * - `{ ownWorkDir }`: a configured work folder when no mission asks (the evening list): same
+ *   scratch rules, never a wider exception. Running missions still fill `workDirs`.
  */
-export function buildProtectionContext(asking?: { missionId: string }): ProtectionContext {
+export type ProtectionAsking = { missionId: string } | { ownWorkDir: string };
+
+/**
+ * Everything the rules compare against, read when it is needed. `asking`: the mission that asks,
+ * or a work folder when the evening run lists with no mission. That folder is not in `workDirs`
+ * (every other running mission's is) but in `ownWorkDirs`, where only what lies below its scratch
+ * folders may go. A second running mission in the very same folder still protects all of it.
+ */
+export function buildProtectionContext(asking?: ProtectionAsking): ProtectionContext {
   const platform = process.platform;
   const withReal = (paths: string[]): string[] => {
     const out = new Set<string>();
@@ -85,13 +93,15 @@ export function buildProtectionContext(asking?: { missionId: string }): Protecti
   for (const row of dbApi.listProjectRows()) if (row.cwd) projectRoots.push(row.cwd);
   const workDirs: string[] = [];
   const ownDirs: string[] = [];
+  const askingMissionId = asking && 'missionId' in asking ? asking.missionId : undefined;
   for (const m of dbApi.listRunningMissions()) {
     let dir: string | undefined;
     if (m.cwd_override) dir = m.cwd_override;
     else { try { dir = loadConfig(m.agent_name).cwd; } catch { /* the agent is gone: nothing to protect */ } }
     if (!dir) continue;
-    (asking && m.id === asking.missionId ? ownDirs : workDirs).push(dir);
+    (askingMissionId && m.id === askingMissionId ? ownDirs : workDirs).push(dir);
   }
+  if (asking && 'ownWorkDir' in asking && asking.ownWorkDir) ownDirs.push(asking.ownWorkDir);
   const ownWorkDirs = withReal(ownDirs);
   const api = pathApiFor(platform);
   // The folders Timon itself creates in a work folder's cache come from the code that creates them.

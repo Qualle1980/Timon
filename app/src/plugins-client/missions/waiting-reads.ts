@@ -18,6 +18,7 @@ import { apiErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { subscribePendingPermissionChanges } from '@/lib/pending-permission-events';
 import type { NeedsYouSource } from '@/lib/needs-you';
+import type { LeftoversNotice, LeftoversPayload } from '@/lib/own-scratch-leftovers';
 import type { ApprovalCard, ApprovalMission } from '@/lib/pending-approvals';
 import { sseOn } from '@/lib/sse-stream';
 import { acceptedLine, decisionUrl, type MemoryProposal } from '../memory/proposal-view';
@@ -133,4 +134,51 @@ export function useRuleProposals(): RuleProposals {
   }, []);
 
   return { rules, source, decide };
+}
+
+export type LeftoversRead = {
+  notice: LeftoversNotice | null;
+  /** The main agent the person hands the leftovers to. */
+  generalAgent: string | null;
+  /** A refused read (not the owner) is an answer: no leftover line. */
+  source: NeedsYouSource;
+  /** Puts the line away; a failure says so in a toast and the line stays. */
+  dismiss: () => Promise<void>;
+};
+
+/** The evening run's forgotten leftovers; entries deleted meanwhile drop out with the next read. */
+export function useLeftoversNotice(): LeftoversRead {
+  const [payload, setPayload] = useState<LeftoversPayload>({ notice: null, generalAgent: null });
+  const [source, setSource] = useState<NeedsYouSource>('loading');
+
+  useEffect(() => {
+    let alive = true;
+    async function refresh() {
+      try {
+        const r = await fetch('/api/ui/own-scratch-leftovers', { cache: 'no-store' });
+        const refused = r.status === 401 || r.status === 403;
+        if (!r.ok && !refused) throw new Error(String(r.status));
+        const next = refused ? { notice: null, generalAgent: null } : (await r.json()) as LeftoversPayload;
+        if (alive) { setPayload(next); setSource('ready'); }
+      } catch {
+        if (alive) setSource((s) => (s === 'loading' ? 'failed' : s));
+      }
+    }
+    void refresh();
+    const poll = setInterval(() => { void refresh(); }, POLL_MS);
+    return () => { alive = false; clearInterval(poll); };
+  }, []);
+
+  const dismiss = useCallback(async () => {
+    try {
+      const r = await fetch('/api/ui/own-scratch-leftovers/dismiss', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+      });
+      // 404: put away or cleared elsewhere already, which is what was asked.
+      if (!r.ok && r.status !== 404) throw new Error(apiErrorMessage(await r.json().catch(() => ({})), { status: r.status }));
+      setPayload((p) => ({ ...p, notice: null }));
+    } catch (e) { toast.error((e as Error).message); }
+  }, []);
+
+  return { ...payload, source, dismiss };
 }

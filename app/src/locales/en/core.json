@@ -2422,7 +2422,7 @@
     },
     "needsYou": {
       "title": "Needs you",
-      "description": "Everything that waits on you, live and in one place: the permission cards of running missions, the memory rule proposals and the blocked tasks with their reason; one count for all."
+      "description": "Everything that waits on you, live and in one place: the permission cards of running missions, the memory rule proposals, the blocked tasks with their reason, and forgotten leftovers from the evening run; one count for all."
     },
     "blockers": {
       "title": "Blocked",

@@ -2692,7 +2692,7 @@
     },
     "needsYou": {
       "title": "Braucht dich",
-      "description": "Alles, was auf dich wartet, live an einem Ort: die offenen Freigaben laufender Missionen, die Merkregel-Vorschläge und die blockierten Tasks mit ihrem Grund; eine Zahl für alles."
+      "description": "Alles, was auf dich wartet, live an einem Ort: die offenen Freigaben laufender Missionen, die Merkregel-Vorschläge, die blockierten Tasks mit ihrem Grund und vergessene Reste vom Abendlauf; eine Zahl für alles."
     },
     "blockers": {
       "title": "Blocker",

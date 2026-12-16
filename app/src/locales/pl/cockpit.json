@@ -55,6 +55,25 @@
       "skillSave": "Zapisz",
       "skillApprove": "Zatwierdź",
       "skillRevoke": "Cofnij"
+    },
+    "needsYou": {
+      "title": "Potrzebuje cię",
+      "none": "Nic teraz na ciebie nie czeka",
+      "loading": "Odczyt…",
+      "unreadable": "Nie udało się odczytać tego, co na ciebie czeka.",
+      "group": {
+        "permissions": "Uprawnienia · {count}",
+        "rules": "Reguły pamięci · {count}",
+        "blocked": "Zablokowane zadania · {count}",
+        "leftovers": "Pozostałości · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# pozostałość} other {# pozostałości}}, {size}",
+        "folder": "folder",
+        "file": "plik",
+        "askGeneral": "Zapytaj Generała",
+        "dismiss": "Odrzuć"
+      }
     }
   }
 }

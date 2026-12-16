@@ -14,6 +14,7 @@ import { registerGeneralPlanRoutes } from './plan-routes.js';
 import { registerBriefingRoutes } from './briefing-routes.js';
 import { registerPreviewRoutes } from './preview-routes.js';
 import { registerPathDeleteRoutes } from './path-delete-routes.js';
+import { registerOwnScratchRoutes } from './own-scratch-routes.js';
 import { registerLessonRoutes } from './lessons-routes.js';
 import { startDailyBriefing } from '../../daily-briefing.js';
 import { watchEvaluations } from '../../evaluation.js';
@@ -35,6 +36,7 @@ export function apply(ctx: Context): void {
   registerBriefingRoutes(ctx.http.router());
   registerPreviewRoutes(ctx.http.router());
   registerPathDeleteRoutes(ctx.http.router());
+  registerOwnScratchRoutes(ctx.http.router());
   registerLessonRoutes(ctx.http.router());
   registerEvaluationRoutes(ctx.http.router());
   ctx.effect(() => startGeneralQueue());

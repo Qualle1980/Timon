@@ -192,6 +192,55 @@ test('steps run in order; probe flag reaches the contract; hold blocks dispatch'
   assert.equal(ready.probe, true);
 });
 
+test('cleanup stores leftover entries in the step result and never deletes them', async () => {
+  const leftoverPath = join(process.env.TIMON_HOME!, 'scratch-keep');
+  mkdirSync(leftoverPath, { recursive: true });
+  writeFileSync(join(leftoverPath, 'a'), 'x');
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => ({ detail: 'ok', done: 0, total: 0 }),
+    runCleanup: async () => ({
+      detail: 'mission purge done; 1 leftover, 1 KB',
+      leftovers: {
+        workDir: process.env.TIMON_HOME!,
+        listedAt: Date.now(),
+        entries: [{
+          path: leftoverPath, name: 'scratch-keep', kind: 'directory' as const, files: 1, dirs: 0, bytes: 1,
+          empty: false, mtimeMs: 0, age: 'forgotten' as const, under: 'scratch',
+        }],
+        forgotten: [{
+          path: leftoverPath, name: 'scratch-keep', kind: 'directory' as const, files: 1, dirs: 0, bytes: 1,
+          empty: false, mtimeMs: 0, age: 'forgotten' as const, under: 'scratch',
+        }],
+        forgottenCount: 1,
+        forgottenBytes: 1,
+        recentCount: 0,
+        truncated: false,
+      },
+    }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'ok', timedOut: false }),
+    runBackup: async () => {
+      const out = join(process.env.TIMON_HOME!, 'backups', 'leftover.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => false,
+    judgeOn: () => false,
+    advanceBackupNextRun: () => undefined,
+  });
+  const started = await startWorkdayEnd({ probe: true });
+  assert.equal(started.ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'run becomes ready');
+  const cleanup = latestWorkdayRun()!.steps.find((s) => s.id === 'cleanup')!;
+  assert.equal(cleanup.state, 'done');
+  assert.equal(cleanup.result?.leftovers?.forgottenCount, 1);
+  assert.ok(existsSync(join(leftoverPath, 'a')), 'cleanup listed only; files stay');
+});
+
 test('a failed or timed-out step does not stop the run', async () => {
   const order: string[] = [];
   setWorkdayEndDepsForTest({

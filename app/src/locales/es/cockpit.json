@@ -55,6 +55,25 @@
       "skillSave": "Guardar",
       "skillApprove": "Aprobar",
       "skillRevoke": "Revocar"
+    },
+    "needsYou": {
+      "title": "Te necesita",
+      "none": "Nada te espera ahora",
+      "loading": "Leyendo…",
+      "unreadable": "No se pudo leer lo que te espera.",
+      "group": {
+        "permissions": "Permisos · {count}",
+        "rules": "Reglas de memoria · {count}",
+        "blocked": "Tareas bloqueadas · {count}",
+        "leftovers": "Restos · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, one {# resto} other {# restos}}, {size}",
+        "folder": "carpeta",
+        "file": "archivo",
+        "askGeneral": "Preguntar al General",
+        "dismiss": "Descartar"
+      }
     }
   }
 }

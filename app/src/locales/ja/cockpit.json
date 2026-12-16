@@ -55,6 +55,25 @@
       "skillSave": "保存",
       "skillApprove": "承認",
       "skillRevoke": "取り消し"
+    },
+    "needsYou": {
+      "title": "対応が必要",
+      "none": "いま待つものはありません",
+      "loading": "読み込み中…",
+      "unreadable": "待ち項目を読めませんでした。",
+      "group": {
+        "permissions": "許可 · {count}",
+        "rules": "メモリ規則 · {count}",
+        "blocked": "ブロック中のタスク · {count}",
+        "leftovers": "残り · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, other {残り # 件}}、{size}",
+        "folder": "フォルダ",
+        "file": "ファイル",
+        "askGeneral": "ジェネラルに頼む",
+        "dismiss": "閉じる"
+      }
     }
   }
 }

@@ -55,6 +55,25 @@
       "skillSave": "저장",
       "skillApprove": "승인",
       "skillRevoke": "철회"
+    },
+    "needsYou": {
+      "title": "도움이 필요함",
+      "none": "지금 기다리는 항목이 없습니다",
+      "loading": "읽는 중…",
+      "unreadable": "기다리는 항목을 읽을 수 없습니다.",
+      "group": {
+        "permissions": "권한 · {count}",
+        "rules": "메모리 규칙 · {count}",
+        "blocked": "차단된 작업 · {count}",
+        "leftovers": "남은 항목 · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, other {남은 항목 #개}}, {size}",
+        "folder": "폴더",
+        "file": "파일",
+        "askGeneral": "장군에게 요청",
+        "dismiss": "닫기"
+      }
     }
   }
 }

@@ -50,6 +50,25 @@
       "skillSave": "保存",
       "skillApprove": "批准",
       "skillRevoke": "撤销"
+    },
+    "needsYou": {
+      "title": "需要你",
+      "none": "现在没有等待你的事项",
+      "loading": "读取中…",
+      "unreadable": "无法读取等待你的事项。",
+      "group": {
+        "permissions": "权限 · {count}",
+        "rules": "记忆规则 · {count}",
+        "blocked": "已阻塞任务 · {count}",
+        "leftovers": "残留 · {count}"
+      },
+      "leftovers": {
+        "summary": "{count, plural, other {# 项残留}}，{size}",
+        "folder": "文件夹",
+        "file": "文件",
+        "askGeneral": "请将军处理",
+        "dismiss": "忽略"
+      }
     }
   }
 }

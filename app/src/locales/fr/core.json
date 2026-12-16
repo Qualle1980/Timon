@@ -2422,7 +2422,7 @@
     },
     "needsYou": {
       "title": "Attend votre réponse",
-      "description": "Tout ce qui vous attend, en direct et au même endroit : les cartes d’autorisation des missions en cours, les propositions de règles de mémoire et les tâches bloquées avec leur raison ; un seul compte pour tout."
+      "description": "Tout ce qui vous attend, en direct et au même endroit : les cartes d’autorisation des missions en cours, les propositions de règles de mémoire, les tâches bloquées avec leur raison et les restes oubliés de la soirée ; un seul compte pour tout."
     },
     "blockers": {
       "title": "Bloquées",

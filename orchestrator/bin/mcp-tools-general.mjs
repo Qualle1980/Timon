@@ -36,6 +36,15 @@ const step = {
 
 export const tools = [
   {
+    name: 'own_scratch_list',
+    title: 'List own scratch leftovers',
+    description:
+      'General only, read-only. After the person confirms a project is finished, call this to list the leftovers in your own cache, tmp and scratch folders (and the children of cache/tmp) that path_delete would accept. '
+      + 'Then ask with ONE path_delete card for the paths of that finished work — never without the card, never for a file the person brought in or the project\'s real data. '
+      + 'Entries marked recent are younger than 24 hours; prefer forgotten ones. Listing deletes nothing. Runtime folders, running missions, links, repositories and projects never appear.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
     name: 'path_delete',
     title: 'Delete folders or files',
     description:
@@ -43,7 +52,7 @@ export const tools = [
       + 'Opens an approval card only the person answers: that card IS their OK. Returns waiting_for_person at once; DELETE-ANSWER wakes you with the result per path. '
       + 'On a yes Timon moves exactly these paths to the Recycle Bin (restorable, never deleted for good) and checks that they are gone. '
       + 'Refused before any card: disk roots, system and profile folders, Timon\'s own home, registered projects and git repositories, links, folders another running mission works in, your own work folder (only what lies BELOW its cache, tmp or scratch folder can be offered, never the folder itself, never cache/npm, ms-playwright, provider-cache, grok-login, nor a project or repository inside it), wildcards, relative or network paths. A refusal says why and what the person can do. '
-      + 'Name the paths exactly as the person said, absolute, 1 to 20 per call.',
+      + 'Name the paths exactly as the person said, absolute, 1 to 20 per call. After a finished project, list first with own_scratch_list, then call this once with those paths.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -190,7 +199,7 @@ export const GENERAL_READ_TOOLS = Object.freeze([
 export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
 // The General's final word on a review (accept or send back, with its reason on record).
 export const REVIEW_TOOLS = Object.freeze(['review_decide']);
-export const GENERAL_ONLY_TOOLS = Object.freeze(['path_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -211,7 +220,7 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze([
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['path_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the
@@ -228,6 +237,9 @@ function pick(args, keys) {
 }
 
 export const handlers = {
+  async own_scratch_list(_args, { call }) {
+    return await call('GET', '/api/general/own-scratch');
+  },
   async path_delete(args, { call }) {
     return await call('POST', '/api/general/path-delete', pick(args, ['paths', 'reason']));
   },

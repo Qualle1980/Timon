@@ -11,6 +11,7 @@ import {
   type WorkdayRunState,
   type WorkdayStep,
   type WorkdayStepId,
+  type WorkdayStepResult,
   type WorkdayStepState,
 } from './workday-end-types.js';
 
@@ -67,6 +68,44 @@ function emptySteps(): WorkdayStep[] {
   }));
 }
 
+function parseStepResult(raw: unknown): WorkdayStepResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const leftovers = (raw as { leftovers?: unknown }).leftovers;
+  if (!leftovers || typeof leftovers !== 'object') return null;
+  const L = leftovers as Record<string, unknown>;
+  const entriesRaw = Array.isArray(L.entries) ? L.entries : [];
+  const entries = [];
+  for (const item of entriesRaw.slice(0, 100)) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    if (typeof e.path !== 'string' || typeof e.name !== 'string') continue;
+    if (e.kind !== 'file' && e.kind !== 'directory') continue;
+    if (e.age !== 'recent' && e.age !== 'forgotten') continue;
+    entries.push({
+      path: e.path,
+      name: e.name,
+      kind: e.kind as 'file' | 'directory',
+      bytes: typeof e.bytes === 'number' ? e.bytes : 0,
+      age: e.age as 'recent' | 'forgotten',
+      under: typeof e.under === 'string' ? e.under : '',
+      mtimeMs: typeof e.mtimeMs === 'number' ? e.mtimeMs : 0,
+      files: typeof e.files === 'number' ? e.files : 0,
+      dirs: typeof e.dirs === 'number' ? e.dirs : 0,
+      empty: e.empty === true,
+    });
+  }
+  return {
+    leftovers: {
+      forgottenCount: typeof L.forgottenCount === 'number' ? L.forgottenCount : entries.length,
+      forgottenBytes: typeof L.forgottenBytes === 'number' ? L.forgottenBytes : 0,
+      recentCount: typeof L.recentCount === 'number' ? L.recentCount : 0,
+      truncated: L.truncated === true,
+      workDir: typeof L.workDir === 'string' ? L.workDir : null,
+      entries,
+    },
+  };
+}
+
 function parseSteps(raw: string): WorkdayStep[] {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -78,6 +117,7 @@ function parseSteps(raw: string): WorkdayStep[] {
       const id = row.id;
       if (typeof id !== 'string' || !(WORKDAY_END_STEPS as readonly string[]).includes(id)) continue;
       const state = typeof row.state === 'string' ? row.state as WorkdayStepState : 'waiting';
+      const result = parseStepResult(row.result);
       byId.set(id, {
         id: id as WorkdayStepId,
         state,
@@ -86,6 +126,7 @@ function parseSteps(raw: string): WorkdayStep[] {
         detail: typeof row.detail === 'string' ? row.detail.slice(0, 400) : '',
         done: typeof row.done === 'number' && Number.isFinite(row.done) ? row.done : null,
         total: typeof row.total === 'number' && Number.isFinite(row.total) ? row.total : null,
+        ...(result ? { result } : {}),
       });
     }
     return WORKDAY_END_STEPS.map((id) => byId.get(id) ?? {
