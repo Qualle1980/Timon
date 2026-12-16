@@ -20,7 +20,12 @@
       "resize": "Zmień rozmiar {title}",
       "centerZone": "Środek kokpitu",
       "leftRail": "Lewa szyna kokpitu",
-      "rightRail": "Prawa szyna kokpitu"
+      "rightRail": "Prawa szyna kokpitu",
+      "activity": {
+        "externalRunning": "W toku",
+        "externalTesting": "Sprawdza",
+        "externalRevising": "Poprawia"
+      }
     },
     "lessons": {
       "title": "Uczenie",

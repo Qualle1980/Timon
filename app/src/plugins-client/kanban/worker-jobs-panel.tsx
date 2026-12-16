@@ -35,6 +35,7 @@ import {
   formatWorkerJobTokens,
   formatWorkerJobUsd,
   workerJobCards,
+  workerJobChatMission,
   workerJobOverdue,
   workerJobQuietMinutes,
   type WorkerJobCard,
@@ -385,7 +386,7 @@ export function WorkerJobCardRow({
       )}
     >
       <ChatLink
-        href={chatHref(card.agent, card.missionId)}
+        href={chatHref(card.agent, workerJobChatMission(card))}
         title={card.generalHelpers ? t('workerJobs.openGeneral') : t('workerJobs.open')}
         className="block px-3 pt-2 pb-1"
       >

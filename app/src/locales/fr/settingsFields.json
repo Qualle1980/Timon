@@ -5,6 +5,10 @@
       "description": "Les messages, appels d’outils et sorties d’une mission inactive depuis plus longtemps sont effacés pour de bon, archives comprises, une fois par jour. La mission reste dans la liste avec son titre. Une mission en cours, ou dont une tâche ouverte a encore besoin, garde tout son historique. 0 garde tout.",
       "unit": "jours"
     },
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "Dossier d'état des assistants externes",
+      "description": "Dossier des fichiers d'état des assistants lancés hors de Timon, un fichier par exécution, nommé par son identifiant. Vide (le défaut) désactive la lecture : Timon n'ouvre aucun dossier. Une exécution n'apparaît que tant que son fichier la dit au travail et que son processus est vivant. Seule une personne connectée peut modifier ce réglage."
+    },
     "TIMON_LEARNINGS_RETENTION_DAYS": {
       "label": "Conservation des faits bruts de la mémoire",
       "description": "Les faits bruts notés par les agents après leurs missions (learnings, et les fichiers learnings.jsonl de chaque agent) plus anciens que cette durée sont effacés pour de bon, une fois par jour. Les règles de mémoire ne sont pas touchées. 0 garde tout.",
