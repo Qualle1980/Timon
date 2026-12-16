@@ -27,6 +27,7 @@ import {
   type SkippedAttachment,
 } from './chat-attachments.js';
 import { defaultBackendName } from './backends/index.js';
+import { knownSpawnProject, withProjectContext } from './spawn-project-context.js';
 import { attachmentsRefusal } from './backends/capabilities.js';
 import { isPersonAuth, rejectIfDenied } from './users/identity.js';
 import { anonymousCallerIsPerson } from './users/setup-token.js';
@@ -96,6 +97,12 @@ type SpawnBody = {
   reasoning_effort?: string | null;
   /** Per-mission override of the backend (claude / codex). */
   backend_override?: string | null;
+  /**
+   * The existing project this conversation is opened for (the cockpit's blank General chat after
+   * a project was created by hand). Only told to the agent in the first turn: an unknown slug is
+   * ignored, a project is never created from it.
+   */
+  project?: string;
   /** Display name set by the launcher (`title_source = 'preset'`); absent, a
    *  conversation gets a generated title at the end of its first turn. */
   title?: string | null;
@@ -309,13 +316,16 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
       if (reservedKey) releaseIdempotent({ scope: 'spawn', owner, key: reservedKey, missionId });
       throw err;
     }
-    const mission = turn.text;
-    if (!mission.trim()) {
+    if (!turn.text.trim()) {
       discardChatAttachments(persisted);
       if (reservedKey) releaseIdempotent({ scope: 'spawn', owner, key: reservedKey, missionId });
       res.status(400).json(apiError('spawn_fields_required', SPAWN_CONTENT_REQUIRED));
       return;
     }
+    // Checked after the empty test: the project block must not make an empty message look like content.
+    const startProject = knownSpawnProject(body.project);
+    const withProject = startProject ? withProjectContext(turn, startProject) : turn;
+    const mission = withProject.text;
     const source = body.source_channel
       ? { channel: body.source_channel, meta: body.source_meta }
       : undefined;
@@ -330,7 +340,7 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
         explicitResume:
           'resume_session_id' in body ? body.resume_session_id ?? null : undefined,
         images: body.images,
-        presentation: turn.presentation,
+        presentation: withProject.presentation,
         extraSkills: body.extra_skills,
         extraMcpServers: body.extra_mcp_servers,
         extraAllowedTools: body.extra_allowed_tools,
