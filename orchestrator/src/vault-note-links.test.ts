@@ -233,3 +233,15 @@ test('an added link keeps the trust of the note: an agent note stays an agent no
   const after = JSON.parse(readFileSync(join(process.env.TIMON_HOME!, 'vault', 'agent-written.json'), 'utf8')) as Record<string, string>;
   assert.equal(after['inbox/by-agent.md'], hash('inbox/by-agent.md'));
 });
+
+test('a tag naming a project is a reason, spelled like its folder; another claimed project wins', () => {
+  const vault = tempVault();
+  writeNote(vault, '60-Projekte/Acme/00_INDEX.md', '# Acme\n');
+  writeNote(vault, 'inbox/inline.md', '---\ntags: [acme, lesson]\n---\n# A\n');
+  writeNote(vault, 'inbox/listed.md', '---\ntags:\n  - lesson\n  - acme\nkind: fact\n---\n# B\n');
+  writeNote(vault, 'inbox/other.md', '---\ntags: [acme]\ngilt_fuer: beta\n---\n# C\n');
+  const at = (p: string) => runNoteLinks({ root: vault, write: false }).items.find((i) => i.path === p);
+  assert.equal(at('inbox/inline.md')?.link, '60-Projekte/Acme/00_INDEX');
+  assert.equal(at('inbox/listed.md')?.link, '60-Projekte/Acme/00_INDEX');
+  assert.equal(at('inbox/other.md')?.action, 'left_without_reason');
+});

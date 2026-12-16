@@ -28,7 +28,6 @@ test('safe project names and index paths', () => {
   assert.equal(isSafeProjectName('.hidden'), false);
   assert.equal(isSafeProjectName('a/b'), false);
   assert.equal(projectIndexRel('Acme'), '60-Projekte/Acme/00_INDEX.md');
-  assert.equal(projectIndexWikilink('Acme'), '60-Projekte/Acme/00_INDEX');
 });
 
 test('resolveProjectIndex only when the file exists inside the vault', () => {
@@ -39,6 +38,7 @@ test('resolveProjectIndex only when the file exists inside the vault', () => {
   const hit = resolveProjectIndex(root, 'Acme');
   assert.ok(hit);
   assert.equal(hit.rel, '60-Projekte/Acme/00_INDEX.md');
+  assert.equal(projectIndexWikilink(root, 'acme'), '60-Projekte/Acme/00_INDEX', 'the folder gives the spelling');
 });
 
 test('project from path and front matter', () => {

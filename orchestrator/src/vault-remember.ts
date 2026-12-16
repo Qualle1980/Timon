@@ -8,7 +8,7 @@
  */
 import { existsSync } from 'node:fs';
 import { VaultError, atomicWrite, recordAgentWrite, resolveVaultNote, scanForSecrets } from './vault.js';
-import { isSafeProjectName, projectIndexWikilink, resolveProjectIndex } from './vault-project-index.js';
+import { isSafeProjectName, projectIndexWikilink } from './vault-project-index.js';
 import { formatNoteLinksBlock } from './vault-note-links-block.js';
 
 export const REMEMBER_DIR = '90-Inbox/TIMON';
@@ -234,10 +234,7 @@ export function prepareNote(
   }
 
   const project = resolveRememberProject(input, added);
-  let indexLink: string | null = null;
-  if (project && resolveProjectIndex(root, project)) {
-    indexLink = projectIndexWikilink(project);
-  }
+  const indexLink = project ? projectIndexWikilink(root, project) : null;
   const body = buildBody({ created, kind, by, tags, header: added, title, text, indexLink });
   return { path: rel, created, kind, body };
 }

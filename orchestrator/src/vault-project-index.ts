@@ -3,7 +3,7 @@
  * Shared by immediate remember (Part A) and the evening note-link step (Part B).
  * Never invents a project folder or an index note.
  */
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { VAULT_SKIP_DIRS, pathInsideOrSame } from './vault-root.js';
 
@@ -37,7 +37,13 @@ export function projectIndexRel(project: string): string | null {
  * name is unsafe, the note is missing, or a junction/symlink leaves the vault.
  */
 export function resolveProjectIndex(root: string, project: string): { abs: string; rel: string } | null {
-  const rel = projectIndexRel(project);
+  if (!isSafeProjectName(project)) return null;
+  // The folder's own spelling: the graph compares ids exactly (Wrong: a link to `acme` misses `Acme`).
+  const wanted = project.trim().toLowerCase();
+  let folders: string[];
+  try { folders = readdirSync(join(root, VAULT_PROJECTS_DIR)); } catch { return null; }
+  const folder = folders.find((name) => name === project.trim()) ?? folders.find((name) => name.toLowerCase() === wanted);
+  const rel = folder ? projectIndexRel(folder) : null;
   if (!rel) return null;
   const abs = resolve(root, ...rel.split('/'));
   try {
@@ -53,11 +59,9 @@ export function resolveProjectIndex(root: string, project: string): { abs: strin
   return { abs, rel };
 }
 
-/** Wikilink target for the graph (no `.md`), vault-relative with `/`. */
-export function projectIndexWikilink(project: string): string | null {
-  const rel = projectIndexRel(project);
-  if (!rel) return null;
-  return rel.replace(/\.md$/i, '');
+/** Wikilink target (no `.md`) of the project's existing index, spelled like its folder; null when there is none. */
+export function projectIndexWikilink(root: string, project: string): string | null {
+  return resolveProjectIndex(root, project)?.rel.replace(/\.md$/i, '') ?? null;
 }
 
 /**

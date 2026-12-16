@@ -25,7 +25,6 @@ import {
   notePathForbidden,
   projectFromFrontMatter,
   projectFromNotePath,
-  projectIndexWikilink,
   resolveProjectIndex,
   vaultRelOf,
 } from './vault-project-index.js';
@@ -85,6 +84,13 @@ function parseFrontMatter(content: string): { data: Record<string, string>; body
     data[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
   }
   return { data, body };
+}
+
+/** The `tags` of the front matter, as `[a, b]` or as an indented list. */
+function frontMatterTags(content: string): string[] {
+  const fm = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)?.[1] ?? '';
+  const raw = fm.match(/^tags:(.*(?:\r?\n[ \t]*- .*)*)/m)?.[1] ?? '';
+  return raw.split(/[[\],\r\n]/).map((t) => t.replace(/^[\s"'#-]+|[\s"']+$/g, '')).filter(Boolean);
 }
 
 function listMarkdownNotes(root: string, scanCap: number): string[] {
@@ -191,15 +197,25 @@ function selectLink(
   const project = fromPath ?? fromFm;
   if (project) {
     const index = resolveProjectIndex(root, project);
-    const link = projectIndexWikilink(project);
-    if (index && link) {
+    if (index) {
       // Never link the index to itself.
       if (note.rel.replace(/\\/g, '/') === index.rel) return null;
       return {
-        link,
+        link: index.rel.replace(/\.md$/i, ''),
         reason: fromPath ? 'same project folder' : 'project in front matter',
       };
     }
+  }
+
+  // A tag that is a project's name. A project claimed in the front matter wins over it, also when that
+  // project has no index (Wrong: a lesson of another project hangs on the one its tag mentions).
+  if (!fromFm) {
+    const tagged = new Map<string, string>();
+    for (const tag of frontMatterTags(note.body)) {
+      const index = resolveProjectIndex(root, tag);
+      if (index && index.rel !== note.rel) tagged.set(index.rel, index.rel.replace(/\.md$/i, ''));
+    }
+    if (tagged.size === 1) return { link: [...tagged.values()][0]!, reason: 'project in the tags' };
   }
 
   // Named note: a unique basename that appears as `[[basename]]` already
