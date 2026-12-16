@@ -33,13 +33,27 @@ export type MissionLivenessInput = {
   interrupted_reason: string | null;
   /** The idle reap ended the process after a clean last turn (`missions.released_after_turn`). */
   released_after_turn?: boolean;
+  /** The task this mission ran for is DONE (`deliveredItsTask`). */
+  task_done?: boolean;
 };
+
+/**
+ * Whether a mission Timon ended had closed its task first. Asked only of an ended
+ * `killed` row, so a long list looks up a task for those and for no other.
+ */
+export function deliveredItsTask(
+  m: { id: string; status: string; interrupted_reason: string | null },
+  taskOf: (missionId: string) => { status: string } | undefined,
+): boolean {
+  return m.status !== 'running' && m.interrupted_reason === 'killed' && taskOf(m.id)?.status === 'DONE';
+}
 
 export function missionLiveness(m: MissionLivenessInput): { liveness: MissionLiveness; interrupted_reason: InterruptionReason | null } {
   const reason = toInterruptionReason(m.interrupted_reason);
-  // Only the process was given back once the work was delivered: that is an end,
-  // not a cut. A cause the stream itself observed (a quota, say) still wins.
-  if (m.status !== 'running' && m.released_after_turn && reason === 'killed') {
+  // Only the process was given back once the work was delivered (its turn had ended, or
+  // its task was closed and the worker stopped): that is an end, not a cut. A cause the
+  // stream itself observed (a quota, say) still wins.
+  if (m.status !== 'running' && (m.released_after_turn || m.task_done) && reason === 'killed') {
     return { liveness: 'ended', interrupted_reason: null };
   }
   if (m.status !== 'running') {
