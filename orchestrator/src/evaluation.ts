@@ -9,7 +9,7 @@
  *
  * A work plan of the General is scored the same way once it ended
  * (`evaluation-plan-facts.ts` → `evaluation-plan-rubric.ts`, subject `plan`).
- * A General mission that built through a `helfer` helper is scored as a `run`
+ * A General mission that built through a `bauer` or `helfer` helper is scored as a `run`
  * (`evaluation-run-facts.ts` → `evaluation-run-rubric.ts`).
  *
  * A model adds its opinion on every job and every run (`evaluation-judge.ts`)

@@ -100,6 +100,7 @@ test('helperRoleOf and isBuildingHelper', () => {
   assert.equal(helperRoleOf('frontend-helfer'), 'helfer');
   assert.equal(helperRoleOf('frontend-pruefer'), 'pruefer');
   assert.equal(isBuildingHelper('helfer'), true);
+  assert.equal(isBuildingHelper('bauer'), true);
   assert.equal(isBuildingHelper('leser'), false);
   assert.equal(isBuildingHelper('recherche'), false);
 });
@@ -204,7 +205,8 @@ test('readRunFacts: ended run with building helpers yields measured figures', ()
   assert.ok(facts);
   assert.equal(facts.title, 'Ship the calculator');
   assert.equal(facts.endedAt, T0 + 30 * MIN);
-  assert.equal(facts.durationMs, 30 * MIN);
+  // The last sign of work is the helper's end; the open chat after it does not count.
+  assert.equal(facts.durationMs, 20 * MIN);
   assert.equal(facts.helperCalls, 3);
   assert.equal(facts.failedHelpers, 1);
   assert.equal(facts.helpersByRole.helfer, 2);
@@ -217,7 +219,7 @@ test('readRunFacts: ended run with building helpers yields measured figures', ()
   assert.ok(facts.minutesIdle !== null);
   const minutes =
     (facts.minutesOne ?? 0) + (facts.minutesTwo ?? 0) + (facts.minutesMany ?? 0) + (facts.minutesIdle ?? 0);
-  assert.equal(minutes, 30);
+  assert.equal(minutes, 20);
 });
 
 test('a running mission is readable but has null end and null minute buckets', () => {
@@ -288,9 +290,42 @@ test('overlapping helpers: two then three at once', () => {
   helperEnd(id, 'b', T0 + 4 * MIN);
   helperEnd(id, 'c', T0 + 4 * MIN);
   const facts = readRunFacts(id)!;
-  // minutes 0:1, 1:2, 2:3, 3:2, 4:0
+  // minutes 0:1, 1:2, 2:3, 3:2; minute 4 is the chat left open
   assert.equal(facts.minutesOne, 1);
   assert.equal(facts.minutesTwo, 2);
   assert.equal(facts.minutesMany, 1);
-  assert.equal(facts.minutesIdle, 1);
+  assert.equal(facts.minutesIdle, 0);
+});
+
+test('one real helper is counted once, shell commands never', () => {
+  const owner = person();
+  const id = mission(owner, T0, { endedAt: T0 + 60 * MIN });
+  const listed = { task_id: 'a1', task_type: 'local_agent', description: 'Build' };
+  const started = (task_id: string, over: Record<string, unknown>, at: number): void => event(id, 'system', {
+    subtype: 'task_started', task_id, description: 'Build', is_backgrounded: true, ...over,
+  }, at);
+  // The order the CLI stores: call, background list, start, launch receipt.
+  event(id, 'assistant', {
+    message: { content: [{ type: 'tool_use', id: 'toolu_a', name: 'Agent', input: { subagent_type: 'bauer', description: 'Build' } }] },
+  }, T0 + MIN);
+  event(id, 'system', { subtype: 'background_tasks_changed', tasks: [listed] }, T0 + MIN + 1);
+  started('a1', { task_type: 'local_agent', subagent_type: 'bauer', tool_use_id: 'toolu_a' }, T0 + MIN + 2);
+  event(id, 'user', { message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_a', content: 'launched' }] } }, T0 + MIN + 3);
+  started('b1', { task_type: 'local_bash', tool_use_id: 'toolu_b', owned_by_subagent: true }, T0 + 2 * MIN);
+  event(id, 'system', { subtype: 'task_notification', task_id: 'b1', status: 'failed' }, T0 + 3 * MIN);
+  helperEnd(id, 'a1', T0 + 5 * MIN);
+  // Resumed later, then stopped: still the same helper, and not a failure.
+  started('a1', { task_type: 'local_agent', subagent_type: 'bauer', tool_use_id: 'toolu_a' }, T0 + 7 * MIN);
+  event(id, 'system', { subtype: 'task_updated', task_id: 'a1', patch: { status: 'killed' } }, T0 + 9 * MIN);
+
+  const facts = readRunFacts(id)!;
+  assert.equal(facts.helperCalls, 1);
+  assert.deepEqual(facts.helpersByRole, { bauer: 1 });
+  assert.equal(facts.failedHelpers, 0);
+  assert.equal(facts.msToFirstBuilder, MIN + 2);
+  assert.equal(facts.durationMs, 9 * MIN);
+  assert.equal(facts.minutesMany, 0);
+  assert.equal(facts.minutesTwo, 0);
+  // minute 0 before the start, 5 and 6 between the two spans
+  assert.equal(facts.minutesIdle, 3);
 });

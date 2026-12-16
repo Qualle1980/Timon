@@ -1,6 +1,6 @@
 /**
  * Pure scoring rules for one finished General run (a main-agent mission that
- * built through at least one `helfer` helper).
+ * built through at least one `bauer` or `helfer` helper).
  *
  * No database, no clock, no I/O: `scoreRun` only reads the figures in
  * `RunFacts`. The weight scale and "not scorable" drop-out match `scorePlan`.
@@ -62,7 +62,7 @@ export interface RunFacts {
   minutesOne: number | null;
   minutesTwo: number | null;
   minutesMany: number | null;
-  /** Time from mission start to the first building (`helfer`) helper. */
+  /** Time from mission start to the first building (`bauer` or `helfer`) helper. */
   msToFirstBuilder: number | null;
   personMessages: number;
   toolErrors: number | null;

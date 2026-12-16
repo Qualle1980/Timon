@@ -1,6 +1,6 @@
 /**
  * Reads the measurable facts of one General run: a mission of the main agent
- * in which at least one building helper (`helfer`) ran.
+ * in which at least one building helper (`bauer` or `helfer`) ran.
  *
  * Every figure comes from the mission's stored events and columns the daemon
  * itself filled. A figure the stream does not hold is null, never 0. The
@@ -19,7 +19,8 @@ initTurnUsage(db);
 /** The last N ended runs of the same owner that ended before this one form the baseline. */
 const BASELINE_LIMIT = 30;
 const TITLE_MAX = 120;
-const KNOWN_ROLES = ['helfer', 'leser', 'recherche', 'pruefer', 'planer'] as const;
+const BUILDING_ROLES: ReadonlySet<string> = new Set(['bauer', 'helfer']);
+const KNOWN_ROLES = ['bauer', 'helfer', 'leser', 'recherche', 'pruefer', 'planer'] as const;
 
 type Json = Record<string, unknown>;
 const record = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null);
@@ -49,12 +50,19 @@ export function helperRoleOf(subagentType: string): string {
 
 /** True when the helper is a building one: the mission is then a run. */
 export function isBuildingHelper(subagentType: string): boolean {
-  return helperRoleOf(subagentType) === 'helfer';
+  return BUILDING_ROLES.has(helperRoleOf(subagentType));
 }
 
 function isDoneStatus(status: unknown): boolean {
   const s = typeof status === 'string' ? status.toLowerCase() : '';
-  return s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'canceled' || s === 'error';
+  return s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'canceled' || s === 'error'
+    || s === 'stopped' || s === 'killed';
+}
+
+/** The stream reports shell commands as tasks too; a record without a type is an older helper. */
+function isHelperTask(task: Json): boolean {
+  const type = str(task.task_type);
+  return type === null || type === 'local_agent';
 }
 
 function isFailedStatus(status: unknown): boolean {
@@ -168,6 +176,7 @@ function personText(payload: unknown): string | null {
 /**
  * Reconstructs every helper that started in the mission's stored events.
  * A helper without an end notification ends at `missionEnd` (not failed).
+ * A helper that was resumed yields one span per start, all with the same id.
  */
 export function helpersFromEvents(
   events: readonly StoredEvent[],
@@ -175,6 +184,21 @@ export function helpersFromEvents(
 ): HelperSpan[] {
   const open = new Map<string, HelperSpan>();
   const done: HelperSpan[] = [];
+
+  // One helper shows up as the `Agent` call, in the background list and as
+  // `task_started`. Where the last one exists, it alone counts.
+  const startedTasks = new Set<string>();
+  const startedCalls = new Set<string>();
+  for (const row of events) {
+    if (row.type !== 'system') continue;
+    const p = record(parsePayload(row.payload));
+    if (!p || p.subtype !== 'task_started' || !isHelperTask(p)) continue;
+    const taskId = str(p.task_id);
+    if (!taskId) continue;
+    startedTasks.add(taskId);
+    const call = str(p.tool_use_id);
+    if (call) startedCalls.add(call);
+  }
 
   const close = (id: string, at: number, failed: boolean): void => {
     const span = open.get(id);
@@ -192,7 +216,7 @@ export function helpersFromEvents(
       const subtype = str(p.subtype);
       if (subtype === 'task_started') {
         const taskId = str(p.task_id);
-        if (!taskId || open.has(taskId)) continue;
+        if (!taskId || open.has(taskId) || !isHelperTask(p)) continue;
         const sub = str(p.subagent_type) ?? 'agent';
         open.set(taskId, {
           id: taskId,
@@ -230,7 +254,7 @@ export function helpersFromEvents(
           const taskId = str(t.task_id);
           if (!taskId) continue;
           live.add(taskId);
-          if (open.has(taskId)) continue;
+          if (open.has(taskId) || startedTasks.has(taskId) || !isHelperTask(t)) continue;
           const sub = str(t.subagent_type) ?? 'agent';
           open.set(taskId, {
             id: taskId,
@@ -252,7 +276,7 @@ export function helpersFromEvents(
 
     if (row.type === 'assistant') {
       for (const use of agentOrTaskUses(p)) {
-        if (open.has(use.id)) continue;
+        if (open.has(use.id) || startedCalls.has(use.id)) continue;
         open.set(use.id, {
           id: use.id,
           role: helperRoleOf(use.subagent_type),
@@ -291,6 +315,21 @@ export function helpersFromEvents(
     });
   }
   return done.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+}
+
+/**
+ * When the run last did something: an answer, a turn's end or a helper's sign
+ * of life. A conversation left open afterwards is not working time.
+ */
+function lastWorkAt(events: readonly StoredEvent[], from: number, endedAt: number): number {
+  let last: number | null = null;
+  for (const row of events) {
+    if (row.timestamp < from || row.timestamp > endedAt) continue;
+    const works = row.type === 'assistant' || row.type === 'result'
+      || (row.type === 'system' && (str(record(parsePayload(row.payload))?.subtype) ?? '').startsWith('task_'));
+    if (works) last = Math.max(last ?? 0, row.timestamp);
+  }
+  return last ?? endedAt;
 }
 
 function peakContextOf(events: readonly StoredEvent[], from: number, to: number): number | null {
@@ -405,15 +444,18 @@ export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): Ru
   const now = opts.now ?? Date.now();
   const endedAt = mission.ended_at;
   const until = endedAt ?? now;
-  const durationMs = Math.max(0, until - mission.started_at);
+  const workedUntil = endedAt === null ? until : lastWorkAt(events, mission.started_at, endedAt);
+  const durationMs = Math.max(0, workedUntil - mission.started_at);
   const people = personMessagesOf(events);
 
   const helpersByRole: Record<string, number> = {};
-  let failedHelpers = 0;
   let msToFirstBuilder: number | null = null;
+  const counted = new Set<string>();
+  const failed = new Set<string>();
   for (const h of helpers) {
-    helpersByRole[h.role] = (helpersByRole[h.role] ?? 0) + 1;
-    if (h.failed) failedHelpers += 1;
+    if (!counted.has(h.id)) helpersByRole[h.role] = (helpersByRole[h.role] ?? 0) + 1;
+    counted.add(h.id);
+    if (h.failed) failed.add(h.id);
     if (h.building && msToFirstBuilder === null) {
       msToFirstBuilder = Math.max(0, h.startedAt - mission.started_at);
     }
@@ -424,7 +466,7 @@ export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): Ru
     .map((h) => ({ startedAt: h.startedAt, endedAt: h.endedAt }));
   const minutes = endedAt === null
     ? { minutesIdle: null, minutesOne: null, minutesTwo: null, minutesMany: null }
-    : concurrencyMinutes(closedSpans, mission.started_at, endedAt);
+    : concurrencyMinutes(closedSpans, mission.started_at, workedUntil);
 
   const titleSource = (mission.title?.trim() || people.first || '').trim();
 
@@ -438,8 +480,8 @@ export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): Ru
     endedAt,
     durationMs: endedAt === null ? null : durationMs,
     helpersByRole,
-    helperCalls: helpers.length,
-    failedHelpers,
+    helperCalls: counted.size,
+    failedHelpers: failed.size,
     minutesIdle: minutes.minutesIdle,
     minutesOne: minutes.minutesOne,
     minutesTwo: minutes.minutesTwo,
