@@ -501,7 +501,7 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
           </Button>
         </p>
       )}
-      {filters.project === ALL_FILTER && filtersHideAllTasks(filters, filtered.length) && (
+      {!projectHidesAllTasks(filters, true, filtered.length) && filtersHideAllTasks(filters, filtered.length) && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground" data-kanban-filter-empty="">
           <span>{i18n('kanbanPage.filterHidesAll')}</span>
           <Button

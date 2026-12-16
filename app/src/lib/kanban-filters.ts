@@ -144,9 +144,13 @@ export function dropUnknownProject(filters: KanbanFilters, known: ReadonlySet<st
   return filters.project === ALL_FILTER || known.has(filters.project) ? filters : { ...filters, project: ALL_FILTER };
 }
 
-/** A project is chosen and the loaded board holds none of its tasks: say so, with a way out. */
+/**
+ * A project is chosen and the loaded board holds none of its tasks: say so, with a way out. With an agent
+ * or a keyword set as well, those may be what hides them: the filter sentence then stands instead.
+ */
 export function projectHidesAllTasks(filters: KanbanFilters, loaded: boolean, visibleTaskCount: number): boolean {
-  return loaded && filters.project !== ALL_FILTER && visibleTaskCount === 0;
+  return loaded && filters.project !== ALL_FILTER && visibleTaskCount === 0
+    && !isFiltered({ ...filters, project: ALL_FILTER });
 }
 
 export function readKanbanFilters(storage: Pick<Storage, 'getItem'> | null): KanbanFilters {

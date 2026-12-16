@@ -206,6 +206,9 @@ test('a project without tasks says so only once the board has loaded', () => {
   assert.equal(projectHidesAllTasks(alpha, false, 0), false, 'not before the first answer');
   assert.equal(projectHidesAllTasks(alpha, true, 2), false);
   assert.equal(projectHidesAllTasks(DEFAULT_KANBAN_FILTERS, true, 0), false);
+  // Wrong: "no tasks yet" in a project whose tasks a keyword or an agent hides.
+  assert.equal(projectHidesAllTasks({ ...alpha, q: 'invoice' }, true, 0), false);
+  assert.equal(projectHidesAllTasks({ ...alpha, agent: 'alpha.coder' }, true, 0), false);
 });
 
 test('choosing another project on the page is a plain filter change', () => {
