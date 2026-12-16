@@ -357,7 +357,22 @@ test('adviceUsable: a review verdict dump or raw JSON is no advice', () => {
 
 test('adviceUsable: a trailing checks dump is cut so the advice sentence remains', () => {
   const raw = 'deploy/backup.ps1:14,53 (medium). Prefer an atomic rename. checks: git rev-parse HEAD ... -> pass checks: npm test -> pass';
-  assert.equal(adviceText(raw), 'deploy/backup.ps1:14,53 (medium). Prefer an atomic rename.');
+  assert.equal(adviceText(raw), 'Prefer an atomic rename.');
   assert.equal(adviceUsable(raw), true);
   assert.equal(adviceUsable('checks: git rev-parse HEAD ... -> pass'), false);
+});
+
+test('adviceUsable: a one-line remark about one file is not advice', () => {
+  assert.equal(adviceText('src/slots.js:12 (medium): addDays(...)'), '');
+  assert.equal(adviceUsable('src/slots.js:12 (medium): addDays(...)'), false);
+  assert.equal(adviceUsable('src/app.ts(40,2): error TS2345'), false);
+  assert.equal(adviceUsable('D:\\src\\slots.js:12 (high): addDays(...)'), false);
+  // A sentence after the locator is kept, without the line.
+  assert.equal(
+    adviceText('src/slots.js:12 (medium): Check the date helper before calling addDays.'),
+    'Check the date helper before calling addDays.',
+  );
+  assert.equal(adviceUsable('src/slots.js:12 (medium): Check the date helper before calling addDays.'), true);
+  // A path mentioned inside a sentence is not a line remark.
+  assert.equal(adviceUsable('Read src/slots.js before editing the date helper.'), true);
 });
