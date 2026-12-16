@@ -319,6 +319,8 @@ function GroupTitle({ group, count }: { group: LandingGroup; count: number }) {
 export function LandingWidget({ handle, className }: WidgetProps) {
   const stack = useStackProject();
   const project = stack.slug;
+  // "New project" on the board: no project exists yet, so no job of another one is listed.
+  const fresh = stack.fresh;
   const [landings, setLandings] = useState<Landing[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [previewed, setPreviewed] = useState<Landing | null>(null);
@@ -372,6 +374,12 @@ export function LandingWidget({ handle, className }: WidgetProps) {
   const lastRead = useRef(0);
   const readList = useCallback(async (): Promise<Landing[] | null> => {
     const read = ++lastRead.current;
+    if (fresh) {
+      setError(null);
+      setLandings([]);
+      current.current = [];
+      return [];
+    }
     const out = await listLandings(project);
     if (read !== lastRead.current) return null;
     if (!out.ok) { setError(out.message); return null; }
@@ -379,7 +387,7 @@ export function LandingWidget({ handle, className }: WidgetProps) {
     setLandings(out.value);
     current.current = out.value;
     return out.value;
-  }, [project]);
+  }, [project, fresh]);
 
   const load = useCallback(async () => {
     const list = await readList();

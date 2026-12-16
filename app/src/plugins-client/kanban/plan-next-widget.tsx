@@ -29,11 +29,14 @@ export function PlanNextWidget({
 }: WidgetProps & { realtime: ClientRealtime }) {
   const board = useBoardScope();
   const project = board.kind === 'one' ? board.project : null;
+  // A board waiting for a new project has no plan yet: its empty state, and nothing asked of the server.
+  const fresh = board.kind === 'new';
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const tour = useRef(0);
 
   const reload = useCallback(async () => {
     const n = ++tour.current;
+    if (fresh) { setLoad({ kind: 'empty' }); return; }
     try {
       const query = new URLSearchParams();
       if (project) query.set('project', project);
@@ -48,7 +51,7 @@ export function PlanNextWidget({
     } catch {
       if (n === tour.current) setLoad({ kind: 'empty' });
     }
-  }, [project]);
+  }, [project, fresh]);
 
   useEffect(() => {
     void reload();

@@ -1233,6 +1233,7 @@ export function ChatClient({
   forcedAgent,
   forcedMission,
   initialFresh = false,
+  startProject = null,
   compact = false,
   chromeComplet = false,
   setup = false,
@@ -1257,6 +1258,10 @@ export function ChatClient({
    *  latest mission on mount and arm freshStart instead. Used by multichat
    *  when the user explicitly clicks "New conversation". */
   initialFresh?: boolean;
+  /** The existing project this blank conversation is for: sent with its first message, so the
+   *  daemon tells the agent which project is meant (the General then creates no second one).
+   *  Not shown in the thread. Without it nothing changes. */
+  startProject?: string | null;
   /** When true, hide global TopBar, both widget columns and compact
    *  paddings so the component fits inside a grid cell. */
   compact?: boolean;
@@ -5297,6 +5302,8 @@ export function ChatClient({
       if (imgs.length) {
         body.images = imgs.map((i) => ({ media_type: i.mediaType, data: i.base64 }));
       }
+      // The first turn of the thread only, like `contextPrefix`: the daemon checks the project exists.
+      if (startProject && !contextSent.current) body.project = startProject;
       // Per-mission LLM override. Two sources, in this order:
       //   1. the before-1st-send picker (pendingModelOverride, sticky
       //      localStorage);
@@ -5512,7 +5519,7 @@ export function ChatClient({
   }, [
     input, pendingImages, pendingFiles, draftOwner, agentId, currentSessionId, refreshMissions,
     pendingModelOverride, pendingBackendOverride, pendingReasoningEffort,
-    missionModel, missionBackend, missionReasoningEffort, contextPrefix, acceptsFiles, effBackend, thinking,
+    missionModel, missionBackend, missionReasoningEffort, contextPrefix, startProject, acceptsFiles, effBackend, thinking,
     offerGeneralSlot,
   ]);
 

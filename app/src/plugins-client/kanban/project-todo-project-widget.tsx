@@ -108,6 +108,7 @@ export function ProjectTodoWidget(props: WidgetProps & { realtime: ClientRealtim
       scope={{ kind: 'project', slug }}
       titre={t('projectTodo.titleProject')}
       entete={selecteur}
+      waitsForNewProject={board.kind === 'new' && !chatSlug}
     />
   );
 }

@@ -42,10 +42,7 @@ import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-contex
 import { apiErrorMessage } from '@/lib/api-error';
 import { ProjectSettingsSlot } from '@/components/project-settings-slot';
 import { announceProjectsChanged } from '@/hooks/use-project-meta';
-import { requestNavigation } from '@/lib/navigate-proposals';
-import { freshGeneralChatHref } from '@/lib/new-mission-agents';
-import { findMainAgent, type InstalledAgent } from '@/plugins-client/agent-chat/instances';
-import { writeBoardFocus } from '@/lib/board-project';
+import { openProjectWithFreshGeneralChat } from '@/lib/fresh-general-chat';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import {
   ProjectEditDialogContext, useProjectEditDialog,
@@ -62,21 +59,14 @@ type Project = {
   speech?: string | null;
 };
 
-/** After creating a project: remember it for the board and open a blank General chat. */
-async function openFreshGeneralChatForProject(slug: string): Promise<void> {
-  try {
-    writeBoardFocus(machineScopedStorage(window.localStorage), slug);
-  } catch { /* private mode: the pick just isn't kept */ }
-  let main: string | null = null;
-  try {
-    const r = await fetch('/api/ui/agents', { cache: 'no-store' });
-    if (r.ok) {
-      const body = await r.json() as { agents?: InstalledAgent[] };
-      main = findMainAgent(Array.isArray(body.agents) ? body.agents : []);
-    }
-  } catch { /* navigate only when we know the General */ }
-  const href = freshGeneralChatHref(main);
-  if (href) requestNavigation(href);
+/**
+ * After creating a project by hand: it is the board's pick, the cockpit opens on it, and the
+ * General's chat there is blank and knows which project it is for (no second project gets created).
+ */
+function openFreshGeneralChatForProject(slug: string): void {
+  let storage: Storage | null = null;
+  try { storage = machineScopedStorage(window.localStorage); } catch { /* private mode: the pick just isn't kept */ }
+  openProjectWithFreshGeneralChat(slug, storage);
 }
 
 type Draft = ProjectEditFields;
@@ -253,7 +243,7 @@ export function ProjectEditDialog({ slug: editingSlug, initial, onSaved, onClose
       onClose();
       // A new project opens a blank General chat ready to write, instead of
       // staying in the old conversation (wrong: the old conversation is resumed).
-      if (!isEdit) void openFreshGeneralChatForProject(slug);
+      if (!isEdit) openFreshGeneralChatForProject(slug);
       return true;
     } catch (e) {
       toast.error(String((e as Error).message || e).slice(0, 120));

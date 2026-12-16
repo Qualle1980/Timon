@@ -12,7 +12,7 @@ import Link from 'next/link';
 import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
-import { effectiveProject, useBoardProject } from '@/lib/board-project';
+import { boardFilter, boardFilterSlug, useBoardScope } from '@/lib/board-project';
 import { taskHref, type BlockerRow } from '@/lib/blockers';
 import { formatElapsed } from '@/lib/elapsed';
 import { t } from '@/lib/i18n';
@@ -26,11 +26,14 @@ export function BlockersWidget({ handle, className }: WidgetProps) {
   const now = Math.max(ticked, readAt);
 
   // In a chat's rail the conversation's project decides, then the board's;
-  // anywhere else every project is shown.
-  const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
+  // anywhere else every project is shown. On a board waiting for a new project
+  // no existing task is its own: nothing is listed.
+  const filter = boardFilter(useChatRail()?.slug ?? null, useBoardScope());
+  const slug = boardFilterSlug(filter);
+  const fresh = filter.kind === 'fresh';
   const agentProjects = useAgentProjects(slug);
 
-  const rows = useMemo(() => readBlockerRows(tasks, agentProjects, slug), [tasks, agentProjects, slug]);
+  const rows = useMemo(() => (fresh ? [] : readBlockerRows(tasks, agentProjects, slug)), [fresh, tasks, agentProjects, slug]);
   const blocked = rows.length > 0;
 
   // The blocked times move while something is blocked, and only then.

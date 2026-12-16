@@ -6,12 +6,15 @@ import { ChevronDown, Plus } from 'lucide-react';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { focusHref, readBoardFocus, writeBoardFocus } from '@/lib/board-project';
+import { boardRestoreHref, focusHref, newProjectHref, writeBoardFocus, writeBoardNewProject } from '@/lib/board-project';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { openFreshGeneralChat } from '@/lib/fresh-general-chat';
 import { sharedGet } from '@/lib/shared-read';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+
+/** The radio value while "New project" is the state: no item holds it, so "All projects" is not ticked. Not a valid slug. */
+const NEW_ENTRY = '~new';
 
 type Project = { slug: string; name?: string | null };
 
@@ -20,17 +23,18 @@ function boardStorage(): Storage | null {
 }
 
 /**
- * Brings the cockpit back to the project picked last: the menu entry links to
- * the bare view. Picking "All projects" forgets the pick, so the bare view
- * then stays as it is.
+ * Brings the cockpit back to the project picked last, or to "New project" while
+ * that is still the state: the menu entry links to the bare view. Picking "All
+ * projects" forgets both, so the bare view then stays as it is. `fresh` is the
+ * address already asking for "New project".
  */
-export function useRestoreBoardFocus(focus: string | null, enabled: boolean): void {
+export function useRestoreBoardFocus(focus: string | null, enabled: boolean, fresh = false): void {
   const router = useRouter();
   useEffect(() => {
-    if (!enabled || focus) return;
-    const last = readBoardFocus(boardStorage());
-    if (last) router.replace(focusHref(last), { scroll: false });
-  }, [enabled, focus, router]);
+    if (!enabled || focus || fresh) return;
+    const back = boardRestoreHref(boardStorage());
+    if (back) router.replace(back, { scroll: false });
+  }, [enabled, focus, fresh, router]);
 }
 
 /**
@@ -38,7 +42,7 @@ export function useRestoreBoardFocus(focus: string | null, enabled: boolean): vo
  * too. It has to read at a glance which project the board shows: the name in
  * large type, on an accent surface while one is chosen.
  */
-export function BoardProjectPicker({ focus }: { focus: string | null }) {
+export function BoardProjectPicker({ focus, fresh = false }: { focus: string | null; fresh?: boolean }) {
   const router = useRouter();
   const [projects, setProjects] = useState<Project[]>([]);
 
@@ -64,11 +68,12 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
     router.replace(focusHref(slug), { scroll: false });
   };
 
-  // An action, not a pick: forget the project (so it is not restored), go to the
-  // bare view and open a blank General chat.
+  // "New project" is the board's state until the General has created the project: the name
+  // says so at once and the project widgets show nothing of the others. It is not stored in
+  // the database and carries no slug. A blank General chat opens beside it.
   const newProject = () => {
-    writeBoardFocus(boardStorage(), null);
-    if (focus) router.replace(focusHref(null), { scroll: false });
+    writeBoardNewProject(boardStorage());
+    router.replace(newProjectHref(), { scroll: false });
     void openFreshGeneralChat();
   };
 
@@ -76,12 +81,12 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
   // is still named, so the picker never claims another project.
   const unknown = focus !== null && !projects.some((p) => p.slug === focus);
   const label = t('cockpit.board.projectPicker');
-  const current = focus === null
-    ? t('cockpit.board.allProjects')
-    : projects.find((p) => p.slug === focus)?.name || focus;
+  const current = focus !== null
+    ? projects.find((p) => p.slug === focus)?.name || focus
+    : fresh ? t('cockpit.board.newProject') : t('cockpit.board.allProjects');
 
   return (
-    <div className="relative z-10 flex shrink-0 items-center gap-2 px-2 pt-2 md:px-3 md:pt-3" data-board-project={focus ?? ''}>
+    <div className="relative z-10 flex shrink-0 items-center gap-2 px-2 pt-2 md:px-3 md:pt-3" data-board-project={focus ?? ''} data-board-new={fresh ? '' : undefined}>
       <span className="shrink-0 text-[11px] font-medium uppercase tracking-[0.1em] text-muted-foreground">
         {t('cockpit.board.project')}
       </span>
@@ -93,7 +98,7 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
             title={label}
             className={cn(
               'flex h-10 min-w-0 max-w-[24rem] cursor-pointer items-center gap-2 rounded-xl border border-transparent px-3 text-base font-semibold text-foreground outline-none transition-colors focus-visible:border-primary/60',
-              focus ? 'bg-primary/15 hover:bg-primary/20' : 'bg-foreground/[0.06] hover:bg-foreground/[0.09]',
+              focus || fresh ? 'bg-primary/15 hover:bg-primary/20' : 'bg-foreground/[0.06] hover:bg-foreground/[0.09]',
             )}
           >
             <span className="truncate">{current}</span>
@@ -114,7 +119,7 @@ export function BoardProjectPicker({ focus }: { focus: string | null }) {
             {t('cockpit.board.newProject')}
           </DropdownMenuItem>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-board-project-list="">
-            <DropdownMenuRadioGroup value={focus ?? ''} onValueChange={(slug) => pick(slug || null)}>
+            <DropdownMenuRadioGroup value={focus ?? (fresh ? NEW_ENTRY : '')} onValueChange={(slug) => pick(slug || null)}>
               <DropdownMenuRadioItem value="" className="py-2.5">{t('cockpit.board.allProjects')}</DropdownMenuRadioItem>
               {unknown && <DropdownMenuRadioItem value={focus} className="py-2.5">{focus}</DropdownMenuRadioItem>}
               {projects.map((p) => (

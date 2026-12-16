@@ -9,23 +9,61 @@
 import { requestNavigation } from './navigate-proposals';
 import { freshGeneralChatHref } from './new-mission-agents';
 import { mainAgentOf, type MainAgentCandidate } from './main-agent';
+import { focusHref, writeBoardFocus } from './board-project';
 
 export const FRESH_GENERAL_CHAT_EVENT = 'timon:fresh-general-chat';
 
-/** Asks the General's chat card to open blank; `true` when a card took it. */
-export function dispatchFreshGeneralChat(target: EventTarget): boolean {
+/**
+ * Asks the General's chat card to open blank; `true` when a card took it. `project` is the
+ * existing project the conversation is for (a project just created by hand), told to the General
+ * with the first message; a "New project" chat has none, the project does not exist yet.
+ */
+export function dispatchFreshGeneralChat(target: EventTarget, project: string | null = null): boolean {
   // Cancelled by the card that handles it: nothing else says it was there.
-  return !target.dispatchEvent(new CustomEvent(FRESH_GENERAL_CHAT_EVENT, { cancelable: true }));
+  return !target.dispatchEvent(new CustomEvent(FRESH_GENERAL_CHAT_EVENT, { cancelable: true, detail: { project } }));
 }
 
 /** The card's side: opens blank and marks the request as taken. */
-export function onFreshGeneralChat(target: EventTarget, open: () => void): () => void {
+export function onFreshGeneralChat(target: EventTarget, open: (project: string | null) => void): () => void {
   const listener = (e: Event) => {
     e.preventDefault();
-    open();
+    const project = (e as CustomEvent<{ project?: unknown } | null>).detail?.project;
+    open(typeof project === 'string' && project ? project : null);
   };
   target.addEventListener(FRESH_GENERAL_CHAT_EVENT, listener);
   return () => target.removeEventListener(FRESH_GENERAL_CHAT_EVENT, listener);
+}
+
+/** How long a request waits for the cockpit's card to mount after the page changed. */
+const PENDING_MS = 15_000;
+let pending: { project: string | null; at: number } | null = null;
+
+/**
+ * A blank chat asked for from a page that has no General card (the Projects page): the cockpit
+ * the person is sent to takes it when its card mounts, and only once.
+ */
+export function queueFreshGeneralChat(project: string | null, now = Date.now()): void {
+  pending = { project, at: now };
+}
+
+/** What `queueFreshGeneralChat` left, once; null when nothing waits or it went stale. */
+export function takeQueuedFreshGeneralChat(now = Date.now()): { project: string | null } | null {
+  const taken = pending;
+  pending = null;
+  return taken && now - taken.at <= PENDING_MS ? { project: taken.project } : null;
+}
+
+/**
+ * A project the person has just created by hand: it is the board's pick at once, the cockpit
+ * shows it, and the General's chat opens blank for it. The General then knows which project is
+ * meant and does not create a second one. On the cockpit the card answers in place; from another
+ * page the cockpit is opened and its card takes the request when it mounts.
+ */
+export function openProjectWithFreshGeneralChat(slug: string, storage: Pick<Storage, 'setItem' | 'removeItem'> | null): void {
+  if (typeof window === 'undefined') return;
+  writeBoardFocus(storage, slug);
+  if (!dispatchFreshGeneralChat(window, slug)) queueFreshGeneralChat(slug);
+  requestNavigation(focusHref(slug));
 }
 
 /**

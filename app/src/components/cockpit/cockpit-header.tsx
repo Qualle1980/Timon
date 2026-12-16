@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { BOARD_VIEW, boardFocus } from '@/lib/board-project';
+import { BOARD_VIEW, boardFocus, boardIsNew } from '@/lib/board-project';
 import { BoardProjectPicker, useRestoreBoardFocus } from './board-project-picker';
 import { BoardActivityLine } from './board-activity-line';
 import { WorkdayEndControls } from './workday-end-panel';
@@ -14,15 +14,17 @@ import { WorkdayEndControls } from './workday-end-panel';
  *
  * `?focus=<slug>` points the whole board at one project
  * (`lib/board-project.ts`); the bare cockpit returns to the last pick.
+ * `?newproject=1` is the "New project" state (the project does not exist yet).
  * The Feierabend control sits next to the project line when configured.
  */
 export function CockpitHeader() {
   const params = useSearchParams();
   const focus = boardFocus(BOARD_VIEW, params);
-  useRestoreBoardFocus(focus, true);
+  const fresh = boardIsNew(params);
+  useRestoreBoardFocus(focus, true, fresh);
   return (
     <div className="flex min-w-0 shrink-0 items-center">
-      <BoardProjectPicker focus={focus} />
+      <BoardProjectPicker focus={focus} fresh={fresh} />
       <BoardActivityLine />
       <WorkdayEndControls />
     </div>

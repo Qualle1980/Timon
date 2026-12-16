@@ -17,7 +17,7 @@
 import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
-import { effectiveProject, useBoardProject } from '@/lib/board-project';
+import { boardFilter, boardFilterSlug, useBoardScope } from '@/lib/board-project';
 import { t } from '@/lib/i18n';
 import { needsYouView } from '@/lib/needs-you';
 import { pendingApprovalRows } from '@/lib/pending-approvals';
@@ -38,16 +38,20 @@ export function NeedsYouWidget({ handle, className }: WidgetProps) {
   const now = Math.max(ticked, permissions.readAt, blockedTasks.readAt);
 
   // In a chat's rail the conversation's project decides, then the board's;
-  // anywhere else every project is shown.
-  const slug = effectiveProject(useChatRail()?.slug ?? null, useBoardProject(), null);
+  // anywhere else every project is shown. A board waiting for a new project
+  // keeps every permission card and rule proposal (they wait on the person and
+  // are never hidden) but lists no blocked task: those belong to other projects.
+  const filter = boardFilter(useChatRail()?.slug ?? null, useBoardScope());
+  const slug = boardFilterSlug(filter);
+  const fresh = filter.kind === 'fresh';
   const agentProjects = useAgentProjects(slug);
 
   const view = useMemo(() => needsYouView({
     permissions: pendingApprovalRows(permissions.missions, permissions.cards, agentProjects, slug),
     rules: pendingRuleProposalRows(rules, agentProjects, slug),
-    blocked: readBlockerRows(blockedTasks.tasks, agentProjects, slug),
+    blocked: fresh ? [] : readBlockerRows(blockedTasks.tasks, agentProjects, slug),
     sources: [permissions.source, rulesSource, blockedTasks.source],
-  }), [permissions, rules, rulesSource, blockedTasks, agentProjects, slug]);
+  }), [permissions, rules, rulesSource, blockedTasks, agentProjects, slug, fresh]);
   const waiting = view.total > 0;
 
   // The waiting times move while something waits, and only then.

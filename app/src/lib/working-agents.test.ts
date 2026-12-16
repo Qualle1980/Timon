@@ -152,3 +152,10 @@ test("the board's project keeps its agents only, by the configured agent's proje
   assert.deepEqual(agentsOfBoardProject(tabs, 'shop', byAgent).map((a) => a.name), ['shop.coder']);
   assert.deepEqual(agentsOfBoardProject(tabs, 'docs', byAgent), [], 'a project without agents: nothing');
 });
+
+test('a board waiting for a new project keeps the agents of no project only', () => {
+  const tabs = [{ name: 'shop.coder' }, { name: 'nova' }, { name: 'gone' }];
+  const byAgent = new Map<string, string | null>([['shop.coder', 'shop'], ['nova', null]]);
+  assert.deepEqual(agentsOfBoardProject(tabs, null, byAgent, true).map((a) => a.name), ['nova']);
+  assert.deepEqual(agentsOfBoardProject(tabs, null, byAgent, false), tabs, 'not waiting: everything, as before');
+});

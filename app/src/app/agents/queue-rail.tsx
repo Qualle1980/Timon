@@ -8,7 +8,7 @@ import { t } from '@/lib/i18n';
 import { chatHref } from '@/lib/chat-island-params';
 import { ALL_FILTER } from '@/lib/kanban-filters';
 import { resolveBoardProject, useBoardScope } from '@/lib/board-project';
-import { filterQueueByProject, readQueueRailProject, writeQueueRailProject } from '@/lib/queue-rail-filter';
+import { filterQueueByProject, filterQueueForNewProject, readQueueRailProject, writeQueueRailProject } from '@/lib/queue-rail-filter';
 import { sharedGet } from '@/lib/shared-read';
 import { useAgentProjects } from '@/lib/agent-projects';
 import { useEffect, useMemo, useState } from 'react';
@@ -137,9 +137,12 @@ export function QueueRail({ handle, className }: WidgetProps) {
     ...queued.map((task) => taskRunAgent(task)),
   ]);
   const shown = useMemo(() => {
-    const f = filterQueueByProject(running, queued, slug, agentProjects);
+    // A board waiting for a new project shows the General's own work only (no queued task).
+    const f = board.kind === 'new' && !chatSlug
+      ? filterQueueForNewProject(running, queued, agentProjects)
+      : filterQueueByProject(running, queued, slug, agentProjects);
     return { missions: f.missions.slice(0, 12), tasks: f.tasks.slice(0, 20) };
-  }, [running, queued, slug, agentProjects]);
+  }, [running, queued, slug, agentProjects, board.kind, chatSlug]);
   const runningKeys = new Set(shown.missions.map((m) => m.agent_name + '|' + firstLine(m.mission, 80)));
   // The mission runs under the agent the roles hand the task to, not always the named one (#1203).
   const queuedClean = shown.tasks.filter((task) => !runningKeys.has(taskRunAgent(task) + '|' + firstLine(task.title, 80)));

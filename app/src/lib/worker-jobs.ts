@@ -6,7 +6,7 @@
 
 import { formatTokens } from '@/lib/agent-injections';
 import { shortModelName } from '@/lib/kanban-card';
-import { ALL_FILTER } from '@/lib/kanban-filters';
+import { ALL_FILTER, isProjectlessAgent } from '@/lib/kanban-filters';
 
 /** A Claude Code helper (sub-agent) the daemon tracks on a running mission. */
 export type WorkerJobHelper = {
@@ -213,6 +213,8 @@ export function workerJobCards(
   missions: readonly WorkerJobMission[],
   projectByAgent: ReadonlyMap<string, string | null>,
   slug: string | null,
+  /** The board waits for a new project: only what belongs to no project yet (the General's chat and its helpers). */
+  projectlessOnly = false,
 ): WorkerJobCard[] {
   const rows: WorkerJobCard[] = [];
   for (const m of missions) {
@@ -228,6 +230,7 @@ export function workerJobCards(
       // stay on every board, as they do for its wake missions.
       const projectlessHelpers = project === null && helpers.length > 0;
       if (slug && slug !== ALL_FILTER && project !== slug && !projectlessHelpers) continue;
+      if (projectlessOnly && !isProjectlessAgent(projectByAgent, m.agent_name)) continue;
     }
     const model = m.model?.trim() || null;
     const stalled = finiteNumber(m.stalled_since);

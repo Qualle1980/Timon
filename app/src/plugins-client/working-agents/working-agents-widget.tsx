@@ -33,7 +33,7 @@ import { useIslandBus } from '@/lib/island-bus';
 import { canDragToIsland, startChatIslandDrag } from '@/lib/chat-island-drag';
 import { ProjectTab } from './project-tab';
 import { chatHref } from '@/lib/chat-island-params';
-import { useBoardProject } from '@/lib/board-project';
+import { useBoardScope } from '@/lib/board-project';
 import { WorkingAgentsOptionsMenu } from './working-agents-options';
 
 /** The drag of a tab along the strip, beside the island workspace's own type. */
@@ -136,12 +136,14 @@ export function WorkingAgentsWidget({ orientation = 'vertical', compact = false,
   const currentMission = currentAgent ? params?.get('mission') || undefined : undefined;
 
   // On the cockpit focused on a project, only its agents; anywhere else, all of them.
-  const boardProject = useBoardProject();
+  const board = useBoardScope();
+  const boardProject = board.kind === 'one' ? board.project : null;
   const projectByAgent = new Map(configured.map((a) => [a.name, a.project ?? null] as const));
   const tabs = agentsOfBoardProject(
     workingAgentTabs({ active, configured, pins, closed, currentAgent, currentMission, options, now }),
     boardProject,
     projectByAgent,
+    board.kind === 'new',
   );
 
   const horizontal = orientation === 'horizontal';
