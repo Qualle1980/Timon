@@ -106,6 +106,7 @@
     "pendingApprovals": {
       "title": "Wartet auf dich",
       "none": "Nichts wartet auf dich",
+      "loading": "Wird gelesen…",
       "open": "Gespräch bei der Karte öffnen",
       "waitingFor": "Wartet seit",
       "unknownTool": "Freigabe",

@@ -101,6 +101,7 @@
     "pendingApprovals": {
       "title": "Waiting on you",
       "none": "Nothing is waiting on you",
+      "loading": "Reading…",
       "open": "Open the conversation at its card",
       "waitingFor": "Waiting for",
       "unknownTool": "Permission",

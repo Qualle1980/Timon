@@ -304,7 +304,10 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [showTidied, setShowTidied] = useState(false);
   const [tidying, setTidying] = useState(false);
-  const [loading, setLoading] = useState(false);
+  /** True for the first fetch and for a manual refresh; counts stay honest via `messagesLoaded`. */
+  const [loading, setLoading] = useState(true);
+  /** False until the first inbox answer: Unread (0) / "0 messages" must not flash as real. */
+  const [messagesLoaded, setMessagesLoaded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Parent of the selected message when it is not in the loaded list (it
   // usually sits in the other agent's inbox). `null` = looked up, not found.
@@ -321,6 +324,7 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = (await r.json()) as { messages?: Message[] };
       setMessages(j.messages ?? []);
+      setMessagesLoaded(true);
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -440,8 +444,16 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="pending">{t('inboxPage.statusPending', { count: counts.pending })}</SelectItem>
-              <SelectItem value="picked">{t('inboxPage.statusPicked', { count: counts.picked })}</SelectItem>
+              <SelectItem value="pending">
+                {messagesLoaded
+                  ? t('inboxPage.statusPending', { count: counts.pending })
+                  : t('inboxPage.statusPendingLoading')}
+              </SelectItem>
+              <SelectItem value="picked">
+                {messagesLoaded
+                  ? t('inboxPage.statusPicked', { count: counts.picked })
+                  : t('inboxPage.statusPickedLoading')}
+              </SelectItem>
               <SelectItem value="all">{t('inboxPage.statusAll')}</SelectItem>
             </SelectContent>
           </Select>
@@ -498,7 +510,9 @@ export function MessagesClient({ initialAgent }: { initialAgent?: string }) {
           selected && 'hidden md:flex',
         )}>
           <div className="px-4 py-1.5 text-[11px] text-muted-foreground">
-            {t('inboxPage.count', { count: visible.length })}
+            {messagesLoaded
+              ? t('inboxPage.count', { count: visible.length })
+              : t('inboxPage.countLoading')}
           </div>
           <div className="min-h-0 flex-1 overflow-auto">
             {visible.length === 0 ? (

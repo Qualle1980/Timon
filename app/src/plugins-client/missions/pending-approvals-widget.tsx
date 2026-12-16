@@ -32,10 +32,12 @@ import { proposalAudience } from '../memory/proposal-view';
 import { usePendingPermissions, useRuleProposals, type WaitingRule } from './waiting-reads';
 
 export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
-  const { missions, cards, readAt } = usePendingPermissions();
-  const { rules, decide } = useRuleProposals();
+  const permissions = usePendingPermissions();
+  const { missions, cards, readAt } = permissions;
+  const { rules, decide, source: rulesSource } = useRuleProposals();
   const [ticked, setNow] = useState(() => Date.now());
   const now = Math.max(ticked, readAt);
+  const loading = permissions.source === 'loading' || rulesSource === 'loading';
 
   // In a chat's rail the conversation's project decides, then the board's;
   // anywhere else every project is shown. A board waiting for a new project
@@ -61,7 +63,7 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
       title={t('cockpit.pendingApprovals.title')}
       subtitle={waiting ? String(total) : null}
       actions={handle}
-      data-waiting-on-you={waiting ? String(total) : '0'}
+      data-waiting-on-you={loading ? 'loading' : waiting ? String(total) : '0'}
       className={cn(
         waiting && 'border-[hsl(var(--warning))] bg-[hsl(var(--warning)/0.12)] shadow-[0_0_0_1px_hsl(var(--warning)/0.35)]',
         className,
@@ -74,7 +76,9 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
           {ruleRows.map((p) => <RuleProposalRow key={`rule-${p.id}`} p={p} now={now} onDecide={(a) => decide(p, a)} />)}
         </ul>
       ) : (
-        <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t('cockpit.pendingApprovals.none')}</p>
+        <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">
+          {loading ? t('cockpit.pendingApprovals.loading') : t('cockpit.pendingApprovals.none')}
+        </p>
       )}
     </Tile>
   );

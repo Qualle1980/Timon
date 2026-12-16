@@ -36,6 +36,16 @@ import { dateTimeFormat, numberFormat } from '@/lib/intl';
 import { resultCost, sumKnown } from '@/components/chat/turn-usage-footer';
 import { chatHref } from '@/lib/chat-island-params';
 import { forgetChatMission } from '@/lib/chat-mission-cache';
+import { honestCount } from '@/lib/honest-count';
+
+/** Count tiles and the list total: a value not read yet is "…", never a fake 0. */
+export function missionCountLabel(
+  loaded: boolean,
+  count: number,
+  format: (n: number) => string,
+): string {
+  return honestCount(loaded, count, format, '…');
+}
 
 type RawMission = {
   id: string;
@@ -198,6 +208,8 @@ export function MissionsClient() {
     dateTime: dateTimeFormat({ month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, locale),
   }), [locale]);
   const [missions, setMissions] = useState<Row[]>([]);
+  /** False until the first missions list answer: the count tiles must not show 0 yet. */
+  const [missionsLoaded, setMissionsLoaded] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [filters, setFilters] = useState({
     agent: 'all',
@@ -241,6 +253,7 @@ export function MissionsClient() {
       const shaped = (mr.missions || []).map((m: RawMission) => shape(m));
       setMissions(shaped);
       setAgents(ar.agents || []);
+      setMissionsLoaded(true);
     } catch {
       /* keep state */
     }
@@ -429,7 +442,7 @@ export function MissionsClient() {
         {t('missionsPage.description')}
       </p>
       <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label={t('missionsPage.title')} value={formats.number.format(stats.count)} />
+        <Stat label={t('missionsPage.title')} value={missionCountLabel(missionsLoaded, stats.count, (n) => formats.number.format(n))} />
         <Stat label={t('missionsPage.stats.totalCost')} value={stats.cost !== null ? formats.totalCost.format(stats.cost) : '—'} unit="USD" />
         <Stat label={t('missionsPage.stats.tokens')} value={stats.tok !== null ? formats.compact.format(stats.tok) : '—'} unit={t('missionsPage.stats.inOut')} />
         <Stat
@@ -538,8 +551,14 @@ export function MissionsClient() {
         </Button>
         <div className="flex-1" />
         <span className="tabular-nums text-[12px] text-muted-foreground">
-          <b className="font-medium text-foreground">{formats.number.format(rows.length)}</b>{' '}
-          {t('missionsPage.missionCount', { count: rows.length })}
+          {missionsLoaded ? (
+            <>
+              <b className="font-medium text-foreground">{formats.number.format(rows.length)}</b>{' '}
+              {t('missionsPage.missionCount', { count: rows.length })}
+            </>
+          ) : (
+            <b className="font-medium text-foreground">…</b>
+          )}
         </span>
       </div>
 
