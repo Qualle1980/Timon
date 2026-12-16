@@ -1,0 +1,8 @@
+{
+  "settingsFields": {
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "Carpeta de estado de los asistentes externos",
+      "description": "Carpeta de archivos de estado de los asistentes iniciados fuera de Timon, un archivo por ejecución, con su identificador. Vacía (el valor por defecto) lo desactiva y Timon no abre ninguna carpeta. Una ejecución solo aparece mientras su archivo dice que trabaja y su proceso sigue vivo. Solo una persona con sesión iniciada puede cambiarlo."
+    }
+  }
+}

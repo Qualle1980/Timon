@@ -1,0 +1,8 @@
+{
+  "settingsFields": {
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "Map met status van externe helpers",
+      "description": "Map met één statusbestand per helper die buiten Timon is gestart, genoemd naar zijn id. Leeg (de standaard) zet dit uit en Timon opent geen map. Een run verschijnt alleen zolang het bestand zegt dat hij werkt en zijn proces nog leeft. Alleen een aangemelde persoon kan dit wijzigen."
+    }
+  }
+}

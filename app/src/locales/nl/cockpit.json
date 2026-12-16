@@ -20,7 +20,12 @@
       "resize": "Grootte van {title} wijzigen",
       "centerZone": "Midden van de cockpit",
       "leftRail": "Linkerbalk van de cockpit",
-      "rightRail": "Rechterbalk van de cockpit"
+      "rightRail": "Rechterbalk van de cockpit",
+      "activity": {
+        "externalRunning": "Bezig",
+        "externalTesting": "Controleert",
+        "externalRevising": "Herstelt"
+      }
     },
     "lessons": {
       "title": "Leren",

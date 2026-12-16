@@ -1,0 +1,8 @@
+{
+  "settingsFields": {
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "Folder stanu zewnętrznych pomocników",
+      "description": "Folder plików stanu pomocników uruchomionych poza Timonem, jeden plik na uruchomienie, nazwany jego identyfikatorem. Pusty (domyślnie) wyłącza to i Timon nie otwiera żadnego folderu. Uruchomienie widać tylko, gdy plik mówi, że praca trwa, a proces jeszcze żyje. Zmienić to może tylko zalogowana osoba."
+    }
+  }
+}

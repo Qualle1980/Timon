@@ -29,6 +29,10 @@
       "label": "Timon 公告源 URL",
       "description": "经签名的公告列表的 HTTPS 地址（URL 中不得含凭据）。设为 off 则不请求公告。无效值也不会回退到官方源、不发起请求。仅已登录的人员可更改此项。"
     },
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "外部助手状态文件夹",
+      "description": "存放 Timon 之外启动的助手状态文件的文件夹，每次运行一个文件，以运行编号命名。留空（默认）即关闭，Timon 不会打开任何文件夹。仅当文件表明它仍在工作且进程仍在运行时才显示。只有已登录的用户可以更改。"
+    },
     "TIMON_MAX_LIVE_MISSIONS": {
       "label": "运行中的任务会话（软上限）",
       "description": "调度、唤醒等自动启动机制遵循此上限。用户发起的聊天不检查此上限。"

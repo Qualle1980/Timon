@@ -1,0 +1,8 @@
+{
+  "settingsFields": {
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "Cartella di stato degli assistenti esterni",
+      "description": "Cartella dei file di stato degli assistenti avviati fuori da Timon, un file per esecuzione, nominato con il suo id. Vuota (il valore predefinito) disattiva la funzione e Timon non apre alcuna cartella. Un'esecuzione compare solo finché il file la dice al lavoro e il processo è vivo. Solo una persona connessa può cambiarla."
+    }
+  }
+}

@@ -100,7 +100,10 @@
         "workers": "Worker {used}/{total}",
         "showAll": "Alles zeigen, was gerade läuft",
         "listHelper": "{agent} → {role}: {text}",
-        "listMission": "{agent}: {text}"
+        "listMission": "{agent}: {text}",
+        "externalRunning": "Läuft",
+        "externalTesting": "Prüft",
+        "externalRevising": "Korrigiert"
       }
     },
     "pendingApprovals": {

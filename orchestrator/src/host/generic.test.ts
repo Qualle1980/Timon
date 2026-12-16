@@ -334,3 +334,63 @@ test('hiddenWindow: hidden unless the caller chose', () => {
   assert.deepEqual(hiddenWindow({ windowsHide: undefined }), { windowsHide: true });
   assert.deepEqual(hiddenWindow({ windowsHide: false }), { windowsHide: false });
 });
+
+/* ── services (#230) ─────────────────────────────────────────────────────── */
+
+/** Runs `body`, then waits a little: an `error` event nobody listens to would surface by then. */
+async function withoutUncaught(body: () => void): Promise<unknown[]> {
+  const caught: unknown[] = [];
+  const trap = (err: unknown) => { caught.push(err); };
+  process.on('uncaughtException', trap);
+  try {
+    body();
+    await new Promise((r) => setTimeout(r, 200));
+  } finally {
+    process.off('uncaughtException', trap);
+  }
+  return caught;
+}
+
+test('services.start refuses a binary that does not resolve, without spawning nor crashing', async () => {
+  const { existsSync } = await import('node:fs');
+  const bare = createGenericHost(TimonConfigSchema.parse({}), {
+    path: '', homeDir: '', env: {}, installedBinariesFile: join(tmpdir(), 'timon-absent.json'),
+  });
+  const unit = 'timon-test-unresolved-service';
+  const caught = await withoutUncaught(() => {
+    assert.throws(() => bare.services.start(unit, 'timon-no-such-service', ['watch'], tmpdir()), /timon-no-such-service.*not found/);
+  });
+  assert.deepEqual(caught, []);
+  assert.equal(existsSync(join(process.env.TIMON_HOME!, 'tmp', 'units', `${unit}.pid`)), false);
+  assert.equal(bare.services.status(unit), 'stopped');
+  assert.equal(bare.services.pid?.(unit), null);
+});
+
+test('services.start reports a spawn that fails after resolving, and the process stays up', { skip: process.platform === 'win32' }, async (t) => {
+  const { chmodSync, rmSync, writeFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'timon-service-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Resolves (an executable file in the PATH), then the kernel answers ENOENT
+  // for its missing interpreter: node reports that through `error`.
+  writeFileSync(join(dir, 'timon-broken-service'), '#!/timon-no-such-interpreter\n');
+  chmodSync(join(dir, 'timon-broken-service'), 0o755);
+  const posixHost = createGenericHost(TimonConfigSchema.parse({}), { path: dir, homeDir: '', env: {} });
+  const caught = await withoutUncaught(() => {
+    assert.throws(() => posixHost.services.start('timon-test-broken-service', 'timon-broken-service', [], dir), /cannot start unit/);
+  });
+  assert.deepEqual(caught, []);
+});
+
+test('services: the pid of a started unit is known until it is stopped', async () => {
+  const unit = 'timon-test-live-service';
+  host.services.start(unit, process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], tmpdir());
+  try {
+    const pid = host.services.pid?.(unit) ?? null;
+    assert.equal(typeof pid, 'number');
+    assert.equal(host.services.status(unit), 'running');
+  } finally {
+    host.services.stop(unit);
+  }
+  assert.equal(host.services.pid?.(unit), null);
+  assert.equal(host.services.status(unit), 'stopped');
+});

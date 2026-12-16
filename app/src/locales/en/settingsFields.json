@@ -29,6 +29,10 @@
       "label": "Timon announcements feed URL",
       "description": "HTTPS address of the signed announcements list (no credentials in the URL). Set to off to make no request for announcements. An invalid value makes no request and never falls back to the official feed. Only a signed-in person may change this."
     },
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "External helper state folder",
+      "description": "Folder of JSON state files for helpers started outside Timon, one file per run, named with its id. Empty (the default) turns this off and Timon does not open any folder. A run is shown only while its file says it is working and its process is still alive. Only a signed-in person may change this."
+    },
     "TIMON_MAX_LIVE_MISSIONS": {
       "label": "Live missions (soft cap)",
       "description": "Ceiling consulted by the autonomous spawners (dispatcher, wake). Human chat does not check it."

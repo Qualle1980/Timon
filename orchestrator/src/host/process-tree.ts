@@ -54,6 +54,45 @@ export function parseCimCsv(stdout: string): ProcessEntry[] {
   return out;
 }
 
+/**
+ * Windows, from `tasklist /FO CSV /NH`: `"Image Name","PID",...` per line.
+ * Anything else (the localized "no task" notice) is skipped.
+ */
+export function parseTasklistCsv(stdout: string): Array<{ pid: number; name: string }> {
+  const out: Array<{ pid: number; name: string }> = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^"([^"]*)","(\d+)"/.exec(line.trim());
+    if (m) out.push({ pid: Number(m[2]), name: m[1]! });
+  }
+  return out;
+}
+
+/**
+ * The executable name of one live process (`grepai.exe` on Windows, `grepai`
+ * elsewhere), `''` when no process has that pid, null when that cannot be
+ * told. Synchronous on purpose, for callers that answer a status without
+ * awaiting: they must cache a positive answer, as even one `tasklist`
+ * filtered by pid holds the event loop for about half a second. The pid
+ * filter is the cheap one; a filter by image name walks every process and
+ * costs several times more.
+ */
+export function processImage(host: Pick<Host, 'platform' | 'exec'>, pid: number): string | null {
+  try {
+    if (host.platform === 'win32') {
+      const r = host.exec('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { timeout: 5_000, windowsHide: true });
+      if (r.code !== 0) return null;
+      return parseTasklistCsv(r.stdout).find((p) => p.pid === pid)?.name ?? '';
+    }
+    // `ps` exits 1 with nothing printed when the pid is gone.
+    const r = host.exec('ps', ['-p', String(pid), '-o', 'comm='], { timeout: 5_000 });
+    const comm = r.stdout.trim();
+    if (comm) return baseName(comm);
+    return r.code === 1 ? '' : null;
+  } catch {
+    return null;
+  }
+}
+
 function baseName(path: string): string {
   // portability: splits a path printed by `ps`, which uses `/` only
   const slash = path.lastIndexOf('/');

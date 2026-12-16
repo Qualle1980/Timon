@@ -4,7 +4,7 @@
  */
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, win32 } from 'node:path';
 import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-process-tree-'));
 const {
   backgroundDescendants, cliBaseline, cliProcessPid, descendantsOf,
-  parseCimCsv, parseProcStat, parsePsOutput, readProcessTable,
+  parseCimCsv, parseProcStat, parsePsOutput, parseTasklistCsv, processImage, readProcessTable,
 } = await import('./process-tree.js');
 const { getHost } = await import('./index.js');
 
@@ -83,4 +83,43 @@ test('an unreadable table is an empty one, never an error', async () => {
     execAsync: async () => { throw new Error('ps: not found'); },
   });
   assert.deepEqual(table, []);
+});
+
+test('parseTasklistCsv reads image and pid, and skips the localized "no task" notice', () => {
+  const out = [
+    '"grepai.exe","4242","Console","1","12 345 K"',
+    '"node.exe","17","Services","0","1 644 Ko"',
+    'INFO: No tasks are running which match the specified criteria.',
+    '',
+  ].join('\r\n');
+  assert.deepEqual(parseTasklistCsv(out), [{ pid: 4242, name: 'grepai.exe' }, { pid: 17, name: 'node.exe' }]);
+});
+
+test('processImage asks tasklist for that pid only, and says null when the list is unreadable', () => {
+  const calls: string[][] = [];
+  const answering = (stdout: string, code = 0) => ({
+    platform: 'win32' as const,
+    exec: (name: string, args: string[]) => { calls.push([name, ...args]); return { code, stdout, stderr: '' }; },
+  });
+  assert.equal(processImage(answering('"grepai.exe","10","Console","1","1 K"\r\n'), 10), 'grepai.exe');
+  assert.deepEqual(calls[0], ['tasklist', '/FI', 'PID eq 10', '/FO', 'CSV', '/NH']);
+  assert.equal(processImage(answering('INFO: No tasks are running which match the specified criteria.\r\n'), 10), '');
+  assert.equal(processImage(answering('', 1), 10), null);
+  assert.equal(processImage({ platform: 'win32', exec: () => { throw new Error('no tasklist'); } }, 10), null);
+});
+
+test('processImage reads the base name from ps elsewhere, and an empty answer for a gone pid', () => {
+  const answering = (stdout: string, code = 0) => ({
+    platform: 'darwin' as const,
+    exec: () => ({ code, stdout, stderr: '' }),
+  });
+  assert.equal(processImage(answering('/opt/homebrew/bin/grepai\n'), 10), 'grepai');
+  assert.equal(processImage(answering('', 1), 10), '');
+  assert.equal(processImage(answering('', 2), 10), null);
+});
+
+test('processImage names this very process', { skip: process.platform === 'linux' && 'Linux reads /proc, not this' }, () => {
+  const image = process.platform === 'win32' ? win32.basename(process.execPath) : basename(process.execPath);
+  const name = processImage(getHost(), process.pid);
+  assert.equal(name?.toLowerCase(), image.toLowerCase());
 });
