@@ -3,6 +3,7 @@
     "showProject": "Pokaż ten projekt",
     "hideProject": "Ukryj ten projekt w siatce",
     "openAgent": "Otwórz {name}",
+    "openProjectChat": "Otwórz czat Generała dla {name}",
     "noOrchestrator": "Brak agenta-orkiestratora w tym projekcie",
     "noOrchestratorNothingToOpen": "Brak agenta-orkiestratora — nie ma czego otworzyć",
     "grepaiIndex": "Indeks semantyczny grepai",

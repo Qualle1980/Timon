@@ -33,6 +33,11 @@ export const NEW_PROJECT_PARAM = 'newproject';
 export const BOARD_FOCUS_KEY = 'timon.general.focus';
 /** Set while "New project" is the board's state, so a reload or another page and back keeps it. */
 export const BOARD_NEW_PROJECT_KEY = 'timon.general.new-project';
+/**
+ * The General's current chat when "New project" was opened ('' = it had none). The blank chat
+ * itself is stored nowhere: a reload shows it again only while the current chat is still this one.
+ */
+export const BOARD_NEW_PROJECT_BASE_KEY = 'timon.general.new-project-base';
 
 type Params = Pick<URLSearchParams, 'get'>;
 
@@ -155,6 +160,7 @@ export function writeBoardFocus(storage: Pick<Storage, 'setItem' | 'removeItem'>
     if (slug) storage?.setItem(BOARD_FOCUS_KEY, slug);
     else storage?.removeItem(BOARD_FOCUS_KEY);
     storage?.removeItem(BOARD_NEW_PROJECT_KEY);
+    storage?.removeItem(BOARD_NEW_PROJECT_BASE_KEY);
   } catch { /* private mode: the pick just isn't kept */ }
 }
 
@@ -167,7 +173,36 @@ export function writeBoardNewProject(storage: Pick<Storage, 'setItem' | 'removeI
   try {
     storage?.removeItem(BOARD_FOCUS_KEY);
     storage?.setItem(BOARD_NEW_PROJECT_KEY, '1');
+    // The chat that was current is not known yet: the General's card records it.
+    storage?.removeItem(BOARD_NEW_PROJECT_BASE_KEY);
   } catch { /* private mode: the state just isn't kept */ }
+}
+
+/** Remembers which chat was the General's current one when "New project" opened (null: none). */
+export function writeBoardNewProjectBase(storage: Pick<Storage, 'setItem'> | null, missionId: string | null): void {
+  try { storage?.setItem(BOARD_NEW_PROJECT_BASE_KEY, missionId ?? ''); } catch { /* not kept */ }
+}
+
+/** The remembered chat as `{ id }` (`id` null: it had none); null when nothing was recorded. */
+export function readBoardNewProjectBase(storage: Pick<Storage, 'getItem'> | null): { id: string | null } | null {
+  try {
+    const v = storage?.getItem(BOARD_NEW_PROJECT_BASE_KEY);
+    return v === null || v === undefined ? null : { id: v || null };
+  } catch { return null; }
+}
+
+/**
+ * Whether "New project" still has no chat of its own after a reload: the General's current chat
+ * is the one it was when the state began, so nobody has written yet. Once a first message
+ * started a new chat, that chat is the current one and is shown instead. A failed lookup
+ * (undefined) keeps the usual behaviour.
+ */
+export function newProjectChatIsBlank(
+  base: { id: string | null } | null,
+  latestId: string | null | undefined,
+): boolean {
+  if (latestId === undefined) return false;
+  return base === null || base.id === latestId;
 }
 
 /**

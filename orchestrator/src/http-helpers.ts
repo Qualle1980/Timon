@@ -14,7 +14,11 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { channelReceipt, findChannelMission, serializeReceipt } from './channel-receipts.js';
-import { loadConfig, spawnAgent } from './agent.js';
+import { generalBusyElsewhere, loadConfig, spawnAgent } from './agent.js';
+import { GeneralBusyElsewhereError } from './general-busy-error.js';
+import { WORK_CHANNELS } from './general-permission-ceiling.js';
+import { mainAgentName } from './main-agent.js';
+import { linkStartedProjectChat } from './project-conversations.js';
 import { canonicalAgentName } from './agent-config.js';
 import { dbApi } from './db.js';
 import { expandSlashCommand } from './slash.js';
@@ -32,7 +36,7 @@ import { attachmentsRefusal } from './backends/capabilities.js';
 import { isPersonAuth, rejectIfDenied } from './users/identity.js';
 import { anonymousCallerIsPerson } from './users/setup-token.js';
 import { config } from './config/load.js';
-import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from './resources.js';
+import { generalBusyBody, launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from './resources.js';
 import type { LaunchProvenance } from './launch-boundary.js';
 import { runAttendedByPerson } from './mission-autonomy.js';
 import { isPrivilegedCaller, overrideAuthority, rejectOverride, type SpawnOverrides, spawnOverrideRefusal, spawnWideningDenied } from './users/privileged-overrides.js';
@@ -324,6 +328,22 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
     }
     // Checked after the empty test: the project block must not make an empty message look like content.
     const startProject = knownSpawnProject(body.project);
+    // A blank chat for a project does not cut the work of the chat the General is in (live: the
+    // person picked the project while the General still builds elsewhere): nothing is changed, the
+    // person is told where it works. A new chat without a project keeps replacing it (owner, 08.12.).
+    const mainName = mainAgentName();
+    const refuseWhenBusy = !!startProject && person && !carriesLineage(body.source_meta)
+      && !!mainName && mainName.toLowerCase() === agent.toLowerCase()
+      && !(body.source_channel && (WORK_CHANNELS as readonly string[]).includes(body.source_channel));
+    if (refuseWhenBusy) {
+      const busy = generalBusyElsewhere(ownerUserId, agent);
+      if (busy) {
+        discardChatAttachments(persisted);
+        if (reservedKey) releaseIdempotent({ scope: 'spawn', owner, key: reservedKey, missionId });
+        res.status(409).json(generalBusyBody(new GeneralBusyElsewhereError(busy.missionId, busy.title)));
+        return;
+      }
+    }
     const withProject = startProject ? withProjectContext(turn, startProject) : turn;
     const mission = withProject.text;
     const source = body.source_channel
@@ -356,6 +376,7 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
         // A person's new conversation with the General takes over from the one still running
         // instead of failing on its busy slot (live test 5, L5-2). Work it hands on is no chat.
         supersedeGeneral: person && !carriesLineage(body.source_meta),
+        refuseWhenGeneralBusy: refuseWhenBusy,
       });
       // The launch of the mission this request creates is the person's (`launchProvenance`).
       await (askedBy.attended
@@ -382,6 +403,8 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
           }
         }
       }
+      // The chat opened for a project belongs to it (best effort: never fails the start).
+      if (person) linkStartedProjectChat(startProject, missionId);
       // A person who starts a conversation with the General now looks at it: the
       // General's returns go there from now on. After the lineage: a child is no General.
       if (person) {

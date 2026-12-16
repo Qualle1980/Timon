@@ -85,6 +85,29 @@ test('two missions of the same agent keep separate drafts', async () => {
   }
 });
 
+test('a moved draft goes after what the opened conversation holds, and is not left twice', async () => {
+  const h = await harness();
+  const { draftKey, loadDraft, moveDraft, saveDraft } = await import('./composer-draft');
+  const blank = draftKey('general');
+  const opened = draftKey('general', 'm1');
+  try {
+    saveDraft(blank, 'typed');
+    moveDraft(blank, opened);
+    assert.equal(loadDraft(opened), 'typed');
+    assert.equal(loadDraft(blank), '');
+    saveDraft(blank, 'more');
+    moveDraft(blank, opened);
+    assert.equal(loadDraft(opened), 'typed\n\nmore');
+    moveDraft(blank, opened);
+    moveDraft(opened, opened);
+    assert.equal(loadDraft(opened), 'typed\n\nmore', 'nothing to move changes nothing');
+    await h.mount('general', 'm1');
+    assert.equal(h.text(), 'typed\n\nmore');
+  } finally {
+    await h.React.act(async () => { h.root.unmount(); });
+  }
+});
+
 test('a recalled prompt is shown without replacing the stored draft', async () => {
   const h = await harness();
   try {

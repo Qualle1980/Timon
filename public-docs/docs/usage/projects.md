@@ -44,6 +44,12 @@ The directory must already exist on the machine. A workspace you name must exist
 
 The project role is the normal default for a task; task-specific overrides are useful for exceptions. A project path is not a container path unless the daemon actually executes inside that container.
 
+## Opening a project's chat
+
+Picking a project in the cockpit's project menu, or clicking a project's logo or name on the Projects page, opens the last chat you had with the General for that project. A project with no chat yet opens a blank chat that already knows which project it is for. A chat belongs to a project when the General created the project in it, or when you opened the chat for that project. Older chats are assigned once, from the projects they worked on. "All projects" leaves the chat you are in as it is, and the General creating a project never reloads your chat.
+
+You can write on in an older chat. If the General is idle in another chat, it steps over to the older one and carries on there, in the same thread. If it is still working in another chat (a turn, a helper, a waiting question), nothing is cut: Timon tells you in which chat it is working, and your text stays in the box until you try again.
+
 ## Docker containers
 
 When a project's directory runs a Docker Compose stack, the project card and the chat's **Docker** widget show its containers, their local address, and **Start**, **Stop**, **Restart** and **Rebuild** buttons, for the whole stack or one container.

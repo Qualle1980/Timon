@@ -1475,6 +1475,17 @@ db.exec(`CREATE TABLE IF NOT EXISTS current_main_conversation (
   set_at INTEGER NOT NULL
 )`);
 
+// The projects a General conversation worked on (n:m: a chat can create two). Opening a project
+// in the cockpit opens the last chat linked to it. Not `missions.memory_project`: that field
+// steers the memory of the whole mission, this one only says where a chat belongs.
+db.exec(`CREATE TABLE IF NOT EXISTS project_conversations (
+  project TEXT NOT NULL,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  linked_at INTEGER NOT NULL,
+  PRIMARY KEY (project, mission_id)
+)`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_project_conversations_mission ON project_conversations(mission_id)`);
+
 // Phase M.1 — accounts and sessions. Additive: CREATE TABLE IF NOT EXISTS so a
 // database that already has everything else keeps working. `is_superadmin` is a
 // flag, not a role (`docs/MULTI-USER.md` §3). Sessions store a hash of the
@@ -8243,17 +8254,19 @@ export const dbApi = {
    * picks the first running one, else the first — what the chat did with the
    * full list, minus the 300 briefs and per-row aggregates.
    */
-  listLatestMissionCandidates(agent: string, viewer?: DbViewer | null, window = 300, archivedFor?: string): LatestMissionCandidate[] {
+  listLatestMissionCandidates(agent: string, viewer?: DbViewer | null, window = 300, archivedFor?: string, project?: string): LatestMissionCandidate[] {
     const owner = ownerSql(viewer, 'missions', 'm.owner_user_id');
     // The person's archived missions are out of their list, so out of this pick too.
     const archive = archivedFor
       ? `AND NOT EXISTS (SELECT 1 FROM mission_user_state us
                           WHERE us.user_id = ? AND us.mission_id = m.id AND us.archived_at IS NOT NULL)`
       : '';
+    // Only the conversations linked to a project (`project_conversations`); the window then counts them alone.
+    const linked = project ? `AND m.id IN (SELECT mission_id FROM project_conversations WHERE project = ?)` : '';
     return db.prepare(
       `WITH page AS (
          SELECT m.id, m.agent_name, m.status, m.started_at, m.source_channel FROM missions m
-          WHERE m.agent_name = ? AND ${owner.sql} ${archive}
+          WHERE m.agent_name = ? AND ${owner.sql} ${archive} ${linked}
           ORDER BY m.started_at DESC
           LIMIT ?
        )
@@ -8267,7 +8280,7 @@ export const dbApi = {
        )
        -- Sorted outside the join: there, last_event_at would name the column of st, not the alias.
        ORDER BY COALESCE(last_event_at, started_at) DESC, started_at DESC`,
-    ).all(agent, ...owner.params, ...(archivedFor ? [archivedFor] : []), window) as LatestMissionCandidate[];
+    ).all(agent, ...owner.params, ...(archivedFor ? [archivedFor] : []), ...(project ? [project] : []), window) as LatestMissionCandidate[];
   },
   /**
    * Missions still running or ended since `endedSince` (epoch ms), with only the
@@ -8570,6 +8583,38 @@ export const dbApi = {
       `INSERT INTO current_main_conversation (owner_key, mission_id, set_at) VALUES (?, ?, ?)
        ON CONFLICT(owner_key) DO UPDATE SET mission_id = excluded.mission_id, set_at = excluded.set_at`,
     ).run(ownerUserId ?? '', missionId, at);
+  },
+  /** Payload (raw JSON) of the newest `context_conversation_moved` event of a mission, null when it never moved. */
+  lastConversationMovePayload(missionId: string): string | null {
+    const row = db.prepare(
+      `SELECT payload FROM events WHERE mission_id = ? AND type = 'context_conversation_moved' ORDER BY id DESC LIMIT 1`,
+    ).get(missionId) as { payload: string } | undefined;
+    return row?.payload ?? null;
+  },
+  /** Links a conversation to a project (idempotent). See the `project_conversations` table. */
+  linkProjectConversation(project: string, missionId: string, at: number = Date.now()): void {
+    db.prepare(`INSERT OR IGNORE INTO project_conversations (project, mission_id, linked_at) VALUES (?, ?, ?)`)
+      .run(project, missionId, at);
+  },
+  /** The conversations linked to `project`, newest link first. */
+  listProjectConversationIds(project: string): string[] {
+    return (db.prepare(`SELECT mission_id FROM project_conversations WHERE project = ? ORDER BY linked_at DESC`)
+      .all(project) as Array<{ mission_id: string }>).map((r) => r.mission_id);
+  },
+  /** Ids of the missions of `agent` with no task, parent or routine, after `afterId` (ordered), for the one-time backfill. */
+  listPlainConversationIdsAfter(agent: string, afterId: string, limit: number): string[] {
+    return (db.prepare(
+      `SELECT id FROM missions WHERE LOWER(agent_name) = LOWER(?) AND task_id IS NULL AND parent_mission_id IS NULL
+          AND routine_id IS NULL AND workflow_run_id IS NULL AND COALESCE(source_channel, '') <> 'wake' AND id > ?
+        ORDER BY id LIMIT ?`,
+    ).all(agent, afterId, limit) as Array<{ id: string }>).map((r) => r.id);
+  },
+  /** Raw assistant rows of a mission that call a Timon tool (`mcp__timon__*`), oldest first. */
+  listTimonToolCallPayloads(missionId: string): string[] {
+    return (db.prepare(
+      `SELECT payload FROM events WHERE mission_id = ? AND type = 'assistant'
+          AND payload LIKE '%tool_use%' AND payload LIKE '%mcp__timon__%' ORDER BY id`,
+    ).all(missionId) as Array<{ payload: string }>).map((r) => r.payload);
   },
   /** The owner's current General conversation, null when the person never wrote to one. */
   currentMainConversation(ownerUserId: string | null): string | null {
@@ -10090,7 +10135,12 @@ export const dbApi = {
     }
   },
   deleteProjectRow(slug: string): void {
-    db.prepare(`DELETE FROM projects WHERE slug = ?`).run(slug);
+    // The project and its chat links go together: a crash between the two statements used to
+    // leave the project with no links.
+    db.transaction(() => {
+      db.prepare(`DELETE FROM project_conversations WHERE project = ?`).run(slug);
+      db.prepare(`DELETE FROM projects WHERE slug = ?`).run(slug);
+    })();
   },
   /** A removed project's waiting cards are decided with it: a card for it, for one of its
    *  rules or moving a rule into it would otherwise wait for a later project of that name. */

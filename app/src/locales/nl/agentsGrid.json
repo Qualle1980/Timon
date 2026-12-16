@@ -3,6 +3,7 @@
     "showProject": "Dit project tonen",
     "hideProject": "Dit project in het raster verbergen",
     "openAgent": "{name} openen",
+    "openProjectChat": "Chat van de General voor {name} openen",
     "noOrchestrator": "Geen orchestrator-agent voor dit project",
     "noOrchestratorNothingToOpen": "Geen orchestrator-agent — niets te openen",
     "grepaiIndex": "Semantische grepai-index",

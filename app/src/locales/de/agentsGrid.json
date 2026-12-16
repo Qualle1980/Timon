@@ -3,6 +3,7 @@
     "showProject": "Dieses Projekt anzeigen",
     "hideProject": "Dieses Projekt im Raster ausblenden",
     "openAgent": "{name} öffnen",
+    "openProjectChat": "Chat des Generals für {name} öffnen",
     "noOrchestrator": "Kein Orchestrator-Agent für dieses Projekt",
     "noOrchestratorNothingToOpen": "Kein Orchestrator-Agent — nichts zu öffnen",
     "grepaiIndex": "Semantischer grepai-Index",

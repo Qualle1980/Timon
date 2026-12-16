@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
+import { textWithReturned } from '@/lib/general-busy';
 import { machineLocalStorage } from '@/lib/machines/machine-storage';
 
 const PREFIX = 'timon.composer-draft.v1:';
@@ -37,6 +38,16 @@ export function saveDraft(key: string, text: string): void {
   } catch {
     /* quota or disabled storage: the draft simply stays in memory */
   }
+}
+
+/** Moves a draft to the conversation that opens in its place. What was already
+ *  written there stays first; the old entry goes only once the text is stored. */
+export function moveDraft(from: string, to: string): void {
+  const moved = loadDraft(from);
+  if (from === to || !moved.trim()) return;
+  const merged = textWithReturned(loadDraft(to), moved);
+  saveDraft(to, merged);
+  if (loadDraft(to) === merged) saveDraft(from, '');
 }
 
 /**

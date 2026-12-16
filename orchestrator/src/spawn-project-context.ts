@@ -1,8 +1,8 @@
 /**
  * The project a conversation is opened for, told to the agent once, in its first turn.
  *
- * The cockpit's chat opens blank for a project the person has just created on the Projects
- * page. Nothing else in a blank chat names it, so the General, asked "build me a calculator",
+ * The cockpit's chat opens blank for a project (one just created on the Projects page, or an older
+ * one with no chat yet). Nothing else in a blank chat names it, so the General, asked "build me a calculator",
  * would create a second project. The spawn carries the slug; the daemon checks it names a
  * project that exists (an unknown one is ignored, never created) and adds one instruction
  * block after what the person wrote. The block is an instruction part: the thread shows the
@@ -31,7 +31,7 @@ export function projectContextPart(slug: string): PromptPart {
       ``,
       ``,
       `<project_context project="${slug}">`,
-      `The person opened this conversation for the existing project "${slug}", which they have just created.`,
+      `The person opened this conversation for the existing project "${slug}" (it already exists: do not create it again).`,
       `Work on that project: do not create another project for this request.`,
       `</project_context>`,
     ].join('\n'),

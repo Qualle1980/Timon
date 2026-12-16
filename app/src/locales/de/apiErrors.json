@@ -152,6 +152,7 @@
     "mission_not_found": "Diese Mission existiert nicht mehr.",
     "mission_not_running": "Für diese Mission läuft kein Agent.",
     "turn_in_progress": "Ein Durchlauf läuft: Warte, bis er beendet ist, oder stoppe ihn vor dem Senden.",
+    "general_busy_elsewhere": "Der General arbeitet gerade noch in einem anderen Chat{named, select, yes { („{title}“)} other {}}. Warte, bis er fertig ist, oder stoppe ihn dort. Dein Text bleibt im Eingabefeld.",
     "attachments_unsupported": "Das Backend dieser Unterhaltung akzeptiert keine angehängten Dateien: Entferne sie, um fortzufahren.",
     "input_required": "Eine Nachricht ist erforderlich.",
     "steer_input_invalid": "Schreibe eine Nachricht mit 1 bis 20.000 Zeichen.",

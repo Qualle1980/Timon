@@ -8,8 +8,10 @@
  * person is the live "Needs you" inbox's, not the briefing's.
  */
 
+import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
+import { boardFilter, useBoardScope } from '@/lib/board-project';
 import { t } from '@/lib/i18n';
 import { missionStatusLabel } from '@/lib/mission-status-label';
 import { sseOn } from '@/lib/sse-stream';
@@ -37,7 +39,7 @@ type Section = {
 
 type Briefing = { day: string; createdAt: number; since: number; sections: Section[] };
 
-type Reply = { enabled: boolean; briefing: Briefing | null };
+export type Reply = { enabled: boolean; briefing: Briefing | null };
 
 /**
  * The sections shown. The daemon still writes `approvals` and `blocked`, but
@@ -89,7 +91,19 @@ function sectionLines(section: Section): string[] {
   return section.items;
 }
 
+/** What the tile says in place of the sections; null when the sections are shown. */
+export function briefingNotice(reply: Reply | null, failed: boolean, fresh: boolean): 'newProject' | 'unreadable' | 'loading' | 'none' | 'off' | null {
+  // "New project": no project exists yet, so nothing of the others' briefing belongs here.
+  if (fresh) return 'newProject';
+  if (reply?.briefing) return null;
+  if (failed && !reply) return 'unreadable';
+  // The first answer is still on its way: neither "off" nor "none" is known yet.
+  if (reply === null) return 'loading';
+  return reply.enabled === false ? 'off' : 'none';
+}
+
 export function BriefingWidget({ handle, className }: WidgetProps) {
+  const fresh = boardFilter(useChatRail()?.slug ?? null, useBoardScope()).kind === 'fresh';
   const [reply, setReply] = useState<Reply | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -119,7 +133,8 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
     } catch { setFailed(true); } finally { setBusy(false); }
   }
 
-  const briefing = reply?.briefing ?? null;
+  const notice = briefingNotice(reply, failed, fresh);
+  const briefing = fresh ? null : reply?.briefing ?? null;
   const byKey = new Map((briefing?.sections ?? []).map((s) => [s.key, s]));
   const refreshButton = (
     <button
@@ -140,11 +155,13 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
       className={className}
       bodyClassName="p-3"
     >
-      {failed && !briefing ? (
+      {notice === 'unreadable' ? (
         <p className="px-1 py-3 text-center text-[11px] text-destructive">{t('cockpit.briefing.unreadable')}</p>
-      ) : !briefing ? (
+      ) : notice !== null || !briefing ? (
         <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">
-          {reply?.enabled ? t('cockpit.briefing.none') : t('cockpit.briefing.off')}
+          {notice === 'newProject' ? t('cockpit.briefing.newProject')
+            : notice === 'loading' ? t('cockpit.briefing.loading')
+              : notice === 'off' ? t('cockpit.briefing.off') : t('cockpit.briefing.none')}
         </p>
       ) : (
         <ul className="pointer-events-auto flex flex-1 flex-col gap-2 overflow-y-auto pr-1 scrollbar-thin">

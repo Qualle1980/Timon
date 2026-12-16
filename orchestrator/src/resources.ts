@@ -85,6 +85,7 @@ import type { TimonConfig } from './config/schema.js';
 import { apiError } from './api-error.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { CwdUnusableError } from './cwd-check.js';
+import { GeneralBusyElsewhereError } from './general-busy-error.js';
 import { dbApi } from './db.js';
 import { LaunchRefusedError, type LaunchProvenance } from './launch-boundary.js';
 import { sourceAdmission } from './admission.js';
@@ -505,7 +506,14 @@ export function launchErrorStatus(err: unknown, otherwise: number): number {
   if (err instanceof LaunchRefusedError) return 503;
   // The agent's folder is gone or closed: the request is fine, the setup is not (TIM-0148).
   if (err instanceof CwdUnusableError) return 409;
+  // The General works in another conversation: nothing was started, nothing was stopped.
+  if (err instanceof GeneralBusyElsewhereError) return 409;
   return otherwise;
+}
+
+/** The 409 body of `general_busy_elsewhere`: the conversation the General works in, to show and to stop. */
+export function generalBusyBody(err: GeneralBusyElsewhereError): { error: string; code?: string; mission_id: string; title: string | null } {
+  return { ...apiError('general_busy_elsewhere', err.message, { title: err.title ?? '', named: err.title ? 'yes' : 'no' }), mission_id: err.missionId, title: err.title };
 }
 
 export function missionLaunchErrorBody(err: unknown): { error: string; code?: string; refusal?: string } {
@@ -519,6 +527,7 @@ export function missionLaunchErrorBody(err: unknown): { error: string; code?: st
     return { ...apiError('launch_deferred', `${err.reason} Next step: ${err.nextStep}`, { reason: err.reason, next_step: err.nextStep }), refusal: err.code };
   }
   if (err instanceof CwdUnusableError) return { ...apiError('cwd_unusable', err.message, { path: err.path }) };
+  if (err instanceof GeneralBusyElsewhereError) return generalBusyBody(err);
   return { error: err instanceof Error ? err.message : String(err) };
 }
 

@@ -151,6 +151,7 @@
     "mission_not_found": "Cette mission n'existe plus.",
     "mission_not_running": "Aucun agent ne tourne pour cette mission.",
     "turn_in_progress": "Un tour est en cours : attendez qu'il se termine, ou arrêtez-le, avant d'envoyer.",
+    "general_busy_elsewhere": "Le General travaille encore dans une autre conversation{named, select, yes { (« {title} »)} other {}}. Attendez qu'il ait fini, ou arrêtez-le là-bas. Votre texte reste dans le champ.",
     "attachments_unsupported": "Le backend de cette conversation n'accepte pas les fichiers joints : retirez-les pour continuer.",
     "input_required": "Un message est requis.",
     "steer_input_invalid": "Écrivez un message de 1 à 20 000 caractères.",

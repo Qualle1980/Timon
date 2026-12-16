@@ -25,6 +25,7 @@ import { todoOriginFromRequest } from '../../todo-origin.js';
 import { createWorkspace, deleteWorkspace, getWorkspace, listWorkspaceRecords, updateWorkspace } from '../../workspaces.js';
 import { apiError } from '../../api-error.js';
 import { focusBoardAfterCreate } from '../../board-focus.js';
+import { linkProjectCreatedByMainAgent } from '../../project-conversations.js';
 import {
   enablePrModeOnCreate, integrationOnCreate, type AutoPrDeps, type IntegrationOnCreateError, type ProjectIntegrationWarning,
 } from '../../project-auto-pr.js';
@@ -242,6 +243,8 @@ export function registerRoutes(app: Router, deps: ProjectRouteDeps = {}): void {
       const orchestrator = (req.body as { with_orchestrator?: unknown } | undefined)?.with_orchestrator === true
         ? ensureProjectOrchestrator(project.slug, { cwd: project.cwd ?? null, inherit: inheritedLlm(req.auth?.missionId) })
         : undefined;
+      // The conversation that created it belongs to it: opening the project opens that chat. Before the board moves.
+      linkProjectCreatedByMainAgent(req, project.slug);
       focusBoardAfterCreate(req, project.slug);
       // A new project with a large General context: hand off at the next clean end of turn.
       try { requestGeneralFreshOnProject(project.slug); } catch (err) {

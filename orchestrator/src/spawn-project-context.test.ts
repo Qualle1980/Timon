@@ -61,6 +61,9 @@ test('the project block follows the person\'s words and is folded under its labe
   const out = withProjectContext({ text: 'build me a calculator' }, 'calc');
   assert.ok(out.text.startsWith('build me a calculator'));
   assert.match(out.text, /<project_context project="calc">/);
+  // An older project is as likely as a new one: the text must not claim it was just created.
+  assert.doesNotMatch(out.text, /just created/);
+  assert.match(out.text, /already exists/);
   assert.equal(out.presentation.parts[0]?.kind, 'text');
   assert.equal(out.presentation.parts[0]?.text, 'build me a calculator');
   const block = out.presentation.parts.at(-1);

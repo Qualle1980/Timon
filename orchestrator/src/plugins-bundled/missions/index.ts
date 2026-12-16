@@ -21,6 +21,7 @@ import { registerFenceGrantRoutes } from './fence-grant-routes.js';
 import { registerMissionExportRoutes } from '../../mission-export.js';
 import { watchMissionDurations } from '../../mission-forecast.js';
 import { runHourlyMissionPurge } from './purge.js';
+import { armProjectConversationBackfill } from '../../project-conversations.js';
 
 export { missionLifetime } from './lifetime.js';
 export { runHourlyMissionPurge } from './purge.js';
@@ -67,6 +68,10 @@ export function apply(ctx: Context): void {
 
   // Missions' outbound traffic, journaled per mission, never blocked (TODO #590).
   ctx.effect(() => startEgressProxy());
+
+  // Once, late and in small chunks: past General conversations are linked to their projects.
+  // Tried again while the main agent is not known yet, or a conversation could not be read.
+  ctx.effect(() => armProjectConversationBackfill());
 
   ctx.effect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;

@@ -136,6 +136,8 @@
       "title": "Briefing",
       "refresh": "Refresh",
       "refreshing": "Refreshing…",
+      "loading": "Loading the briefing…",
+      "newProject": "A new project has no briefing yet.",
       "none": "No briefing yet today.",
       "off": "The daily briefing is off. Switch it on in Settings (Daily briefing).",
       "unreadable": "The briefing could not be read.",
@@ -161,6 +163,8 @@
     },
     "lessons": {
       "title": "Learning",
+      "newProjectHidden": "Learning is folded away while you start a new project.",
+      "newProjectShow": "Show learning",
       "off": "Learning is off. Switch it on in Settings, under Memory, Lesson candidates.",
       "empty": "Nothing learned yet.",
       "unreadable": "Learning could not be read.",

@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { launchProvenance, runAttendedByPerson } from '../../mission-autonomy.js';
 import { missionProgressFields } from '../../mission-progress.js';
 import { missionHelperFields } from '../../mission-helpers.js';
-import { BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, missionStalledSince, respawnWithResume, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
+import { type ConversationClaim, BackendExhaustedError, ContextTooLargeError, MissionStoppedError, TurnInFlightError, clientTurnState, getTurnState, interruptAgent, isRunning, killAgent, listAgents, loadConfig, missionStalledSince, respawnWithResume, claimGeneralConversation, sendToAgent, steerMission, planSwitchContext, setMissionModel, stderrExcerpt, switchMissionBackend, turnPreparing, whileTurnPrepares } from '../../agent.js';
 import { sendAgentMessage, CrossTeamError, UnknownAgentError, UnknownMissionError, InvalidReplyError } from '../../agent-messages.js';
 import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { estimateCannotRelease } from '../../backends/quota-pool.js';
@@ -71,6 +71,8 @@ import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
 import { rejectGeneralForm } from '../../general-guard.js';
 import { isGeneralConversation, notePersonTurn } from '../../general-conversation.js';
+import { followHandover, validProjectSlug } from '../../project-conversations.js';
+import { GeneralBusyElsewhereError } from '../../general-busy-error.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
 import { stopScope, StopBodySchema, UnknownScopeError } from '../../scope-stop.js';
@@ -87,7 +89,7 @@ import { servedIconUrl } from '../../uploads.js';
 import { TitleModelBodySchema, effectiveTitleModel, instanceTitleModel, parseTitleModelChoice, serializeTitleModelChoice, titleBackends, titleChoiceRefusal } from '../../mission-title-model.js';
 import { apiError } from '../../api-error.js';
 import { missionReviewIndependenceRefusal } from '../../review-independence-chain.js';
-import { launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from '../../resources.js';
+import { generalBusyBody, launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from '../../resources.js';
 import { findReplyTarget, resolveReplyTo } from '../../reply-to.js';
 import { taskMissionTurnRefusal } from '../../task-mission-turn.js';
 import {
@@ -481,6 +483,50 @@ const ContinueSessionSchema = z.object({
 });
 
 /**
+ * What can be refused without the General's one slot: a bad answer target, a task that has moved
+ * on, files the backend cannot take. Run BEFORE `claimGeneralConversation`, which stops the idle
+ * chat. `deliverMissionTurn` repeats the same checks.
+ */
+function refusalBeforeGeneralClaim(
+  m: MissionRow,
+  body: Pick<MissionTurnBody, 'reply_to' | 'attachments'>,
+): { status: number; body: Record<string, unknown> } | null {
+  const reply = resolveReplyTo(m.id, body.reply_to);
+  if (!reply.ok) return { status: reply.status, body: { error: reply.error, code: reply.code } };
+  const stale = taskMissionTurnRefusal(m);
+  if (stale?.code === 'mission_task_moved_on') {
+    return { status: 409, body: { ...apiError('mission_task_moved_on', stale.message, { current_mission: stale.currentMissionId }) } };
+  }
+  if (stale?.code === 'mission_result_submitted') {
+    return { status: 409, body: { ...apiError('mission_result_submitted', stale.message) } };
+  }
+  const sendBackend = m.backend_override
+    ?? (() => { try { return loadConfig(m.agent_name).backend; } catch { return undefined; } })()
+    ?? defaultBackendName();
+  const attachmentRefusal = attachmentsRefusal(sendBackend, body.attachments);
+  if (attachmentRefusal) return { status: 400, body: { ...apiError('attachments_unsupported', attachmentRefusal) } };
+  return null;
+}
+
+/**
+ * `claimGeneralConversation` for a person's message; the busy case is answered here (409,
+ * `general_busy_elsewhere`) and reported as 'answered'. Nothing was changed in that case.
+ */
+async function claimForPerson(res: Response, missionId: string): Promise<ConversationClaim | null | 'answered'> {
+  try {
+    return await claimGeneralConversation(missionId);
+  } catch (err) {
+    if (err instanceof GeneralBusyElsewhereError) {
+      res.status(409).json(generalBusyBody(err));
+      return 'answered';
+    }
+    console.error(`[send] could not take the General's place for ${missionId.slice(0, 8)}: ${(err as Error).message}`);
+    res.status(launchErrorStatus(err, 500)).json(missionLaunchErrorBody(err));
+    return 'answered';
+  }
+}
+
+/**
  * `POST /api/missions` asking to resume a session that an open mission of the
  * same agent already carries continues that mission instead of starting a twin:
  * two live missions on one session split the thread and its Kanban returns
@@ -501,7 +547,29 @@ async function spawnOrContinueSession(req: Request, res: Response): Promise<void
   const input = parsed.data.mission ?? parsed.data.input ?? '';
   const origin = agentCallerOrigin(req);
   if (refusePersonToWorker(req, res, open.id, origin)) return;
-  const outcome = await sendMissionTurn(open, { input, images, attachments, pasted, voiceContext }, origin);
+  const turnBody = { input, images, attachments, pasted, voiceContext };
+  // Refusals that need no slot, before the claim stops the idle chat.
+  if (personWrote(req, origin)) {
+    const refused = refusalBeforeGeneralClaim(open, turnBody);
+    if (refused) {
+      res.status(refused.status).json(refused.body);
+      return;
+    }
+  }
+  const claimed = personWrote(req, origin) ? await claimForPerson(res, open.id) : null;
+  if (claimed === 'answered') return;
+  let outcome: { status: number; body: Record<string, unknown> } | undefined;
+  try {
+    outcome = await sendMissionTurn(open, turnBody, origin);
+  } catch (err) {
+    claimed?.restore();
+    throw err;
+  } finally {
+    // Still holding the succession lock: put the pointer back only for a turn that was not stored.
+    if (outcome && outcome.status >= 300) claimed?.restore();
+    claimed?.release();
+  }
+  if (!outcome) return;
   if (outcome.status >= 300) {
     res.status(outcome.status).json(outcome.body);
     return;
@@ -1059,6 +1127,37 @@ export function registerRoutes(
     }
     const viewer = viewerFromRequest(req);
     const scope = scopedDb(viewer);
+    // A project asks for ITS last chat: only the conversations linked to it, by latest activity.
+    // The current-conversation pointer does not count there, and nothing else is offered instead.
+    const projectQuery = req.query.project;
+    if (projectQuery !== undefined) {
+      if (!validProjectSlug(projectQuery)) {
+        res.status(400).json(apiError('project_invalid', 'expected ?project=SLUG'));
+        return;
+      }
+      const candidates = scope.listLatestMissionCandidates(agent, 2000, archiveOwner(req) ?? undefined, projectQuery);
+      const first = candidates[0];
+      const byId = new Map(candidates.map((c) => [c.id, c] as const));
+      const chosen = first
+        ? followHandover(first, (id) => byId.get(id) ?? (() => {
+            const row = scope.getMission(id);
+            return row ? { id: row.id, agent_name: row.agent_name, status: row.status, started_at: row.started_at, source_channel: row.source_channel ?? null, last_event_at: dbApi.lastEventAt(id) ?? null } : undefined;
+          })())
+        : undefined;
+      res.json({
+        mission: chosen
+          ? {
+              id: chosen.id,
+              agent_name: chosen.agent_name,
+              status: chosen.status,
+              started_at: chosen.started_at,
+              last_event_at: chosen.last_event_at ?? null,
+              running: isRunning(chosen.id),
+            }
+          : null,
+      });
+      return;
+    }
     // The General: the owner's current conversation first (it moves on a handoff, before its
     // first event), the most recent activity only when none is noted or it is not this agent's.
     const current = dbApi.currentMainConversation(req.auth?.user?.id ?? (viewer && !viewer.isSuperadmin ? viewer.id : null));
@@ -1509,9 +1608,33 @@ export function registerRoutes(
     }
     // A relaunch this person's follow-up causes is attended (`isUnattendedLaunch`),
     // decided for this call only — not for later automated turns of the mission.
-    const outcome = await (person
-      ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
-      : sendMissionTurn(m, body, origin));
+    // A person writing into an older General conversation takes the General's place from the one
+    // that holds it, or is told it is busy there. Only a person's own message does this.
+    // Answer target, attachments and the task check need no slot: refuse them before the claim
+    // stops the idle chat. There is one slot, so the stop itself cannot wait until after launch.
+    if (person) {
+      const refused = refusalBeforeGeneralClaim(m, body);
+      if (refused) {
+        res.status(refused.status).json(refused.body);
+        return;
+      }
+    }
+    const claimed = person ? await claimForPerson(res, m.id) : null;
+    if (claimed === 'answered') return;
+    let outcome: { status: number; body: Record<string, unknown> } | undefined;
+    try {
+      outcome = await (person
+        ? runAttendedByPerson(m.id, () => sendMissionTurn(m, body, origin), { userId: req.auth?.user?.id ?? null })
+        : sendMissionTurn(m, body, origin));
+    } catch (err) {
+      claimed?.restore();
+      throw err;
+    } finally {
+      // Restore before release, so a second message cannot take the pointer in between.
+      if (outcome && outcome.status >= 300) claimed?.restore();
+      claimed?.release();
+    }
+    if (!outcome) return;
     if (outcome.status < 300 && person) notePersonMessage(m.id);
     res.status(outcome.status).json(outcome.body);
   });

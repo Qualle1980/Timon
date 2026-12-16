@@ -53,6 +53,23 @@ test('a deposit the composer could not send is refused', async () => {
   assert.equal(refused({ kind: 'text', label: 'one more', text: 'x' }), 'box-full');
 });
 
+test('a moved box goes after what waits there, and keeps what does not fit', async () => {
+  const { lib } = await setup();
+  const labels = (box: string) => lib.listPendingAttachments(box).map((item) => item.label);
+  const add = (box: string, label: string) => lib.depositAttachment(box, { kind: 'text', label, text: 'x' });
+  add('blank', 'b1');
+  add('opened', 'o1');
+  lib.movePendingAttachments('blank', 'opened');
+  assert.deepEqual(labels('opened'), ['o1', 'b1']);
+  assert.deepEqual(labels('blank'), []);
+  for (let i = 3; i < lib.MAX_BOX_ITEMS; i += 1) add('opened', `o${i}`);
+  add('blank', 'fits');
+  add('blank', 'too many');
+  lib.movePendingAttachments('blank', 'opened');
+  assert.equal(labels('opened').length, lib.MAX_BOX_ITEMS);
+  assert.deepEqual(labels('blank'), ['too many']);
+});
+
 test('the box survives a reload, per machine, and drops what it cannot read', async () => {
   const { lib, store, dom } = await setup();
   lib.depositAttachment('k', { kind: 'image', label: 'Shot', mediaType: 'image/png', base64: PNG });

@@ -3,6 +3,7 @@
     "showProject": "このプロジェクトを表示",
     "hideProject": "このプロジェクトをグリッドから隠す",
     "openAgent": "{name} を開く",
+    "openProjectChat": "{name} の General チャットを開く",
     "noOrchestrator": "このプロジェクトにはオーケストレーターエージェントがありません",
     "noOrchestratorNothingToOpen": "オーケストレーターエージェントがないため、開くものはありません",
     "grepaiIndex": "grepai セマンティックインデックス",

@@ -24,3 +24,11 @@ test('null when the agent has no mission, undefined when the lookup fails', asyn
   await withFetch(async () => { throw new Error('offline'); }, async () => assert.equal(await fetchLatestMission('a'), undefined));
   await withFetch(async () => json(200, { mission: { nope: 1 } }), async () => assert.equal(await fetchLatestMission('a'), undefined));
 });
+
+test('with a project, asks for the last chat of that project only', () => withFetch(
+  async (url) => {
+    assert.equal(url, '/api/ui/missions/latest?agent=alice.main&project=calc');
+    return json(200, { mission: { id: 'm2', agent_name: 'alice.main', running: false } });
+  },
+  async () => assert.equal((await fetchLatestMission('alice.main', 'calc'))?.id, 'm2'),
+));
