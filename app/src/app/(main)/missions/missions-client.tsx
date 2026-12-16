@@ -36,6 +36,9 @@ import { dateTimeFormat, numberFormat } from '@/lib/intl';
 import { resultCost, sumKnown } from '@/components/chat/turn-usage-footer';
 import { chatHref } from '@/lib/chat-island-params';
 import { forgetChatMission } from '@/lib/chat-mission-cache';
+import { archiveMissions, finishedMissionIds, restoreMissions } from '@/lib/mission-archive';
+import { mainAgentOf } from '@/lib/main-agent';
+import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 
 type RawMission = {
   id: string;
@@ -77,7 +80,7 @@ type Row = {
   item: MissionItem;
 };
 
-type Agent = { name: string; color?: string; project?: string | null };
+type Agent = { name: string; color?: string; project?: string | null; main?: boolean; role?: string | null };
 
 type DetailEvent = { timestamp: number; type: string; payload?: unknown };
 
@@ -415,6 +418,45 @@ export function MissionsClient() {
     }
   }
 
+  const mainAgent = useMemo(() => mainAgentOf(agents), [agents]);
+  const finishedIds = useMemo(
+    () => finishedMissionIds(
+      rows.map((m) => ({ id: m.fullId, running: m.running, status: m.status, agent: m.agent })),
+      mainAgent,
+    ),
+    [rows, mainAgent],
+  );
+
+  async function archiveAllFinished() {
+    const count = finishedIds.length;
+    if (count === 0) return;
+    if (!(await confirmAction({
+      title: t('missionsPage.archiveFinishedConfirm', { count }),
+      confirmLabel: t('missionsPage.archiveFinished'),
+    }))) return;
+    const { ok, failed } = await archiveMissions(finishedIds);
+    if (ok.length === 0) {
+      toast.error(t('missionsPage.archiveFinishedFailed'));
+      return;
+    }
+    for (const id of ok) forgetChatMission(id);
+    void fetchAll();
+    toast.success(t('missionsPage.archiveFinishedDone', { count: ok.length }), {
+      action: {
+        label: t('missionsPage.archiveFinishedUndo'),
+        onClick: () => {
+          void (async () => {
+            const restored = await restoreMissions(ok);
+            void fetchAll();
+            if (restored.ok.length === 0) toast.error(t('missionsPage.archiveFinishedUndoFailed'));
+            else toast.success(t('missionsPage.archiveFinishedUndone', { count: restored.ok.length }));
+          })();
+        },
+      },
+    });
+    if (failed.length > 0) toast.error(t('missionsPage.archiveFinishedPartial', { failed: failed.length, ok: ok.length }));
+  }
+
   return (
     // The scroller lives here (not in page.tsx) so it can be locked while the
     // detail sheet is open: the Radix scroll lock misses it on Electron/Windows (TIM-0100).
@@ -535,6 +577,17 @@ export function MissionsClient() {
           }
         >
           {t('missionsPage.filters.clear')}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8 text-muted-foreground"
+          disabled={finishedIds.length === 0}
+          onClick={() => { void archiveAllFinished(); }}
+          data-archive-finished=""
+        >
+          {t('missionsPage.archiveFinished')}
+          {finishedIds.length > 0 ? ` (${formats.number.format(finishedIds.length)})` : ''}
         </Button>
         <div className="flex-1" />
         <span className="tabular-nums text-[12px] text-muted-foreground">

@@ -1815,6 +1815,7 @@
     "filterSearch": "検索",
     "filterSearchPlaceholder": "タスクを検索…",
     "resetFilters": "フィルターをリセット",
+    "filterHidesAll": "これらのフィルターに合うタスクはありません。",
     "chain": {
       "delivery": {
         "title": "デリバリー",

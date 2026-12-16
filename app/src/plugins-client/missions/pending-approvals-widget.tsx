@@ -17,11 +17,13 @@
 import { ChatLink } from '@/components/chat/chat-link';
 import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
+import { usePlacedWidgetIds } from '@/components/widget-host/widget-host';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { boardFilter, boardFilterSlug, useBoardScope } from '@/lib/board-project';
 import { chatHref } from '@/lib/chat-island-params';
 import { formatElapsed } from '@/lib/elapsed';
 import { t } from '@/lib/i18n';
+import { waitingCoveredByNeedsYou } from '@/lib/needs-you';
 import { pendingApprovalRows, type PendingApprovalRow } from '@/lib/pending-approvals';
 import { useAgentProjects } from '@/lib/use-agent-projects';
 import { cn } from '@/lib/utils';
@@ -43,9 +45,18 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
   // existing project is "the" project of a card yet.
   const slug = boardFilterSlug(boardFilter(useChatRail()?.slug ?? null, useBoardScope()));
   const agentProjects = useAgentProjects(slug);
+  // Needs you already lists the same permission cards and rule proposals: when
+  // both tiles are on the layout, this one stays but does not repeat them.
+  const covered = waitingCoveredByNeedsYou(usePlacedWidgetIds());
 
-  const rows = useMemo(() => pendingApprovalRows(missions, cards, agentProjects, slug), [missions, cards, agentProjects, slug]);
-  const ruleRows = useMemo(() => pendingRuleProposalRows(rules, agentProjects, slug), [rules, agentProjects, slug]);
+  const rows = useMemo(
+    () => (covered ? [] : pendingApprovalRows(missions, cards, agentProjects, slug)),
+    [covered, missions, cards, agentProjects, slug],
+  );
+  const ruleRows = useMemo(
+    () => (covered ? [] : pendingRuleProposalRows(rules, agentProjects, slug)),
+    [covered, rules, agentProjects, slug],
+  );
   const total = rows.length + ruleRows.length;
   const waiting = total > 0;
 
@@ -62,6 +73,7 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
       subtitle={waiting ? String(total) : null}
       actions={handle}
       data-waiting-on-you={waiting ? String(total) : '0'}
+      data-waiting-covered={covered ? '1' : '0'}
       className={cn(
         waiting && 'border-[hsl(var(--warning))] bg-[hsl(var(--warning)/0.12)] shadow-[0_0_0_1px_hsl(var(--warning)/0.35)]',
         className,
@@ -74,7 +86,9 @@ export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
           {ruleRows.map((p) => <RuleProposalRow key={`rule-${p.id}`} p={p} now={now} onDecide={(a) => decide(p, a)} />)}
         </ul>
       ) : (
-        <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">{t('cockpit.pendingApprovals.none')}</p>
+        <p className="px-1 py-3 text-center text-[11px] text-muted-foreground">
+          {t(covered ? 'cockpit.pendingApprovals.coveredByNeedsYou' : 'cockpit.pendingApprovals.none')}
+        </p>
       )}
     </Tile>
   );

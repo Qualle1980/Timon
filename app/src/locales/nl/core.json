@@ -1815,6 +1815,7 @@
     "filterSearch": "Zoeken",
     "filterSearchPlaceholder": "Taken zoeken…",
     "resetFilters": "Filters herstellen",
+    "filterHidesAll": "Geen taak past bij deze filters.",
     "chain": {
       "delivery": {
         "title": "Levering",

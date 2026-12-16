@@ -1863,6 +1863,7 @@
     "filterSearchPlaceholder": "Aufgaben suchen…",
     "showChainSteps": "Einzelschritte zeigen",
     "resetFilters": "Filter zurücksetzen",
+    "filterHidesAll": "Keine Aufgabe passt zu diesen Filtern.",
     "chain": {
       "step": {
         "code": "Code",
