@@ -12,7 +12,10 @@ export function formatJson(text: string, indent = 2): string {
   const pad = (n: number) => ' '.repeat(indent * n);
   let out = '';
   let depth = 0;
+  // Indentation grows with depth, so a small deeply nested file would expand quadratically.
+  const maxOut = Math.max(4 * 1024 * 1024, text.length * 8);
   for (let i = 0; i < text.length; i++) {
+    if (out.length > maxOut) return text;
     const ch = text[i] as string;
     if (ch === '"') {
       let j = i + 1;

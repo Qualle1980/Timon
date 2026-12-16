@@ -20,3 +20,12 @@ test('numbers are not rewritten, and invalid JSON comes back untouched', () => {
   assert.equal(formatJson('// c\n{"a":1}'), '// c\n{"a":1}');
   assert.equal(formatJson('[1,2]'), '[\n  1,\n  2\n]');
 });
+
+test('deeply nested JSON comes back untouched instead of growing without bound', () => {
+  for (const depth of [5000, 20000]) {
+    const src = '['.repeat(depth) + ']'.repeat(depth);
+    const started = Date.now();
+    assert.equal(formatJson(src), src);
+    assert.ok(Date.now() - started < 2000, `depth ${depth} took too long`);
+  }
+});
