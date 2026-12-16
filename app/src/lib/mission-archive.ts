@@ -42,6 +42,43 @@ export async function setMissionArchived(id: string, archived: boolean): Promise
   }
 }
 
+/** Ended statuses a person may bulk-archive; a running or queued mission is never among them. */
+const FINISHED_STATUSES = new Set(['done', 'terminated', 'failed']);
+
+/**
+ * Ids of finished missions in a list (done / terminated / failed, and not
+ * running). Used by the Missions page "archive all finished" action.
+ */
+export function finishedMissionIds<T extends { id: string; running: boolean; status: string }>(
+  missions: readonly T[],
+): string[] {
+  return missions
+    .filter((m) => !m.running && FINISHED_STATUSES.has(m.status))
+    .map((m) => m.id);
+}
+
+/** Archives each id with the per-account route; returns how many succeeded. */
+export async function archiveMissions(ids: readonly string[]): Promise<{ ok: string[]; failed: string[] }> {
+  const ok: string[] = [];
+  const failed: string[] = [];
+  for (const id of ids) {
+    if (await setMissionArchived(id, true)) ok.push(id);
+    else failed.push(id);
+  }
+  return { ok, failed };
+}
+
+/** Restores each id (undo of a bulk archive). */
+export async function restoreMissions(ids: readonly string[]): Promise<{ ok: string[]; failed: string[] }> {
+  const ok: string[] = [];
+  const failed: string[] = [];
+  for (const id of ids) {
+    if (await setMissionArchived(id, false)) ok.push(id);
+    else failed.push(id);
+  }
+  return { ok, failed };
+}
+
 /**
  * The list the Archives view reads: same scope as the chat's own list (the
  * project's agents, else the agent alone), archived missions only.
