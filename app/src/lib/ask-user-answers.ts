@@ -112,3 +112,65 @@ export function buildAskAnswers(
   }
   return answers;
 }
+
+/** File names carried on one answer (chat attachments); never paths. */
+export function answerAttachmentNames(answer: unknown): string[] {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return [];
+  const raw = (answer as { attachments?: unknown }).attachments;
+  if (!Array.isArray(raw)) return [];
+  const names: string[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = (item as { name?: unknown }).name;
+    if (typeof name === 'string' && name.trim()) names.push(name.trim());
+  }
+  return names;
+}
+
+/**
+ * Rebuilds the form's picks, free-text fields and attachment names from a
+ * stored `answers` map (after reload or a chat answer). Paths never leave
+ * this helper — only file names for the card.
+ */
+export function formStateFromAskAnswers(
+  questions: AskUserQuestion[],
+  answers: Record<string, unknown> | null | undefined,
+): {
+  picks: Record<string, string | string[]>;
+  custom: Record<string, string>;
+  attachmentNames: Record<string, string[]>;
+} {
+  const picks: Record<string, string | string[]> = {};
+  const custom: Record<string, string> = {};
+  const attachmentNames: Record<string, string[]> = {};
+  for (const q of questions) {
+    picks[q.question] = q.multiSelect ? [] : '';
+    const raw = answers?.[q.question];
+    const files = answerAttachmentNames(raw);
+    if (files.length) attachmentNames[q.question] = files;
+    if (raw == null) continue;
+    if (typeof raw === 'string') {
+      if (isFreeTextQuestion(q)) custom[q.question] = raw;
+      else picks[q.question] = raw;
+      continue;
+    }
+    if (Array.isArray(raw)) {
+      picks[q.question] = raw.map(String);
+      continue;
+    }
+    if (typeof raw !== 'object') continue;
+    const obj = raw as { choice?: unknown; choices?: unknown; text?: unknown };
+    const typed = typeof obj.text === 'string' ? obj.text : '';
+    if (typed) custom[q.question] = typed;
+    if (isFreeTextQuestion(q)) {
+      if (!typed && typeof obj.text === 'string') custom[q.question] = '';
+      continue;
+    }
+    if (q.multiSelect) {
+      picks[q.question] = Array.isArray(obj.choices) ? obj.choices.map(String) : [];
+    } else if (typeof obj.choice === 'string') {
+      picks[q.question] = obj.choice;
+    }
+  }
+  return { picks, custom, attachmentNames };
+}

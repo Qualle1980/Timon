@@ -487,6 +487,37 @@
   .chat-bubble strong { font-weight: 600; }
   .chat-bubble em { font-style: italic; }
 
+  /* Question card markdown (`ask-card-md`): same element rules as chat bubbles
+   * so paragraphs, lists and tables look right inside the card. */
+  .ask-card-md > :first-child { margin-top: 0; }
+  .ask-card-md > :last-child  { margin-bottom: 0; }
+  .ask-card-md p { margin: 0.5em 0; }
+  .ask-card-md ul,
+  .ask-card-md ol { margin: 0.5em 0; padding-left: 1.4em; }
+  .ask-card-md li { margin: 0.18em 0; }
+  .ask-card-md ul { list-style: disc; }
+  .ask-card-md ol { list-style: decimal; }
+  .ask-card-md table {
+    margin: 0.7em 0;
+    border-collapse: collapse;
+    font-size: 0.95em;
+  }
+  .ask-card-md th,
+  .ask-card-md td {
+    min-width: 10ch;
+    max-width: 36ch;
+    overflow-wrap: anywhere;
+    border: 1px solid hsl(var(--border));
+    padding: 0.35em 0.7em;
+    text-align: left;
+  }
+  .ask-card-md th {
+    background: hsl(var(--muted));
+    font-weight: 600;
+  }
+  .ask-card-md strong { font-weight: 600; }
+  .ask-card-md em { font-style: italic; }
+
   .streaming-markdown > div {
     animation: streaming-block-enter 120ms ease-out;
   }

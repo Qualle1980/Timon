@@ -78,3 +78,27 @@ test('Waiting on you counts only open permission cards, never worker blockers', 
   assert.equal(waiting[0]?.missionId, 'm1');
   assert.equal(waiting[0]?.tool, 'Bash');
 });
+
+test('a General conversation linked to a project stays when that project is chosen', () => {
+  // The General belongs to no agent project; its open question still lists
+  // when project_conversations links the mission to the chosen slug.
+  const general: ApprovalMission = {
+    ...mission('g1', 'General', 50, 'Receipt?'),
+    conversation_projects: ['alpha'],
+  };
+  const other: ApprovalMission = {
+    ...mission('g2', 'General', 60, 'Other'),
+    conversation_projects: ['beta'],
+  };
+  const cards = [card('g1', 'General', 'ask_user', 50), card('g2', 'General', 'ask_user', 60)];
+  assert.deepEqual(
+    pendingApprovalRows([general, other], cards, projects, 'alpha').map((r) => r.missionId),
+    ['g1'],
+  );
+  assert.deepEqual(
+    pendingApprovalRows([general, other], cards, projects, 'beta').map((r) => r.missionId),
+    ['g2'],
+  );
+  assert.equal(pendingApprovalRows([general], cards, projects, 'gamma').length, 0);
+  assert.equal(pendingApprovalRows([general, other], cards, projects, ALL_FILTER).length, 2);
+});

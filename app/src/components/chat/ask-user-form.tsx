@@ -5,7 +5,9 @@
  * walked with Next and closed with Send on the last one; every question with
  * options ends with a free-text field whose text joins THAT question's answer
  * (cf. `buildAskAnswers`). A question is answered by a ticked option or by its
- * text: Next and Send wait until it is.
+ * text: Next and Send wait until it is. The form's `message` (what to know
+ * before answering) stands in the card above the question; `**bold**` uses the
+ * safe markdown path. Pictures and files ride through the composer below.
  */
 import { useId, useState } from 'react';
 import { Check } from 'lucide-react';
@@ -19,6 +21,7 @@ import {
   type AskUserActor,
   type AskUserQuestion,
 } from '@/lib/ask-user-answers';
+import { askCardHtml } from '@/lib/ask-card-markdown';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -53,6 +56,9 @@ export function AskUserForm({
   onSubmit,
   onCancel,
   preamble = true,
+  message = null,
+  answeredInChat = false,
+  attachmentNames = {},
 }: {
   questions: AskUserQuestion[];
   picks: Picks;
@@ -65,6 +71,12 @@ export function AskUserForm({
   onCancel: () => void;
   /** "The agent has a question:" above the form. */
   preamble?: boolean;
+  /** Context the person must know to answer, shown in the card above the question. */
+  message?: string | null;
+  /** True when the person answered this card in the composer below. */
+  answeredInChat?: boolean;
+  /** File names attached to each question's answer after reload (never paths). */
+  attachmentNames?: Record<string, string[]>;
 }) {
   const pending = state === 'pending';
   const [tab, setTab] = useState(0);
@@ -104,6 +116,14 @@ export function AskUserForm({
     });
   const setText = (value: string) => setCustom((prev) => ({ ...prev, [q.question]: value }));
   const selected = picks[q.question];
+  const context = (message ?? '').trim();
+  const statusKey = answeredInChat && state === 'allowed'
+    ? 'chatPage.askAnsweredInChat'
+    : state === 'allowed'
+      ? 'chatPage.askAnswered'
+      : state === 'expired'
+        ? 'chatPage.askExpired'
+        : 'chatPage.askCancelled';
 
   return (
     <div className="flex flex-col gap-3" data-ask-form>
@@ -142,9 +162,20 @@ export function AskUserForm({
           </span>
         )
       )}
-      <div role={questions.length > 1 ? 'tabpanel' : undefined} className="flex flex-col gap-1.5">
-        {/* Line breaks kept and the height bounded: an agent may put a whole plan up for approval here. */}
-        <div className="max-h-[50vh] overflow-y-auto whitespace-pre-line text-[13.5px] font-medium leading-snug">{q.question}</div>
+      <div role={questions.length > 1 ? 'tabpanel' : undefined} className="flex flex-col gap-2">
+        {context ? (
+          <div
+            data-ask-message
+            className="ask-card-md max-h-[40vh] overflow-y-auto text-[13px] leading-snug text-foreground/90 [overflow-wrap:anywhere]"
+            dangerouslySetInnerHTML={{ __html: askCardHtml(context) }}
+          />
+        ) : null}
+        {/* Larger and bolder than chat text so the ask stands out on a phone. */}
+        <div
+          data-ask-question
+          className="ask-card-md max-h-[50vh] overflow-y-auto text-[15px] font-bold leading-snug [overflow-wrap:anywhere]"
+          dangerouslySetInnerHTML={{ __html: askCardHtml(q.question) }}
+        />
         {isFreeTextQuestion(q) ? (
           <input
             type="text"
@@ -213,6 +244,21 @@ export function AskUserForm({
             />
           </div>
         )}
+        {pending && (
+          <p className="text-[11.5px] leading-snug text-muted-foreground">
+            {t('chatPage.askAnswerBelowHint')}
+          </p>
+        )}
+        {!pending && (attachmentNames[q.question]?.length ?? 0) > 0 && (
+          <ul
+            data-ask-attachments
+            className="mt-1 flex flex-col gap-0.5 text-[12px] text-muted-foreground"
+          >
+            {attachmentNames[q.question]!.map((name) => (
+              <li key={name} className="truncate [overflow-wrap:anywhere]">{name}</li>
+            ))}
+          </ul>
+        )}
       </div>
       <div className="flex items-center gap-2 pt-1">
         {pending ? (
@@ -241,7 +287,7 @@ export function AskUserForm({
                   : 'bg-destructive/10 text-destructive',
             )}
           >
-            {t(state === 'allowed' ? 'chatPage.askAnswered' : state === 'expired' ? 'chatPage.askExpired' : 'chatPage.askCancelled')}
+            {t(statusKey)}
           </span>
         )}
       </div>

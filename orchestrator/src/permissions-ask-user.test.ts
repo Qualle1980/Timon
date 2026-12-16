@@ -126,10 +126,16 @@ test('a relaunched turn reads the free text beside the pick, never [object Objec
   assert.match(resumed, /"Which branch\?": main/);
   assert.match(resumed, /"Which checks\?": lint, types/);
   assert.match(resumed, /"Ship it\?": Wait — with this remark: after the demo/);
-  assert.match(resumed, /"Which db\?": none of these/);
+  assert.match(resumed, /"Which db\?": in their own words: "none of these"/);
   assert.match(resumed, /"Which tests\?": unit — with this remark: e2e later/);
   assert.doesNotMatch(resumed, /object Object|User's note/);
   assert.equal(formatAskAnswer({}), '(no answer)');
+  // Free text alone must stay recognisable even when it equals an option label.
+  assert.equal(formatAskAnswer({ text: 'Red' }), 'in their own words: "Red"');
+  assert.equal(
+    formatAskAnswer({ choice: 'Red', text: 'actually scarlet' }),
+    'Red — with this remark: actually scarlet',
+  );
 });
 
 test('a card answered before the form changed, with its global note, still resumes with that note', () => {

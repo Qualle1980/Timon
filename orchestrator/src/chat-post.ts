@@ -78,10 +78,3 @@ export function formMessageOf(input: unknown): { text: string } | { defect: stri
   if (!parsed.success) return { defect: `field \`message\` is longer than ${MAX_CHAT_POST_CHARS} characters` };
   return { text: parsed.data };
 }
-
-/** The form payload without its `message`: the card shows the questions only. */
-export function withoutFormMessage(input: unknown): unknown {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || !('message' in input)) return input;
-  const { message: _message, ...rest } = input as Record<string, unknown>;
-  return rest;
-}

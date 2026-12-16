@@ -152,6 +152,7 @@
     "mission_export_failed": "The mission export could not be redacted safely, so nothing was exported.",
     "mission_not_found": "This mission no longer exists.",
     "mission_not_running": "No agent is running for this mission.",
+    "question_attachments_skipped": "None of the attachments could be kept, so the question is still open. Send a smaller or different file, or answer in writing.",
     "turn_in_progress": "A turn is in progress: wait for it to finish, or stop it, before sending.",
     "general_busy_elsewhere": "The General is still working in another chat{named, select, yes { (\"{title}\")} other {}}. Wait until it is done, or stop it there. Your text stays in the box.",
     "attachments_unsupported": "The backend of this conversation does not accept attached files: remove them to continue.",

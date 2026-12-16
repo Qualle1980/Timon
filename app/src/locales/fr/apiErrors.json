@@ -150,6 +150,7 @@
     "mission_export_failed": "L'export de la mission n'a pas pu être expurgé sans risque : rien n'a été exporté.",
     "mission_not_found": "Cette mission n'existe plus.",
     "mission_not_running": "Aucun agent ne tourne pour cette mission.",
+    "question_attachments_skipped": "Aucune des pièces jointes n'a pu être conservée : la question reste donc ouverte. Envoyez un fichier plus petit ou différent, ou répondez par écrit.",
     "turn_in_progress": "Un tour est en cours : attendez qu'il se termine, ou arrêtez-le, avant d'envoyer.",
     "general_busy_elsewhere": "Le General travaille encore dans une autre conversation{named, select, yes { (« {title} »)} other {}}. Attendez qu'il ait fini, ou arrêtez-le là-bas. Votre texte reste dans le champ.",
     "attachments_unsupported": "Le backend de cette conversation n'accepte pas les fichiers joints : retirez-les pour continuer.",

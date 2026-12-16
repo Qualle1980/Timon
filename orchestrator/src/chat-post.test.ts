@@ -3,8 +3,9 @@
  * the `message` field of `question` / `kanban_plan`, and `chat_post_message`.
  *
  * What is locked here: the text is bounded and validated; it lands as an
- * ordinary `assistant` event, right BEFORE the card it explains, and never
- * inside that card; a refused or re-posted form never posts it twice; and only
+ * ordinary `assistant` event right BEFORE the card it explains, and is also
+ * kept on the card so the person still has it when the thread scrolls
+ * (Package 0); a refused or re-posted form never posts it twice; and only
  * the token of the mission itself may post in its chat.
  */
 import { test } from 'node:test';
@@ -26,7 +27,7 @@ const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { requestPermission, listPending, validateAskUserPayload } = await import('./permissions.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
-const { ChatPostRequestSchema, MAX_CHAT_POST_CHARS, formMessageOf, withoutFormMessage } = await import('./chat-post.js');
+const { ChatPostRequestSchema, MAX_CHAT_POST_CHARS, formMessageOf } = await import('./chat-post.js');
 const { extractSearchFragments } = await import('./mission-search.js');
 const { loadMcpCatalog } = await import('./remote-mcp/catalog.js');
 
@@ -70,13 +71,11 @@ test('a form\'s `message`: optional, a blank one is ignored, a wrong one is a na
   assert.equal(formMessageOf({ ...QUESTIONS, message: '  ' }), null);
   assert.match(validateAskUserPayload({ ...QUESTIONS, message: 7 }) ?? '', /`message` is not a string/);
   assert.match(validateAskUserPayload({ ...QUESTIONS, message: 'x'.repeat(MAX_CHAT_POST_CHARS + 1) }) ?? '', /`message` is longer than 20000/);
-  assert.deepEqual(withoutFormMessage({ ...QUESTIONS, message: REPORT }), QUESTIONS);
-  assert.deepEqual(withoutFormMessage(QUESTIONS), QUESTIONS);
 });
 
 /* ── Before the card ───────────────────────────────────────────────────── */
 
-test('question: the message is an ordinary agent message, written right before the card, and not in it', () => {
+test('question: the message is an ordinary agent message before the card, and kept on the card', () => {
   const id = mission();
   const published: Array<{ type: string; id?: number }> = [];
   const listen = (ev: BusEvent) => { if (ev.kind === 'event' && ev.missionId === id) published.push({ type: ev.type, id: ev.id }); };
@@ -94,11 +93,12 @@ test('question: the message is an ordinary agent message, written right before t
   assert.equal(textOf(message), REPORT);
   assert.equal(message.timon_posted, 'question');
   assert.equal(message.parent_tool_use_id, undefined, 'a sub-agent mark would hide it from the chat');
-  // The card carries the questions only: the report lives in the thread.
+  // The report is posted in the thread and kept on the card (Package 0): the
+  // person still has it when the thread scrolls past the assistant bubble.
   const input = rows[card]!.payload.input as Record<string, unknown>;
-  assert.equal(input.message, undefined);
+  assert.equal(input.message, REPORT);
   assert.deepEqual(input.questions, QUESTIONS.questions);
-  assert.equal((listPending(id)[0]?.input as Record<string, unknown>).message, undefined);
+  assert.equal((listPending(id)[0]?.input as Record<string, unknown>).message, REPORT);
   // Live in the same order, with the row id a reply anchors on.
   assert.deepEqual(published.map((p) => p.type), ['assistant', 'permission_request']);
   assert.equal(published[0]!.id, rows[posted]!.id);
@@ -114,7 +114,7 @@ test('kanban_plan: the same message, marked as the planner\'s, above the planner
   assert.equal(rows[posted + 1]?.type, 'permission_request');
   assert.equal(rows[posted]!.payload.timon_posted, 'kanban_plan');
   const input = rows[posted + 1]!.payload.input as Record<string, unknown>;
-  assert.equal(input.message, undefined);
+  assert.equal(input.message, REPORT);
   assert.equal((input.form as Record<string, unknown>).kind, 'series_plan');
 });
 
