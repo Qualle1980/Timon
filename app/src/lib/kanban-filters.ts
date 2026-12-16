@@ -130,6 +130,29 @@ export function withProject(
   return { ...filters, project, agent: agent && agent.project === project ? filters.agent : ALL_FILTER };
 }
 
+/**
+ * The filters the page opens with: the stored agent and keyword, and the cockpit's project
+ * (null = all projects). A project stored by an older version never wins over the cockpit's.
+ */
+export function withBoardPick(filters: KanbanFilters, pick: string | null): KanbanFilters {
+  const project = pick || ALL_FILTER;
+  return filters.project === project ? filters : { ...filters, project };
+}
+
+/** The same filters, or with "all projects" when the chosen project is not among `known`. */
+export function dropUnknownProject(filters: KanbanFilters, known: ReadonlySet<string>): KanbanFilters {
+  return filters.project === ALL_FILTER || known.has(filters.project) ? filters : { ...filters, project: ALL_FILTER };
+}
+
+/**
+ * A project is chosen and the loaded board holds none of its tasks: say so, with a way out. With an agent
+ * or a keyword set as well, those may be what hides them: the filter sentence then stands instead.
+ */
+export function projectHidesAllTasks(filters: KanbanFilters, loaded: boolean, visibleTaskCount: number): boolean {
+  return loaded && filters.project !== ALL_FILTER && visibleTaskCount === 0
+    && !isFiltered({ ...filters, project: ALL_FILTER });
+}
+
 export function readKanbanFilters(storage: Pick<Storage, 'getItem'> | null): KanbanFilters {
   try {
     const raw = storage?.getItem(KANBAN_FILTERS_KEY);
@@ -148,13 +171,18 @@ export function readKanbanFilters(storage: Pick<Storage, 'getItem'> | null): Kan
   }
 }
 
+/**
+ * Only the agent and the keyword are remembered. The project is the cockpit's pick on opening
+ * (`useBoardPick`): a project stored here would win over it on the next visit.
+ */
 export function writeKanbanFilters(
   storage: Pick<Storage, 'setItem' | 'removeItem'> | null,
   filters: KanbanFilters,
 ): void {
   try {
-    if (!isFiltered(filters)) storage?.removeItem(KANBAN_FILTERS_KEY);
-    else storage?.setItem(KANBAN_FILTERS_KEY, JSON.stringify(filters));
+    const kept: KanbanFilters = { ...filters, project: ALL_FILTER };
+    if (!isFiltered(kept)) storage?.removeItem(KANBAN_FILTERS_KEY);
+    else storage?.setItem(KANBAN_FILTERS_KEY, JSON.stringify(kept));
   } catch {
     // The choice simply won't survive a reload.
   }

@@ -22,7 +22,9 @@
  * (in a chat's rail), then the board's, then its own pick.
  */
 
+import { useEffect, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
+import { machineLocalStorage } from '@/lib/machines/machine-storage';
 
 /** The one view whose board has a project of its own: the cockpit. */
 export const BOARD_VIEW = '/';
@@ -162,6 +164,7 @@ export function writeBoardFocus(storage: Pick<Storage, 'setItem' | 'removeItem'>
     storage?.removeItem(BOARD_NEW_PROJECT_KEY);
     storage?.removeItem(BOARD_NEW_PROJECT_BASE_KEY);
   } catch { /* private mode: the pick just isn't kept */ }
+  announceBoardPick();
 }
 
 export function readBoardNewProject(storage: Pick<Storage, 'getItem'> | null): boolean {
@@ -176,6 +179,7 @@ export function writeBoardNewProject(storage: Pick<Storage, 'setItem' | 'removeI
     // The chat that was current is not known yet: the General's card records it.
     storage?.removeItem(BOARD_NEW_PROJECT_BASE_KEY);
   } catch { /* private mode: the state just isn't kept */ }
+  announceBoardPick();
 }
 
 /** Remembers which chat was the General's current one when "New project" opened (null: none). */
@@ -239,4 +243,38 @@ export function useBoardScope(): BoardScope {
   const view = usePathname();
   const params = useSearchParams();
   return boardScope(view, params);
+}
+
+/** Fired on `window` when the cockpit's pick changes in this window (the `storage` event covers other windows). */
+export const BOARD_PICK_EVENT = 'timon:board-pick-changed';
+
+function announceBoardPick(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(BOARD_PICK_EVENT));
+}
+
+/**
+ * The project picked in the cockpit (null: all projects), for pages that open on it: Kanban,
+ * Missions, Projects. It follows a change made while the page is open, in this window or another,
+ * without a reload. Null until the browser has read it, so a page never paints with a stale value.
+ */
+export function useBoardPick(): { pick: string | null; ready: boolean } {
+  const [state, setState] = useState<{ pick: string | null; ready: boolean }>({ pick: null, ready: false });
+  useEffect(() => {
+    const read = () => {
+      let pick: string | null = null;
+      try { pick = readBoardFocus(machineLocalStorage()); } catch { /* private mode: all projects */ }
+      setState((prev) => (prev.ready && prev.pick === pick ? prev : { pick, ready: true }));
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key.endsWith(BOARD_FOCUS_KEY)) read();
+    };
+    read();
+    window.addEventListener(BOARD_PICK_EVENT, read);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(BOARD_PICK_EVENT, read);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+  return state;
 }

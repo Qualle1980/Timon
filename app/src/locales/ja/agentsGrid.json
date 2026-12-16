@@ -57,6 +57,7 @@
     "projectCount": "プロジェクト {count} 件",
     "loading": "読み込み中…",
     "noMatchingProject": "条件に一致するプロジェクトはありません。",
+    "currentProject": "コックピットで選択中のプロジェクトです。",
     "newTask": "新しいタスク",
     "newProject": "新しいプロジェクト",
     "newAgent": "新しいエージェント",

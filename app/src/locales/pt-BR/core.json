@@ -1816,6 +1816,8 @@
     "filterSearchPlaceholder": "Pesquisar tarefas…",
     "resetFilters": "Redefinir filtros",
     "filterHidesAll": "Nenhuma tarefa corresponde a estes filtros.",
+    "projectEmpty": "Ainda não há tarefas em {project}.",
+    "showAllProjects": "Todos os projetos",
     "chain": {
       "delivery": {
         "title": "Entrega",

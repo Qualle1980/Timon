@@ -57,6 +57,7 @@
     "projectCount": "{count, plural, one {# Projekt} other {# Projekte}}",
     "loading": "Wird geladen…",
     "noMatchingProject": "Kein Projekt entspricht dem Filter.",
+    "currentProject": "Dies ist das im Cockpit gewählte Projekt.",
     "newTask": "Neue Aufgabe",
     "newProject": "Neues Projekt",
     "newAgent": "Neuer Agent",

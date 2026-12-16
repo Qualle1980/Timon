@@ -39,6 +39,8 @@ import { forgetChatMission } from '@/lib/chat-mission-cache';
 import { honestCount } from '@/lib/honest-count';
 import { archiveMissions, finishedMissionIds, restoreMissions } from '@/lib/mission-archive';
 import { mainAgentOf } from '@/lib/main-agent';
+import { useBoardPick } from '@/lib/board-project';
+import { useProjectMeta } from '@/hooks/use-project-meta';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 
 /** Count tiles and the list total: a value not read yet is "…", never a fake 0. */
@@ -221,6 +223,15 @@ export function MissionsClient() {
     origin: 'all',
     search: '',
   });
+  // The project filter opens on the cockpit's pick and follows it while the page is open; a change
+  // made here stays here and never touches the cockpit.
+  const board = useBoardPick();
+  useEffect(() => {
+    if (!board.ready) return;
+    const project = board.pick ?? 'all';
+    setFilters((f) => (f.project === project ? f : { ...f, project }));
+  }, [board.ready, board.pick]);
+  const projectMeta = useProjectMeta();
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({
     key: 'started',
     dir: -1,
@@ -358,6 +369,13 @@ export function MissionsClient() {
     for (const a of agents) if (a.project) set.add(a.project);
     return [...set].sort();
   }, [agents]);
+
+  // A project that no longer exists falls back to all projects, once both lists have answered.
+  useEffect(() => {
+    const p = filters.project;
+    if (p === 'all' || p === '__none__' || projectMeta.size === 0 || agents.length === 0) return;
+    if (!projectMeta.has(p) && !projects.includes(p)) setFilters((f) => ({ ...f, project: 'all' }));
+  }, [filters.project, projectMeta, projects, agents.length]);
 
   const rows = useMemo(() => {
     const f = filters;

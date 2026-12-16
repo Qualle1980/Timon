@@ -114,7 +114,8 @@ const WORKER_IDS = ['w1', 'w2', 'w3'] as const;
 
 function missionOf(l: PlaceLive): PlaceMission {
   return {
-    id: l.missionId, agent: l.agent, title: l.title, project: l.project, startedAt: l.startedAt,
+    // "Running for" is the turn's age while one runs: `startedAt` is the chat's first start.
+    id: l.missionId, agent: l.agent, title: l.title, project: l.project, startedAt: l.turnActive ? l.turnSince : l.startedAt,
     lastActivityAt: l.lastActivityAt, idleSince: l.turnActive ? null : l.turnSince, waitingOnWork: l.waitingOnWork,
     stalledSince: l.stalledSince,
   };

@@ -14,6 +14,9 @@ import {
   isFiltered,
   projectOptions,
   readKanbanFilters,
+  withBoardPick,
+  dropUnknownProject,
+  projectHidesAllTasks,
   taskProject,
   withProject,
   writeKanbanFilters,
@@ -114,8 +117,13 @@ test('choosing a project keeps an agent of that project and drops another', () =
 test('the choice persists, and a reset clears it', () => {
   const storage = new MemoryStorage();
   assert.deepEqual(readKanbanFilters(storage), DEFAULT_KANBAN_FILTERS);
-  writeKanbanFilters(storage, { agent: 'alpha.coder', project: 'alpha', q: '' });
-  assert.deepEqual(readKanbanFilters(storage), { agent: 'alpha.coder', project: 'alpha', q: '' });
+  writeKanbanFilters(storage, { agent: 'alpha.coder', project: 'alpha', q: 'x' });
+  // The project is the cockpit's pick on opening, so it is not remembered here.
+  assert.deepEqual(readKanbanFilters(storage), { agent: 'alpha.coder', project: ALL_FILTER, q: 'x' });
+
+  writeKanbanFilters(storage, { agent: ALL_FILTER, project: 'alpha', q: '' });
+  assert.equal(storage.getItem(KANBAN_FILTERS_KEY), null, 'a project alone leaves nothing behind');
+  writeKanbanFilters(storage, { agent: 'alpha.coder', project: ALL_FILTER, q: '' });
 
   writeKanbanFilters(storage, DEFAULT_KANBAN_FILTERS);
   assert.equal(storage.getItem(KANBAN_FILTERS_KEY), null, 'a reset leaves nothing behind');
@@ -167,4 +175,62 @@ test('the TO DO column follows the project and keyword filters, not the agent', 
   assert.deepEqual(tid(filterTodoItems(ideas, { ...DEFAULT_KANBAN_FILTERS, agent: 'beta.coder' })), [1, 2, 3]);
   assert.deepEqual(tid(filterTodoItems(ideas, { ...DEFAULT_KANBAN_FILTERS, q: 'csv' })), [2]);
   assert.deepEqual(tid(filterTodoItems(ideas, { ...DEFAULT_KANBAN_FILTERS, q: '#3' })), [3]);
+});
+
+test('the page opens on the cockpit pick; "All projects" in the cockpit shows all', () => {
+  assert.deepEqual(withBoardPick(DEFAULT_KANBAN_FILTERS, 'alpha'), { agent: ALL_FILTER, project: 'alpha', q: '' });
+  assert.deepEqual(withBoardPick({ agent: ALL_FILTER, project: 'alpha', q: '' }, null), DEFAULT_KANBAN_FILTERS);
+});
+
+test('a stored filter never wins over the cockpit pick, agent and keyword stay', () => {
+  const storage = new MemoryStorage();
+  // Written by an older version: it carried a project.
+  storage.setItem(KANBAN_FILTERS_KEY, JSON.stringify({ agent: 'alpha.coder', project: 'beta', q: 'bug' }));
+  assert.deepEqual(withBoardPick(readKanbanFilters(storage), 'alpha'), { agent: 'alpha.coder', project: 'alpha', q: 'bug' });
+  assert.deepEqual(withBoardPick(readKanbanFilters(storage), null), { agent: 'alpha.coder', project: ALL_FILTER, q: 'bug' });
+  // Changing the project on the page does not store it.
+  writeKanbanFilters(storage, { agent: 'alpha.coder', project: 'gamma', q: 'bug' });
+  assert.deepEqual(JSON.parse(storage.getItem(KANBAN_FILTERS_KEY) ?? '{}'), { agent: 'alpha.coder', project: ALL_FILTER, q: 'bug' });
+});
+
+test('a pick for a project that no longer exists falls back to all projects', () => {
+  const filters = { agent: ALL_FILTER, project: 'gone', q: '' };
+  assert.deepEqual(dropUnknownProject(filters, new Set(['alpha', 'beta'])), DEFAULT_KANBAN_FILTERS);
+  assert.equal(dropUnknownProject({ ...filters, project: 'alpha' }, new Set(['alpha'])).project, 'alpha');
+  assert.equal(dropUnknownProject(DEFAULT_KANBAN_FILTERS, new Set()), DEFAULT_KANBAN_FILTERS);
+});
+
+test('a project without tasks says so only once the board has loaded', () => {
+  const alpha = { agent: ALL_FILTER, project: 'alpha', q: '' };
+  assert.equal(projectHidesAllTasks(alpha, true, 0), true);
+  assert.equal(projectHidesAllTasks(alpha, false, 0), false, 'not before the first answer');
+  assert.equal(projectHidesAllTasks(alpha, true, 2), false);
+  assert.equal(projectHidesAllTasks(DEFAULT_KANBAN_FILTERS, true, 0), false);
+  // Wrong: "no tasks yet" in a project whose tasks a keyword or an agent hides.
+  assert.equal(projectHidesAllTasks({ ...alpha, q: 'invoice' }, true, 0), false);
+  assert.equal(projectHidesAllTasks({ ...alpha, agent: 'alpha.coder' }, true, 0), false);
+});
+
+test('choosing another project on the page is a plain filter change', () => {
+  const next = withProject({ agent: ALL_FILTER, project: 'alpha', q: '' }, 'beta', agents);
+  assert.equal(next.project, 'beta');
+  assert.equal(withProject(next, ALL_FILTER, agents).project, ALL_FILTER);
+});
+
+test('the pages wire the cockpit pick, and a project change on the page never writes it', () => {
+  const read = (...p: string[]) => readFileSync(join(process.cwd(), 'src', ...p), 'utf8');
+  const kanban = read('plugins-client', 'kanban', 'kanban-page.tsx');
+  assert.match(kanban, /useBoardPick\(\)/);
+  assert.match(kanban, /withBoardPick\(prev, board\.pick\)/);
+  assert.match(kanban, /data-kanban-project-empty/);
+  assert.match(kanban, /kanbanPage\.showAllProjects/);
+  assert.doesNotMatch(kanban, /writeBoardFocus/, 'the cockpit keeps its own project');
+  const missions = read('app', '(main)', 'missions', 'missions-client.tsx');
+  assert.match(missions, /useBoardPick\(\)/);
+  assert.doesNotMatch(missions, /writeBoardFocus/);
+  const grid = read('app', 'agents-grid', 'agents-grid-client.tsx');
+  assert.match(grid, /current=\{boardPick !== null && boardPick === g\.project\.slug\}/);
+  const card = read('app', 'agents-grid', 'project-card.tsx');
+  assert.match(card, /aria-current=\{current \? 'true' : undefined\}/);
+  assert.match(card, /agentsGrid\.currentProject/);
 });

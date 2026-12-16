@@ -1864,6 +1864,8 @@
     "showChainSteps": "Einzelschritte zeigen",
     "resetFilters": "Filter zurücksetzen",
     "filterHidesAll": "Keine Aufgabe passt zu diesen Filtern.",
+    "projectEmpty": "In {project} gibt es noch keine Aufgaben.",
+    "showAllProjects": "Alle Projekte",
     "chain": {
       "step": {
         "code": "Code",

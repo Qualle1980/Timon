@@ -1816,6 +1816,8 @@
     "filterSearchPlaceholder": "작업 검색…",
     "resetFilters": "필터 초기화",
     "filterHidesAll": "이 필터에 맞는 작업이 없습니다.",
+    "projectEmpty": "{project}에는 아직 작업이 없습니다.",
+    "showAllProjects": "모든 프로젝트",
     "chain": {
       "delivery": {
         "title": "전달",

@@ -1601,6 +1601,8 @@
     "showChainSteps": "Afficher chaque étape",
     "resetFilters": "Réinitialiser les filtres",
     "filterHidesAll": "Aucune tâche ne correspond à ces filtres.",
+    "projectEmpty": "Aucune tâche dans {project} pour l'instant.",
+    "showAllProjects": "Tous les projets",
     "chain": {
       "step": {
         "code": "Code",

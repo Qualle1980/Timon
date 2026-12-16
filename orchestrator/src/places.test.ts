@@ -141,3 +141,24 @@ test('end-of-workday waits on a General only while it is busy (wrong: an idle op
     turnActive: false, busy: false, pendingQuestion: false, helpers: 2,
   }), true);
 });
+
+test('"Running for" counts from the turn running now, not from the chat\'s first start', () => {
+  const board = derivePlaceBoard({
+    now: NOW, generalSlot: null, workerPlaces: 3, generalIdleLimitMs: 10 * MIN, slots: null,
+    live: [
+      // A chat first started a day ago, a message sent a minute ago.
+      live({ missionId: 'g1', agent: 'Jarvis', general: true, turnActive: true, turnSince: NOW - MIN, startedAt: NOW - 1332 * MIN }),
+    ],
+  });
+  const g = board.places.find((p) => p.kind === 'general');
+  assert.equal(g?.mission?.startedAt, NOW - MIN, 'wrong variant: the chat\'s first start (1332 min) is shown');
+});
+
+test('between turns the place keeps the mission\'s start, a turn that ended is no running turn', () => {
+  const board = derivePlaceBoard({
+    now: NOW, generalSlot: null, workerPlaces: 3, generalIdleLimitMs: 10 * MIN, slots: null,
+    live: [live({ missionId: 'g1', agent: 'Jarvis', general: true, turnActive: false, turnSince: NOW - 3 * MIN, startedAt: NOW - 90 * MIN })],
+  });
+  const g = board.places.find((p) => p.kind === 'general');
+  assert.equal(g?.mission?.startedAt, NOW - 90 * MIN);
+});

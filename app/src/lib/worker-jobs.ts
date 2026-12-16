@@ -31,6 +31,17 @@ export type WorkerJobHelper = {
   tokens?: number | null;
 };
 
+/**
+ * What a running time is counted from: the turn running now (the person's message, a wake), not
+ * the mission's first start. A chat is one mission for days, so counting from `started_at` showed
+ * "1332 min" a minute after a new message. Without a running turn, or from a daemon that does not
+ * send it, the mission's own start stays the answer.
+ */
+export function missionRunStart(m: { started_at: number; turn_active?: boolean; turn_started_at?: number | null }): number {
+  const turn = m.turn_started_at;
+  return m.turn_active !== false && typeof turn === 'number' && Number.isFinite(turn) ? turn : m.started_at;
+}
+
 /** A running mission as `/api/ui/missions?status=running` returns it today, plus
  *  optional progress / cost / stall fields the daemon may add later. */
 export type WorkerJobMission = {
@@ -39,6 +50,10 @@ export type WorkerJobMission = {
   status?: string;
   source_channel?: string | null;
   started_at: number;
+  /** A turn is running now; false between turns of a chat that stays open. */
+  turn_active?: boolean;
+  /** Epoch ms the turn running now began; null between turns or when the daemon holds no process. */
+  turn_started_at?: number | null;
   /** Kanban task this mission runs, when the daemon linked one. */
   task_id?: string | null;
   title?: string | null;
@@ -270,7 +285,7 @@ export function workerJobCards(
       missionId: m.id,
       agent: m.agent_name,
       title: wake ? 'General' : workerJobTitle(m),
-      startedAt: m.started_at,
+      startedAt: missionRunStart(m),
       backend: m.backend?.trim() || null,
       model,
       modelLabel: model ? shortModelName(model) : null,

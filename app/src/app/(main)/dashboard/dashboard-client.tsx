@@ -14,9 +14,10 @@ import { Tile } from '@/components/tile';
 import { Kpi } from '@/components/kpi';
 import { getLocale, t } from '@/lib/i18n';
 import { formatRelativeTime, numberFormat } from '@/lib/intl';
+import { missionRunStart } from '@/lib/worker-jobs';
 
 type Stats = {
-  activeMissions: { id: string; agent_name: string | null; started_at: number; running: boolean }[];
+  activeMissions: { id: string; agent_name: string | null; started_at: number; turn_started_at?: number | null; running: boolean }[];
   messagesPerSec: number;
   sparkline: { hour: number; count: number }[];
   activityByAgent: { agent: string; count: number }[];
@@ -118,7 +119,7 @@ export function DashboardClient() {
                   </div>
                   <div className="text-right">
                     <span className="block tabular-nums text-[11px] text-muted-foreground">
-                      {fmtDuration(m.started_at, formats.number)}
+                      {fmtDuration(missionRunStart(m), formats.number)}
                     </span>
                     <span className="block text-[9px] uppercase tracking-wider text-[hsl(var(--success))]">
                       {t('missionsPage.status.running')}

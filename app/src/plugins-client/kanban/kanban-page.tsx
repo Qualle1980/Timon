@@ -31,15 +31,19 @@ import {
   DEFAULT_KANBAN_FILTERS,
   agentOptions,
   boardTaskQuery,
+  dropUnknownProject,
   filterBoardTasks,
   filtersHideAllTasks,
   isFiltered,
+  projectHidesAllTasks,
   projectOptions,
   readKanbanFilters,
+  withBoardPick,
   withProject,
   writeKanbanFilters,
   type KanbanFilters,
 } from '@/lib/kanban-filters';
+import { useBoardPick } from '@/lib/board-project';
 import { KanbanFiltersContext } from '@/lib/kanban-filters-context';
 import { MarkMergedDialog } from './mark-merged-dialog';
 import { machineLocalStorage } from '@/lib/machines/machine-storage';
@@ -87,9 +91,14 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [filters, setFilters] = useState<KanbanFilters>(DEFAULT_KANBAN_FILTERS);
-  // The stored choice is read after mount (no `localStorage` on the server
-  // render); the board waits for it rather than painting everything first.
+  // The stored agent and keyword are read after mount (no `localStorage` on the server
+  // render); the board waits for them and for the cockpit's project rather than
+  // painting everything first.
   const [filtersReady, setFiltersReady] = useState(false);
+  // The project is the cockpit's pick on opening, never the project a past visit left behind.
+  const board = useBoardPick();
+  // True once the first board answer arrived: an empty board before that is not "no tasks".
+  const [boardLoaded, setBoardLoaded] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [editTask, setEditTask] = useState<Task | null>(null);
   const [mergeTask, setMergeTask] = useState<Task | null>(null);
@@ -115,8 +124,15 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
     const store = storage();
     setFilters(readKanbanFilters(store));
     setShowSteps(readShowSteps(store));
-    setFiltersReady(true);
   }, []);
+
+  // The cockpit's pick wins over a stored project, on opening and whenever the pick changes while
+  // the page is open. A change made here stays here: it never writes the cockpit's pick.
+  useEffect(() => {
+    if (!board.ready) return;
+    setFilters((prev) => withBoardPick(prev, board.pick));
+    setFiltersReady(true);
+  }, [board.ready, board.pick]);
 
   function changeShowSteps(next: boolean) {
     setShowSteps(next);
@@ -165,6 +181,7 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
       setTasks(tr.tasks || []);
       setDoneTotal(typeof tr.done_total === 'number' ? tr.done_total : null);
       setAgents(ar.agents || []);
+      setBoardLoaded(true);
       const stateMap = new Map<string, string>();
       for (const a of (actR.agents ?? []) as Array<{ name: string; state: string; mission_id: string }>) {
         if (a.mission_id) stateMap.set(a.mission_id, a.state);
@@ -224,6 +241,15 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
   // (`taskProject`, the daemon's rule for `done_project`). We resolve the slug,
   // then slug → the actual color/logo.
   const projectMeta = useProjectMeta();
+  // A project that no longer exists (deleted, or from another machine's pick) falls back to all
+  // projects, once the project list and the board have both answered.
+  useEffect(() => {
+    if (!boardLoaded || projectMeta.size === 0 || filters.project === ALL_FILTER) return;
+    const known = new Set<string>([...projectMeta.keys()]);
+    for (const a of agents) if (a.project) known.add(a.project);
+    for (const task of tasks) if (task.project) known.add(task.project);
+    setFilters((prev) => dropUnknownProject(prev, known));
+  }, [boardLoaded, projectMeta, agents, tasks, filters.project]);
   const projectByAgent = new Map(agents.map((a) => [a.name, a.project ?? null]));
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   const identities = useMemo(() => {
@@ -462,7 +488,20 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
       {/* A remembered project/agent/keyword that matches nothing: say so once,
           keep every native column painted, and offer Reset filters beside the
           sentence. The columns themselves stay reachable either way. */}
-      {filtersHideAllTasks(filters, filtered.length) && (
+      {projectHidesAllTasks(filters, boardLoaded, filtered.length) && (
+        <p className="mb-3 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground" data-kanban-project-empty="">
+          <span>{i18n('kanbanPage.projectEmpty', { project: projectMeta.get(filters.project)?.name || filters.project })}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => changeFilters({ ...filters, project: ALL_FILTER })}
+            className="h-8 px-2.5 text-[12.5px] text-muted-foreground"
+          >
+            {i18n('kanbanPage.showAllProjects')}
+          </Button>
+        </p>
+      )}
+      {!projectHidesAllTasks(filters, true, filtered.length) && filtersHideAllTasks(filters, filtered.length) && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground" data-kanban-filter-empty="">
           <span>{i18n('kanbanPage.filterHidesAll')}</span>
           <Button

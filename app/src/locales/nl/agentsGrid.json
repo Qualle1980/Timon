@@ -57,6 +57,7 @@
     "projectCount": "{count, plural, one {# project} other {# projecten}}",
     "loading": "Laden…",
     "noMatchingProject": "Geen project komt overeen met het filter.",
+    "currentProject": "Dit is het project dat in de cockpit is gekozen.",
     "newTask": "Nieuwe taak",
     "newProject": "Nieuw project",
     "newAgent": "Nieuwe agent",
