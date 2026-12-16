@@ -278,6 +278,10 @@ The same settings can be written in `timon.config.json`, under `settings`:
 { "settings": { "TIMON_BACKUP_KEEP": 14, "TIMON_BACKUP_MAX_AGE_DAYS": 30, "TIMON_AGENT_TRASH_RETENTION_DAYS": 60 } }
 ```
 
+## External helpers
+
+**External helper state folder** (`TIMON_EXTERNAL_HELPER_STATE_DIR`, empty by default) is the folder where helpers started outside Timon write one state file per run. Empty means Timon does not read any such folder, and the cockpit line stays quiet about them. Set to a full path, those runs show on the cockpit line and in Jobs while they are working. See [The places](missions.md#the-places-who-holds-the-general-and-the-workers). Only a signed-in person can change it. It is under **Settings → Missions → Execution**, with the advanced settings.
+
 ## Mission timelines and history
 
 Two settings bound what Timon keeps about finished missions. They are independent.

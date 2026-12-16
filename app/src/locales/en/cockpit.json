@@ -95,13 +95,17 @@
         "workers": "Worker {used}/{total}",
         "showAll": "Show everything that runs",
         "listHelper": "{agent} → {role}: {text}",
-        "listMission": "{agent}: {text}"
+        "listMission": "{agent}: {text}",
+        "externalRunning": "Running",
+        "externalTesting": "Checking",
+        "externalRevising": "Revising"
       }
     },
     "pendingApprovals": {
       "title": "Waiting on you",
       "none": "No permission card or memory rule waits on you",
       "coveredByNeedsYou": "Permission cards and memory rules are listed in Needs you.",
+      "loading": "Reading…",
       "open": "Open the conversation at its card",
       "waitingFor": "Waiting for",
       "unknownTool": "Permission",

@@ -18,7 +18,7 @@ test('empty integrations do not discover personal data', async () => {
   try {
     assert.equal(calls, 0);
     assert.equal((await getVaultGraph()).nodes.length, 0);
-    assert.equal(getVaultDisc().nodes.length, 0);
+    assert.equal((await getVaultDisc()).nodes.length, 0);
     assert.equal(getVaultNote('private'), null);
     assert.equal(vfDbPath(), '');
   } finally { globalThis.fetch = original; }
@@ -32,17 +32,17 @@ test('changing and clearing a configured vault never serves the previous cache',
     writeFileSync(join(second, 'second.md'), '# Second');
     setSetting('TIMON_BRAIN_VAULT', first);
     assert.equal((await getVaultGraph()).nodes[0]?.id, 'first');
-    assert.equal(getVaultDisc().nodes.length, 1);
+    assert.equal((await getVaultDisc()).nodes.length, 1);
     setSetting('TIMON_BRAIN_VAULT', second);
     assert.equal((await getVaultGraph()).nodes[0]?.id, 'second');
     assert.equal(getVaultNote('first'), null);
-    assert.equal(getVaultDisc().nodes[0]?.id, 'second.md');
+    assert.equal((await getVaultDisc()).nodes[0]?.id, 'second.md');
     setSetting('TIMON_BRAIN_VAULT', '');
     assert.equal((await getVaultGraph()).nodes.length, 0);
-    assert.equal(getVaultDisc().nodes.length, 0);
+    assert.equal((await getVaultDisc()).nodes.length, 0);
   } finally {
     setSetting('TIMON_BRAIN_VAULT', '');
-    await getVaultGraph(); getVaultDisc();
+    await getVaultGraph(); await getVaultDisc();
     rmSync(first, { recursive: true, force: true });
     rmSync(second, { recursive: true, force: true });
   }

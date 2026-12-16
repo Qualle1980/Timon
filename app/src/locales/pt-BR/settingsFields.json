@@ -1,0 +1,8 @@
+{
+  "settingsFields": {
+    "TIMON_EXTERNAL_HELPER_STATE_DIR": {
+      "label": "Pasta de estado dos assistentes externos",
+      "description": "Pasta dos arquivos de estado dos assistentes iniciados fora do Timon, um arquivo por execução, nomeado pelo identificador. Vazia (o padrão) desliga isso e o Timon não abre pasta nenhuma. Uma execução só aparece enquanto o arquivo diz que ela trabalha e o processo ainda está vivo. Só uma pessoa conectada pode mudar isso."
+    }
+  }
+}

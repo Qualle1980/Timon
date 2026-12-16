@@ -31,6 +31,7 @@ import { BROWSER_HOST_SETTING } from './host/browser-host-service.js';
 import { setRetryJitterGate } from './retry-jitter.js';
 import { setKeyAclCheckGate } from './secrets/key-acl-gate.js';
 import { GEMINI_LIVE_VOICES } from './plugins-bundled/gemini-live/voices.js';
+import { externalHelperStateDirSetting } from './external-helpers.js';
 
 export type SettingType = 'bool' | 'int' | 'float' | 'string';
 
@@ -161,6 +162,7 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_MAX_WORKER_PLACES', type: 'int', default: 3, group: 'Missions',
     label: 'Worker places at once',
     description: "Hard ceiling on worker missions running at the same time (builders, reviewers, helpers together), from 1 to 3. The main agent's own conversation and chats a person opens are not counted." },
+  externalHelperStateDirSetting,
   { key: 'TIMON_MAX_PARALLEL', type: 'int', default: 8, group: 'Missions',
     label: 'Kanban tasks dispatched in parallel',
     description: "Number of Kanban tasks dispatched at the same time. The global live-mission cap bounds the rest." },

@@ -100,13 +100,17 @@
         "workers": "Worker {used}/{total}",
         "showAll": "Alles zeigen, was gerade läuft",
         "listHelper": "{agent} → {role}: {text}",
-        "listMission": "{agent}: {text}"
+        "listMission": "{agent}: {text}",
+        "externalRunning": "Läuft",
+        "externalTesting": "Prüft",
+        "externalRevising": "Korrigiert"
       }
     },
     "pendingApprovals": {
       "title": "Wartet auf dich",
       "none": "Keine Freigabekarte und keine Merkregel wartet auf dich",
       "coveredByNeedsYou": "Freigaben und Merkregeln stehen unter „Braucht dich“.",
+      "loading": "Wird gelesen…",
       "open": "Gespräch bei der Karte öffnen",
       "waitingFor": "Wartet seit",
       "unknownTool": "Freigabe",

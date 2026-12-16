@@ -87,7 +87,12 @@
       "project": "Projet",
       "allProjects": "Tous les projets",
       "newProject": "Nouveau projet",
-      "projectPicker": "Projet affiché sur ce tableau"
+      "projectPicker": "Projet affiché sur ce tableau",
+      "activity": {
+        "externalRunning": "En cours",
+        "externalTesting": "Vérifie",
+        "externalRevising": "Corrige"
+      }
     },
     "pendingApprovals": {
       "title": "En attente de vous",

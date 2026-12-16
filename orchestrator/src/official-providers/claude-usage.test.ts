@@ -1,8 +1,8 @@
 import '../test-home.js';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { getClaudeUsage, resetClaudeUsageCache } from '../../tests/helpers/claude-provider.js';
 import { isUsageNotSignedInError } from '../backends/usage-error.js';
@@ -389,4 +389,86 @@ test('rate-limited with no figures yet: the error stays, the backoff still holds
     if (previous === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
     else process.env.CLAUDE_CODE_OAUTH_TOKEN = previous;
   }
+});
+
+/** Claude Code's own refresh lock, a folder in its config folder (strace, Claude Code 2.1.340). */
+const lockOf = (path: string): string => join(dirname(path), '.oauth_refresh.lock');
+const USAGE_FIGURES = { five_hour: { utilization: 5, resets_at: '2026-12-10T20:00:00Z' }, seven_day: null, extra_usage: null };
+
+test('a mission renewing the sign-in holds the lock: the probe waits for its pair and sends no refresh token', { concurrency: false }, async () => {
+  await withStaleCredentialsFile(async (path) => {
+    resetClaudeUsageCache();
+    const seen: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push(`${String(input)} ${new Headers(init?.headers).get('authorization') ?? ''}`.trim());
+      return Response.json(USAGE_FIGURES);
+    }) as typeof fetch;
+    mkdirSync(lockOf(path));
+    // The mission's CLI writes its rotated pair, then lets the lock go.
+    const cli = setTimeout(() => {
+      writeFileSync(path, JSON.stringify({ claudeAiOauth: { accessToken: 'cli-access', refreshToken: 'cli-refresh', expiresAt: Date.now() + 3_600_000 } }));
+      rmdirSync(lockOf(path));
+    }, 400);
+    try {
+      const usage = await getClaudeUsage({ force: true, fetchImpl, readKeychain: () => null, platform: 'linux' });
+      assert.equal(usage.windows.five_hour?.utilization, 5);
+      assert.deepEqual(seen, ['https://api.anthropic.com/api/oauth/usage Bearer cli-access'], 'no token endpoint call');
+      assert.equal(JSON.parse(readFileSync(path, 'utf8')).claudeAiOauth.refreshToken, 'cli-refresh', 'the CLI\'s pair is left as it wrote it');
+    } finally {
+      clearTimeout(cli);
+      resetClaudeUsageCache();
+    }
+  });
+});
+
+test('the probe renews under the CLI\'s lock, which a holder that let go without renewing hands over', { concurrency: false }, async () => {
+  await withStaleCredentialsFile(async (path) => {
+    resetClaudeUsageCache();
+    const seen: string[] = [];
+    let heldDuringExchange = false;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      seen.push(url);
+      if (url.endsWith('/v1/oauth/token')) {
+        heldDuringExchange = existsSync(lockOf(path));
+        return Response.json({ access_token: 'probe-access', refresh_token: 'probe-refresh', expires_in: 3600 });
+      }
+      return Response.json(USAGE_FIGURES);
+    }) as typeof fetch;
+    mkdirSync(lockOf(path));
+    const cli = setTimeout(() => rmdirSync(lockOf(path)), 400);
+    try {
+      await getClaudeUsage({ force: true, fetchImpl, readKeychain: () => null, platform: 'linux' });
+      assert.deepEqual(seen, ['https://platform.claude.com/v1/oauth/token', 'https://api.anthropic.com/api/oauth/usage']);
+      assert.ok(heldDuringExchange, 'the refresh token is exchanged while the lock is held');
+      assert.equal(existsSync(lockOf(path)), false, 'released once the pair is written');
+      assert.equal(JSON.parse(readFileSync(path, 'utf8')).claudeAiOauth.refreshToken, 'probe-refresh');
+    } finally {
+      clearTimeout(cli);
+      resetClaudeUsageCache();
+    }
+  });
+});
+
+test('a lock a killed CLI left behind is never taken over: no refresh, the lock stays for the CLI', { concurrency: false }, async () => {
+  await withStaleCredentialsFile(async (path, before) => {
+    resetClaudeUsageCache();
+    let fetched = 0;
+    const fetchImpl = (async () => { fetched++; return Response.json(USAGE_FIGURES); }) as typeof fetch;
+    mkdirSync(lockOf(path));
+    const longAgo = new Date(Date.now() - 10 * 60_000);
+    utimesSync(lockOf(path), longAgo, longAgo);
+    try {
+      await assert.rejects(
+        getClaudeUsage({ force: true, fetchImpl, readKeychain: () => null, platform: 'linux' }),
+        /left unfinished; the next mission on it renews it/,
+      );
+      assert.equal(fetched, 0);
+      assert.equal(existsSync(lockOf(path)), true);
+      assert.equal(readFileSync(path, 'utf8'), before);
+    } finally {
+      rmdirSync(lockOf(path));
+      resetClaudeUsageCache();
+    }
+  });
 });

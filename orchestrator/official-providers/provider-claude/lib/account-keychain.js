@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { cliRefreshLockPath } from './cli-refresh-lock.js';
 
 /**
  * macOS: where a subscription account's sign-in lives, and why it is moved.
@@ -104,7 +105,8 @@ async function settleOnce({ entry, configDir, runtime }) {
     ? { ...fromKeychain, ...fromFile }
     : { ...(fromFile ?? {}), ...fromKeychain };
   try {
-    if (!runtime.oauth.writeStoreAtomically(file, merged, `${file}.lock`)) return 'busy';
+    // A CLI renewing the account writes the file under its refresh lock: wait for the next launch.
+    if (!runtime.oauth.writeStoreAtomically(file, merged, cliRefreshLockPath(configDir))) return 'busy';
   } catch {
     // The entry stays where it is: a mission still reads it, as before.
     return 'unwritable';

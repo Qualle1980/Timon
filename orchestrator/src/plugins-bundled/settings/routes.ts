@@ -205,7 +205,9 @@ export function registerRoutes(app: Router): void {
     if ((req.params.key === 'TIMON_DEPLOY_HOOK_ENABLED'
       || req.params.key === 'TIMON_COMPOSE_PROJECT'
       || req.params.key === 'TIMON_BACKGROUND_MODEL_CALLS'
-      || req.params.key === 'TIMON_BACKUP_DIR')
+      || req.params.key === 'TIMON_BACKUP_DIR'
+      // The folder is read on every running-mission list. An agent must not point it somewhere.
+      || req.params.key === 'TIMON_EXTERNAL_HELPER_STATE_DIR')
       && !isPersonAuth(req.auth)) {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;

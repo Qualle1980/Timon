@@ -15,7 +15,12 @@
       "resize": "调整 {title} 的大小",
       "centerZone": "控制台中央区域",
       "leftRail": "控制台左侧栏",
-      "rightRail": "控制台右侧栏"
+      "rightRail": "控制台右侧栏",
+      "activity": {
+        "externalRunning": "运行中",
+        "externalTesting": "检查中",
+        "externalRevising": "修订中"
+      }
     },
     "lessons": {
       "title": "学习",

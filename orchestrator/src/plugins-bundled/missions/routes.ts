@@ -38,7 +38,14 @@ import { personOnlyReason } from '../../general/person-only.js';
 import { answerOpenQuestionFromChat, decideAsGeneral, generalFor, DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, PERSON_ONLY_TOOLS, requestDigest, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
 import { queryPersonOk } from '../general/routes.js';
-import { resolve } from '../../settings.js';
+import { resolve, settingStr } from '../../settings.js';
+import {
+  attachExternalHelpers,
+  EXTERNAL_HELPER_STATE_DIR_SETTING,
+  mergeExternalHelperMissions,
+  readExternalHelperRunsBounded,
+} from '../../external-helpers.js';
+import { mainAgentName } from '../../main-agent.js';
 import { expandSlashCommand } from '../../slash.js';
 import {
   composeChatTurn,
@@ -1067,12 +1074,36 @@ export function registerRoutes(
     // Per-row reads (liveness, pending work, event count, agent config).
     timing.mark('enrich');
     // Fields next to `missions`: existing clients read only that key.
-    const body = { missions, has_more: hasMore, next_cursor: nextCursor };
     // A reader confined to its own missions gets no timing: the `db` phase of
     // a `?task_id=` page, even an empty one, would measure work done on rows
     // it cannot see (TIM-0161). One who sees every mission learns nothing new.
-    if (!viewer || viewerSeesAll(viewer, 'missions')) sendTimedJson(res, timing, body);
-    else res.json(body);
+    const sendList = (list: typeof missions) => {
+      const body = { missions: list, has_more: hasMore, next_cursor: nextCursor };
+      if (!viewer || viewerSeesAll(viewer, 'missions')) sendTimedJson(res, timing, body);
+      else res.json(body);
+    };
+    // Helpers started outside Timon join this same list, and only the unscoped
+    // running page the cockpit line and the Jobs tab read. The folder read is
+    // bounded and never answers with the file's prompt, path or output. A
+    // reader confined to its own missions does not see them.
+    const seesAll = !viewer || viewerSeesAll(viewer, 'missions');
+    if (!seesAll || !attachExternalHelpers({
+      status: statusFilter, agent: agentFilter, project: projectFilter, taskId: taskFilter, archived,
+    })) {
+      sendList(missions);
+      return;
+    }
+    let stateDir = '';
+    try { stateDir = settingStr(EXTERNAL_HELPER_STATE_DIR_SETTING); } catch { stateDir = ''; }
+    void readExternalHelperRunsBounded(stateDir).then((runs) => {
+      if (res.headersSent) return;
+      try {
+        const agent = mainAgentName() ?? 'main';
+        sendList(mergeExternalHelperMissions(missions, runs, agent));
+      } catch {
+        if (!res.headersSent) sendList(missions);
+      }
+    });
   });
 
   /**
