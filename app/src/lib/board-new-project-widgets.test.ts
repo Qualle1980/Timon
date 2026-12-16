@@ -79,5 +79,7 @@ test('the picker names "New project" and ticks no other project', () => {
   assert.match(picker, /value=\{focus \?\? \(fresh \? NEW_ENTRY : ''\)\}/);
   assert.match(picker, /const NEW_ENTRY = '~new'/);
   // Choosing "All projects" or a project writes the focus, which ends the state.
-  assert.match(picker, /const pick = \(slug: string \| null\) => \{\s*writeBoardFocus\(boardStorage\(\), slug\);/);
+  assert.match(picker, /const pick = \(slug: string \| null\) => \{\s*if \(slug\) \{\s*openProjectChat\(slug, boardStorage\(\)\);\s*return;\s*\}\s*writeBoardFocus\(boardStorage\(\), slug\);/);
+  // A project pick goes through `openProjectChat`, which writes the focus first.
+  assert.match(src('lib', 'fresh-general-chat.ts'), /export function openProjectChat[\s\S]*?writeBoardFocus\(storage, slug\);/);
 });
