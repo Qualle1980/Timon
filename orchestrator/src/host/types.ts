@@ -200,6 +200,10 @@ export interface Host {
     start(unit: string, cmd: string, args: string[], cwd: string): void;
     stop(unit: string): void;
     status(unit: string): 'running' | 'stopped';
+    /** The live pid of a unit this host started, null when none. Only the
+     *  hosts that track their units through a pid file have it: on the
+     *  others the OS answers for its own units. */
+    pid?(unit: string): number | null;
     self(): { status: string; since?: number };
     selfRestart(): void;
   };

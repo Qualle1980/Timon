@@ -420,7 +420,11 @@ test('the witness commands run without profile, prompt or execution policy surpr
 test('TIM-0108: the boot task is confirmed gone only when both lookups agree, and a failed lookup is never "gone"', async () => {
   const fail = async () => { throw new Error('boom'); };
   const says = (word: string) => async () => ({ stdout: `${word}\r\n` });
-  assert.deepEqual(await windowsTaskState(says(''), says('absent')), { schtasks: true, lookup: 'absent', exists: true, confirmedAbsent: false });
+  // A task schtasks sees settles both verdicts: PowerShell is not started.
+  let asked = 0;
+  assert.deepEqual(await windowsTaskState(says(''), async () => { asked++; return { stdout: 'absent\r\n' }; }),
+    { schtasks: true, lookup: 'not asked', exists: true, confirmedAbsent: false });
+  assert.equal(asked, 0);
   assert.deepEqual(await windowsTaskState(fail, says('absent')), { schtasks: false, lookup: 'absent', exists: false, confirmedAbsent: true });
   assert.equal((await windowsTaskState(fail, says('present'))).exists, true, 'schtasks failing on its own does not condemn a task the module sees');
   const unknown = await windowsTaskState(fail, fail);

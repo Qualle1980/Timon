@@ -388,7 +388,7 @@ export async function disableWindowsTask(exec: ServiceExec = execSchtasks): Prom
 const TASK_LOOKUP = ['-NoProfile', '-NonInteractive', '-Command',
   `if (Get-ScheduledTask -TaskName '${WINDOWS_TASK}' -TaskPath '\\' -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }`];
 
-export type WindowsTaskLookup = 'present' | 'absent' | 'unknown';
+export type WindowsTaskLookup = 'present' | 'absent' | 'unknown' | 'not asked';
 
 /**
  * What the two ways of asking Task Scheduler say about the boot task.
@@ -396,14 +396,16 @@ export type WindowsTaskLookup = 'present' | 'absent' | 'unknown';
  * fails on a localised console or a timeout does not send the user to a repair
  * offer for a task that is there. `confirmedAbsent` needs both to agree, and is
  * the only verdict allowed to delete anything (TIM-0108): a failed lookup is
- * `unknown`, never "gone".
+ * `unknown`, never "gone". A task `schtasks` sees settles both verdicts, so
+ * PowerShell is not started then (`not asked`): it took 1.4 to 1.8 s at every
+ * launch on the Windows VM (10/12/2026), before the window.
  */
 export async function windowsTaskState(
   query: ServiceExec = execSchtasks,
   lookup: ServiceExec = execPowershell,
 ): Promise<{ schtasks: boolean; lookup: WindowsTaskLookup; exists: boolean; confirmedAbsent: boolean }> {
   const schtasks = await windowsTaskExists(query);
-  const found: WindowsTaskLookup = await lookup(TASK_LOOKUP).then(
+  const found: WindowsTaskLookup = schtasks ? 'not asked' : await lookup(TASK_LOOKUP).then(
     ({ stdout }) => /^present\s*$/m.test(stdout) ? 'present' : /^absent\s*$/m.test(stdout) ? 'absent' : 'unknown',
     () => 'unknown',
   );

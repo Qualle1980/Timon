@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { cliRefreshLockAgeMs, tryHoldCliRefreshLock } from './cli-refresh-lock.js';
 /** Account gauges share the daemon's OAuth and error vocabulary; refresh never touches the login keychain. */
 const instances = new WeakMap();
 export function createClaudeUsage(services, token) {
@@ -25,6 +26,11 @@ const RETRY_AFTER_MIN_MS = 60_000;
 const RETRY_AFTER_MAX_MS = 60 * 60_000;
 /** How old the last good figures may be to stand in for a rate-limited probe. */
 const STALE_MAX_MS = 30 * 60_000;
+/** How long a probe waits for a mission's CLI that holds the refresh lock: its exchange is one request. */
+const LOCK_WAIT_MS = 10_000;
+const LOCK_POLL_MS = 250;
+/** Untouched this long, the lock outlived the CLI that took it. */
+const LOCK_ABANDONED_MS = 5 * 60_000;
 const hostProbe = { cache: null, request: null, last: null, blockedUntil: 0, blockedErr: null };
 
 const accountProbes = new Map();
@@ -115,12 +121,41 @@ async function readToken(fetchImpl = fetch, readKeychain = () => services.osCred
 }
 
 /**
- * Renews the access token kept in `file` with its refresh token, and writes the rotated pair back
- * under the CLI's own lock: the CLI reads that file, so it keeps working on what the probe left.
- * Re-read first: a mission of the same sign-in may have renewed it a moment ago.
+ * Renews the access token kept in `file` with its refresh token, and writes the rotated pair back:
+ * the CLI reads that file, so it keeps working on what the probe left. All of it runs under the
+ * CLI's own refresh lock (`cli-refresh-lock.js`), so a mission renewing the same sign-in at the same
+ * moment never sends the same refresh token: the server answers a reused one by revoking the
+ * sign-in for every mission on it. While a CLI holds the lock the probe waits for its pair rather
+ * than renewing alongside it. Re-read under the lock: a mission may have renewed it a moment ago.
  */
 function refreshStored(file, slot, fallback, fetchImpl) {
     return serializeRefresh(slot, async () => {
+        const configDir = dirname(file);
+        let release = tryHoldCliRefreshLock(configDir);
+        const deadline = Date.now() + LOCK_WAIT_MS;
+        while (!release) {
+            // A lock nobody touched for minutes is a CLI killed mid-refresh: its next run clears it.
+            const age = cliRefreshLockAgeMs(configDir);
+            if (age !== null && age > LOCK_ABANDONED_MS)
+                throw new Error('A Claude Code sign-in renewal was left unfinished; the next mission on it renews it');
+            await new Promise((done) => setTimeout(done, LOCK_POLL_MS));
+            const renewed = liveAccess(readCredentialsAt(file)?.claudeAiOauth);
+            if (renewed)
+                return renewed.accessToken;
+            release = tryHoldCliRefreshLock(configDir);
+            if (!release && Date.now() >= deadline)
+                throw new Error('A mission is renewing this Claude Code sign-in; the usage shows on the next refresh');
+        }
+        try {
+            return await exchangeUnderLock(file, fallback, fetchImpl);
+        }
+        finally {
+            release();
+        }
+    });
+}
+
+async function exchangeUnderLock(file, fallback, fetchImpl) {
         const latest = readCredentialsAt(file) ?? fallback;
         const latestOauth = latest?.claudeAiOauth ?? fallback?.claudeAiOauth;
         if (!latest || !latestOauth || typeof latestOauth !== 'object')
@@ -164,9 +199,10 @@ function refreshStored(file, slot, fallback, fetchImpl) {
             latestOauth.refreshTokenExpiresAt = refreshed.refreshTokenExpiresAt;
         }
         latest.claudeAiOauth = latestOauth;
-        writeStoreAtomically(file, latest, `${file}.lock`);
+        // No lock file to defer to: the refresh lock is held, and the server already rotated the
+        // pair, so a write skipped here would leave the CLI a refresh token that revokes the sign-in.
+        writeStoreAtomically(file, latest);
         return refreshed.accessToken;
-    });
 }
 
 async function fetchFresh(fetchImpl = fetch, readKeychain, platform) {
