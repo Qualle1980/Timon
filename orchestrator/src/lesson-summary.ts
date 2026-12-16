@@ -14,7 +14,7 @@ import { backgroundCallDay } from './background-model-calls.js';
 import { db } from './db.js';
 import { dormantRules, ensureLessonPatternSchema, patternsAwaitingWording, type DormantReason } from './lesson-patterns.js';
 import { ensureLessonSchema } from './lessons.js';
-import { adviceUsable, PLAYBOOK_MAX } from './playbook.js';
+import { adviceText, adviceUsable, PLAYBOOK_MAX } from './playbook.js';
 import { settingBool, settingInt } from './settings.js';
 
 export type LessonRuleLine = {
@@ -118,7 +118,7 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
     failed: num(counts.failed),
     queued: num(counts.queued),
     recentRules: recent.flatMap((row) => {
-      const advice = typeof row.advice === 'string' ? row.advice : '';
+      const advice = typeof row.advice === 'string' ? adviceText(row.advice) : '';
       if (!adviceUsable(advice)) return [];
       return [{
         id: String(row.id),
@@ -131,27 +131,29 @@ export function lessonSummary(now: number = Date.now()): LessonSummary {
         misses: num(row.unhelped),
         pinned: row.pinned_at !== null,
         adopted: row.adopted_at === null ? null
-          : { at: num(row.adopted_at), before: typeof row.advice_before === 'string' ? row.advice_before : null },
+          : { at: num(row.adopted_at), before: typeof row.advice_before === 'string' ? adviceText(row.advice_before) : null },
       }];
     }),
     awaitingWording: patternsAwaitingWording(5).flatMap((row) => {
-      const proposed = row.model_advice ?? '';
+      const proposed = adviceText(row.model_advice ?? '');
+      const current = adviceText(row.advice);
       // A waiting wording that is no advice is dropped; a usable current line can still wait.
-      if (!adviceUsable(proposed) && !adviceUsable(row.advice)) return [];
+      if (!adviceUsable(proposed) && !adviceUsable(current)) return [];
       if (!adviceUsable(proposed)) return [];
       return [{
         id: row.id,
-        current: row.advice,
+        current,
         proposed,
         count: num(row.occurrences),
         rule: row.state === 'rule',
       }];
     }),
     dormantRules: dormantRules(5).flatMap((row) => {
-      if (!adviceUsable(row.advice)) return [];
+      const advice = adviceText(row.advice);
+      if (!adviceUsable(advice)) return [];
       return [{
         id: row.id,
-        advice: row.advice,
+        advice,
         misses: num(row.unhelped),
         since: num(row.dormant_at),
         reason: row.dormant_reason ?? 'unhelped',

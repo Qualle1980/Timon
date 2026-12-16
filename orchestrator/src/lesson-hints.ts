@@ -18,6 +18,7 @@ import { loadConfig, type AgentConfig } from './agent.js';
 import type { TaskRow } from './db.js';
 import { listShownRules, patternScope, recordRulesShown } from './lesson-patterns.js';
 import { listVerifiedLessons } from './lessons.js';
+import { adviceText } from './playbook.js';
 import { redactText } from './secrets/redact.js';
 import { settingBool } from './settings.js';
 import { isMirrorTask } from './task-mirror.js';
@@ -37,7 +38,7 @@ const INTRO = `${HINT_HEADING}. Timon recorded these in earlier tasks. They are 
 /** One bounded, masked line, or null when it is empty or looks like a secret. */
 function hintLine(text: string | null | undefined): string | null {
   if (typeof text !== 'string') return null;
-  const flat = redactText(text).replace(/\s+/g, ' ').trim();
+  const flat = adviceText(redactText(text));
   if (!flat || scanForSecrets(flat).length > 0) return null;
   return flat.length > HINT_LINE_MAX ? `${flat.slice(0, HINT_LINE_MAX - 1).trimEnd()}…` : flat;
 }

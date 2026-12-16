@@ -10,6 +10,7 @@ import {
   PLAYBOOK_MAX,
   type BookRule,
   cap,
+  adviceText,
   adviceUsable,
   directiveShaped,
   playbookLines,
@@ -352,4 +353,11 @@ test('adviceUsable: a review verdict dump or raw JSON is no advice', () => {
   assert.equal(adviceUsable(''), false);
   assert.equal(adviceUsable('Await every write before reading.'), true);
   assert.equal(adviceUsable('Run the focused tests before the build.'), true);
+});
+
+test('adviceUsable: a trailing checks dump is cut so the advice sentence remains', () => {
+  const raw = 'deploy/backup.ps1:14,53 (medium). Prefer an atomic rename. checks: git rev-parse HEAD ... -> pass checks: npm test -> pass';
+  assert.equal(adviceText(raw), 'deploy/backup.ps1:14,53 (medium). Prefer an atomic rename.');
+  assert.equal(adviceUsable(raw), true);
+  assert.equal(adviceUsable('checks: git rev-parse HEAD ... -> pass'), false);
 });

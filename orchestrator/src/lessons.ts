@@ -56,7 +56,7 @@ import {
   type Occurrence, type PatternRow,
 } from './lesson-patterns.js';
 import { resolveProjectCwd } from './project-cwd.js';
-import { adviceUsable } from './playbook.js';
+import { adviceText, adviceUsable } from './playbook.js';
 import { redactText } from './secrets/redact.js';
 import { neutralizeFences } from './browser-annotation-format.js';
 import { settingBool, settingInt, settingStr } from './settings.js';
@@ -661,7 +661,7 @@ async function suggest(row: LessonRow, facts: LessonFacts, deps: LessonDeps): Pr
  */
 function learnFromSuggestion(row: LessonRow, facts: LessonFacts, suggestion: Suggestion, now: number): void {
   if (!ERROR_EVENTS.includes(row.event)) return;
-  const advice = factText(suggestion.lesson, SUMMARY_MAX);
+  const advice = adviceText(factText(suggestion.lesson, SUMMARY_MAX) ?? '');
   // A model that read a page could pass on an order from it: such a wording is not even proposed.
   // A verdict dump or raw JSON is no sentence of advice either.
   if (!advice || scanForSecrets(suggestion.lesson).length > 0 || !adviceUsable(advice)) return;

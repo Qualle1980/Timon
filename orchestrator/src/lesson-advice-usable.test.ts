@@ -71,3 +71,28 @@ test('an existing bad rule stays in the table but is not shown or hinted', () =>
   const hint = knownErrorsDirective(dbApi.getTask(taskId)!);
   assert.doesNotMatch(hint, /verdict: changes_requested/);
 });
+
+test('a trailing checks dump is stripped on write and on display; the stored dump row is untouched', () => {
+  const withDump = 'Prefer an atomic rename. checks: git rev-parse HEAD ... -> pass';
+  const fp = `fp-checks-${Date.now()}`;
+  const at = Date.now();
+  recordOccurrence(
+    { candidateKey: `checks-a-${at}`, taskId: 't-checks-a', taskType: 'code', project: 'p', at },
+    [{ fingerprint: fp, label: 'checks dump', advice: withDump }],
+  );
+  const made = recordOccurrence(
+    { candidateKey: `checks-b-${at}`, taskId: 't-checks-b', taskType: 'code', project: 'p', at: at + 1 },
+    [{ fingerprint: fp, label: 'checks dump', advice: withDump }],
+  );
+  assert.equal(made.length, 1);
+  assert.equal(made[0]!.advice, 'Prefer an atomic rename.');
+
+  const id = `stored-dump-${Date.now()}`;
+  db.prepare(
+    `INSERT INTO lesson_patterns (id, label, advice, first_at, last_at, state, occurrences, rule_at)
+     VALUES (?, 'stored', ?, 1, 1, 'rule', 2, 1)`,
+  ).run(id, withDump);
+  assert.equal(getPattern(id)!.advice, withDump, 'stored rows stay as written');
+  const shown = lessonSummary(Date.now()).recentRules.find((row) => row.id === id);
+  assert.equal(shown?.advice, 'Prefer an atomic rename.');
+});
