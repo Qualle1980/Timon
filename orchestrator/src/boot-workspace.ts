@@ -101,6 +101,7 @@ export function waitForEventLoopTicks(opts: {
     opts.mark?.('event-loop');
     let last = Date.now();
     let ok = 0;
+    // Not unref'd: the caller awaits this and it ends itself (Wrong: the loop drains first and the prime never settles).
     const timer = setInterval(() => {
       const now = Date.now();
       const gap = now - last;
@@ -113,7 +114,6 @@ export function waitForEventLoopTicks(opts: {
         resolve();
       }
     }, tickMs);
-    timer.unref?.();
   });
 }
 
