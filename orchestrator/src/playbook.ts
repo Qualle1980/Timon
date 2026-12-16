@@ -175,6 +175,21 @@ export function directiveShaped(text: string): boolean {
     || ordered(lower, ORDERS_DE, true);
 }
 
+/**
+ * True when the text is one sentence of advice a worker can use. A review
+ * verdict dump ("verdict: changes_requested … checks: … -> pass"), raw JSON,
+ * or directive-shaped wording creates no rule and is not shown.
+ */
+export function adviceUsable(text: string): boolean {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat) return false;
+  if (flat.startsWith('{') || flat.startsWith('[')) return false;
+  if (/^verdict\s*[:=]/i.test(flat)) return false;
+  if (/\bverdict\s*[:=]/i.test(flat) && /\bchecks\s*:/i.test(flat)) return false;
+  if (directiveShaped(flat)) return false;
+  return true;
+}
+
 /** Flatten advice whitespace to a single line for the playbook block. */
 function flatAdvice(advice: string): string {
   return advice.replace(/\s+/g, ' ').trim();

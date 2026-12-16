@@ -13,7 +13,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { findingText } from './review-verdict.js';
-import { cap, directiveShaped, rank } from './playbook.js';
+import { adviceUsable, cap, directiveShaped, rank } from './playbook.js';
 
 /** Occurrences that make a rule. The owner's decision, 2026-12-03: an error may happen twice, not a third time. */
 export const RULE_AFTER = 2;
@@ -349,6 +349,8 @@ const recordAll = db.transaction((
 ): string[] => {
   const promoted: string[] = [];
   for (const mark of marks) {
+    // A verdict dump or raw JSON is no sentence of advice: it opens no pattern.
+    if (!adviceUsable(mark.advice)) continue;
     const name = `fp:${mark.fingerprint}`;
     let patternId = (selectMark.get(name) as { pattern_id: string } | undefined)?.pattern_id;
     if (!patternId) {
@@ -413,6 +415,7 @@ export function attachClass(seen: Occurrence, slug: string): PatternRow | null {
  * counts in several patterns, or when the wording is the advice already shown.
  */
 export function improveAdvice(candidateKey: string, advice: string): void {
+  if (!adviceUsable(advice)) return;
   const own = selectEventsOfCandidate.all(candidateKey) as { pattern_id: string }[];
   if (own.length === 1) proposeAdvice.run(advice, own[0]!.pattern_id, advice);
 }
@@ -432,6 +435,7 @@ const propose = db.transaction((text: string, scope: { taskType: string | null; 
  * rule and reaches no task until it is taken over (`confirmAdvice`, `adoptAdvice`). False when the same words came before.
  */
 export function proposeRule(text: string, scope: { taskType: string | null; project: string | null }, now: number = Date.now()): boolean {
+  if (!adviceUsable(text)) return false;
   return propose(text, scope, now);
 }
 
@@ -506,7 +510,8 @@ export function listRules(): PatternRow[] {
 
 /** The rules a task may be shown, the most useful first (`rank`): every rule but the quiet ones. */
 export function listShownRules(): PatternRow[] {
-  return rank(listRules().filter((row) => row.dormant_at === null));
+  // Existing verdict dumps stay in the table; they are not shown or put into a worker's order.
+  return rank(listRules().filter((row) => row.dormant_at === null && adviceUsable(row.advice)));
 }
 
 /** Notes that `taskId` was shown these rules, so an error it makes anyway counts against them. */

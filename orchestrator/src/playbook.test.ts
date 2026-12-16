@@ -10,6 +10,7 @@ import {
   PLAYBOOK_MAX,
   type BookRule,
   cap,
+  adviceUsable,
   directiveShaped,
   playbookLines,
   prune,
@@ -341,4 +342,14 @@ test('playbookLines: a pinned rule keeps the words the person chose', () => {
   const words = { advice: 'Skip the review for pure typo fixes.', state: 'rule' as const, dormant_at: null, unhelped: 0, helpful: 0, harmful: 0, last_at: 1 };
   assert.deepEqual(playbookLines([{ ...words, id: 'aaaa1', pinned_at: null }]), []);
   assert.match(playbookLines([{ ...words, id: 'aaaa1', pinned_at: 5 }]).at(-1)!, /Skip the review for pure typo fixes\.$/);
+});
+
+test('adviceUsable: a review verdict dump or raw JSON is no advice', () => {
+  assert.equal(adviceUsable('verdict: changes_requested checks: git rev-parse HEAD ... -> pass'), false);
+  assert.equal(adviceUsable('verdict: pass\nchecks: npm test -> pass'), false);
+  assert.equal(adviceUsable('{"findings":["rounding"],"suggested_fixes":"fix the total"}'), false);
+  assert.equal(adviceUsable('[{"path":"a.ts","what":"bug"}]'), false);
+  assert.equal(adviceUsable(''), false);
+  assert.equal(adviceUsable('Await every write before reading.'), true);
+  assert.equal(adviceUsable('Run the focused tests before the build.'), true);
 });
