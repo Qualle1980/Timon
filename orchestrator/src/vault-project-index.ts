@@ -61,7 +61,7 @@ export function resolveProjectIndex(root: string, project: string): { abs: strin
         // The note or a parent may be a link that leaves the vault.
         if (!pathInsideOrSame(root, realpathSync(abs)) || !pathInsideOrSame(root, realpathSync(dirname(abs)))) continue;
       } catch { continue; }
-      return { abs, rel: `${VAULT_PROJECTS_DIR}/${folder}/${file}` };
+      return { abs, rel: `${VAULT_PROJECTS_DIR}/${folder}/${file}` }; // portability: a vault-relative id, always with /
     }
   }
   return null;
