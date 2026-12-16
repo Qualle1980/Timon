@@ -607,3 +607,18 @@ test('a hidden tab reads its list only when none was read, or one over a minute 
   assert.equal(shouldRead(false, 1_000, 60_999), false);
   assert.equal(shouldRead(false, 1_000, 61_000), true);
 });
+
+test('the Issues widget palette description is translated in every product locale', () => {
+  const messages = JSON.parse(
+    readFileSync(resolve(process.cwd(), '..', 'plugins', 'github-issues', 'src', 'messages.json'), 'utf8'),
+  ) as Record<string, Record<string, string>>;
+  const english = messages.en?.['widget.description'];
+  assert.ok(english, 'English ships the palette description');
+  // Product languages the app builds; a missing tag falls back to English in the German palette.
+  for (const tag of ['de', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt-BR', 'zh-CN']) {
+    const text = messages[tag]?.['widget.description'];
+    assert.ok(text, `${tag} must ship widget.description`);
+    assert.notEqual(text, english, `${tag} must not reuse the English palette description`);
+  }
+  assert.match(messages.de!['widget.description']!, /GitHub|TO DO|Label/i);
+});
