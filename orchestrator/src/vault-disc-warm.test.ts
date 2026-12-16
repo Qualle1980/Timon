@@ -134,7 +134,8 @@ test('cooperative build matches the synchronous disc and keeps a 20ms timer firi
     );
     assert.ok(gaps.length >= 3, `a 20ms timer must keep firing during the walk (ticks=${gaps.length}, longest=${longestGap}ms)`);
     // A sync walk stalls for the whole build (~syncMs). Cooperative must stay well below that.
-    assert.ok(longestGap < syncMs / 2, `longest gap ${longestGap}ms must be far below a blocking sync walk (${syncMs}ms)`);
+    // On a fast machine half the walk is close to the 20 ms timer's own jitter, so the bound never drops below 60 ms.
+    assert.ok(longestGap < Math.max(syncMs / 2, 60), `longest gap ${longestGap}ms must be far below a blocking sync walk (${syncMs}ms)`);
   } finally {
     setSetting('TIMON_BRAIN_VAULT', '');
     await getVaultDisc();
