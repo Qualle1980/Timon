@@ -1,0 +1,490 @@
+/**
+ * Reads the measurable facts of one General run: a mission of the main agent
+ * in which at least one building helper (`helfer`) ran.
+ *
+ * Every figure comes from the mission's stored events and columns the daemon
+ * itself filled. A figure the stream does not hold is null, never 0. The
+ * reader's pure twin is `evaluation-run-rubric.ts`.
+ */
+import { isHumanInput } from './agent-pair-breaker.js';
+import { db, dbApi, type MissionRow } from './db.js';
+import type { RunFacts } from './evaluation-run-rubric.js';
+import { contextTokensOfAssistant } from './general-context-window.js';
+import { mainConversationRow } from './general-permission-ceiling.js';
+import { mainAgentName } from './main-agent.js';
+import { initTurnUsage } from './turn-usage.js';
+
+initTurnUsage(db);
+
+/** The last N ended runs of the same owner that ended before this one form the baseline. */
+const BASELINE_LIMIT = 30;
+const TITLE_MAX = 120;
+const KNOWN_ROLES = ['helfer', 'leser', 'recherche', 'pruefer', 'planer'] as const;
+
+type Json = Record<string, unknown>;
+const record = (v: unknown): Json | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : null);
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+function titleOf(text: string): string {
+  const first = text.split(/\r?\n/, 1)[0] ?? '';
+  return first.length <= TITLE_MAX ? first : first.slice(0, TITLE_MAX);
+}
+
+function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/** Role name of a sub-agent type (`frontend-pruefer` → `pruefer`). */
+export function helperRoleOf(subagentType: string): string {
+  const t = subagentType.trim().toLowerCase();
+  for (const role of KNOWN_ROLES) {
+    if (t === role || t.endsWith(`-${role}`)) return role;
+  }
+  return t || 'agent';
+}
+
+/** True when the helper is a building one: the mission is then a run. */
+export function isBuildingHelper(subagentType: string): boolean {
+  return helperRoleOf(subagentType) === 'helfer';
+}
+
+function isDoneStatus(status: unknown): boolean {
+  const s = typeof status === 'string' ? status.toLowerCase() : '';
+  return s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'canceled' || s === 'error';
+}
+
+function isFailedStatus(status: unknown): boolean {
+  const s = typeof status === 'string' ? status.toLowerCase() : '';
+  return s === 'failed' || s === 'error';
+}
+
+type HelperSpan = {
+  id: string;
+  role: string;
+  description: string;
+  startedAt: number;
+  endedAt: number | null;
+  failed: boolean;
+  building: boolean;
+  kind: 'fg' | 'bg';
+};
+
+type MinuteBuckets = {
+  minutesIdle: number;
+  minutesOne: number;
+  minutesTwo: number;
+  minutesMany: number;
+};
+
+/**
+ * Whole minutes of the run `[from, to)` with 0 / 1 / 2 / 3+ helpers active.
+ * Minutes are counted from the run's own start, not the wall clock.
+ */
+export function concurrencyMinutes(
+  spans: readonly { startedAt: number; endedAt: number }[],
+  from: number,
+  to: number,
+): MinuteBuckets {
+  const empty = { minutesIdle: 0, minutesOne: 0, minutesTwo: 0, minutesMany: 0 };
+  if (!(to > from)) return empty;
+  const minuteCount = Math.max(1, Math.ceil((to - from) / 60_000));
+  for (let m = 0; m < minuteCount; m += 1) {
+    const minuteStart = from + m * 60_000;
+    const minuteEnd = Math.min(to, minuteStart + 60_000);
+    if (!(minuteEnd > minuteStart)) continue;
+    let active = 0;
+    for (const span of spans) {
+      if (span.startedAt < minuteEnd && span.endedAt > minuteStart) active += 1;
+    }
+    if (active <= 0) empty.minutesIdle += 1;
+    else if (active === 1) empty.minutesOne += 1;
+    else if (active === 2) empty.minutesTwo += 1;
+    else empty.minutesMany += 1;
+  }
+  return empty;
+}
+
+type StoredEvent = { type: string; timestamp: number; payload: string };
+
+function parsePayload(raw: string): unknown {
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function agentOrTaskUses(payload: Json): { id: string; subagent_type: string; description: string }[] {
+  if (payload.parent_tool_use_id) return [];
+  const content = record(payload.message)?.content;
+  if (!Array.isArray(content)) return [];
+  const out: { id: string; subagent_type: string; description: string }[] = [];
+  for (const b of content) {
+    const block = record(b);
+    if (!block || block.type !== 'tool_use') continue;
+    const name = str(block.name);
+    if (name !== 'Agent' && name !== 'Task') continue;
+    const id = str(block.id);
+    if (!id) continue;
+    const input = record(block.input) ?? {};
+    out.push({
+      id,
+      subagent_type: str(input.subagent_type) ?? 'agent',
+      description: str(input.description) ?? '',
+    });
+  }
+  return out;
+}
+
+function toolResults(payload: Json): { id: string; isError: boolean }[] {
+  const content = record(payload.message)?.content;
+  if (!Array.isArray(content)) return [];
+  const out: { id: string; isError: boolean }[] = [];
+  for (const b of content) {
+    const block = record(b);
+    if (block?.type !== 'tool_result') continue;
+    const id = str(block.tool_use_id);
+    if (!id) continue;
+    out.push({ id, isError: block.is_error === true });
+  }
+  return out;
+}
+
+function personText(payload: unknown): string | null {
+  if (!isHumanInput(payload)) return null;
+  const content = record(record(payload)?.message)?.content;
+  if (typeof content === 'string') return content.trim() || null;
+  if (!Array.isArray(content)) return null;
+  const parts: string[] = [];
+  for (const b of content) {
+    const block = record(b);
+    if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+      parts.push(block.text.trim());
+    }
+  }
+  return parts.length > 0 ? parts.join('\n') : null;
+}
+
+/**
+ * Reconstructs every helper that started in the mission's stored events.
+ * A helper without an end notification ends at `missionEnd` (not failed).
+ */
+export function helpersFromEvents(
+  events: readonly StoredEvent[],
+  missionEnd: number | null,
+): HelperSpan[] {
+  const open = new Map<string, HelperSpan>();
+  const done: HelperSpan[] = [];
+
+  const close = (id: string, at: number, failed: boolean): void => {
+    const span = open.get(id);
+    if (!span) return;
+    open.delete(id);
+    done.push({ ...span, endedAt: at, failed: span.failed || failed });
+  };
+
+  for (const row of events) {
+    const payload = parsePayload(row.payload);
+    const p = record(payload);
+    if (!p) continue;
+
+    if (row.type === 'system') {
+      const subtype = str(p.subtype);
+      if (subtype === 'task_started') {
+        const taskId = str(p.task_id);
+        if (!taskId || open.has(taskId)) continue;
+        const sub = str(p.subagent_type) ?? 'agent';
+        open.set(taskId, {
+          id: taskId,
+          role: helperRoleOf(sub),
+          description: str(p.description) ?? '',
+          startedAt: row.timestamp,
+          endedAt: null,
+          failed: false,
+          building: isBuildingHelper(sub),
+          kind: p.is_backgrounded === false ? 'fg' : 'bg',
+        });
+        continue;
+      }
+      if (subtype === 'task_progress' || subtype === 'task_updated') {
+        const taskId = str(p.task_id);
+        if (!taskId) continue;
+        const patch = record(p.patch) ?? p;
+        const status = patch.status ?? p.status;
+        if (isDoneStatus(status)) close(taskId, row.timestamp, isFailedStatus(status));
+        continue;
+      }
+      if (subtype === 'task_notification') {
+        const taskId = str(p.task_id);
+        if (!taskId) continue;
+        if (p.status === undefined || isDoneStatus(p.status)) {
+          close(taskId, row.timestamp, isFailedStatus(p.status));
+        }
+        continue;
+      }
+      if (subtype === 'background_tasks_changed' && Array.isArray(p.tasks)) {
+        const live = new Set<string>();
+        for (const raw of p.tasks) {
+          const t = record(raw);
+          if (!t) continue;
+          const taskId = str(t.task_id);
+          if (!taskId) continue;
+          live.add(taskId);
+          if (open.has(taskId)) continue;
+          const sub = str(t.subagent_type) ?? 'agent';
+          open.set(taskId, {
+            id: taskId,
+            role: helperRoleOf(sub),
+            description: str(t.description) ?? '',
+            startedAt: finite(t.start_time) ?? row.timestamp,
+            endedAt: null,
+            failed: false,
+            building: isBuildingHelper(sub),
+            kind: 'bg',
+          });
+        }
+        for (const [id, span] of [...open.entries()]) {
+          if (span.kind === 'bg' && !live.has(id)) close(id, row.timestamp, false);
+        }
+      }
+      continue;
+    }
+
+    if (row.type === 'assistant') {
+      for (const use of agentOrTaskUses(p)) {
+        if (open.has(use.id)) continue;
+        open.set(use.id, {
+          id: use.id,
+          role: helperRoleOf(use.subagent_type),
+          description: use.description,
+          startedAt: row.timestamp,
+          endedAt: null,
+          failed: false,
+          building: isBuildingHelper(use.subagent_type),
+          kind: 'fg',
+        });
+      }
+      continue;
+    }
+
+    if (row.type === 'user') {
+      for (const result of toolResults(p)) {
+        const span = open.get(result.id);
+        if (span?.kind === 'fg') close(result.id, row.timestamp, result.isError);
+      }
+      continue;
+    }
+
+    if (row.type === 'result') {
+      for (const [id, span] of [...open.entries()]) {
+        if (span.kind === 'fg') close(id, row.timestamp, false);
+      }
+    }
+  }
+
+  for (const span of open.values()) {
+    done.push({
+      ...span,
+      endedAt: missionEnd,
+      // Still open at mission end without a failed status: not a failure.
+      failed: span.failed,
+    });
+  }
+  return done.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+}
+
+function peakContextOf(events: readonly StoredEvent[], from: number, to: number): number | null {
+  let peak = 0;
+  for (const row of events) {
+    if (row.timestamp < from || row.timestamp > to) continue;
+    if (row.type !== 'assistant' && row.type !== 'context_compacted') continue;
+    const payload = parsePayload(row.payload);
+    if (row.type === 'assistant') {
+      peak = Math.max(peak, contextTokensOfAssistant(payload) ?? 0);
+    } else {
+      const before = record(payload)?.before_tokens;
+      if (typeof before === 'number' && Number.isFinite(before)) peak = Math.max(peak, before);
+    }
+  }
+  return peak > 0 ? peak : null;
+}
+
+function costOf(missionId: string, from: number, to: number): number | null {
+  const row = db.prepare(
+    `SELECT COUNT(*) AS n, COUNT(cost_usd) AS known, SUM(cost_usd) AS cost
+       FROM turn_usage WHERE mission_id = ? AND ts BETWEEN ? AND ?`,
+  ).get(missionId, from, to) as { n: number; known: number; cost: number | null };
+  if (row.n === 0) {
+    // Fall back to the mission's own total when no turn rows exist.
+    const mission = dbApi.getMission(missionId);
+    return mission?.total_cost_usd ?? null;
+  }
+  return row.known === row.n ? row.cost : null;
+}
+
+function toolErrorsOf(missionId: string): number | null {
+  const row = db.prepare(
+    `SELECT errors FROM mission_span_totals WHERE mission_id = ?`,
+  ).get(missionId) as { errors: number } | undefined;
+  return row ? row.errors : null;
+}
+
+function personMessagesOf(events: readonly StoredEvent[]): { count: number; first: string | null } {
+  let count = 0;
+  let first: string | null = null;
+  for (const row of events) {
+    if (row.type !== 'user') continue;
+    const text = personText(parsePayload(row.payload));
+    if (text === null) continue;
+    count += 1;
+    if (first === null) first = text;
+  }
+  return { count, first };
+}
+
+function baselineOf(mission: MissionRow, endAt: number): RunFacts['baseline'] {
+  const candidates = db.prepare(
+    `SELECT id, ended_at FROM missions
+      WHERE id <> ? AND owner_user_id IS ? AND ended_at IS NOT NULL AND ended_at < ?
+        AND lower(agent_name) = lower(?)
+        AND parent_mission_id IS NULL AND task_id IS NULL AND routine_id IS NULL
+        AND workflow_run_id IS NULL
+        AND (source_channel IS NULL OR source_channel NOT IN ('dispatcher','agent','routine','workflow','wake','librarian','fork','system'))
+      ORDER BY ended_at DESC LIMIT ?`,
+  ).all(mission.id, mission.owner_user_id, endAt, mission.agent_name, BASELINE_LIMIT * 3) as {
+    id: string;
+    ended_at: number;
+  }[];
+
+  const firstBuilders: number[] = [];
+  const totals: number[] = [];
+  for (const row of candidates) {
+    if (firstBuilders.length >= BASELINE_LIMIT && totals.length >= BASELINE_LIMIT) break;
+    const facts = readRunFacts(row.id, { now: row.ended_at, skipBaseline: true });
+    if (!facts || facts.endedAt === null) continue;
+    if (facts.msToFirstBuilder != null && firstBuilders.length < BASELINE_LIMIT) {
+      firstBuilders.push(facts.msToFirstBuilder);
+    }
+    if (facts.durationMs != null && totals.length < BASELINE_LIMIT) {
+      totals.push(facts.durationMs);
+    }
+  }
+  return {
+    medianMsToFirstBuilder: median(firstBuilders),
+    samplesToFirstBuilder: firstBuilders.length,
+    medianMsTotal: median(totals),
+    samplesTotal: totals.length,
+  };
+}
+
+export type ReadRunFactsOpts = {
+  now?: number;
+  /** Skip the baseline query (used while building baselines). */
+  skipBaseline?: boolean;
+};
+
+/**
+ * Facts of the mission `missionId` as a General run. Null when it is not the
+ * main agent's conversation, has no building helper, or does not exist.
+ * `endedAt` is null while the mission still runs.
+ */
+export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): RunFacts | null {
+  const mission = dbApi.getMission(missionId);
+  if (!mission) return null;
+  if (!mainConversationRow(mission, mainAgentName)) return null;
+
+  const events = dbApi.scanMissionEvents(missionId, {
+    where: `type IN ('system', 'assistant', 'user', 'result', 'context_compacted')`,
+    order: 'ASC',
+    columns: 'type, timestamp, payload',
+  }) as StoredEvent[];
+
+  const helpers = helpersFromEvents(events, mission.ended_at);
+  if (!helpers.some((h) => h.building)) return null;
+
+  const now = opts.now ?? Date.now();
+  const endedAt = mission.ended_at;
+  const until = endedAt ?? now;
+  const durationMs = Math.max(0, until - mission.started_at);
+  const people = personMessagesOf(events);
+
+  const helpersByRole: Record<string, number> = {};
+  let failedHelpers = 0;
+  let msToFirstBuilder: number | null = null;
+  for (const h of helpers) {
+    helpersByRole[h.role] = (helpersByRole[h.role] ?? 0) + 1;
+    if (h.failed) failedHelpers += 1;
+    if (h.building && msToFirstBuilder === null) {
+      msToFirstBuilder = Math.max(0, h.startedAt - mission.started_at);
+    }
+  }
+
+  const closedSpans = helpers
+    .filter((h): h is HelperSpan & { endedAt: number } => h.endedAt !== null)
+    .map((h) => ({ startedAt: h.startedAt, endedAt: h.endedAt }));
+  const minutes = endedAt === null
+    ? { minutesIdle: null, minutesOne: null, minutesTwo: null, minutesMany: null }
+    : concurrencyMinutes(closedSpans, mission.started_at, endedAt);
+
+  const titleSource = (mission.title?.trim() || people.first || '').trim();
+
+  return {
+    missionId: mission.id,
+    title: titleOf(titleSource || 'Untitled run'),
+    project: mission.memory_project && mission.memory_project.length > 0 ? mission.memory_project : null,
+    ownerUserId: mission.owner_user_id,
+    agent: mission.agent_name,
+    startedAt: mission.started_at,
+    endedAt,
+    durationMs: endedAt === null ? null : durationMs,
+    helpersByRole,
+    helperCalls: helpers.length,
+    failedHelpers,
+    minutesIdle: minutes.minutesIdle,
+    minutesOne: minutes.minutesOne,
+    minutesTwo: minutes.minutesTwo,
+    minutesMany: minutes.minutesMany,
+    msToFirstBuilder,
+    personMessages: people.count,
+    toolErrors: toolErrorsOf(mission.id),
+    costUsd: costOf(mission.id, mission.started_at, until),
+    peakContext: peakContextOf(events, mission.started_at, until),
+    baseline: opts.skipBaseline || endedAt === null
+      ? {
+          medianMsToFirstBuilder: null,
+          samplesToFirstBuilder: 0,
+          medianMsTotal: null,
+          samplesTotal: 0,
+        }
+      : baselineOf(mission, endedAt),
+  };
+}
+
+/**
+ * Ended main-agent missions that ran at least one building helper and ended at
+ * or after `sinceMs`, oldest first. A still-running mission is never listed.
+ */
+export function listFinishedRuns(sinceMs: number, now: number = Date.now()): string[] {
+  void now;
+  const main = mainAgentName();
+  if (!main) return [];
+  const rows = db.prepare(
+    `SELECT * FROM missions
+      WHERE lower(agent_name) = lower(?) AND ended_at IS NOT NULL AND ended_at >= ?
+        AND parent_mission_id IS NULL AND task_id IS NULL AND routine_id IS NULL
+        AND workflow_run_id IS NULL
+        AND (source_channel IS NULL OR source_channel NOT IN ('dispatcher','agent','routine','workflow','wake','librarian','fork','system'))
+      ORDER BY ended_at ASC`,
+  ).all(main, sinceMs) as MissionRow[];
+
+  return rows
+    .filter((m) => {
+      const events = dbApi.scanMissionEvents(m.id, {
+        where: `type IN ('system', 'assistant')`,
+        order: 'ASC',
+        columns: 'type, timestamp, payload',
+      }) as StoredEvent[];
+      return helpersFromEvents(events, m.ended_at).some((h) => h.building);
+    })
+    .map((m) => m.id);
+}
