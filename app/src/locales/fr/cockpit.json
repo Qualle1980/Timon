@@ -122,6 +122,8 @@
       "title": "Briefing",
       "refresh": "Refaire",
       "refreshing": "En cours…",
+      "loading": "Chargement du briefing…",
+      "newProject": "Un nouveau projet n'a pas encore de briefing.",
       "none": "Pas encore de briefing aujourd'hui.",
       "off": "Le briefing quotidien est désactivé. Activez-le dans les réglages (Daily briefing).",
       "unreadable": "Le briefing n'a pas pu être lu.",
@@ -147,6 +149,8 @@
     },
     "lessons": {
       "title": "Apprentissage",
+      "newProjectHidden": "L'apprentissage est replié pendant que vous démarrez un nouveau projet.",
+      "newProjectShow": "Afficher l'apprentissage",
       "off": "L'apprentissage est désactivé. Activez-le dans les réglages, sous Mémoire, Candidats de leçon.",
       "empty": "Rien n'a encore été appris.",
       "unreadable": "L'apprentissage n'a pas pu être lu.",

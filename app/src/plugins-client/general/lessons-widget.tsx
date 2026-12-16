@@ -7,9 +7,11 @@
  * fills in an example.
  */
 
+import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { apiErrorMessage } from '@/lib/api-error';
+import { boardFilter, useBoardScope } from '@/lib/board-project';
 import { t } from '@/lib/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -377,7 +379,29 @@ export function LessonsPanel({ summary, failed, onTakeOver, takeOverFailed = fal
   );
 }
 
+/**
+ * While the board is on "New project" nothing of the existing projects belongs in view: the tile
+ * is folded and opens on a click (as the other tiles hide their project data, `boardFilter` fresh).
+ */
+export function FreshFold({ fresh, children }: { fresh: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!fresh || open) return <>{children}</>;
+  return (
+    <div className="flex flex-col items-center gap-2 px-1 py-3 text-center">
+      <p className="text-[11px] text-muted-foreground">{t('cockpit.lessons.newProjectHidden')}</p>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="pointer-events-auto rounded-md px-2 py-0.5 text-[11px] text-foreground/80 transition-colors hover:bg-card/80 hover:text-foreground"
+      >
+        {t('cockpit.lessons.newProjectShow')}
+      </button>
+    </div>
+  );
+}
+
 export function LessonsWidget({ handle, className }: WidgetProps) {
+  const fresh = boardFilter(useChatRail()?.slug ?? null, useBoardScope()).kind === 'fresh';
   const [summary, setSummary] = useState<LessonSummary | null>(null);
   const [failed, setFailed] = useState(false);
   const [skills, setSkills] = useState<LearnedSkill[] | null>(null);
@@ -511,25 +535,27 @@ export function LessonsWidget({ handle, className }: WidgetProps) {
       className={className}
       bodyClassName="p-3"
     >
-      <LessonsPanel
-        summary={summary}
-        failed={failed}
-        onTakeOver={(id) => { void takeOver(id); }}
-        takeOverFailed={takeOverFailed}
-        onKeep={(id) => { void keep(id); }}
-        keepFailed={keepFailed}
-        onRule={(id, action) => { void actOnRule(id, action); }}
-        ruleError={ruleError}
-        skills={skills}
-        skillDrafts={skillDrafts}
-        onSkillDraftChange={(id, content) => {
-          setSkillDrafts((prev) => ({ ...prev, [id]: content }));
-        }}
-        onSkillSave={(id) => { void skillSave(id); }}
-        onSkillApprove={(id) => { void skillApprove(id); }}
-        onSkillRevoke={(id) => { void skillRevoke(id); }}
-        skillActionError={skillActionError}
-      />
+      <FreshFold fresh={fresh}>
+        <LessonsPanel
+          summary={summary}
+          failed={failed}
+          onTakeOver={(id) => { void takeOver(id); }}
+          takeOverFailed={takeOverFailed}
+          onKeep={(id) => { void keep(id); }}
+          keepFailed={keepFailed}
+          onRule={(id, action) => { void actOnRule(id, action); }}
+          ruleError={ruleError}
+          skills={skills}
+          skillDrafts={skillDrafts}
+          onSkillDraftChange={(id, content) => {
+            setSkillDrafts((prev) => ({ ...prev, [id]: content }));
+          }}
+          onSkillSave={(id) => { void skillSave(id); }}
+          onSkillApprove={(id) => { void skillApprove(id); }}
+          onSkillRevoke={(id) => { void skillRevoke(id); }}
+          skillActionError={skillActionError}
+        />
+      </FreshFold>
     </Tile>
   );
 }

@@ -136,6 +136,8 @@
       "title": "Briefing",
       "refresh": "Neu erstellen",
       "refreshing": "Wird erstellt…",
+      "loading": "Das Briefing wird geladen…",
+      "newProject": "Ein neues Projekt hat noch kein Briefing.",
       "none": "Heute noch kein Briefing.",
       "off": "Das Tagesbriefing ist aus. Schalte es in den Einstellungen ein (Daily briefing).",
       "unreadable": "Das Briefing konnte nicht gelesen werden.",
@@ -161,6 +163,8 @@
     },
     "lessons": {
       "title": "Lernen",
+      "newProjectHidden": "Das Lernen ist eingeklappt, solange du ein neues Projekt beginnst.",
+      "newProjectShow": "Lernen anzeigen",
       "off": "Lernen ist aus. Schalte es in den Einstellungen unter Memory, Lektionskandidaten, ein.",
       "empty": "Noch nichts gelernt.",
       "unreadable": "Das Lernen konnte nicht gelesen werden.",
