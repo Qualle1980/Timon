@@ -3,6 +3,7 @@
     "showProject": "显示此项目",
     "hideProject": "在网格中隐藏此项目",
     "openAgent": "打开 {name}",
+    "openProjectChat": "打开 General 关于 {name} 的对话",
     "noOrchestrator": "此项目没有协调器智能体",
     "noOrchestratorNothingToOpen": "没有可打开的协调器智能体",
     "grepaiIndex": "grepai 语义索引",

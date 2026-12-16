@@ -41,6 +41,8 @@ import { cn } from '@/lib/utils';
 import { ProjectEditDialog } from '@/components/project-edit-dialog';
 import { t } from '@/lib/i18n';
 import { chatHref } from '@/lib/chat-island-params';
+import { openProjectChat } from '@/lib/fresh-general-chat';
+import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { useAccess } from '@/hooks/use-me';
 import { responseErrorText, type PermissionAccess } from '@/lib/permission-refusal';
 import { autoColor, isIconUrl } from '@/lib/project-visual';
@@ -102,6 +104,10 @@ function PulseRing({ state, inset }: { state: ActiveState; inset: string }) {
       aria-hidden
     />
   );
+}
+
+function boardStorage(): Storage | null {
+  try { return typeof window === 'undefined' ? null : machineScopedStorage(window.localStorage); } catch { return null; }
 }
 
 function ProjectAvatar({ project }: { project: Project }) {
@@ -306,6 +312,8 @@ export function ProjectCard({
 
   const color = project.color || autoColor(project.name || project.slug);
   const mainState = main ? stateByAgent.get(main.name) : undefined;
+  const openLabel = t('agentsGrid.openProjectChat', { name: project.name || project.slug });
+  const openChat = () => openProjectChat(project.slug, boardStorage());
 
   async function grepaiAct(action: 'start' | 'stop' | 'init') {
     setBusy(`grepai:${action}`);
@@ -429,50 +437,38 @@ export function ProjectCard({
       </div>
 
       <div className="flex items-center gap-3">
-        {main ? (
-          <ChatLink
-            href={chatHref(main.name)}
-            title={t('agentsGrid.openAgent', { name: main.name })}
-            // The ring and the initials follow the theme: a near-black project
-            // colour would draw a ring nobody sees on the dark background.
-            className="relative grid size-16 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--accent-soft)] shadow-[0_0_0_1.5px_var(--accent-border)] transition-transform hover:scale-[1.05] dark:bg-[var(--accent-soft-dark)] dark:shadow-[0_0_0_1.5px_var(--accent-border-dark)]"
-            style={accentVars(color)}
-          >
-            <ProjectAvatar project={project} />
-            {mainState && <PulseRing state={mainState} inset="-4px" />}
-          </ChatLink>
-        ) : (
-          // Same identity as with an orchestrator (logo, colour); the dashed
-          // ring alone says there is nobody to talk to.
-          <span
-            title={t('agentsGrid.noOrchestrator')}
-            className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-full border-[1.5px] border-dashed border-[var(--accent-border)] bg-[var(--accent-soft)] dark:border-[var(--accent-border-dark)] dark:bg-[var(--accent-soft-dark)]"
-            style={accentVars(color)}
-          >
-            <ProjectAvatar project={project} />
-          </span>
-        )}
+        {/* The logo opens the General's last chat for this project: a real button, reachable with Tab,
+            named for screen readers. The orchestrator's own chat stays one click away, beside the agents. */}
+        <button
+          type="button"
+          onClick={openChat}
+          title={openLabel}
+          aria-label={openLabel}
+          // The ring and the initials follow the theme: a near-black project
+          // colour would draw a ring nobody sees on the dark background.
+          className={cn(
+            'relative grid size-16 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full bg-[var(--accent-soft)] outline-none transition-transform hover:scale-[1.05] focus-visible:ring-2 focus-visible:ring-primary/60 dark:bg-[var(--accent-soft-dark)]',
+            main
+              ? 'shadow-[0_0_0_1.5px_var(--accent-border)] dark:shadow-[0_0_0_1.5px_var(--accent-border-dark)]'
+              // Dashed ring: nobody but the General to talk to.
+              : 'border-[1.5px] border-dashed border-[var(--accent-border)] dark:border-[var(--accent-border-dark)]',
+          )}
+          style={accentVars(color)}
+        >
+          <ProjectAvatar project={project} />
+          {mainState && <PulseRing state={mainState} inset="-4px" />}
+        </button>
 
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="min-w-0 pr-12">
-            {/* Without an orchestrator there is nobody to talk to: the title
-                stays text. It pointed to /projects, which gave a link that looks
-                like it opens the project and leaves the page. */}
-            {main ? (
-              <ChatLink
-                href={chatHref(main.name)}
-                className="block truncate text-[14.5px] font-semibold leading-tight tracking-tight hover:underline"
-              >
-                {project.name || project.slug}
-              </ChatLink>
-            ) : (
-              <span
-                title={t('agentsGrid.noOrchestratorNothingToOpen')}
-                className="block truncate text-[14.5px] font-semibold leading-tight tracking-tight text-muted-foreground"
-              >
-                {project.name || project.slug}
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={openChat}
+              title={openLabel}
+              className="block max-w-full cursor-pointer truncate rounded-sm text-left text-[14.5px] font-semibold leading-tight tracking-tight outline-none hover:underline focus-visible:ring-2 focus-visible:ring-primary/60"
+            >
+              {project.name || project.slug}
+            </button>
             <span className="block truncate text-[10px] text-muted-foreground/60">
               {project.slug}
               {project.workspace ? ` · ${project.workspace}` : ''}
@@ -489,8 +485,17 @@ export function ProjectCard({
             )}
           </div>
 
-          {secondaries.length > 0 && (
+          {(main || secondaries.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5">
+              {main && (
+                <ChatLink
+                  href={chatHref(main.name)}
+                  title={t('agentsGrid.openAgent', { name: main.name })}
+                  className="max-w-[9rem] truncate rounded-full border border-border/70 px-2 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                >
+                  {main.name}
+                </ChatLink>
+              )}
               {secondaries.map((a) => (
                 <SecondaryAgent key={a.name} agent={a} state={stateByAgent.get(a.name)} />
               ))}
