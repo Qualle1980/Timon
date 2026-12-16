@@ -85,6 +85,9 @@ export type ParsedFrontmatter = {
  *  this very block (users/skills-mcp-guard.ts). */
 export const FRONTMATTER_RE = /^---\s*\n([\s\S]*?)\n---\s*\n?/;
 
+/** A YAML block scalar's marker (`>`, `>-`, `|`, `|2+`…), with nothing else on its line. */
+const BLOCK_MARKER_RE = /^[>|][+\-0-9]{0,2}$/;
+
 /** Minimal and tolerant YAML parser: `key: value` scalars; for the tools,
  *  every list of `readToolsValue`. Only the known keys are extracted. */
 export function parseFrontmatter(content: string): { fm: ParsedFrontmatter; body: string } {
@@ -107,7 +110,17 @@ export function parseFrontmatter(content: string): { fm: ParsedFrontmatter; body
 
     switch (key) {
       case 'name': fm.name = unquote(val); break;
-      case 'description': fm.description = unquote(val); break;
+      case 'description': {
+        if (!BLOCK_MARKER_RE.test(val)) { fm.description = unquote(val); break; }
+        // The marker only announces the value: the indented lines below it.
+        const rest = lines.slice(i + 1);
+        const stop = rest.findIndex((l) => l !== '' && !/^\s/.test(l));
+        const block = stop === -1 ? rest : rest.slice(0, stop);
+        i += block.length;
+        const text = block.map((l) => l.trim()).join(val.startsWith('|') ? '\n' : ' ').trim();
+        if (text) fm.description = text;
+        break;
+      }
       case 'argument-hint': case 'argument_hint': fm.argument_hint = unquote(val); break;
       case 'model': fm.model = unquote(val); break;
       case 'allowed-tools': case 'allowed_tools': {
@@ -140,12 +153,11 @@ function deriveDescription(body: string, fm: ParsedFrontmatter): string {
 /**
  * The one line a skill gets in an agent's catalogue: its frontmatter
  * `description` (standard Agent Skills field), else the first paragraph. On
- * one line, because a folded YAML description (`>`) is read as its marker only.
+ * one line, because a literal YAML description (`|`) holds several.
  */
 export function describeSkill(content: string): string {
   const { fm, body } = parseFrontmatter(content);
-  const folded = fm.description === '>' || fm.description === '|' || fm.description === '>-' || fm.description === '|-';
-  const text = deriveDescription(body, folded ? {} : fm).replace(/\s+/g, ' ').trim();
+  const text = deriveDescription(body, fm).replace(/\s+/g, ' ').trim();
   return text.length > 500 ? `${text.slice(0, 499)}…` : text;
 }
 

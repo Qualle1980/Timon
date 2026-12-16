@@ -19,7 +19,7 @@ const ROOT_AUTH: RequestAuth = { kind: 'api-token', user: null, isSuperadmin: tr
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-liveness-test-'));
 
-const { missionLiveness } = await import('./mission-liveness.js');
+const { deliveredItsTask, missionLiveness } = await import('./mission-liveness.js');
 const { db, dbApi } = await import('./db.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
 
@@ -146,4 +146,24 @@ test('the list and the detail carry the step list fields under their exact names
     assert.equal(r.progress_done, null);
     assert.equal(r.progress_total, null);
   }
+});
+
+test('a worker stopped after its task was done is ended, not interrupted', () => {
+  const row = { id: 'm', status: 'terminated', interrupted_reason: 'killed' };
+  const ended = { ...base, process_alive: false, status: row.status };
+  const asked: string[] = [];
+  const taskOf = (status: string) => (id: string) => { asked[asked.length] = id; return { status }; };
+  assert.deepEqual(
+    missionLiveness({ ...ended, interrupted_reason: 'killed', task_done: deliveredItsTask(row, taskOf('DONE')) }),
+    { liveness: 'ended', interrupted_reason: null },
+  );
+  assert.equal(
+    missionLiveness({ ...ended, interrupted_reason: 'killed', task_done: deliveredItsTask(row, taskOf('BLOCKED')) }).liveness,
+    'interrupted',
+  );
+  assert.equal(missionLiveness({ ...ended, interrupted_reason: 'rate_limit', task_done: true }).liveness, 'interrupted');
+  asked.length = 0;
+  assert.equal(deliveredItsTask({ ...row, status: 'running' }, taskOf('DONE')), false);
+  assert.equal(deliveredItsTask({ ...row, interrupted_reason: 'user_stop' }, taskOf('DONE')), false);
+  assert.deepEqual(asked, [], 'no task is looked up for the other rows');
 });

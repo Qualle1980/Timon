@@ -105,7 +105,8 @@
     },
     "pendingApprovals": {
       "title": "Wartet auf dich",
-      "none": "Nichts wartet auf dich",
+      "none": "Keine Freigabekarte und keine Merkregel wartet auf dich",
+      "coveredByNeedsYou": "Freigaben und Merkregeln stehen unter „Braucht dich“.",
       "open": "Gespräch bei der Karte öffnen",
       "waitingFor": "Wartet seit",
       "unknownTool": "Freigabe",
@@ -116,7 +117,7 @@
     },
     "needsYou": {
       "title": "Braucht dich",
-      "none": "Nichts wartet auf dich",
+      "none": "Gerade wartet nichts auf dich",
       "loading": "Wird gelesen…",
       "unreadable": "Was auf dich wartet, konnte nicht gelesen werden.",
       "group": {
