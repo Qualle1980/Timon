@@ -37,6 +37,7 @@ import { resultCost, sumKnown } from '@/components/chat/turn-usage-footer';
 import { chatHref } from '@/lib/chat-island-params';
 import { forgetChatMission } from '@/lib/chat-mission-cache';
 import { archiveMissions, finishedMissionIds, restoreMissions } from '@/lib/mission-archive';
+import { mainAgentOf } from '@/lib/main-agent';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 
 type RawMission = {
@@ -79,7 +80,7 @@ type Row = {
   item: MissionItem;
 };
 
-type Agent = { name: string; color?: string; project?: string | null };
+type Agent = { name: string; color?: string; project?: string | null; main?: boolean; role?: string | null };
 
 type DetailEvent = { timestamp: number; type: string; payload?: unknown };
 
@@ -417,9 +418,13 @@ export function MissionsClient() {
     }
   }
 
+  const mainAgent = useMemo(() => mainAgentOf(agents), [agents]);
   const finishedIds = useMemo(
-    () => finishedMissionIds(rows.map((m) => ({ id: m.fullId, running: m.running, status: m.status }))),
-    [rows],
+    () => finishedMissionIds(
+      rows.map((m) => ({ id: m.fullId, running: m.running, status: m.status, agent: m.agent })),
+      mainAgent,
+    ),
+    [rows, mainAgent],
   );
 
   async function archiveAllFinished() {

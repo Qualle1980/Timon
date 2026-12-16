@@ -46,14 +46,19 @@ export async function setMissionArchived(id: string, archived: boolean): Promise
 const FINISHED_STATUSES = new Set(['done', 'terminated', 'failed']);
 
 /**
- * Ids of finished missions in a list (done / terminated / failed, and not
- * running). Used by the Missions page "archive all finished" action.
+ * Ids of finished worker missions in a list (done / terminated / failed, not
+ * running, and not a conversation with the main agent). When the main agent is
+ * still unknown the list is empty so the action stays off — archiving those
+ * chats would hide the conversation a project reopens on pick.
  */
-export function finishedMissionIds<T extends { id: string; running: boolean; status: string }>(
+export function finishedMissionIds<T extends { id: string; running: boolean; status: string; agent: string }>(
   missions: readonly T[],
+  mainAgent: string | null,
 ): string[] {
+  if (mainAgent == null) return [];
+  const main = mainAgent.toLowerCase();
   return missions
-    .filter((m) => !m.running && FINISHED_STATUSES.has(m.status))
+    .filter((m) => !m.running && FINISHED_STATUSES.has(m.status) && m.agent.toLowerCase() !== main)
     .map((m) => m.id);
 }
 

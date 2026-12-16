@@ -6,7 +6,7 @@
     "terminated": "Mission beendet",
     "terminateFailed": "Mission konnte nicht beendet werden: {status}",
     "archiveFinished": "Beendete archivieren",
-    "archiveFinishedConfirm": "{count, plural, one {# beendete Mission} other {# beendete Missionen}} archivieren? Laufende bleiben. Du kannst sie wiederherstellen.",
+    "archiveFinishedConfirm": "{count, plural, one {# beendete Mission} other {# beendete Missionen}} archivieren? Gespräche mit dem Hauptagenten bleiben. Du kannst sie wiederherstellen.",
     "archiveFinishedDone": "{count, plural, one {# beendete Mission archiviert} other {# beendete Missionen archiviert}}",
     "archiveFinishedFailed": "Die beendeten Missionen konnten nicht archiviert werden.",
     "archiveFinishedPartial": "{ok} archiviert, {failed} nicht.",

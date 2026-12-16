@@ -6,7 +6,7 @@
     "terminated": "任务会话已终止",
     "terminateFailed": "终止任务会话失败：{status}",
     "archiveFinished": "归档已结束的",
-    "archiveFinishedConfirm": "归档 {count, plural, other {# 个已结束的任务会话}}？进行中的不会动。之后可以恢复。",
+    "archiveFinishedConfirm": "归档 {count, plural, other {# 个已结束的任务会话}}？与主智能体的对话会保留。之后可以恢复。",
     "archiveFinishedDone": "已归档 {count, plural, other {# 个已结束的任务会话}}",
     "archiveFinishedFailed": "无法归档这些已结束的任务会话。",
     "archiveFinishedPartial": "已归档 {ok} 个，{failed} 个失败。",
