@@ -20,7 +20,12 @@
       "resize": "Redimensionar {title}",
       "centerZone": "Centro do Cockpit",
       "leftRail": "Faixa esquerda do Cockpit",
-      "rightRail": "Faixa direita do Cockpit"
+      "rightRail": "Faixa direita do Cockpit",
+      "activity": {
+        "externalRunning": "Em execução",
+        "externalTesting": "Verificando",
+        "externalRevising": "Revisando"
+      }
     },
     "lessons": {
       "title": "Aprendizado",

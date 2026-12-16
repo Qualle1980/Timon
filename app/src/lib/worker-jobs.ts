@@ -5,8 +5,21 @@
  */
 
 import { formatTokens } from '@/lib/agent-injections';
+import { t } from '@/lib/i18n';
 import { shortModelName } from '@/lib/kanban-card';
 import { ALL_FILTER, isProjectlessAgent } from '@/lib/kanban-filters';
+
+/** States of a helper started outside Timon. The raw code stays the wire value. */
+const EXTERNAL_HELPER_STATE: Readonly<Record<string, string>> = {
+  RUNNING: 'cockpit.board.activity.externalRunning',
+  TESTING: 'cockpit.board.activity.externalTesting',
+  REVISING: 'cockpit.board.activity.externalRevising',
+};
+
+function helperRole(raw: string): string {
+  const key = EXTERNAL_HELPER_STATE[raw];
+  return key ? t(key) : raw;
+}
 
 /** A Claude Code helper (sub-agent) the daemon tracks on a running mission. */
 export type WorkerJobHelper = {
@@ -191,7 +204,7 @@ export function workerJobHelpers(m: WorkerJobMission): WorkerJobHelperCard[] {
     if (startedAt === null) continue;
     rows.push({
       taskId,
-      role: (typeof h.subagent_type === 'string' && h.subagent_type.trim()) || 'agent',
+      role: helperRole((typeof h.subagent_type === 'string' && h.subagent_type.trim()) || 'agent'),
       description: typeof h.description === 'string' ? h.description.trim() : '',
       startedAt,
       step: typeof h.step === 'string' && h.step.trim() ? h.step.trim() : null,
@@ -199,6 +212,18 @@ export function workerJobHelpers(m: WorkerJobMission): WorkerJobHelperCard[] {
     });
   }
   return rows.sort((a, b) => a.startedAt - b.startedAt || a.taskId.localeCompare(b.taskId));
+}
+
+/**
+ * Id of the row the daemon adds for helpers started outside Timon while no
+ * General mission runs (`EXTERNAL_HELPER_MISSION_ID` there). It is no stored
+ * mission, so nothing can open it.
+ */
+const EXTERNAL_HELPER_MISSION_ID = 'external-helpers';
+
+/** The mission a Jobs card opens, or null when the card stands for no stored mission. */
+export function workerJobChatMission(card: Pick<WorkerJobCard, 'missionId'>): string | null {
+  return card.missionId === EXTERNAL_HELPER_MISSION_ID ? null : card.missionId;
 }
 
 /**

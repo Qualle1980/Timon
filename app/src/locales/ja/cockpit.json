@@ -20,7 +20,12 @@
       "resize": "{title} のサイズを変更",
       "centerZone": "コックピット中央",
       "leftRail": "コックピット左レール",
-      "rightRail": "コックピット右レール"
+      "rightRail": "コックピット右レール",
+      "activity": {
+        "externalRunning": "実行中",
+        "externalTesting": "確認中",
+        "externalRevising": "修正中"
+      }
     },
     "lessons": {
       "title": "学習",
