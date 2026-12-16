@@ -27,7 +27,7 @@ import { handleSpawn } from '../../http-helpers.js';
 import { agentCommunicationAllowed, developerAutoAllows } from '../../users/agent-permissions.js';
 import { createDelegationHandler } from '../../mission-delegation.js';
 import { messageOrigin } from '../../message-origin.js';
-import { missionLiveness } from '../../mission-liveness.js';
+import { deliveredItsTask, missionLiveness } from '../../mission-liveness.js';
 import { MISSION_VIEWS, parseMissionView } from '../../mission-events-view.js';
 import { ServerTiming, sendTimedJson } from '../../server-timing.js';
 import { isDeltaQuery, parseHistoryQuery, readHistoryDelta, readHistoryPage, readHistoryPrelude, readLaterResolutions } from '../../mission-history-page.js';
@@ -917,6 +917,7 @@ export function registerRoutes(
         status: m.status, process_alive: alive, turn_active: turnActive,
         turn_complete: turnComplete, interrupted_reason: m.interrupted_reason,
         released_after_turn: m.released_after_turn === 1,
+        task_done: deliveredItsTask(m, dbApi.getTaskByMission),
       });
       return {
         id: m.id,
@@ -1245,6 +1246,7 @@ export function registerRoutes(
       status: m.status, process_alive: isRunning(m.id), turn_active: turnActive,
       turn_complete: turnComplete, interrupted_reason: m.interrupted_reason,
       released_after_turn: m.released_after_turn === 1,
+      task_done: deliveredItsTask(m, dbApi.getTaskByMission),
     });
     const pendingForMission = listPendingPermissions(m.id);
     const pa = pendingForMission.length
