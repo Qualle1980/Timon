@@ -177,16 +177,23 @@ export function selectRules<T extends { cadence: ReconcileCadence }>(
   return rules.filter((r) => r.cadence === cadence || r.cadence === 'both');
 }
 
-async function runRules(cadence: 'boot' | 'interval'): Promise<void> {
+async function runRules(
+  cadence: 'boot' | 'interval',
+  mark?: (step: string | null) => void,
+): Promise<void> {
   for (const rule of selectRules(allRules(), cadence)) {
     try {
+      mark?.(`reconcile:${rule.name}`);
       await rule.run();
+      // Hand the loop back between rules so a health probe can land.
+      await new Promise<void>((r) => setImmediate(r));
     } catch (err) {
       // A failing rule must never prevent the following ones from running:
       // it is precisely when the system is damaged that the others are needed.
       console.error(`[reconcile] rule "${rule.name}" failed: ${(err as Error).message}`);
     }
   }
+  mark?.(null);
 }
 
 /**
@@ -197,20 +204,25 @@ async function runRules(cadence: 'boot' | 'interval'): Promise<void> {
  * verification-loop, recovery): the boot pass corrects what those listeners
  * could not see, it does not replace them.
  *
- * Call AFTER the listen port is open: the boot pass (worktree-gc among others)
- * used to race the first `/api/health` answers and leave the daemon silent for
- * tens of seconds on a slow disk.
+ * Call AFTER the listen port is open, and after the first-view flag when
+ * possible: the boot pass (worktree-gc among others) used to race the first
+ * `/api/health` answers and leave the daemon silent for tens of seconds on a
+ * slow disk.
  */
-export function startReconcile(opts: { onBootDone?: () => void } = {}): () => void {
-  void runRules('boot').finally(() => {
+export function startReconcile(opts: {
+  onBootDone?: () => void;
+  mark?: (step: string | null) => void;
+} = {}): () => void {
+  void runRules('boot', opts.mark).finally(() => {
     bootDone = true;
+    opts.mark?.(null);
     try { opts.onBootDone?.(); } catch (err) {
       console.error(`[reconcile] onBootDone failed: ${(err as Error).message}`);
     }
   });
 
   const timer = setInterval(() => {
-    void runRules('interval');
+    void runRules('interval', opts.mark);
   }, INTERVAL_MS);
   timer.unref();
 

@@ -60,7 +60,8 @@
         "providers": "Sprawdzanie dostawców AI…",
         "recovery": "Wznawianie trwających zadań…",
         "workspace": "Przygotowywanie projektu i rozmowy…"
-      }
+      },
+      "recovering": "Interfejs się uruchamia — to okno otworzy się samo."
     },
     "startup": {
       "failed": "Uruchamianie nie powiodło się.",

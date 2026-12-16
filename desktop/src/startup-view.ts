@@ -51,6 +51,12 @@ export type ViewDeps = {
 export const PROGRESS_POLL_MS = 1000;
 
 /**
+ * How long the "opening anyway" line stays on screen before the interface
+ * loads, so the person can read it.
+ */
+export const STILL_LOADING_DWELL_MS = 4_000;
+
+/**
  * How long the workspace step may wait after the interface answers before the
  * window opens anyway and says what is still loading. Never a trap.
  */
@@ -81,7 +87,7 @@ export class StartupView {
   /** A service or interface start is still to come, or gave up: the caller may resume. */
   needsUi(): boolean { return this.state === 'service' || this.state === 'failed'; }
 
-  private show(step: WaitingStep, opts: { stillLoading?: boolean } = {}): void {
+  private show(step: WaitingStep, opts: { stillLoading?: boolean; recovering?: boolean } = {}): void {
     this.state = step;
     if (this.target.isDestroyed()) return;
     const progress = step === 'service' || step === 'workspace' ? this.shownProgress : null;
@@ -93,6 +99,7 @@ export class StartupView {
       this.deps.firstRun === true,
       progress,
       opts.stillLoading === true,
+      opts.recovering === true,
     )).catch(() => { /* superseded navigation */ });
   }
 
@@ -106,16 +113,38 @@ export class StartupView {
   }
 
   /**
-   * A second window, or a return to a TIMON that already answers: open the
-   * interface at once, no waiting page.
+   * A second window, or a return to a TIMON that already answers: skip the
+   * workspace gate. If the interface is not up yet, show a short recovering
+   * page and open once it answers — never a blank window.
    */
   openImmediate(): void {
-    this.run++;
+    const run = ++this.run;
     this.restarting = null;
     this.openedEarly = false;
-    this.state = 'ready';
+    this.since = this.deps.now();
     if (this.target.isDestroyed()) return;
-    void this.target.loadURL(this.url).catch(() => { /* did-fail-load reports it */ });
+    void this.recoverImmediate(run);
+  }
+
+  /** Probe the interface; paint a recovering page while it is silent. */
+  private async recoverImmediate(run: number): Promise<void> {
+    if (await this.deps.probe(this.url)) {
+      if (run !== this.run || this.target.isDestroyed()) return;
+      this.state = 'ready';
+      void this.target.loadURL(this.url).catch(() => { /* did-fail-load reports it */ });
+      return;
+    }
+    this.show('interface', { recovering: true });
+    while (run === this.run && !this.target.isDestroyed()) {
+      if (this.elapsedMs() >= RELOAD_BUDGET_MS) return this.giveUp();
+      if (await this.deps.probe(this.url)) {
+        if (run !== this.run || this.target.isDestroyed()) return;
+        this.state = 'ready';
+        void this.target.loadURL(this.url).catch(() => { /* did-fail-load reports it */ });
+        return;
+      }
+      await this.deps.sleep(RELOAD_DELAY_MS / 2);
+    }
   }
 
   private readProgress(): BootStep | null {
@@ -201,7 +230,7 @@ export class StartupView {
       if (this.deps.now() - started >= WORKSPACE_BUDGET_MS) {
         this.openedEarly = true;
         this.show('workspace', { stillLoading: true });
-        await this.deps.sleep(PROGRESS_POLL_MS);
+        await this.deps.sleep(STILL_LOADING_DWELL_MS);
         return this.openApp(run, true);
       }
       await this.deps.sleep(RELOAD_DELAY_MS / 2);

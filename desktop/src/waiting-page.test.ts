@@ -38,6 +38,11 @@ test('opening early names what is still loading', () => {
   assert.match(html, /Opening anyway — your project or conversation is still loading/);
 });
 
+test('a recovering second window says it opens by itself', () => {
+  const html = waitingPage('en', 'dark', 'interface', false, false, null, false, true);
+  assert.match(html, /will open by itself/);
+});
+
 test('French copy follows the locale', () => {
   const html = waitingPage('fr-FR', 'dark', 'interface');
   assert.match(html, /Démarrage de Timon…/);

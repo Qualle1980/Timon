@@ -60,7 +60,8 @@
         "providers": "Verifica dei fornitori di IA…",
         "recovery": "Ripresa delle attività in corso…",
         "workspace": "Preparazione del progetto e della conversazione…"
-      }
+      },
+      "recovering": "L’interfaccia sta partendo: questa finestra si aprirà da sola."
     },
     "startup": {
       "failed": "Avvio non riuscito.",

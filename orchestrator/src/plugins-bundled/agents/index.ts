@@ -20,6 +20,8 @@ import { migrateInjectedMcpStubs } from '../../injected-mcp-migration.js';
 import { dbApi } from '../../db.js';
 import { reconcileMainSeat, watchMainSeat } from '../../main-seat.js';
 import { purgeExpiredAgentTrash } from '../../agent-trash.js';
+import { whenBootWorkAllowed } from '../../deferred-boot.js';
+import { bootStallMark } from '../../boot-stall-mark.js';
 import { dropTrashedAgentBrowserProfiles } from '../../browser-profiles.js';
 import { dropTrashedAgentMemory, sweepDeletedAgentMemory } from '../../agent-memory-trash.js';
 
@@ -117,11 +119,13 @@ export function apply(ctx: Context): void {
   // orchestrator can be the only candidate for an empty seat: same rules as at boot.
   ctx.effect(() => watchMainSeat());
 
-  // Deleted agents past their retention leave the trash: once at boot, then
-  // hourly — a day-granular retention needs no finer clock.
+  // Deleted agents past their retention leave the trash: once after the
+  // first-view flag (or its deferral), then hourly — a day-granular retention
+  // needs no finer clock, and the first sweep must not race the cockpit open.
   ctx.effect(() => {
     const sweep = () => {
       try {
+        bootStallMark('agent-trash:purge');
         // An entry from before TODO #623 takes its skill attachments out of
         // the table first, so the purge removes them with it.
         migrateTrashedAgentSkills();
@@ -131,12 +135,14 @@ export function apply(ctx: Context): void {
         if (purged.length) console.log(`[agent-trash] purged ${purged.length} expired agent(s): ${purged.join(', ')}`);
       } catch (err) {
         console.warn(`[agent-trash] purge failed: ${(err as Error).message}`);
+      } finally {
+        bootStallMark(null);
       }
     };
-    sweep();
+    const stopWait = whenBootWorkAllowed(sweep);
     const timer = setInterval(sweep, TRASH_SWEEP_MS);
     timer.unref();
-    return () => clearInterval(timer);
+    return () => { stopWait(); clearInterval(timer); };
   });
 
   // The reaper is NOT armed here, although §3.4 of the plan puts it here: it must

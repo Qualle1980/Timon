@@ -65,7 +65,8 @@
         "providers": "KI-Anbieter werden geprüft…",
         "recovery": "Laufende Aufträge werden fortgesetzt…",
         "workspace": "Projekt und Unterhaltung werden vorbereitet…"
-      }
+      },
+      "recovering": "Die Oberfläche startet — dieses Fenster öffnet sich von selbst."
     },
     "startup": {
       "failed": "Start fehlgeschlagen.",

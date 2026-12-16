@@ -35,9 +35,21 @@
       "restartHint": "Timon passe la main à son service d’arrière-plan. La configuration reprend dans un instant.",
       "verifying": "Vérification de l’installation…",
       "verifyingHint": "Timon vérifie que ses fichiers sont intacts. Avec un antivirus, cela peut prendre jusqu’à une minute.",
-      "service": { "active": "Démarrage du service…", "done": "Service prêt", "pending": "Service" },
-      "interface": { "active": "Démarrage de l’interface…", "done": "Interface prête", "pending": "Interface" },
-      "workspace": { "active": "Ouverture de votre projet…", "done": "Projet prêt", "pending": "Projet" },
+      "service": {
+        "active": "Démarrage du service…",
+        "done": "Service prêt",
+        "pending": "Service"
+      },
+      "interface": {
+        "active": "Démarrage de l’interface…",
+        "done": "Interface prête",
+        "pending": "Interface"
+      },
+      "workspace": {
+        "active": "Ouverture de votre projet…",
+        "done": "Projet prêt",
+        "pending": "Projet"
+      },
       "stillLoading": "Ouverture quand même — votre projet ou la conversation charge encore.",
       "failedTitle": "Timon n’a pas démarré.",
       "failedDetail": "Consultez le message affiché, puis quittez et rouvrez Timon.",
@@ -48,7 +60,8 @@
         "providers": "Vérification des fournisseurs d’IA…",
         "recovery": "Reprise des tâches en cours…",
         "workspace": "Préparation de votre projet et de la conversation…"
-      }
+      },
+      "recovering": "L’interface démarre — cette fenêtre s’ouvrira toute seule."
     },
     "startup": {
       "failed": "Le démarrage a échoué.",

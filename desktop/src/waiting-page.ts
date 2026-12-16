@@ -25,6 +25,7 @@ export function waitingCopy(locale: string) {
     verifying: t('waiting.verifying'),
     verifyingHint: t('waiting.verifyingHint'),
     stillLoading: t('waiting.stillLoading'),
+    recovering: t('waiting.recovering'),
     service: steps('service'),
     interface: steps('interface'),
     workspace: steps('workspace'),
@@ -55,6 +56,7 @@ export function waitingPage(
   firstRun = false,
   progress: BootStep | null = null,
   stillLoading = false,
+  recovering = false,
 ): string {
   const THEME = firstRun ? FIRST_RUN_THEME[scheme] : themeFor(scheme);
   const copy = waitingCopy(locale);
@@ -79,10 +81,11 @@ export function waitingPage(
       + `<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></span></li>`;
   };
   const verifying = step === 'verifying' ? `<li class="active"><span class="mark" aria-hidden="true"></span>${escape(copy.verifying)}</li>` : '';
-  const hint = stillLoading ? copy.stillLoading
-    : step === 'verifying' ? copy.verifyingHint
-      : restart ? null
-        : copy.hint;
+  const hint = recovering ? copy.recovering
+    : stillLoading ? copy.stillLoading
+      : step === 'verifying' ? copy.verifyingHint
+        : restart ? null
+          : copy.hint;
   const card = `<aside class="card" role="status" aria-live="polite"><p class="card-title">${escape(restart ? copy.restartTitle : copy.title)}</p>`
     + `<ul>${verifying}${row('service')}${row('interface')}${row('workspace')}</ul>${hint ? `<p class="muted">${escape(hint)}</p>` : ''}</aside>`;
   const body = step === 'failed'
@@ -108,5 +111,6 @@ export const waitingUrl = (
   firstRun = false,
   progress: BootStep | null = null,
   stillLoading = false,
+  recovering = false,
 ): string =>
-  `data:text/html;charset=utf-8,${encodeURIComponent(waitingPage(locale, scheme, step, restart, firstRun, progress, stillLoading))}`;
+  `data:text/html;charset=utf-8,${encodeURIComponent(waitingPage(locale, scheme, step, restart, firstRun, progress, stillLoading, recovering))}`;

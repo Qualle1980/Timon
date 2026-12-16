@@ -60,7 +60,8 @@
         "providers": "Comprobando proveedores de IA…",
         "recovery": "Reanudando tareas en curso…",
         "workspace": "Preparando tu proyecto y conversación…"
-      }
+      },
+      "recovering": "La interfaz está arrancando: esta ventana se abrirá sola."
     },
     "startup": {
       "failed": "Error al iniciar.",

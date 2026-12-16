@@ -19,6 +19,8 @@ import { closeVaultSearch, warmVaultSearch } from '../../vault.js';
 import { warmVaultDisc } from '../../vault-disc.js';
 import { warmVaultGraph } from '../../vault-graph.js';
 import { runVaultDupeWeek } from '../../vault-dupe-week.js';
+import { whenBootWorkAllowed } from '../../deferred-boot.js';
+import { bootStallMark } from '../../boot-stall-mark.js';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -33,7 +35,8 @@ export const manifest: ModuleManifest = {
   inject: ['http', 'db'],
 };
 
-const VAULT_WARM_DELAY_MS = 60_000;
+/** After the first-view flag (or its deferral), wait this long before the vault walk. */
+const VAULT_WARM_DELAY_MS = 5_000;
 /** The weekly duplicate pass: first look after the search warm-up, then once an hour. */
 const DUPE_WEEK_FIRST_MS = 3 * 60_000;
 const DUPE_WEEK_TICK_MS = 60 * 60_000;
@@ -58,21 +61,24 @@ export function apply(ctx: Context): void {
   // The librarian writes into the vault with its own tools: its notes must search as `agent`.
   ctx.effect(() => watchDocMissionWrites());
   // The vault index catches up in the background, so the first search of the day does not pay
-  // for a cold walk of the vault. A minute after start: the folder walk itself is synchronous
-  // (seconds for a large vault on a USB disk) and must not hold up the app while it opens.
+  // for a cold walk of the vault. Starts after the first-view flag (or its deferral): the walk
+  // used to race the cockpit open on a USB home.
   ctx.effect(() => {
-    const timer = setTimeout(() => {
-      void warmVaultSearch()
-        .catch((err: unknown) => console.warn('[vault] search warm-up failed:', (err as Error).message))
-        // The cockpit 3D graph, after the index: one walk at a time, before anyone opens it.
-        .then(() => warmVaultGraph())
-        .catch((err: unknown) => console.warn('[vault] graph warm-up failed:', (err as Error).message))
-        // The Brain `/brain` disc: without this the first open walks every note on the request.
-        .then(() => warmVaultDisc())
-        .catch((err: unknown) => console.warn('[vault] disc warm-up failed:', (err as Error).message));
-    }, VAULT_WARM_DELAY_MS);
-    timer.unref();
-    return () => { clearTimeout(timer); closeVaultSearch(); };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const stopWait = whenBootWorkAllowed(() => {
+      timer = setTimeout(() => {
+        bootStallMark('vault:search');
+        void warmVaultSearch()
+          .catch((err: unknown) => console.warn('[vault] search warm-up failed:', (err as Error).message))
+          .then(() => { bootStallMark('vault:graph'); return warmVaultGraph(); })
+          .catch((err: unknown) => console.warn('[vault] graph warm-up failed:', (err as Error).message))
+          .then(() => { bootStallMark('vault:disc'); return warmVaultDisc(); })
+          .catch((err: unknown) => console.warn('[vault] disc warm-up failed:', (err as Error).message))
+          .finally(() => { bootStallMark(null); });
+      }, VAULT_WARM_DELAY_MS);
+      timer.unref?.();
+    });
+    return () => { stopWait(); if (timer) clearTimeout(timer); closeVaultSearch(); };
   });
   // The duplicate pass runs at most once a week (its own record says which week ran); the hourly
   // look costs one small file read. It writes no note: it only opens proposals for the person.

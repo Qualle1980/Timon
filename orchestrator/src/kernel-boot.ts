@@ -43,8 +43,10 @@ import express from 'express';
 import { join } from 'node:path';
 import { DB_PATH, TIMON_HOME } from './paths.js';
 import { createBootProgress } from './boot-progress.js';
-import { markWorkspaceReady } from './boot-workspace.js';
+import { markWorkspaceReady, primeFirstView } from './boot-workspace.js';
+import { armBootWorkLimit, whenBootWorkAllowed } from './deferred-boot.js';
 import { startEventLoopStallLog } from './event-loop-stall.js';
+import { setBootStallMarker } from './boot-stall-mark.js';
 import { setOAuthSessionServiceFactory } from './backends/provider-oauth-session.js';
 import { createOAuthSessionService } from './oauth-session/service.js';
 import * as oauthSessionStore from './oauth-session/store.js';
@@ -135,6 +137,7 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   const progress = opts.listen === false ? null : createBootProgress(TIMON_HOME);
   // Names the stretch that held the loop when a tick arrives late (USB home, sync I/O).
   const stall = opts.listen === false ? null : startEventLoopStallLog();
+  setBootStallMarker(stall);
   progress?.phase('core');
   stall?.mark('core');
   // Provider plugins reach their OAuth session through ctx.provider.oauthSession;
@@ -374,7 +377,8 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
   // Licence renewal loop, AFTER the tree: it publishes `license_changed` and
   // recomposes modules and plugins, which must exist.
   startLicenseRefresh({ app, recompose: applyLicensedSurfaces });
-  startMissionSearchBackfill();
+  // Mission search catch-up yields every batch; mark each so a stall names it.
+  startMissionSearchBackfill(stall);
 
   if (opts.listen !== false) {
     const port = apiPort();
@@ -400,16 +404,16 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
       }
       progress?.phase('listening');
       console.log(`[timon] orchestrator (kernel) listening on http://localhost:${port}`);
-      // Reconciliation AFTER listen: its boot pass (worktree-gc) used to race the
-      // first health probes and leave them unanswered on a USB home.
+      stall?.listening();
+      // First-view prime: project list + General conversation + event-loop ticks.
+      // Reconcile / vault / purge wait on the flag (or DEFER_BOOT_WORK_MS).
       progress?.phase('workspace');
-      stall?.mark('workspace');
-      startReconcile({
-        onBootDone: () => {
-          markWorkspaceReady();
-          progress?.phase('listening');
-          stall?.mark(null);
-        },
+      armBootWorkLimit(DEFER_BOOT_WORK_MS);
+      whenBootWorkAllowed(() => {
+        startReconcile({ mark: (step) => stall?.mark(step) });
+      });
+      void primeFirstView({ mark: (step) => stall?.mark(step) }).then(() => {
+        progress?.phase('listening');
       });
       // The app and the browser host start beside the daemon: give them time to offer the browser.
       setTimeout(() => {
@@ -439,6 +443,13 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
 const BROWSER_BOOT_REPORT_DELAY_MS = 30_000;
 
 /**
+ * If the first-view flag is still unset, start reconcile and the other deferred
+ * warm-ups anyway so a stuck prime cannot leave them forever. Shorter than the
+ * desktop's 90 s gate.
+ */
+const DEFER_BOOT_WORK_MS = 45_000;
+
+/**
  * A failing third-party plugin must show: the daemon carries on, but the human
  * has to learn it some other way than by reading the service logs (§10.5).
  */
@@ -454,17 +465,20 @@ function notifyPluginFailure(id: string, message: string): void {
  * sweep, which would freeze the event loop — hence every mission in flight —
  * for a minute on a large database.
  */
-function startMissionSearchBackfill(): () => void {
+function startMissionSearchBackfill(stall: { mark(step: string | null): void } | null): () => void {
   let pending: NodeJS.Timeout;
   const step = () => {
     try {
+      stall?.mark('mission-search');
       const r = dbApi.reindexMissionSearch(500);
+      stall?.mark(null);
       if (r.done) {
         const p = dbApi.missionSearchProgress();
         console.log(`[timon] mission search index up to date (${p.fragments} fragments)`);
         return;
       }
     } catch (err) {
+      stall?.mark(null);
       console.warn('[timon] mission search backfill:', (err as Error).message);
       return; // no runaway loop on a broken database: `timon mission reindex` will pick it up
     }

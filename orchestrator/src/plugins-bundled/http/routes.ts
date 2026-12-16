@@ -61,8 +61,8 @@ export function registerRoutes(app: Router): void {
     // `packaged` tells the desktop whether this daemon is one it can update: a
     // daemon run from the sources has no update routes and no update token, so
     // offering it a data migration could only end in a failure (TODO #477).
-    // `workspace`: the boot reconciliation that used to race this probe is
-    // done, so the first view can load its project and conversation.
+    // `workspace`: the project list and the General's conversation (first page)
+    // have been read and the event loop answers, so the first view can load.
     res.json({
       ok: true,
       service: BRAND.id,

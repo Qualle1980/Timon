@@ -60,7 +60,8 @@
         "providers": "AI-aanbieders worden gecontroleerd…",
         "recovery": "Lopende taken worden hervat…",
         "workspace": "Je project en gesprek voorbereiden…"
-      }
+      },
+      "recovering": "De interface start op — dit venster opent vanzelf."
     },
     "startup": {
       "failed": "Starten mislukt.",
