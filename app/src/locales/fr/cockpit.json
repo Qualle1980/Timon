@@ -212,6 +212,10 @@
       "points": "{score} points",
       "noScore": "Non évaluable",
       "reviewerRole": "Relecteur",
+      "runs": {
+        "title": "Passages d'assistants du Général",
+        "evaluated": "{count, plural, one {# passage évalué} other {# passages évalués}}"
+      },
       "detailLoading": "Lecture de l'évaluation…",
       "detailUnreadable": "Cette évaluation n'a pas pu être lue.",
       "judged": "Avec jugement du modèle",
@@ -259,7 +263,13 @@
         "speed": "Rapidité (passage complet)",
         "cost": "Coût",
         "verdictReadable": "Verdict lisible",
-        "verdictHeld": "Verdict confirmé"
+        "verdictHeld": "Verdict confirmé",
+        "helpers": "Assistants",
+        "concurrency": "Assistants en parallèle",
+        "runSpeed": "Rapidité",
+        "toolErrors": "Erreurs d'outil",
+        "context": "Contexte",
+        "judgement": "Jugement du modèle"
       },
       "outcome": {
         "merged": "fusionnée",
@@ -295,7 +305,14 @@
         "samples": "Passages comparés : {n}",
         "costUsual": "Coût : {cost}, habituellement {usual}",
         "cost": "Coût : {cost}",
-        "verdict": "Première relecture : {verdict}"
+        "verdict": "Première relecture : {verdict}",
+        "helperCalls": "Appels d'assistants : {n}",
+        "failedHelpers": "Assistants en échec : {n}",
+        "concurrency": "Minutes avec assistants : 0 → {idle}, 1 → {one}, 2 → {two}, 3+ → {many}",
+        "firstBuilder": "Jusqu'au premier builder : {duration}",
+        "firstBuilderUsual": "Jusqu'au premier builder : {duration}, habituellement {usual}",
+        "toolErrors": "Erreurs d'outil : {n}",
+        "contextPeak": "Plus grand contexte : {n}k jetons (points complets jusqu'à 100k)"
       },
       "deduction": {
         "sentence": "Plus grosse déduction : {what}",
@@ -309,7 +326,11 @@
         "slow": "passage complet {duration}, habituellement {usual}",
         "costly": "coût {cost}, habituellement {usual}",
         "verdictUnreadable": "verdict illisible",
-        "verdictBroke": "verdict non confirmé"
+        "verdictBroke": "verdict non confirmé",
+        "failedHelpers": "{count, plural, one {# assistant en échec} other {# assistants en échec}}",
+        "toolErrors": "{count, plural, one {# erreur d'outil} other {# erreurs d'outil}}",
+        "context": "contexte jusqu'à {n}k jetons",
+        "judgedFailure": "non terminé, selon le modèle"
       }
     }
   }

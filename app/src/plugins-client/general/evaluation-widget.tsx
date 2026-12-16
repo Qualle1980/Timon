@@ -64,7 +64,10 @@ export function judgeProgress(judgements: NonNullable<EvaluationSummary['judgeme
 
 /** Nothing evaluated: a zero table would look like made-up content. */
 export function evaluationIsEmpty(summary: EvaluationSummary): boolean {
-  return summary.evaluated === 0 && summary.recent.length === 0 && (summary.plans?.evaluated ?? 0) === 0;
+  return summary.evaluated === 0
+    && summary.recent.length === 0
+    && (summary.plans?.evaluated ?? 0) === 0
+    && (summary.runs?.evaluated ?? 0) === 0;
 }
 
 const BUTTON = 'rounded-lg bg-primary/10 px-2 py-1 text-[11px] font-medium hover:bg-primary/20 disabled:opacity-50';
@@ -306,6 +309,20 @@ export function EvaluationPanel({ summary, failed, openId = null, detail = null,
             </span>
           </div>
           <ul className="flex flex-col gap-2">{summary.plans.recent.slice(0, RECENT_SHOWN).map(row)}</ul>
+        </section>
+      ) : null}
+      {summary.runs && summary.runs.evaluated > 0 ? (
+        <section className="flex flex-col gap-2">
+          <div className="flex flex-col gap-0.5 px-1">
+            <h3 className="text-[12px] font-medium">{t(`${K}.runs.title`)}</h3>
+            <span className="text-[11px] tabular-nums text-muted-foreground">
+              {t(`${K}.runs.evaluated`, { count: summary.runs.evaluated })}
+              {summary.runs.averageScore !== null
+                ? ` · ${t(`${K}.average`, { score: Math.round(summary.runs.averageScore), days: summary.windowDays })}`
+                : ''}
+            </span>
+          </div>
+          <ul className="flex flex-col gap-2">{summary.runs.recent.slice(0, RECENT_SHOWN).map(row)}</ul>
         </section>
       ) : null}
       <p className={cn('px-1 text-[11px]', summary.chainIntact ? 'text-muted-foreground' : 'text-destructive')}>

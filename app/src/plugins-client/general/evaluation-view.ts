@@ -13,8 +13,8 @@ export type ChainOutcome = 'merged' | 'done' | 'failed' | 'waiting' | 'cancelled
 export type FirstReview = 'pass' | 'changes_requested' | 'cannot_review' | 'unknown' | 'none';
 export type CiResult = 'success' | 'failure' | 'pending';
 export type EvaluationRole = 'builder' | 'reviewer' | 'general';
-/** A job, or a work plan of the General. */
-export type SubjectKind = 'chain' | 'plan';
+/** A job, a work plan of the General, or a General helper run. */
+export type SubjectKind = 'chain' | 'plan' | 'run';
 export type ScoreWord = 'good' | 'medium' | 'weak';
 
 export type DimensionKey =
@@ -32,11 +32,16 @@ export type DimensionKey =
   | 'orders'
   | 'planCorrections'
   | 'planSpeed'
-  | 'context';
+  | 'context'
+  | 'helpers'
+  | 'concurrency'
+  | 'runSpeed'
+  | 'toolErrors';
 
 export const DIMENSION_KEYS: readonly DimensionKey[] = [
   'outcome', 'review', 'rework', 'ci', 'corrections', 'speed', 'cost', 'judgement', 'verdictReadable', 'verdictHeld',
   'steps', 'orders', 'planCorrections', 'planSpeed', 'context',
+  'helpers', 'concurrency', 'runSpeed', 'toolErrors',
 ];
 
 export type DimensionDetail = Record<string, number | string>;
@@ -118,6 +123,8 @@ export interface EvaluationSummary {
   recent: EvaluationListItem[];
   /** The General's work plans; absent from a daemon that does not score them. */
   plans?: PlanEvaluations;
+  /** The General's helper runs; absent from a daemon that does not score them. */
+  runs?: PlanEvaluations;
   /** Jobs a model was asked about today; absent from a daemon that asks none. */
   judgements?: {
     today: number; cap: number; allowed: boolean;
@@ -209,7 +216,7 @@ function isCount(value: unknown): value is { count: number; of: number } {
 
 export function isEvaluationListItem(value: unknown): value is EvaluationListItem {
   if (!isRecord(value)) return false;
-  return (value.subjectKind === 'chain' || value.subjectKind === 'plan')
+  return (value.subjectKind === 'chain' || value.subjectKind === 'plan' || value.subjectKind === 'run')
     && typeof value.subjectId === 'string'
     && typeof value.revision === 'number'
     && (value.role === 'builder' || value.role === 'reviewer' || value.role === 'general')
@@ -274,6 +281,7 @@ export function parseEvaluationSummary(value: unknown): EvaluationSummary | null
     && Array.isArray(value.recent)
     && value.recent.every(isEvaluationListItem)
     && (value.plans === undefined || isPlanEvaluations(value.plans))
+    && (value.runs === undefined || isPlanEvaluations(value.runs))
     && (value.judgements === undefined || isJudgements(value.judgements))
     && typeof value.chainIntact === 'boolean';
   return ok ? (value as unknown as EvaluationSummary) : null;
@@ -416,6 +424,10 @@ function dimensionFigures(key: DimensionKey, detail: DimensionDetail, facts: Par
     case 'planCorrections':
     case 'planSpeed':
     case 'context':
+    case 'helpers':
+    case 'concurrency':
+    case 'runSpeed':
+    case 'toolErrors':
       return detail;
   }
   return merged;
@@ -544,6 +556,45 @@ export function dimensionLines(dimension: Dimension, facts: Partial<ChainFacts> 
       if (peak !== null) lines.push(t(`${K}.line.contextPeak`, { n: Math.round(peak / 1000) }));
       break;
     }
+    case 'helpers': {
+      const calls = num(f, 'helperCalls');
+      const failed = num(f, 'failedHelpers');
+      if (calls !== null) lines.push(t(`${K}.line.helperCalls`, { n: calls }));
+      if (failed !== null && failed > 0) lines.push(t(`${K}.line.failedHelpers`, { n: failed }));
+      break;
+    }
+    case 'concurrency': {
+      const idle = num(f, 'minutesIdle');
+      const one = num(f, 'minutesOne');
+      const two = num(f, 'minutesTwo');
+      const many = num(f, 'minutesMany');
+      if (idle !== null && one !== null && two !== null && many !== null) {
+        lines.push(t(`${K}.line.concurrency`, { idle, one, two, many }));
+      }
+      break;
+    }
+    case 'runSpeed': {
+      const first = num(f, 'msToFirstBuilder');
+      const firstUsual = num(f, 'medianMsToFirstBuilder');
+      if (first !== null && firstUsual !== null) {
+        lines.push(t(`${K}.line.firstBuilderUsual`, { duration: durationText(first), usual: durationText(firstUsual) }));
+      } else if (first !== null) {
+        lines.push(t(`${K}.line.firstBuilder`, { duration: durationText(first) }));
+      }
+      const total = num(f, 'msTotal');
+      const totalUsual = num(f, 'medianMsTotal');
+      if (total !== null && totalUsual !== null) {
+        lines.push(t(`${K}.line.durationUsual`, { duration: durationText(total), usual: durationText(totalUsual) }));
+      } else if (total !== null) {
+        lines.push(t(`${K}.line.duration`, { duration: durationText(total) }));
+      }
+      break;
+    }
+    case 'toolErrors': {
+      const n = num(f, 'toolErrors');
+      if (n !== null) lines.push(t(`${K}.line.toolErrors`, { n }));
+      break;
+    }
   }
   return lines;
 }
@@ -637,9 +688,28 @@ export function deductionSentence(key: DimensionKey | null, detail: DimensionDet
       if (peak !== null) what = t(`${K}.deduction.context`, { n: Math.round(peak / 1000) });
       break;
     }
+    case 'helpers': {
+      const n = num(f, 'failedHelpers');
+      if (n !== null && n > 0) what = t(`${K}.deduction.failedHelpers`, { count: n });
+      break;
+    }
+    case 'toolErrors': {
+      const n = num(f, 'toolErrors');
+      if (n !== null && n > 0) what = t(`${K}.deduction.toolErrors`, { count: n });
+      break;
+    }
+    case 'runSpeed': {
+      const duration = num(f, 'msTotal');
+      const median = num(f, 'medianMsTotal');
+      if (duration !== null && median !== null) {
+        what = t(`${K}.deduction.slow`, { duration: durationText(duration), usual: durationText(median) });
+      }
+      break;
+    }
     // Their own name says it: one figure alone would not explain the loss.
     case 'orders':
     case 'planSpeed':
+    case 'concurrency':
       break;
   }
   return t(`${K}.deduction.sentence`, { what: what ?? dimensionLabel(key) });
