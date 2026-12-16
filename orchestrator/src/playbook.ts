@@ -176,20 +176,38 @@ export function directiveShaped(text: string): boolean {
 }
 
 /**
+ * A review remark pinned to one line of one file: `src/slots.js:12 (medium): addDays(...)`,
+ * or `deploy/backup.ps1:14,53 (medium). …`. The locator is not a rule. A sentence that
+ * follows it can still be one; the locator is then dropped.
+ */
+const LINE_LOCATOR = /^(?:[A-Za-z]:[\\/])?(?:[\w.@~-]+[\\/])*[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,11}(?:\(\d+(?:,\d+)?\)|:\d+(?::\d+)?(?:,\d+)?)(?:\s*\((?:low|medium|high|info|critical|nit|minor|major)\))?\s*[:.]?\s*/i;
+
+/** Words a later worker could follow. A call such as `addDays(...)` counts as none. */
+function adviceWords(text: string): number {
+  return text.split(/\s+/).filter((word) => /[\p{L}]{2,}/u.test(word)).length;
+}
+
+/**
  * Drop a trailing review-check dump ("checks: git … -> pass") so the advice
- * sentence remains. Used on write and on display; stored rows are left as they are.
+ * sentence remains, and drop a leading one-line file remark. Used on write and
+ * on display; stored rows are left as they are. Empty when nothing reusable remains.
  */
 export function adviceText(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
+  let flat = text.replace(/\s+/g, ' ').trim();
   if (/^checks\s*:/i.test(flat)) return '';
-  return flat.replace(/\s+checks\s*:.*$/i, '').trim();
+  flat = flat.replace(/\s+checks\s*:.*$/i, '').trim();
+  const locator = LINE_LOCATOR.exec(flat);
+  if (!locator) return flat;
+  const rest = flat.slice(locator[0].length).trim();
+  // Four words or more is a sentence for later work. The line remark itself is not.
+  return adviceWords(rest) >= 4 ? rest : '';
 }
 
 /**
  * True when the text is one sentence of advice a worker can use. A review
  * verdict dump ("verdict: changes_requested … checks: … -> pass"), a trailing
- * checks dump with no advice left, raw JSON, or directive-shaped wording
- * creates no rule and is not shown.
+ * checks dump with no advice left, a one-line remark about one file, raw JSON,
+ * or directive-shaped wording creates no rule and is not shown.
  */
 export function adviceUsable(text: string): boolean {
   const flat = adviceText(text);
