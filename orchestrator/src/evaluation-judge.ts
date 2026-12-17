@@ -454,7 +454,8 @@ export async function judgeJobs(jobs: readonly ChainFacts[], deps: Partial<Judge
   const judged: string[] = [];
   try {
     const queue = jobsToJudge(jobs, now());
-    onProgress?.(0, queue.length);
+    // An empty queue reports nothing: "0 of 0" would read as work that is not there.
+    if (queue.length > 0) onProgress?.(0, queue.length);
     // Returns false when the pass must end (cap reached, window closed); true to go on with the next job.
     const takeUp = async (facts: ChainFacts): Promise<boolean> => {
       const at = now();

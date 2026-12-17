@@ -21,6 +21,7 @@ messages (`app/src/locales/<tag>/vaultGraphSurface.json`): the host
 | label `tr("openNote")` in place of `Open in Obsidian` | see above |
 | every label read through `tr(key, vars)` from `deps.dictionary` | the interface follows the reader's language |
 | `mountVaultGraph` returns a `destroy()` on its handle | the mount had no teardown |
+| a link's resting colour is its source note's colour thinned towards the surface (`edgeTintOf`, cached per colour, emptied by `readTheme`), in place of one grey `--edge` for all | the whole picture read grey although every point was coloured; hover (`--edge-hi`), dimming and the search grey are unchanged |
 
 The teardown: `mountVaultGraph` created `requestAnimationFrame` loops, three
 `ResizeObserver`s, `resize` listeners on the window and a `visibilitychange` one on

@@ -19,7 +19,7 @@ const { createTestAccount } = await import('../tests/helpers/accounts.js');
 const { db, dbApi } = await import('./db.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 const {
-  evaluateChain, evaluatePlan, evaluationSummary, getEvaluation, judgeFinishedJobs, sweepEvaluations, verifyEvaluationChain, withdrawStepOpinions,
+  evaluateChain, evaluatePlan, evaluationSummary, getEvaluation, askTheModel, judgeFinishedJobs, sweepEvaluations, verifyEvaluationChain, withdrawStepOpinions,
 } = await import('./evaluation.js');
 const { judgeQuestion, judgeUsage, JUDGE_SYSTEM_PROMPT } = await import('./evaluation-judge.js');
 const { readChainFacts } = await import('./evaluation-facts.js');
@@ -266,4 +266,21 @@ test('every job is counted through to the end when nothing stops the pass', asyn
   const progress: Array<[number, number]> = [];
   await judgeFinishedJobs({ askModel: async () => answer(), onProgress: (done, total) => progress.push([done, total]) });
   assert.deepEqual(progress, [[0, 2], [1, 2], [2, 2]]);
+});
+
+test('nothing to judge: no progress is told, and the pass counts zero of nothing', async () => {
+  const progress: Array<[number, number]> = [];
+  const result = await askTheModel({ askModel: async () => answer(), onProgress: (done, total) => progress.push([done, total]) });
+  assert.deepEqual(progress, [], 'an empty queue never reports "0 of 0"');
+  assert.deepEqual([result.judged, result.lessons, result.done, result.total], [0, 0, 0, 0]);
+});
+
+test('the pass counts jobs together: a running count that ends at done of total', async () => {
+  wholeJob();
+  wholeJob();
+  const progress: Array<[number, number]> = [];
+  const result = await askTheModel({ askModel: async () => answer(), onProgress: (done, total) => progress.push([done, total]) });
+  assert.deepEqual(progress, [[0, 2], [1, 2], [2, 2]]);
+  assert.deepEqual([result.judged, result.done, result.total], [2, 2, 2]);
+  assert.ok(progress.every(([, total]) => total > 0));
 });

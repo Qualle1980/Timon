@@ -17,6 +17,7 @@ await import('../tests/helpers/paid-license.js');
 const { createTestAccount } = await import('../tests/helpers/accounts.js');
 const { db, dbApi } = await import('./db.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
+const { releaseBootWork, resetBootWorkForTests } = await import('./deferred-boot.js');
 const { recordIntegrationCi } = await import('./evaluation-ci.js');
 const {
   evaluateChain, evaluateChainSafely, evaluationSummary, getEvaluation, sweepEvaluations, verifyEvaluationChain, watchEvaluations,
@@ -141,19 +142,29 @@ test('the sweep catches up a job the event missed, and the summary counts it', (
   assert.ok(s.recent.length <= 5);
 });
 
-test('the ten-minute tick asks the model only while no end-of-workday run is set up', () => {
+test('the ten-minute tick asks the model only while no end-of-workday run is set up', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   let asked = 0;
+  let sweptAndAsked: () => void = () => {};
+  const tick = async (ms: number, expectAsk: boolean): Promise<void> => {
+    const answered = new Promise<void>((resolve) => { sweptAndAsked = resolve; });
+    mock.timers.tick(ms);
+    // The sweep gives the event loop a turn now and then: let it end (it asks only when it may).
+    if (expectAsk) await answered;
+    else for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
   setSetting('TIMON_EVALUATION_ENABLED', '1');
-  const stop = watchEvaluations({ ask: async () => { asked += 1; } });
+  resetBootWorkForTests();
+  releaseBootWork();
+  const stop = watchEvaluations({ ask: async () => { asked += 1; sweptAndAsked(); } });
   try {
     delete process.env.TIMON_WORKDAY_END_TASK;
     invalidateSettingsCache();
-    mock.timers.tick(30_000);
+    await tick(30_000, true);
     assert.equal(asked, 1, 'unset: the tick asks, as before');
     process.env.TIMON_WORKDAY_END_TASK = 'Timon Feierabend';
     invalidateSettingsCache();
-    mock.timers.tick(10 * 60_000);
+    await tick(10 * 60_000, false);
     assert.equal(asked, 1, 'set up: the tick scores from figures and leaves the model to the run');
   } finally {
     stop();

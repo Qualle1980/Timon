@@ -23,6 +23,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
+import { bootStallMark } from './boot-stall-mark.js';
+import { whenBootWorkAllowed } from './deferred-boot.js';
 import { db, dbApi } from './db.js';
 import { chainRootsOfIntegration, ciOfChain, recordIntegrationCi } from './evaluation-ci.js';
 import { listFinishedChainRoots, readChainFacts } from './evaluation-facts.js';
@@ -34,7 +36,9 @@ import {
 import { reviewWaitingLessons } from './evaluation-lessons.js';
 import { listFinishedPlans, planOfChain, readPlanFacts } from './evaluation-plan-facts.js';
 import { scorePlan, type PlanFacts } from './evaluation-plan-rubric.js';
-import { listFinishedRuns, readRunFacts } from './evaluation-run-facts.js';
+import {
+  drive, finishedMainMissions, listFinishedRuns, ranBuildingHelper, readRunFacts, readRunFactsSteps, type BaselineCache,
+} from './evaluation-run-facts.js';
 import { scoreRun, type RunFacts } from './evaluation-run-rubric.js';
 import { scoreChain } from './evaluation-rubric.js';
 import { agreementRate, recordVote, voteOf } from './evaluation-feedback.js';
@@ -290,7 +294,14 @@ export function evaluatePlan(planId: string, trigger: EvaluationTrigger, now: nu
  * is left alone. Returns how many rows were written.
  */
 export function evaluateRun(missionId: string, trigger: EvaluationTrigger, now: number = Date.now()): number {
-  const facts = readRunFacts(missionId, { now });
+  return drive(evaluateRunSteps(missionId, trigger, now));
+}
+
+/** `evaluateRun` as steps (see `readRunFactsSteps`); `cache` is the sweep's baseline cache. */
+function* evaluateRunSteps(
+  missionId: string, trigger: EvaluationTrigger, now: number, cache?: BaselineCache,
+): Generator<void, number> {
+  const facts = yield* readRunFactsSteps(missionId, { now, baselineCache: cache });
   if (!facts || facts.endedAt === null) return 0;
   const judged = judgementOfRun(facts);
   const { score, dimensions } = scoreRun(facts, judged?.judgement ?? null);
@@ -325,32 +336,139 @@ export function evaluateChainSafely(taskId: string, trigger: EvaluationTrigger):
   }
 }
 
-/** Catches up every job, then every plan, then every run, that ended since `sinceMs`; the events are only the fast path. */
-export function sweepEvaluations(sinceMs: number, now: number = Date.now()): number {
-  let written = withdrawStepOpinions(now);
+/** What a sweep did besides writing: how many units failed (and were logged), and whether it reached its end. */
+export type SweepOutcome = { written: number; failed: number; complete: boolean };
+
+/**
+ * The sweep as steps: it yields after every unit of work (one job, one plan, one mission, one earlier
+ * mission read for a baseline), so a caller can hand the event loop a turn in between. A unit that
+ * throws is logged and counted; the sweep goes on with the next one.
+ */
+function* sweepSteps(sinceMs: number, now: number, outcome: SweepOutcome): Generator<void, void> {
+  outcome.written += withdrawStepOpinions(now);
+  yield;
   for (const root of listFinishedChainRoots(sinceMs)) {
     try {
-      written += evaluateChain(root, 'sweep', now);
+      outcome.written += evaluateChain(root, 'sweep', now);
     } catch (err) {
+      outcome.failed += 1;
       console.error(`[evaluation] sweep could not evaluate job ${root}: ${(err as Error).message}`);
     }
+    yield;
   }
   // After the jobs: a plan's score holds the scores of its jobs.
   for (const plan of listFinishedPlans(sinceMs, now)) {
     try {
-      written += evaluatePlan(plan, 'sweep', now);
+      outcome.written += evaluatePlan(plan, 'sweep', now);
     } catch (err) {
+      outcome.failed += 1;
       console.error(`[evaluation] sweep could not evaluate plan ${plan}: ${(err as Error).message}`);
     }
+    yield;
   }
-  for (const run of listFinishedRuns(sinceMs, now)) {
+  // A mission read for one run's baseline is not read again for the next run of this sweep.
+  const cache: BaselineCache = new Map();
+  for (const mission of finishedMainMissions(sinceMs)) {
     try {
-      written += evaluateRun(run, 'sweep', now);
+      if (ranBuildingHelper(mission)) {
+        yield;
+        outcome.written += yield* evaluateRunSteps(mission.id, 'sweep', now, cache);
+      }
     } catch (err) {
-      console.error(`[evaluation] sweep could not evaluate run ${run}: ${(err as Error).message}`);
+      outcome.failed += 1;
+      console.error(`[evaluation] sweep could not evaluate run ${mission.id}: ${(err as Error).message}`);
     }
+    yield;
   }
-  return written;
+}
+
+/** Catches up every job, then every plan, then every run, that ended since `sinceMs`; the events are only the fast path. */
+export function sweepEvaluations(sinceMs: number, now: number = Date.now()): number {
+  const outcome: SweepOutcome = { written: 0, failed: 0, complete: false };
+  drive(sweepSteps(sinceMs, now, outcome));
+  return outcome.written;
+}
+
+/** Longest stretch a sweep works before it gives the event loop a turn. */
+const SWEEP_SLICE_MS = 15;
+
+const turnOfTheLoop = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+
+/**
+ * The same sweep, but it hands the event loop a turn whenever a slice of work took longer than
+ * `SWEEP_SLICE_MS`, so requests are answered meanwhile. `stopped` ends it early (`complete` false).
+ * Two of them never overlap: a second call while one runs does nothing and reports `complete` false.
+ */
+let sweepRunning = false;
+export async function sweepEvaluationsYielding(
+  sinceMs: number,
+  now: number = Date.now(),
+  opts: { stopped?: () => boolean; markStall?: boolean } = {},
+): Promise<SweepOutcome> {
+  const outcome: SweepOutcome = { written: 0, failed: 0, complete: false };
+  if (sweepRunning) return outcome;
+  sweepRunning = true;
+  try {
+    const steps = sweepSteps(sinceMs, now, outcome);
+    let sliceStart = performance.now();
+    if (opts.markStall) bootStallMark('evaluation:sweep');
+    for (;;) {
+      if (opts.stopped?.()) return outcome;
+      const step = steps.next();
+      if (step.done) break;
+      if (performance.now() - sliceStart >= SWEEP_SLICE_MS) {
+        if (opts.markStall) bootStallMark(null);
+        await turnOfTheLoop();
+        if (opts.markStall) bootStallMark('evaluation:sweep');
+        sliceStart = performance.now();
+      }
+    }
+    outcome.complete = true;
+    return outcome;
+  } finally {
+    if (opts.markStall) bootStallMark(null);
+    sweepRunning = false;
+  }
+}
+
+const SWEEP_STATE_SQL = `
+CREATE TABLE IF NOT EXISTS evaluation_sweep_state (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);`;
+db.exec(SWEEP_STATE_SQL);
+
+const selectSweepState = db.prepare(`SELECT value FROM evaluation_sweep_state WHERE key = ?`);
+const upsertSweepState = db.prepare(
+  `INSERT INTO evaluation_sweep_state (key, value) VALUES (?, ?)
+   ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+);
+
+/**
+ * The start time of the last sweep that ran to its end without a failed unit, or null when none is
+ * recorded or the rules changed since (a new rubric version scores the last days again).
+ */
+export function lastCompletedSweep(): number | null {
+  const at = (selectSweepState.get('completed_at') as { value: number } | undefined)?.value;
+  const rubric = (selectSweepState.get('rubric_version') as { value: number } | undefined)?.value;
+  return at !== undefined && rubric === RUBRIC_VERSION ? at : null;
+}
+
+function recordCompletedSweep(at: number): void {
+  db.transaction(() => {
+    upsertSweepState.run('completed_at', at);
+    upsertSweepState.run('rubric_version', RUBRIC_VERSION);
+  })();
+}
+
+/**
+ * Where a sweep begins: a little before the last one that finished (kept in memory, else from the
+ * record that survives a restart), at most two weeks back; two weeks back when nothing was recorded.
+ */
+export function sweepStart(now: number, lastInMemory: number | null = null): number {
+  const floor = now - FIRST_SWEEP_DAYS * DAY_MS;
+  const last = lastInMemory ?? lastCompletedSweep();
+  return last === null ? floor : Math.max(floor, last - SWEEP_OVERLAP_MS);
 }
 
 const selectStepOpinions = db.prepare(
@@ -434,22 +552,30 @@ function openJudgements(now: number): number {
   return jobs + runs;
 }
 
+/** What `judgeFinishedJobs` takes besides the judge's own dependencies. */
+export type PassDeps = Partial<JudgeDeps> & {
+  /** Told about the runs' own counter (the jobs' one is `onProgress`). */
+  onRunProgress?: (done: number, total: number) => void;
+};
+
 /**
  * Asks the model about the last days' jobs and runs, when it may, and scores
- * those again. Returns how many now carry an opinion.
+ * those again. Returns how many now carry an opinion. `onProgress` counts the
+ * jobs and `onRunProgress` the runs; neither reports an empty queue.
  */
-export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<number> {
+export async function judgeFinishedJobs(deps: PassDeps = {}): Promise<number> {
+  const { onRunProgress, ...judgeDeps } = deps;
   const now = deps.now?.() ?? Date.now();
   const { today, cap } = judgeUsage(now);
   if (today >= cap) return 0;
-  const judged = await judgeJobs(judgeCandidates(now), deps);
+  const judged = await judgeJobs(judgeCandidates(now), judgeDeps);
   rescore(judged, 'judge');
   if (deps.stopped?.()) return judged.length;
   const { today: afterJobs, cap: stillCap } = judgeUsage(deps.now?.() ?? Date.now());
   if (afterJobs >= stillCap) return judged.length;
-  // Runs share the day's cap; their progress is not mixed into the jobs' counter.
-  const { onProgress: _jobsProgress, ...runDeps } = deps;
-  const judgedRuns = await judgeRuns(judgeRunCandidates(deps.now?.() ?? Date.now()), runDeps);
+  // Runs share the day's cap; their progress goes to its own counter, not into the jobs'.
+  const { onProgress: _jobsProgress, ...runDeps } = judgeDeps;
+  const judgedRuns = await judgeRuns(judgeRunCandidates(deps.now?.() ?? Date.now()), { ...runDeps, onProgress: onRunProgress });
   for (const missionId of judgedRuns) evaluateRun(missionId, 'judge');
   return judged.length + judgedRuns.length;
 }
@@ -459,15 +585,31 @@ const selectLastBuilder = db.prepare(
     ORDER BY rowid DESC LIMIT 1`,
 );
 
-/** The model's part of a sweep: the finished jobs, then what they left waiting for the rule book. */
-export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<{ judged: number; lessons: number }> {
-  const judged = await judgeFinishedJobs(deps);
+/** The model's part of a sweep, counted together: jobs, runs and waiting wordings, as far as each total is known. */
+export type ModelPassResult = { judged: number; lessons: number; done: number; total: number };
+
+/**
+ * The model's part of a sweep: the finished jobs and runs, then what they left waiting for the rule book.
+ * `onProgress` gets one running count over all three (the total grows as each part learns its own).
+ */
+export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<ModelPassResult> {
+  const parts = { jobs: [0, 0], runs: [0, 0], lessons: [0, 0] } as Record<'jobs' | 'runs' | 'lessons', [number, number]>;
+  const tally = (): { done: number; total: number } => ({
+    done: parts.jobs[0] + parts.runs[0] + parts.lessons[0],
+    total: parts.jobs[1] + parts.runs[1] + parts.lessons[1],
+  });
+  const report = (part: keyof typeof parts) => (done: number, total: number): void => {
+    parts[part] = [done, total];
+    const sum = tally();
+    if (sum.total > 0) deps.onProgress?.(sum.done, sum.total);
+  };
+  const judged = await judgeFinishedJobs({ ...deps, onProgress: report('jobs'), onRunProgress: report('runs') });
   // A cancel or a time limit during the jobs ends the pass: the day's one look at the rules waits.
-  if (deps.stopped?.()) return { judged, lessons: 0 };
+  if (deps.stopped?.()) return { judged, lessons: 0, ...tally() };
   // The question is about no job: it runs under the agent last scored, whose settings are known to load.
   const agent = (selectLastBuilder.get() as { agent: string } | undefined)?.agent;
-  const lessons = agent ? await reviewWaitingLessons(agent, deps) : 0;
-  return { judged, lessons };
+  const lessons = agent ? await reviewWaitingLessons(agent, { ...deps, onProgress: report('lessons') }) : 0;
+  return { judged, lessons, ...tally() };
 }
 
 /**
@@ -477,13 +619,24 @@ export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<{ judg
 export function watchEvaluations(opts: { ask?: () => Promise<unknown> } = {}): () => void {
   const ask = opts.ask ?? askTheModel;
   let lastSweep: number | null = null;
-  const sweep = (): void => {
+  let failedSweeps = 0;
+  let closed = false;
+  let firstSweep = true;
+  const sweep = async (): Promise<void> => {
     try {
-      if (!evaluationEnabled()) return;
+      if (closed || !evaluationEnabled()) return;
       const now = Date.now();
-      const since = lastSweep === null ? now - FIRST_SWEEP_DAYS * DAY_MS : lastSweep - SWEEP_OVERLAP_MS;
-      sweepEvaluations(since, now);
-      lastSweep = now;
+      const outcome = await sweepEvaluationsYielding(sweepStart(now, lastSweep), now, {
+        stopped: () => closed,
+        markStall: firstSweep,
+      });
+      if (!outcome.complete) return;
+      firstSweep = false;
+      // A sweep with a failed unit leaves the record where it was, so a restart looks at that unit again;
+      // in memory it is tried again a few times, then let go (the record keeps it for the restart).
+      failedSweeps = outcome.failed === 0 ? 0 : failedSweeps + 1;
+      if (outcome.failed === 0 || failedSweeps >= 3) lastSweep = now;
+      if (outcome.failed === 0) recordCompletedSweep(now);
       // With the end-of-workday run set up, the model is asked there and only there; the figures above go on.
       if (settingStr(WORKDAY_END_TASK_SETTING).trim().length > 0) return;
       ask().catch((err: unknown) => {
@@ -507,15 +660,23 @@ export function watchEvaluations(opts: { ask?: () => Promise<unknown> } = {}): (
     }
   };
   bus.on('event', onEvent);
-  // After boot settles: the first sweep reads up to two weeks of jobs.
-  const first = setTimeout(sweep, 30_000);
-  first.unref?.();
-  const timer = setInterval(sweep, SWEEP_EVERY_MS);
-  timer.unref?.();
+  // After the first view is up (or its deferral ends) and the boot settled: the first sweep reads up to
+  // two weeks of jobs, and its stretch is named in the stall log. Until then no sweep runs at all.
+  let first: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const stopWait = whenBootWorkAllowed(() => {
+    if (closed) return;
+    first = setTimeout(() => { void sweep(); }, 30_000);
+    first.unref?.();
+    timer = setInterval(() => { void sweep(); }, SWEEP_EVERY_MS);
+    timer.unref?.();
+  });
   return () => {
+    closed = true;
+    stopWait();
     bus.off('event', onEvent);
-    clearTimeout(first);
-    clearInterval(timer);
+    if (first) clearTimeout(first);
+    if (timer) clearInterval(timer);
   };
 }
 

@@ -7,6 +7,7 @@ import { missionNeedsWorkdayWait } from './agent.js';
 import { backgroundCallStillAllowed } from './background-model-calls.js';
 import { dbApi } from './db.js';
 import { askTheModel, evaluationEnabled } from './evaluation.js';
+import { judgeUsage } from './evaluation-judge.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
 import {
   BACKUP_ROUTINE_ID,
@@ -342,15 +343,24 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   finishStep(run, 'missions', epoch, 'done', 'running missions finished', { done: total, total });
 }
 
+/** Why the judge step asked about nothing: the day's opinions are used up, or nothing was waiting. */
+export function emptyJudgeDetail(usage: { today: number; cap: number }): string {
+  return usage.today >= usage.cap
+    ? `daily limit of model opinions reached (${usage.today} of ${usage.cap}): not asked`
+    : 'nothing to judge: no finished job or run waits for an opinion and no wording waits for review';
+}
+
 async function defaultJudge(hooks: {
   onProgress: (done: number, total: number) => void;
   stopped: () => boolean;
 }): Promise<{ detail: string; done: number | null; total: number | null }> {
-  const { judged, lessons } = await askTheModel({ onProgress: hooks.onProgress, stopped: hooks.stopped });
+  const { judged, lessons, done, total } = await askTheModel({ onProgress: hooks.onProgress, stopped: hooks.stopped });
+  // Nothing was asked: say why, and show no counter (it would read "0 of 0").
+  if (total === 0) return { detail: emptyJudgeDetail(judgeUsage(nowMs())), done: null, total: null };
   return {
-    detail: `judged ${judged} job(s), reviewed ${lessons} lesson(s)`,
-    done: judged + lessons,
-    total: null,
+    detail: `judged ${judged} job(s) or run(s), adopted ${lessons} lesson(s)`,
+    done,
+    total,
   };
 }
 
@@ -368,7 +378,8 @@ async function stepJudge(run: WorkdayRun, epoch: number, runDeadline: number): P
   const runJudge = deps().runJudge ?? defaultJudge;
   const outcome = await withStepTimeout(STEP_LIMIT_MS.judge, runDeadline, async (deadline) =>
     runJudge({
-      onProgress: (done, total) => patchStepCounts(run, 'judge', epoch, done, total),
+      // A queue of nothing is no progress: "0 of 0" would read as work that is not there.
+      onProgress: (done, total) => { if (total > 0) patchStepCounts(run, 'judge', epoch, done, total); },
       // The time limit stops the work too: the race alone would leave it asking in the background.
       stopped: () => stopped(run) || nowMs() >= deadline,
     }));

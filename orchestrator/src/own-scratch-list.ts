@@ -3,6 +3,12 @@
  * folders (`cache`, `tmp`, `scratch`, and the children of `cache/tmp`). Same protection as
  * `inspectPath` — never a second rule list. Nothing is deleted here; the evening run only stores
  * the result, and the General asks with the normal card after the person confirms.
+ *
+ * Listing bound: `LIST_MAX_MS` (8 s). Kept equal to today's cap so the evening step, the backup
+ * and the shutdown are never held longer than before. Candidates are named first (cheap readdir);
+ * each inspect then gets an equal share of the remaining time so one slow folder cannot hide the
+ * others. A size walk that times out still keeps the entry (size marked unmeasured); protection
+ * that never finishes leaves the entry out and increments `undecidedCount`.
  */
 import { buildProtectionContext, type ProtectionAsking } from './general-path-delete.js';
 import { loadConfig } from './agent.js';
@@ -25,12 +31,16 @@ import {
 export const RECENT_MAX_MS = 24 * 60 * 60_000;
 /** Cap on how many offerable entries one list returns. */
 export const LIST_MAX_ENTRIES = 100;
-/** Whole-list wall clock; a slow disk must not hold the evening step. */
+/**
+ * Whole-list inspect budget. Same 8 s as before: each candidate gets a fair slice of this window
+ * so the evening step stays in the same order of magnitude of stall; a hard stop at 2× still
+ * aborts if a single syscall overshoots every slice.
+ */
 export const LIST_MAX_MS = 8_000;
 
 export type LeftoverAge = 'recent' | 'forgotten';
 
-/** One direct child that `path_delete` would accept. */
+/** One direct child that `path_delete` would accept (or accept once size is known). */
 export type OwnScratchEntry = {
   path: string;
   name: string;
@@ -38,6 +48,11 @@ export type OwnScratchEntry = {
   files: number;
   dirs: number;
   bytes: number;
+  /**
+   * False when the size walk did not finish in time. `bytes` must not be treated as a real total
+   * (never summed into forgottenBytes as if it were 0 of measured content).
+   */
+  sizeMeasured: boolean;
   empty: boolean;
   /** mtime of the entry itself (not of nested files). */
   mtimeMs: number;
@@ -53,10 +68,13 @@ export type OwnScratchListResult = {
   /** Forgotten entries only (age), for the evening summary and Needs you. */
   forgotten: OwnScratchEntry[];
   forgottenCount: number;
+  /** Sum of measured sizes only; unmeasured entries contribute nothing here. */
   forgottenBytes: number;
   recentCount: number;
-  /** True when the list stopped early (time or entry cap). */
+  /** True when the list stopped early (time or entry cap) before every candidate was decided. */
   truncated: boolean;
+  /** Candidates whose protection check could not finish in time; not offered. */
+  undecidedCount: number;
   /** Why there is no work folder, when the list is empty for that reason. */
   reason?: string;
 };
@@ -118,20 +136,30 @@ function ageOf(mtimeMs: number, now: number, recentMaxMs: number): LeftoverAge {
   return now - mtimeMs < recentMaxMs ? 'recent' : 'forgotten';
 }
 
-function toEntry(snap: PathSnapshot, mtimeMs: number, under: string, now: number, recentMaxMs: number): OwnScratchEntry {
+function toEntry(
+  snap: PathSnapshot,
+  mtimeMs: number,
+  under: string,
+  now: number,
+  recentMaxMs: number,
+  sizeMeasured: boolean,
+): OwnScratchEntry {
   return {
     path: snap.path,
     name: snap.name,
     kind: snap.kind,
-    files: snap.files,
-    dirs: snap.dirs,
-    bytes: snap.bytes,
-    empty: snap.empty,
+    files: sizeMeasured ? snap.files : 0,
+    dirs: sizeMeasured ? snap.dirs : 0,
+    bytes: sizeMeasured ? snap.bytes : 0,
+    sizeMeasured,
+    empty: sizeMeasured ? snap.empty : false,
     mtimeMs,
     age: ageOf(mtimeMs, now, recentMaxMs),
     under,
   };
 }
+
+type Candidate = { full: string; under: string; mtimeMs: number };
 
 /**
  * Direct children of the General's scratch folders that `path_delete` would accept.
@@ -164,6 +192,7 @@ export function listOwnScratchLeftovers(
     forgottenBytes: 0,
     recentCount: 0,
     truncated: false,
+    undecidedCount: 0,
     ...extra,
   });
   if (!asking) return empty({ reason: 'no General work folder to list' });
@@ -174,34 +203,28 @@ export function listOwnScratchLeftovers(
 
   const api = pathApiFor(ctx.platform);
   const started = deps.now();
-  const entries: OwnScratchEntry[] = [];
-  let truncated = false;
   const seen = new Set<string>();
+  const candidates: Candidate[] = [];
+  let truncated = false;
+  let undecidedCount = 0;
 
-  const pushIfOk = (full: string, under: string): void => {
-    if (truncated) return;
-    if (deps.now() - started > limits.maxMs) { truncated = true; return; }
-    if (entries.length >= limits.maxEntries) { truncated = true; return; }
+  const pushCandidate = (full: string, under: string): void => {
     const key = compareKey(full, ctx.platform);
     if (seen.has(key)) return;
+    seen.add(key);
     let mtimeMs = 0;
     try {
       mtimeMs = deps.disk.lstat(full).mtimeMs;
     } catch {
       return;
     }
-    const inspected = inspectPath(full, ctx, deps.disk, {
-      maxEntries: limits.inspectMaxEntries,
-      maxMs: limits.inspectMaxMs,
-    });
-    if (!inspected.ok) return;
-    seen.add(key);
-    entries.push(toEntry(inspected.snapshot, mtimeMs, under, now, limits.recentMaxMs));
+    candidates.push({ full, under, mtimeMs });
   };
 
+  // Phase 1: name every candidate (cheap readdir + mtime). Always finish naming so a slow
+  // inspect later cannot hide siblings; the wall budget is spent in phase 2.
   const scratchDirs = ctx.ownScratchDirs ?? [];
   for (const scratch of scratchDirs) {
-    if (truncated) break;
     const scratchName = api.basename(scratch);
     if (!OWN_SCRATCH_NAMES.includes(scratchName)) continue;
     let names: string[];
@@ -217,22 +240,55 @@ export function listOwnScratchLeftovers(
       if (tmpIsRealDir) {
         let inner: string[];
         try { inner = deps.disk.readdir(tmpInside); } catch { inner = []; }
-        for (const name of inner) {
-          pushIfOk(api.join(tmpInside, name), 'cache/tmp');
-          if (truncated) break;
-        }
+        for (const name of inner) pushCandidate(api.join(tmpInside, name), 'cache/tmp');
       }
     }
     for (const name of names) {
-      if (truncated) break;
-      // Skip the cache/tmp container itself; its children were listed above.
       if (scratchName === 'cache' && name === 'tmp') continue;
-      pushIfOk(api.join(scratch, name), scratchName);
+      pushCandidate(api.join(scratch, name), scratchName);
     }
   }
 
+  // Phase 2: each candidate gets an equal share of the time still left, so one slow folder cannot
+  // spend the whole evening cap, and what quick ones leave over goes to those after them.
+  // A hard ceiling (2× the list budget) still stops runaway overshoot from a single syscall.
+  const entries: OwnScratchEntry[] = [];
+  const hardDeadline = started + limits.maxMs * 2;
+  for (let i = 0; i < candidates.length; i++) {
+    if (entries.length >= limits.maxEntries) {
+      truncated = true;
+      undecidedCount += candidates.length - i;
+      break;
+    }
+    if (deps.now() > hardDeadline) {
+      truncated = true;
+      undecidedCount += candidates.length - i;
+      break;
+    }
+    const cand = candidates[i]!;
+    const timeLeft = Math.max(0, started + limits.maxMs - deps.now());
+    const fairMs = Math.min(limits.inspectMaxMs, Math.max(1, Math.floor(timeLeft / (candidates.length - i))));
+    const inspected = inspectPath(cand.full, ctx, deps.disk, {
+      maxEntries: limits.inspectMaxEntries,
+      maxMs: fairMs,
+      unmeasuredOnTimeout: true,
+    });
+    if (!inspected.ok) {
+      // Protection refused (runtime, link, repo, ...) — not offered, not undecided.
+      continue;
+    }
+    entries.push(toEntry(
+      inspected.snapshot,
+      cand.mtimeMs,
+      cand.under,
+      now,
+      limits.recentMaxMs,
+      inspected.sizeMeasured,
+    ));
+  }
+
   const forgotten = entries.filter((e) => e.age === 'forgotten');
-  const forgottenBytes = forgotten.reduce((sum, e) => sum + e.bytes, 0);
+  const forgottenBytes = forgotten.reduce((sum, e) => (e.sizeMeasured ? sum + e.bytes : sum), 0);
   return {
     workDir: resolvedWork,
     listedAt: now,
@@ -242,16 +298,42 @@ export function listOwnScratchLeftovers(
     forgottenBytes,
     recentCount: entries.length - forgotten.length,
     truncated,
+    undecidedCount,
   };
+}
+
+/**
+ * Byte size in decimal units, English short form — same thresholds as `app/src/lib/intl.ts`
+ * `formatBytes` (1 000 / 1 000 000), so the evening detail and Needs you show the same number.
+ */
+export function formatLeftoverBytes(bytes: number): string {
+  const [value, unit] = bytes < 1000
+    ? [bytes, 'byte' as const]
+    : bytes < 1_000_000
+      ? [bytes / 1000, 'kilobyte' as const]
+      : bytes < 1_000_000_000
+        ? [bytes / 1_000_000, 'megabyte' as const]
+        : [bytes / 1_000_000_000, 'gigabyte' as const];
+  return new Intl.NumberFormat('en', {
+    style: 'unit',
+    unit,
+    unitDisplay: 'short',
+    maximumFractionDigits: value < 10 ? 1 : 0,
+  }).format(value);
 }
 
 /** Short English line for a workday-end step detail (≤400 chars after the purge text). */
 export function leftoversDetail(list: OwnScratchListResult): string {
   if (list.forgottenCount === 0) return 'no forgotten leftovers';
-  const mb = Math.max(1, Math.round(list.forgottenBytes / (1024 * 1024)));
-  const size = list.forgottenBytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(list.forgottenBytes / 1024))} KB`
-    : `${mb} MB`;
+  const unmeasured = list.forgotten.filter((e) => !e.sizeMeasured).length;
+  let size: string;
+  if (list.forgotten.every((e) => !e.sizeMeasured)) {
+    size = 'size not measured';
+  } else {
+    size = formatLeftoverBytes(list.forgottenBytes);
+    if (unmeasured > 0) size += ' (some sizes not measured)';
+  }
   const cap = list.truncated ? ' (list truncated)' : '';
-  return `${list.forgottenCount} leftover${list.forgottenCount === 1 ? '' : 's'}, ${size}${cap}`;
+  const undecided = list.undecidedCount > 0 ? `, ${list.undecidedCount} undecided` : '';
+  return `${list.forgottenCount} leftover${list.forgottenCount === 1 ? '' : 's'}, ${size}${undecided}${cap}`;
 }

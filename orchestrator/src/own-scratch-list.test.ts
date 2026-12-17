@@ -19,13 +19,13 @@ const { dbApi } = await import('./db.js');
 const { upsertAgent } = await import('./agent.js');
 const { setMainAgentName } = await import('./main-agent.js');
 const {
-  listOwnScratchLeftovers, leftoversDetail, RECENT_MAX_MS,
+  listOwnScratchLeftovers, leftoversDetail, formatLeftoverBytes, RECENT_MAX_MS,
 } = await import('./own-scratch-list.js');
 const { buildProtectionContext } = await import('./general-path-delete.js');
 const {
   saveLeftoversNotice, readLeftoversNotice, dismissLeftoversNotice, clearLeftoversNotice,
 } = await import('./own-scratch-leftovers-store.js');
-const { OWN_SCRATCH_NAMES } = await import('./path-delete-rules.js');
+const { OWN_SCRATCH_NAMES, nodeDisk } = await import('./path-delete-rules.js');
 
 const GENERAL = 'Jarvis';
 upsertAgent({
@@ -186,4 +186,118 @@ test('list does not delete anything', () => {
   oldTouch(leftover);
   listFor(cwd);
   assert.ok(existsSync(join(leftover, 'a')));
+});
+
+test('slow disk: cache and cache/tmp both appear; unmeasured marked; one slow does not hide others', () => {
+  const cwd = scratchTree(`slow-${randomUUID().slice(0, 6)}`);
+  for (const name of ['tmp-a', 'tmp-b', 'tmp-c']) {
+    const p = join(cwd, 'cache', 'tmp', name);
+    mkdirSync(p);
+    writeFileSync(join(p, 'f.bin'), 'data');
+    oldTouch(p);
+  }
+  for (const name of ['cache-x', 'cache-y']) {
+    const p = join(cwd, 'cache', name);
+    mkdirSync(p);
+    writeFileSync(join(p, 'f.bin'), 'data');
+    oldTouch(p);
+  }
+
+  let clock = 1_000_000;
+  // Only tmp-a is slow (would have burned the whole old list budget alone); siblings stay fast.
+  const slowDisk = {
+    lstat: (p: string) => nodeDisk.lstat(p),
+    stat: (p: string) => nodeDisk.stat(p),
+    realpath: (p: string) => nodeDisk.realpath(p),
+    readdir: (p: string) => {
+      const norm = p.replace(/\\/g, '/');
+      if (norm.endsWith('/tmp-a') || norm.includes('/tmp-a/')) clock += 10_000;
+      return nodeDisk.readdir(p);
+    },
+    now: () => clock,
+  };
+
+  const list = listOwnScratchLeftovers({}, {
+    context: () => ctxFor(cwd),
+    resolveWorkDir: () => cwd,
+    disk: slowDisk,
+    now: () => clock,
+    limits: {
+      maxEntries: 100,
+      maxMs: 8_000,
+      recentMaxMs: RECENT_MAX_MS,
+      inspectMaxEntries: 20_000,
+      inspectMaxMs: 4_000,
+    },
+  });
+  const names = list.entries.map((e) => e.name);
+  assert.ok(names.includes('cache-x'), `cache/ cache-x named; got ${names.join(',')}`);
+  assert.ok(names.includes('cache-y'), `cache/ cache-y named; got ${names.join(',')}`);
+  assert.ok(names.includes('tmp-a'), `cache/tmp tmp-a named; got ${names.join(',')}`);
+  assert.ok(names.includes('tmp-b'), `cache/tmp tmp-b named; got ${names.join(',')}`);
+  assert.ok(names.includes('tmp-c'), `cache/tmp tmp-c named; got ${names.join(',')}`);
+  const slowEntry = list.entries.find((e) => e.name === 'tmp-a');
+  assert.ok(slowEntry && slowEntry.sizeMeasured === false, 'slow entry kept with size unmeasured');
+  assert.equal(slowEntry!.bytes, 0, 'unmeasured entry does not pretend a byte size');
+  const measuredSum = list.forgotten.reduce((s, e) => s + (e.sizeMeasured ? e.bytes : 0), 0);
+  assert.equal(list.forgottenBytes, measuredSum, 'forgottenBytes sums measured sizes only');
+});
+
+test('undecided protection is not offered and is counted when time runs out', () => {
+  const cwd = scratchTree(`und-${randomUUID().slice(0, 6)}`);
+  for (const name of ['a', 'b', 'c', 'd', 'e', 'f']) {
+    const p = join(cwd, 'scratch', name);
+    mkdirSync(p);
+    writeFileSync(join(p, 'f'), 'x');
+    oldTouch(p);
+  }
+  let clock = 1_000_000;
+  // Every leftover inspect overshoots hard; after 2× list budget the rest stay undecided.
+  const slowDisk = {
+    lstat: (p: string) => nodeDisk.lstat(p),
+    stat: (p: string) => nodeDisk.stat(p),
+    realpath: (p: string) => nodeDisk.realpath(p),
+    readdir: (p: string) => {
+      const base = p.split(/[/\\]/).pop() ?? '';
+      if (base !== 'scratch' && base !== 'cache' && base !== 'tmp') clock += 10_000;
+      return nodeDisk.readdir(p);
+    },
+    now: () => clock,
+  };
+  const list = listOwnScratchLeftovers({}, {
+    context: () => ctxFor(cwd),
+    resolveWorkDir: () => cwd,
+    disk: slowDisk,
+    now: () => clock,
+    limits: {
+      maxEntries: 100,
+      maxMs: 5_000,
+      recentMaxMs: RECENT_MAX_MS,
+      inspectMaxEntries: 20_000,
+      inspectMaxMs: 4_000,
+    },
+  });
+  assert.ok(list.undecidedCount >= 1, `expected undecided; got undecided=${list.undecidedCount} names=${list.entries.map((e) => e.name).join(',')}`);
+  assert.equal(list.entries.length + list.undecidedCount, 6);
+  assert.equal(list.truncated, true);
+});
+
+test('size text matches the app formatBytes (SI 1 000 000)', () => {
+  assert.equal(formatLeftoverBytes(1_234_000), '1.2 MB');
+  const detail = leftoversDetail({
+    workDir: null,
+    listedAt: Date.now(),
+    entries: [],
+    forgotten: [{
+      path: 'x', name: 'x', kind: 'directory', files: 1, dirs: 0, bytes: 1_234_000,
+      sizeMeasured: true, empty: false, mtimeMs: 0, age: 'forgotten', under: 'cache',
+    }],
+    forgottenCount: 1,
+    forgottenBytes: 1_234_000,
+    recentCount: 0,
+    truncated: false,
+    undecidedCount: 0,
+  });
+  assert.match(detail, /1\.2 MB/);
+  assert.doesNotMatch(detail, /MiB/);
 });

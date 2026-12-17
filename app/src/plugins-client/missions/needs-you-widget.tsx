@@ -179,7 +179,9 @@ function LeftoversRow({
               {' · '}
               {e.kind === 'directory' ? t('cockpit.needsYou.leftovers.folder') : t('cockpit.needsYou.leftovers.file')}
               {' · '}
-              {formatBytes(e.bytes)}
+              {e.sizeMeasured === false
+                ? t('cockpit.needsYou.leftovers.sizeUnknown')
+                : formatBytes(e.bytes)}
             </li>
           ))}
         </ul>
