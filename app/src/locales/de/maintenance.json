@@ -150,6 +150,9 @@
         "checkNoArchive": "Nichts zu prüfen: die Sicherung wurde nicht fertig",
         "checkMissing": "Das Archiv fehlt oder ist leer"
       },
+      "unsavedShow": "Einzelheiten zu {count, plural, one {# Projekt} other {# Projekten}} anzeigen",
+      "unsavedShowUnreadable": "Einzelheiten zu {count, plural, one {# Projekt} other {# Projekten}} anzeigen, {unreadable} nicht lesbar",
+      "unsavedHide": "Einzelheiten ausblenden",
       "unsavedLine": {
         "unreadable": "{slug}: konnte nicht gelesen werden",
         "noRemote": "{slug}: liegt nur auf diesem PC, {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert",

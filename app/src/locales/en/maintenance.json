@@ -150,6 +150,9 @@
         "checkNoArchive": "Nothing to check: the backup did not finish",
         "checkMissing": "The archive is missing or empty"
       },
+      "unsavedShow": "Show details for {count, plural, one {# project} other {# projects}}",
+      "unsavedShowUnreadable": "Show details for {count, plural, one {# project} other {# projects}}, {unreadable} could not be read",
+      "unsavedHide": "Hide details",
       "unsavedLine": {
         "unreadable": "{slug}: could not be read",
         "noRemote": "{slug}: {files, plural, one {# file} other {# files}} not committed, no remote",

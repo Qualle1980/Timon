@@ -4,7 +4,7 @@
  * End-of-workday (Feierabend) surface: header button, confirm dialog with
  * probe checkbox, calm progress panel, countdown, and morning report card.
  */
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useState, type ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -28,6 +28,7 @@ import {
   shouldShowMorningReport,
   stepCountLabel,
   stepReasons,
+  unsavedSummary,
   type WorkdayEndStatus,
   type WorkdayRun,
   type WorkdayStep,
@@ -35,6 +36,14 @@ import {
 } from '@/lib/workday-end';
 
 const POLL_MS = 2_000;
+
+/**
+ * The box never grows past the window: it keeps a gap to the bottom edge, and at the top the
+ * same plus the desktop title bar. Title and button stay put; only the step list scrolls.
+ */
+const BOX_CLASS = 'fixed inset-x-4 bottom-4 mx-auto flex max-h-[calc(100dvh-5rem)] max-w-lg flex-col rounded-2xl border border-primary/60 bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4';
+const LIST_CLASS = 'min-h-0 flex-1 overflow-y-auto';
+const HEAD_CLASS = 'mb-2 flex shrink-0 items-center justify-between gap-3';
 
 const STEP_LABEL: Record<WorkdayStepId, string> = {
   missions: 'maintenance.workdayEnd.steps.missions',
@@ -78,6 +87,44 @@ function unsavedLines(step: WorkdayStep): string[] {
   });
 }
 
+/**
+ * The projects behind the "unsaved" step: folded, so a long list does not push the rest of the
+ * box out of the window. The box asks again every 2 s; the open state lives here, in a row that
+ * stays mounted, so it survives that.
+ */
+function UnsavedDetails({ step }: { step: WorkdayStep }): ReactElement | null {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const summary = unsavedSummary(step);
+  if (!summary) return null;
+  const label = open
+    ? t('maintenance.workdayEnd.unsavedHide')
+    : summary.unreadable > 0
+      ? t('maintenance.workdayEnd.unsavedShowUnreadable', { count: summary.total, unreadable: summary.unreadable })
+      : t('maintenance.workdayEnd.unsavedShow', { count: summary.total });
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={listId}
+        onClick={() => setOpen((v) => !v)}
+        className="-ml-1 rounded px-1 text-xs text-foreground/80 underline-offset-2 hover:underline"
+        data-testid="workday-unsaved-toggle"
+      >
+        {label}
+      </button>
+      {open ? (
+        <div id={listId}>
+          {unsavedLines(step).map((line, i) => (
+            <div key={i} className="text-xs text-muted-foreground" data-testid="workday-unsaved-line">{line}</div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function StepRow({ step }: { step: WorkdayStep }): ReactElement {
   const counts = stepCountLabel(step);
   const reasons = stepReasons(step);
@@ -92,9 +139,7 @@ function StepRow({ step }: { step: WorkdayStep }): ReactElement {
             {t(`maintenance.workdayEnd.reasons.${reason.key}`, reason.vars)}
           </div>
         ))}
-        {step.id === 'unsaved' ? unsavedLines(step).map((line, i) => (
-          <div key={i} className="text-xs text-muted-foreground" data-testid="workday-unsaved-line">{line}</div>
-        )) : null}
+        {step.id === 'unsaved' ? <UnsavedDetails step={step} /> : null}
       </div>
       <div className="shrink-0 text-right text-sm text-muted-foreground">
         <div>{t(STATE_LABEL[step.state])}</div>
@@ -246,12 +291,12 @@ export function WorkdayEndControls(): ReactElement | null {
 
       {active && current ? (
         <div
-          className="fixed inset-x-4 bottom-4 z-40 mx-auto max-w-lg rounded-2xl border border-primary/60 bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
+          className={`${BOX_CLASS} z-40`}
           data-testid="workday-end-panel"
           role="status"
           aria-live="polite"
         >
-          <div className="mb-2 flex items-center justify-between gap-3">
+          <div className={HEAD_CLASS}>
             <h2 className="text-base font-medium">
               {inCountdown
                 ? t(current.probe ? 'maintenance.workdayEnd.countdownTrialTitle' : 'maintenance.workdayEnd.countdownTitle')
@@ -261,6 +306,7 @@ export function WorkdayEndControls(): ReactElement | null {
               {t('maintenance.workdayEnd.cancel')}
             </Button>
           </div>
+          <div className={LIST_CLASS} data-testid="workday-end-scroll">
           {inCountdown && seconds != null ? (
             <div className="py-6 text-center" data-testid="workday-end-countdown">
               <div className="text-5xl font-medium tabular-nums">{seconds}</div>
@@ -276,6 +322,7 @@ export function WorkdayEndControls(): ReactElement | null {
           {current.probe && !inCountdown ? (
             <p className="mt-2 text-xs text-muted-foreground">{t('maintenance.workdayEnd.probeActive')}</p>
           ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -301,16 +348,17 @@ function MorningReport({ run, now, onDismiss }: { run: WorkdayRun; now: number; 
   const formatted = duration != null ? formatDuration(duration) : null;
   return (
     <div
-      className="fixed inset-x-4 bottom-4 z-30 mx-auto max-w-lg rounded-2xl border border-primary/60 bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4"
+      className={`${BOX_CLASS} z-30`}
       data-testid="workday-end-report"
       role="status"
     >
-      <div className="mb-2 flex items-center justify-between gap-3">
+      <div className={HEAD_CLASS}>
         <h2 className="text-base font-medium">{reportTitle(run, now)}</h2>
         <Button type="button" variant="ghost" size="sm" onClick={onDismiss} data-testid="workday-end-dismiss">
           {t('maintenance.workdayEnd.dismiss')}
         </Button>
       </div>
+      <div className={LIST_CLASS} data-testid="workday-end-scroll">
       {formatted ? (
         <p className="mb-2 text-sm text-muted-foreground">
           {t('maintenance.workdayEnd.duration', { minutes: formatted.minutes, seconds: formatted.seconds })}
@@ -324,6 +372,7 @@ function MorningReport({ run, now, onDismiss }: { run: WorkdayRun; now: number; 
       {run.probe ? (
         <p className="mt-2 text-xs text-muted-foreground">{t('maintenance.workdayEnd.reportTrial')}</p>
       ) : null}
+      </div>
     </div>
   );
 }
