@@ -23,6 +23,7 @@ import {
   type EveningStepResult,
 } from './evening-thinking.js';
 import { judgeUsage } from './evaluation-judge.js';
+import { runEveningNews, type NewsHooks, type NewsStepResult } from './upstream-news.js';
 import { runEveningUnsaved, type UnsavedHooks, type UnsavedStepResult } from './unsaved-work.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
 import {
@@ -139,6 +140,7 @@ export type WorkdayEndDeps = {
   runCleanup?: () => Promise<{ detail: string; leftovers?: ReturnType<typeof listOwnScratchLeftovers> }>;
   runNoteLinks?: (opts: { deadlineMs: number }) => Promise<NoteLinksReport>;
   runUnsaved?: (hooks: UnsavedHooks) => Promise<UnsavedStepResult>;
+  runNews?: (hooks: NewsHooks) => Promise<NewsStepResult>;
   runMemory?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runDream?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
@@ -598,6 +600,31 @@ async function stepUnsaved(run: WorkdayRun, epoch: number, runDeadline: number):
 }
 
 /**
+ * The `news` step: the release notes of the watched repositories since the last look, reviewed by one model call
+ * without tools when the person allowed it (`upstream-news.ts`). A failure never stops the shutdown.
+ */
+async function stepNews(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  const runReview = deps().runNews ?? runEveningNews;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS.news, runDeadline, async (deadline) =>
+    runReview({ stopped: () => stopped(run) || nowMs() >= deadline, now: nowMs }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, 'news', epoch, 'timeout', 'time limit reached');
+    return;
+  }
+  if (outcome.error) {
+    finishStep(run, 'news', epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(
+    run, 'news', epoch, value.state, value.detail,
+    { done: value.done, total: value.total },
+    value.result ? { news: value.result } : undefined,
+  );
+}
+
+/**
  * The two thinking steps. Each ends before its next model call once the run is cancelled or its time is
  * used up; what they say about themselves is the reason in `detail` (see `evening-thinking.ts`).
  */
@@ -817,6 +844,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'cli-update') await stepCliUpdate(run, epoch, bound);
       else if (id === 'note-links') await stepNoteLinks(run, epoch, bound);
       else if (id === 'unsaved') await stepUnsaved(run, epoch, bound);
+      else if (id === 'news') await stepNews(run, epoch, bound);
       else if (id === 'memory' || id === 'dream') await stepThinking(run, epoch, bound, id);
       else if (id === 'backup') made = await stepBackup(run, epoch, bound);
       else if (id === 'backup-check') await stepBackupCheck(run, epoch, bound, made);

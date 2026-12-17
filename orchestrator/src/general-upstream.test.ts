@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import {
-  httpsTransport, upstreamCheck, upstreamReleases, upstreamSearch, validRepo,
+  httpsTransport, upstreamCheck, upstreamReleases, upstreamSearch, UPSTREAM_NOTES_MAX_CHARS, validRepo,
   type UpstreamCheckBlocked, type UpstreamCheckOk, type UpstreamDeps, type UpstreamTransport, type UpstreamTransportRequest,
 } from './general-upstream.js';
 import type { AddressLookup } from './plugins/net-guard.js';
@@ -401,6 +401,21 @@ test('releases: published ones only, newest first, through the guarded GET', asy
   assert.deepEqual(read.releases.map((r) => [r.tag, r.name]), [['v0.1.13', 'v0.1.13'], ['v0.1.12', 'v0.1.12']]);
   assert.equal(transport.calls.length, 1);
   assert.equal(transport.calls[0]!.headers.authorization, undefined, 'no credentials are sent');
+});
+
+test('releases: the notes come with each release, cut to a bound; a missing or odd body is empty text', async () => {
+  const transport = fakeTransport(() => ({ body: JSON.stringify([
+    { tag_name: 'v2', published_at: '2026-12-02T10:00:00Z', html_url: 'https://github.com/o/r/releases/tag/v2', body: 'x'.repeat(UPSTREAM_NOTES_MAX_CHARS + 500) },
+    { tag_name: 'v1', published_at: '2026-12-01T10:00:00Z', html_url: 'https://github.com/o/r/releases/tag/v1', body: 'Adds a thing.' },
+    { tag_name: 'v0', published_at: '2026-11-01T10:00:00Z', html_url: 'https://github.com/o/r/releases/tag/v0', body: { not: 'text' } },
+    { tag_name: 'vm', published_at: '2026-10-01T10:00:00Z', html_url: 'https://github.com/o/r/releases/tag/vm' },
+  ]) }));
+  const read = await upstreamReleases('o/r', { lookup: publicLookup(), transport });
+  assert.ok(!('error' in read));
+  assert.deepEqual(read.releases.map((r) => r.notes.length), [UPSTREAM_NOTES_MAX_CHARS, 13, 0, 0]);
+  // An answer past the byte limit of the guarded GET is still an error, not a cut list.
+  const huge = fakeTransport(() => ({ body: JSON.stringify([{ tag_name: 'v', published_at: '2026-12-02T10:00:00Z', html_url: 'https://github.com/o/r', body: 'y'.repeat(1024 * 1024) }]) }));
+  assert.deepEqual(await upstreamReleases('o/r', { lookup: publicLookup(), transport: huge }), { repo: 'o/r', error: 'limit_exceeded' });
 });
 
 test('releases: a repository name that could change the path is refused before any request', async () => {

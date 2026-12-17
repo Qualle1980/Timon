@@ -84,7 +84,8 @@ type Cand = { title: string; body: string; rationale?: string; effort?: string; 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-function baseCfg(): { name: string; cfg: AgentConfig } {
+/** The agent and model a thinking job asks (the dreaming's own settings); also used by the release-notes review. */
+export function baseCfg(): { name: string; cfg: AgentConfig } {
   // No agent named: the main agent dreams, whatever its owner called it.
   const name = settingStr('TIMON_DREAM_AGENT') || mainAgentName() || '';
   let cfg: AgentConfig;

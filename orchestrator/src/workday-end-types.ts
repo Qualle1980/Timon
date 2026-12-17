@@ -5,11 +5,11 @@
  */
 
 /**
- * `unsaved`, `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they
+ * `unsaved`, `news`, `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they
  * are cut. `backup-check` follows the backup and has its own reserved time.
  */
 export const WORKDAY_END_STEPS = [
-  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'memory', 'dream', 'backup',
+  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'news', 'memory', 'dream', 'backup',
   'backup-check',
 ] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
@@ -54,10 +54,31 @@ export type UnsavedResult = {
 
 export const UNSAVED_LIST_MAX = 50;
 
+export type NewsProposal = {
+  repo: string;
+  tag: string;
+  title: string;
+  why: string;
+  effort: 'small' | 'medium' | 'large';
+  /** The release page; taken from the release the proposal names, never from the model's words. */
+  url: string;
+};
+
+export type NewsResult = {
+  /** Repositories read, and the new releases found in them since the last look. */
+  repos: number;
+  releases: number;
+  proposals: ReadonlyArray<NewsProposal>;
+};
+
+export const NEWS_PROPOSALS_MAX = 5;
+
 /** Optional structured result of a step (cleanup leftovers; note-links preview/write). */
 export type WorkdayStepResult = {
   /** Step `unsaved`: what a project holds that no commit or remote has yet. Only projects that are not clean. */
   unsaved?: UnsavedResult;
+  /** Step `news`: what the release notes of the watched repositories could mean for Timon. */
+  news?: NewsResult;
   leftovers?: {
     forgottenCount: number;
     forgottenBytes: number;
@@ -139,6 +160,7 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   'cli-update': 15 * 60_000,
   'note-links': 10 * 60_000,
   unsaved: 5 * 60_000,
+  news: 8 * 60_000,
   memory: 20 * 60_000,
   dream: 30 * 60_000,
   backup: 20 * 60_000,

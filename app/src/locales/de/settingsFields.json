@@ -96,7 +96,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Modellaufrufe im Hintergrund",
-      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
+      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Ausweich-Backend (letzte Möglichkeit)",

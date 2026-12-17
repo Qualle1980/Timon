@@ -58,6 +58,7 @@ const { startMissionTitles } = await import('./mission-titles.js');
 const { askUnclosedTaskMission } = await import('./wake.js');
 const { watchLessons } = await import('./lessons.js');
 const { judgeFinishedJobs } = await import('./evaluation.js');
+const { runEveningNews, NEWS_LAST_LOOK_KEY } = await import('./upstream-news.js');
 const { recordRulesShown } = await import('./lesson-patterns.js');
 
 const IDLE_VAULT = mkdtempSync(join(tmpdir(), 'timon-idle-vault-'));
@@ -183,6 +184,16 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
     dbApi.setTaskInterrupted(failingTask, 'turn_budget', 'the build never finished');
     // The last step of the evaluator's sweep.
     await judgeFinishedJobs();
+    // The evening's look at the release notes of a watched repository: one new release, no network.
+    dbApi.deleteSetting(NEWS_LAST_LOOK_KEY);
+    await runEveningNews({
+      stopped: () => false,
+      now: () => nowMs,
+      watch: () => ['ai-timon/timon'],
+      readReleases: async () => ({
+        releases: [{ tag: 'v9.9.9', name: 'v9.9.9', publishedAt: '2026-05-31T00:00:00.000Z', url: 'https://github.com/ai-timon/timon/releases/tag/v9.9.9', notes: 'Adds a way to resume a plan.' }],
+      }),
+    });
     for (let step = 0; step < 48; step += 1) {
       nowMs += 30 * 60_000;
       for (const tick of ticks) tick();

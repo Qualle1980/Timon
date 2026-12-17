@@ -40,7 +40,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'continue' | 'unsaved';
+type LaterSectionKey = 'continue' | 'unsaved' | 'news';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -61,6 +61,8 @@ export type BriefingStructuredItem =
   /** `next` absent: no next step is stored for the project. */
   | { type: 'continue_project'; slug: string; finished: number; open: number; next?: string }
   /** `unpushed` absent: the repository has no remote. `unreadable`: it could not be read. */
+  /** What the evening's review of release notes found worth looking at; `url` is the release page. */
+  | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string }
   | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean };
 
 export type BriefingSection = {
@@ -264,6 +266,19 @@ export const defaultBriefingSources: BriefingSources = {
       },
     })));
   },
+  async news(since) {
+    // What the last end-of-day run reviewed: the briefing itself calls no model and reads no release notes.
+    const step = lastRunStep('news', since);
+    if (!step) return null;
+    if (step.state === 'failed') throw new Error(step.detail || 'the release notes could not be reviewed');
+    const result = step.result?.news;
+    // Skipped (not allowed, nothing watched) or cut: nothing was reviewed, so there is nothing to report.
+    if (!result) return null;
+    return cappedStructured(result.proposals.map((p) => ({
+      text: `${p.title} (${p.repo} ${p.tag}, effort ${p.effort}): ${p.why} ${p.url}`,
+      structured: { type: 'news_proposal' as const, ...p },
+    })));
+  },
 };
 
 /** A step of the latest end-of-day run that ended after `since`; null when there is none to report. */
@@ -275,7 +290,7 @@ export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | nul
 }
 
 const ORDER: BriefingSectionKey[] = [
-  'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'vault',
+  'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'vault',
 ];
 
 /** `TIMON_BRIEFING_WATCH`: the repositories whose new releases the briefing lists. */
@@ -311,7 +326,7 @@ export function latestBriefing(): Briefing | null {
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
-  continue: 'projects to continue', unsaved: 'projects with unsaved work',
+  continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes',
 };
 
 /**

@@ -430,7 +430,10 @@ export function validRepo(value: string): boolean {
   return REPO_RE.test(value) && !value.includes('..');
 }
 
-export type UpstreamRelease = { tag: string; name: string; publishedAt: string; url: string };
+/** Release notes are foreign text: only this much of one is kept, and the whole answer is capped by `UPSTREAM_LIMITS.maxBytes`. */
+export const UPSTREAM_NOTES_MAX_CHARS = 4000;
+
+export type UpstreamRelease = { tag: string; name: string; publishedAt: string; url: string; notes: string };
 export type UpstreamReleasesResult =
   | { repo: string; releases: UpstreamRelease[] }
   | { repo: string; error: UpstreamSearchError };
@@ -461,6 +464,7 @@ export async function upstreamReleases(repo: string, deps: UpstreamDeps = {}): P
       name: (typeof r.name === 'string' && r.name ? r.name : r.tag_name).slice(0, 200),
       publishedAt: r.published_at,
       url: r.html_url,
+      notes: typeof r.body === 'string' ? r.body.slice(0, UPSTREAM_NOTES_MAX_CHARS) : '',
     });
   }
   releases.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));

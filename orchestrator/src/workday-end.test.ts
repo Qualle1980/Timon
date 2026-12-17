@@ -959,6 +959,55 @@ test('unsaved step: runs after note-links and before the memory, stores its resu
   assert.equal(stateOf('backup'), 'done');
 });
 
+test('news step: runs after unsaved and before the memory, stores its proposals, can be cut first when time is short', async () => {
+  const order: string[] = [];
+  const result = { repos: 1, releases: 2, proposals: [{ repo: 'o/r', tag: 'v3', title: 'Use the flag', why: 'It helps.', effort: 'small' as const, url: 'https://github.com/o/r/releases/tag/v3' }] };
+  withDeps({
+    runUnsaved: async () => { order.push('unsaved'); return { state: 'skipped', detail: 'no project is a git repository', done: null, total: null, result: null }; },
+    runNews: async (hooks) => {
+      order.push('news');
+      assert.equal(hooks.stopped(), false);
+      return { state: 'done', detail: '1 proposal(s) from 2 new release(s)', done: null, total: null, result };
+    },
+    runMemory: async () => { order.push('memory'); return { state: 'done', detail: 'x', done: null, total: null }; },
+    runBackup: backupStub('news-1.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual(order, ['unsaved', 'news', 'memory']);
+  assert.deepEqual(stepOf('news').result?.news, result);
+  assert.deepEqual(WORKDAY_END_STEPS.slice(5, 8), ['unsaved', 'news', 'memory']);
+
+  resetWorkdayEndForTest();
+  clock += 3_600_000;
+  const ran: string[] = [];
+  withDeps({
+    runJudge: async () => { clock += 101 * 60_000; return { detail: 'slow', done: 0, total: 0 }; },
+    runNews: async () => { ran.push('news'); return { state: 'done', detail: 'x', done: null, total: null, result: null }; },
+    runBackup: async () => { ran.push('backup'); return backupStub('news-2.tar.gz')(); },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready again');
+  assert.deepEqual(ran, ['backup']);
+  assert.equal(stateOf('news'), 'timeout');
+  assert.equal(stateOf('backup'), 'done');
+});
+
+test('news step: a throw fails only that step; the real step with nothing watched says so', async () => {
+  withDeps({ runNews: async () => { throw new Error('news boom'); }, runBackup: backupStub('news-3.tar.gz') });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual([stateOf('news'), stepOf('news').detail], ['failed', 'news boom']);
+  assert.equal(stateOf('backup'), 'done');
+
+  resetWorkdayEndForTest();
+  clock += 3_600_000;
+  withDeps({ runBackup: backupStub('news-4.tar.gz') });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready again');
+  assert.deepEqual([stateOf('news'), stepOf('news').detail], ['skipped', 'no repositories are watched (TIMON_BRIEFING_WATCH is empty)']);
+});
+
 test('backup check: runs right after the backup on that archive, with the counts read before and after it', async () => {
   const order: string[] = [];
   let asked: { archive: string; bytes: number; counts: Record<string, { min: number; max: number }>; timeoutMs: number } | null = null;

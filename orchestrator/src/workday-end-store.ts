@@ -6,7 +6,9 @@
 import { randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import {
+  NEWS_PROPOSALS_MAX,
   UNSAVED_LIST_MAX,
+  type NewsProposal,
   WORKDAY_END_STEPS,
   type UnsavedProject,
   type WorkdayRun,
@@ -162,16 +164,40 @@ function parseUnsaved(raw: unknown): WorkdayStepResult['unsaved'] | undefined {
   };
 }
 
+const EFFORTS: ReadonlySet<string> = new Set(['small', 'medium', 'large']);
+
+function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const N = raw as Record<string, unknown>;
+  const proposals: NewsProposal[] = [];
+  for (const item of (Array.isArray(N.proposals) ? N.proposals : []).slice(0, NEWS_PROPOSALS_MAX)) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    if (typeof e.title !== 'string' || typeof e.url !== 'string' || !e.url.startsWith('https://github.com/')) continue;
+    proposals.push({
+      repo: typeof e.repo === 'string' ? e.repo.slice(0, 200) : '',
+      tag: typeof e.tag === 'string' ? e.tag.slice(0, 100) : '',
+      title: e.title.slice(0, 200),
+      why: typeof e.why === 'string' ? e.why.slice(0, 400) : '',
+      effort: typeof e.effort === 'string' && EFFORTS.has(e.effort) ? e.effort as NewsProposal['effort'] : 'medium',
+      url: e.url.slice(0, 500),
+    });
+  }
+  return { repos: count(N.repos), releases: count(N.releases), proposals };
+}
+
 function parseStepResult(raw: unknown): WorkdayStepResult | null {
   if (!raw || typeof raw !== 'object') return null;
   const leftovers = parseLeftovers((raw as { leftovers?: unknown }).leftovers);
   const noteLinks = parseNoteLinks((raw as { noteLinks?: unknown }).noteLinks);
   const unsaved = parseUnsaved((raw as { unsaved?: unknown }).unsaved);
-  if (!leftovers && !noteLinks && !unsaved) return null;
+  const news = parseNews((raw as { news?: unknown }).news);
+  if (!leftovers && !noteLinks && !unsaved && !news) return null;
   return {
     ...(leftovers ? { leftovers } : {}),
     ...(noteLinks ? { noteLinks } : {}),
     ...(unsaved ? { unsaved } : {}),
+    ...(news ? { news } : {}),
   };
 }
 
