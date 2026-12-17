@@ -346,11 +346,15 @@ async function defaultJudge(hooks: {
   onProgress: (done: number, total: number) => void;
   stopped: () => boolean;
 }): Promise<{ detail: string; done: number | null; total: number | null }> {
-  const { judged, lessons } = await askTheModel({ onProgress: hooks.onProgress, stopped: hooks.stopped });
+  const { judged, lessons, done, total } = await askTheModel({ onProgress: hooks.onProgress, stopped: hooks.stopped });
+  // Nothing waited: say so, and show no counter (it would read "0 of 0").
+  if (total === 0) {
+    return { detail: 'nothing to judge: no finished job or run waits for an opinion and no wording waits for review', done: null, total: null };
+  }
   return {
-    detail: `judged ${judged} job(s), reviewed ${lessons} lesson(s)`,
-    done: judged + lessons,
-    total: null,
+    detail: `judged ${judged} job(s) or run(s), adopted ${lessons} lesson(s)`,
+    done,
+    total,
   };
 }
 
@@ -368,7 +372,8 @@ async function stepJudge(run: WorkdayRun, epoch: number, runDeadline: number): P
   const runJudge = deps().runJudge ?? defaultJudge;
   const outcome = await withStepTimeout(STEP_LIMIT_MS.judge, runDeadline, async (deadline) =>
     runJudge({
-      onProgress: (done, total) => patchStepCounts(run, 'judge', epoch, done, total),
+      // A queue of nothing is no progress: "0 of 0" would read as work that is not there.
+      onProgress: (done, total) => { if (total > 0) patchStepCounts(run, 'judge', epoch, done, total); },
       // The time limit stops the work too: the race alone would leave it asking in the background.
       stopped: () => stopped(run) || nowMs() >= deadline,
     }));

@@ -152,3 +152,21 @@ test('not allowed, or never a model: no call, everything keeps waiting', async (
   configure('evaluation_judge');
   assert.equal((await look(() => 'adopt')).length, 1);
 });
+
+test('the look at the waiting wordings counts them: none through, then all of them', async () => {
+  insight('The export needs the date in UTC.');
+  insight('Timers may drift on Windows.');
+  const progress: Array<[number, number]> = [];
+  await reviewWaitingLessons('coder', {
+    now: () => NOW,
+    askModel: async (ask) => {
+      const ids = [...ask.message.matchAll(/^- \[([^\]]+)\]/gm)].map((m) => m[1]!);
+      return JSON.stringify({ decisions: ids.map((id) => ({ id, decision: 'wait' })) });
+    },
+    onProgress: (done, total) => progress.push([done, total]),
+  });
+  assert.deepEqual(progress, [[0, 2], [2, 2]]);
+  const none: Array<[number, number]> = [];
+  await reviewWaitingLessons('coder', { now: () => NOW + DAY, askModel: async () => '{}', onProgress: (d, t) => none.push([d, t]) });
+  assert.ok(none.every(([, total]) => total > 0), 'no "0 of 0"');
+});

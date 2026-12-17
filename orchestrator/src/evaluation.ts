@@ -552,22 +552,30 @@ function openJudgements(now: number): number {
   return jobs + runs;
 }
 
+/** What `judgeFinishedJobs` takes besides the judge's own dependencies. */
+export type PassDeps = Partial<JudgeDeps> & {
+  /** Told about the runs' own counter (the jobs' one is `onProgress`). */
+  onRunProgress?: (done: number, total: number) => void;
+};
+
 /**
  * Asks the model about the last days' jobs and runs, when it may, and scores
- * those again. Returns how many now carry an opinion.
+ * those again. Returns how many now carry an opinion. `onProgress` counts the
+ * jobs and `onRunProgress` the runs; neither reports an empty queue.
  */
-export async function judgeFinishedJobs(deps: Partial<JudgeDeps> = {}): Promise<number> {
+export async function judgeFinishedJobs(deps: PassDeps = {}): Promise<number> {
+  const { onRunProgress, ...judgeDeps } = deps;
   const now = deps.now?.() ?? Date.now();
   const { today, cap } = judgeUsage(now);
   if (today >= cap) return 0;
-  const judged = await judgeJobs(judgeCandidates(now), deps);
+  const judged = await judgeJobs(judgeCandidates(now), judgeDeps);
   rescore(judged, 'judge');
   if (deps.stopped?.()) return judged.length;
   const { today: afterJobs, cap: stillCap } = judgeUsage(deps.now?.() ?? Date.now());
   if (afterJobs >= stillCap) return judged.length;
-  // Runs share the day's cap; their progress is not mixed into the jobs' counter.
-  const { onProgress: _jobsProgress, ...runDeps } = deps;
-  const judgedRuns = await judgeRuns(judgeRunCandidates(deps.now?.() ?? Date.now()), runDeps);
+  // Runs share the day's cap; their progress goes to its own counter, not into the jobs'.
+  const { onProgress: _jobsProgress, ...runDeps } = judgeDeps;
+  const judgedRuns = await judgeRuns(judgeRunCandidates(deps.now?.() ?? Date.now()), { ...runDeps, onProgress: onRunProgress });
   for (const missionId of judgedRuns) evaluateRun(missionId, 'judge');
   return judged.length + judgedRuns.length;
 }
@@ -577,15 +585,31 @@ const selectLastBuilder = db.prepare(
     ORDER BY rowid DESC LIMIT 1`,
 );
 
-/** The model's part of a sweep: the finished jobs, then what they left waiting for the rule book. */
-export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<{ judged: number; lessons: number }> {
-  const judged = await judgeFinishedJobs(deps);
+/** The model's part of a sweep, counted together: jobs, runs and waiting wordings, as far as each total is known. */
+export type ModelPassResult = { judged: number; lessons: number; done: number; total: number };
+
+/**
+ * The model's part of a sweep: the finished jobs and runs, then what they left waiting for the rule book.
+ * `onProgress` gets one running count over all three (the total grows as each part learns its own).
+ */
+export async function askTheModel(deps: Partial<JudgeDeps> = {}): Promise<ModelPassResult> {
+  const parts = { jobs: [0, 0], runs: [0, 0], lessons: [0, 0] } as Record<'jobs' | 'runs' | 'lessons', [number, number]>;
+  const tally = (): { done: number; total: number } => ({
+    done: parts.jobs[0] + parts.runs[0] + parts.lessons[0],
+    total: parts.jobs[1] + parts.runs[1] + parts.lessons[1],
+  });
+  const report = (part: keyof typeof parts) => (done: number, total: number): void => {
+    parts[part] = [done, total];
+    const sum = tally();
+    if (sum.total > 0) deps.onProgress?.(sum.done, sum.total);
+  };
+  const judged = await judgeFinishedJobs({ ...deps, onProgress: report('jobs'), onRunProgress: report('runs') });
   // A cancel or a time limit during the jobs ends the pass: the day's one look at the rules waits.
-  if (deps.stopped?.()) return { judged, lessons: 0 };
+  if (deps.stopped?.()) return { judged, lessons: 0, ...tally() };
   // The question is about no job: it runs under the agent last scored, whose settings are known to load.
   const agent = (selectLastBuilder.get() as { agent: string } | undefined)?.agent;
-  const lessons = agent ? await reviewWaitingLessons(agent, deps) : 0;
-  return { judged, lessons };
+  const lessons = agent ? await reviewWaitingLessons(agent, { ...deps, onProgress: report('lessons') }) : 0;
+  return { judged, lessons, ...tally() };
 }
 
 /**

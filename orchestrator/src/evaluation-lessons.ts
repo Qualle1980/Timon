@@ -133,7 +133,7 @@ export function parseLessonAnswer(out: string): Map<string, Decision> | null {
 
 /** Looks at what waits, once a day. Returns how many wordings were taken over. */
 export async function reviewWaitingLessons(agent: string, deps: Partial<JudgeDeps> = {}): Promise<number> {
-  const { askModel, now }: JudgeDeps = { askModel: askEvaluator, now: () => Date.now(), ...deps };
+  const { askModel, now, onProgress }: JudgeDeps = { askModel: askEvaluator, now: () => Date.now(), ...deps };
   const at = now();
   const day = backgroundCallDay(at);
   // A cap of 0 stands for "never a model".
@@ -143,6 +143,8 @@ export async function reviewWaitingLessons(agent: string, deps: Partial<JudgeDep
   if (waiting.length === 0 || !backgroundCallAllowed('evaluation_judge', at)) return 0;
   // Written down before the call, so that a crash during it costs the day's look and never repeats it.
   if (insertReview.run(day, evaluatorTarget().model ?? null, waiting.length, at).changes === 0) return 0;
+  // The waiting wordings are the units: all of them are looked at in one question.
+  onProgress?.(0, waiting.length);
   let out: string;
   try {
     out = await askModel({ agent, system: LESSONS_SYSTEM_PROMPT, message: questionOf(waiting) });
@@ -157,7 +159,7 @@ export async function reviewWaitingLessons(agent: string, deps: Partial<JudgeDep
     console.warn('[evaluation] the answer on the waiting rules was not the agreed JSON: dropped');
     return 0;
   }
-  return db.transaction((): number => {
+  const looked = db.transaction((): number => {
     let adopted = 0;
     let dropped = 0;
     let added = 0;
@@ -175,4 +177,6 @@ export async function reviewWaitingLessons(agent: string, deps: Partial<JudgeDep
     closeReview.run('reviewed', adopted, dropped, day);
     return adopted;
   })();
+  onProgress?.(waiting.length, waiting.length);
+  return looked;
 }
