@@ -35,13 +35,6 @@ export const AGENT_STATE_EVENTS = [
 
 export function onAgentStateEvent(fn: () => void): () => void {
   const unsubs = AGENT_STATE_EVENTS.map((type) => sseOn(type, () => fn()));
-  // Helpers start and end as ordinary stream events: without this the strip
-  // stayed "idle" until the next 4 s poll after a helper finished.
-  unsubs.push(sseOn('event', (ev) => {
-    try {
-      if (helperStreamEvent(JSON.parse(String(ev.data)))) fn();
-    } catch { /* ignore malformed */ }
-  }));
   return () => { for (const unsub of unsubs) unsub(); };
 }
 
@@ -55,6 +48,30 @@ let serialized = '[]';
 let inFlight = false;
 /** Daemon clock of the last answer, against our own clock at that moment. */
 let clock: { server: number; local: number } | null = null;
+
+/** Tool results arrive many times a second: at most one refetch per this delay. */
+export const HELPER_REFRESH_MS = 1000;
+
+/**
+ * Helpers start and end as ordinary stream events: without this the strip
+ * stayed "idle" until the next poll. Kept out of `onAgentStateEvent`, whose
+ * other readers reload whole lists, and grouped, since every tool result of
+ * every mission matches.
+ */
+export function onHelperActivity(fn: () => void): () => void {
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  const off = sseOn('event', (ev) => {
+    if (pending !== null) return;
+    try {
+      if (!helperStreamEvent(JSON.parse(String(ev.data)))) return;
+    } catch { return; /* malformed frame */ }
+    pending = setTimeout(() => { pending = null; fn(); }, HELPER_REFRESH_MS);
+  });
+  return () => {
+    off();
+    if (pending !== null) clearTimeout(pending);
+  };
+}
 
 const subscribers = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -88,7 +105,9 @@ function start(): void {
   timer = setInterval(() => { void refresh(); }, POLL_MS);
   // Any event that may change an agent's state → immediate refetch, without
   // waiting for the next tick.
-  stopStateEvents = onAgentStateEvent(() => { void refresh(); });
+  const offState = onAgentStateEvent(() => { void refresh(); });
+  const offHelpers = onHelperActivity(() => { void refresh(); });
+  stopStateEvents = () => { offState(); offHelpers(); };
 }
 
 function stop(): void {
