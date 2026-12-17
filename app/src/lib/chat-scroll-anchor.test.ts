@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { scrollOnBlockResize } from './chat-scroll-anchor';
+import { FOLLOW_SLACK_PX, readerFollowsBottom, scrollOnBlockResize } from './chat-scroll-anchor';
 
 const base = { interacting: false, stickToBottom: false, blockTop: 200, viewportTop: 0, delta: 120 };
+
+test('a click near the end is not "at the bottom": follow slack stays tight', () => {
+  assert.equal(readerFollowsBottom(0), true);
+  assert.equal(readerFollowsBottom(FOLLOW_SLACK_PX), true);
+  assert.equal(readerFollowsBottom(FOLLOW_SLACK_PX + 1), false);
+  assert.ok(FOLLOW_SLACK_PX <= 48, 'slack must stay narrow enough that a near-end link click is not overridden');
+});
 
 test('1. the reader uses the block: never re-pin the bottom, even when stuck to it', () => {
   assert.deepEqual(scrollOnBlockResize({ ...base, interacting: true, stickToBottom: true }), { kind: 'none' });

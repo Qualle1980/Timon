@@ -179,7 +179,7 @@ import {
   UI_DOCUMENT_RESOLVED_EVENT,
   type UiDocumentBlock,
 } from '@/lib/ui-documents';
-import { scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
+import { readerFollowsBottom, scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
 import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
 import { composerModelAlias } from '@/lib/composer-model-alias';
 import { TopBar } from '@/components/topbar';
@@ -799,14 +799,6 @@ function trunc(s: string, n: number) {
   const clean = s.replace(/\s+/g, ' ').trim();
   return clean.length > n ? clean.slice(0, n - 1) + '…' : clean;
 }
-
-/**
- * How far from the end the thread still counts as "being followed".
- *
- * Wide on purpose: a turn that just landed added a few lines, and the reader
- * who is watching it arrive has not decided to leave.
- */
-const FOLLOW_SLACK = 160;
 
 /**
  * Render a tool_use block from a claude assistant message into something
@@ -2446,7 +2438,7 @@ export function ChatClient({
       // A measurement, not a decision: it is taken even during the windows
       // the header logic below ignores. A programmatic autoscroll lands at
       // the bottom, which is exactly what this must then record.
-      stickToBottom.current = el.scrollHeight - top - el.clientHeight <= FOLLOW_SLACK;
+      stickToBottom.current = readerFollowsBottom(el.scrollHeight - top - el.clientHeight);
       // Programmatic autoscroll window: we touch nothing (the agent just
       // scrolled, it's not the user).
       if (now < programmaticUntil.current) return;
@@ -3707,7 +3699,7 @@ export function ChatClient({
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     // Wide margin: a streaming frame just added a few lines, we still
     // consider the user "at the bottom".
-    if (distanceToBottom > FOLLOW_SLACK) return;
+    if (!readerFollowsBottom(distanceToBottom)) return;
     programmaticUntil.current = performance.now() + 250;
     el.scrollTop = el.scrollHeight;
   }, [streamText]);
