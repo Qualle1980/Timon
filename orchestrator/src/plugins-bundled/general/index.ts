@@ -13,6 +13,7 @@ import { registerGeneralEvidenceRoutes } from './evidence-routes.js';
 import { registerGeneralPlanRoutes } from './plan-routes.js';
 import { registerBriefingRoutes } from './briefing-routes.js';
 import { registerPreviewRoutes } from './preview-routes.js';
+import { registerProjectDeleteRoutes } from './project-delete-routes.js';
 import { registerPathDeleteRoutes } from './path-delete-routes.js';
 import { registerOwnScratchRoutes } from './own-scratch-routes.js';
 import { registerLessonRoutes } from './lessons-routes.js';
@@ -36,6 +37,7 @@ export function apply(ctx: Context): void {
   registerBriefingRoutes(ctx.http.router());
   registerPreviewRoutes(ctx.http.router());
   registerPathDeleteRoutes(ctx.http.router());
+  registerProjectDeleteRoutes(ctx.http.router());
   registerOwnScratchRoutes(ctx.http.router());
   registerLessonRoutes(ctx.http.router());
   registerEvaluationRoutes(ctx.http.router());

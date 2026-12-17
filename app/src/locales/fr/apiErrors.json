@@ -807,6 +807,8 @@
     "own_scratch_list_failed": "La liste des restes n'a pas pu être établie.",
     "own_scratch_notice_not_found": "Aucun avis de restes à écarter.",
     "path_delete_invalid": "Cette demande de suppression est invalide : {detail}",
-    "path_delete_failed": "La suppression n'a pas pu être préparée."
+    "path_delete_failed": "La suppression n'a pas pu être préparée.",
+    "project_delete_invalid": "Cette demande de retrait de projets est invalide.",
+    "project_delete_failed": "Le retrait des projets n'a pas pu être préparé."
   }
 }

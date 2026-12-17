@@ -64,6 +64,23 @@ export const tools = [
     },
   },
   {
+    name: 'project_delete',
+    title: 'Remove projects',
+    description: 'General only. Ask on one approval card to remove registered projects and move their helper agents to agent trash while keeping learned lessons. '
+      + 'Working folders stay by default. Set delete_folders only when the person asks to move them to the Recycle Bin. '
+      + 'The card is the only confirmation. PROJECT-DELETE-ANSWER wakes you with the result for each project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slugs: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'string', minLength: 1, maxLength: 64 } },
+        delete_folders: { type: 'boolean', default: false },
+        reason: { type: 'string', minLength: 1, maxLength: 300 },
+      },
+      required: ['slugs', 'reason'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'general_plan_submit',
     title: 'Submit a General plan',
     description:
@@ -199,7 +216,7 @@ export const GENERAL_READ_TOOLS = Object.freeze([
 export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
 // The General's final word on a review (accept or send back, with its reason on record).
 export const REVIEW_TOOLS = Object.freeze(['review_decide']);
-export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'project_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -220,7 +237,7 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze([
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'project_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the
@@ -239,6 +256,9 @@ function pick(args, keys) {
 export const handlers = {
   async own_scratch_list(_args, { call }) {
     return await call('GET', '/api/general/own-scratch');
+  },
+  async project_delete(args, { call }) {
+    return await call('POST', '/api/general/project-delete', pick(args, ['slugs', 'delete_folders', 'reason']));
   },
   async path_delete(args, { call }) {
     return await call('POST', '/api/general/path-delete', pick(args, ['paths', 'reason']));

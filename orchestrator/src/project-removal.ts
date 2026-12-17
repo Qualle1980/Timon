@@ -7,6 +7,7 @@
  * a choice the caller makes explicitly, since deleting an agent destroys its
  * identity and memory.
  */
+import { setImmediate } from 'node:timers/promises';
 import { resolve } from 'node:path';
 import { deleteAgent, killRunningForAgent, listAgents, loadConfig, patchAgentConfig } from './agent.js';
 import { canonicalAgentName } from './agent-config.js';
@@ -50,10 +51,9 @@ function checkFate(slug: string, names: string[], fate: AgentsFate): void {
   }
 }
 
-export function removeProject(slug: string, fate?: AgentsFate): { agents: RemovedAgent[] } {
+function* removeAgents(slug: string, fate?: AgentsFate, requireTrash = false): Generator<RemovedAgent> {
   const names = agentsOfProject(slug);
   if (names.length && !fate) throw new ProjectHasAgentsError(slug, names);
-  const agents: RemovedAgent[] = [];
   if (fate && names.length) {
     checkFate(slug, names, fate);
     const oldCwd = readMeta(slug).cwd;
@@ -62,7 +62,7 @@ export function removeProject(slug: string, fate?: AgentsFate): { agents: Remove
       // A live process carries the old project and folder.
       killRunningForAgent(name);
       if (fate.mode === 'delete') {
-        deleteAgent(name);
+        deleteAgent(name, { requireTrash });
       } else {
         const cwd = loadConfig(name).cwd;
         if (fate.mode === 'move') {
@@ -74,11 +74,33 @@ export function removeProject(slug: string, fate?: AgentsFate): { agents: Remove
           patchAgentConfig(name, { project: undefined, ...(inferred ? { cwd: undefined } : {}) });
         }
       }
-      agents.push({ name, fate: fate.mode });
+      yield { name, fate: fate.mode };
     }
   }
+}
+
+function finishProjectRemoval(slug: string): void {
   deleteProject(slug);
   // The project's waiting proposals were rejected with it, in SQL: their cards go too.
   closeSettledMemoryProposalCards();
+}
+
+export function removeProject(slug: string, fate?: AgentsFate): { agents: RemovedAgent[] } {
+  const agents = [...removeAgents(slug, fate)];
+  finishProjectRemoval(slug);
+  return { agents };
+}
+
+export async function removeProjectInBatches(
+  slug: string,
+  recheck: (removed: readonly RemovedAgent[]) => void,
+): Promise<{ agents: RemovedAgent[] }> {
+  const agents: RemovedAgent[] = [];
+  for (const agent of removeAgents(slug, { mode: 'delete' }, true)) {
+    agents.push(agent);
+    await setImmediate();
+    recheck(agents);
+  }
+  finishProjectRemoval(slug);
   return { agents };
 }

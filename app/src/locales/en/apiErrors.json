@@ -875,6 +875,8 @@
     "review_outside_chain": "Reviews are created by Timon itself while the General integrates: {detail}",
     "path_delete_invalid": "This deletion request is invalid: {detail}",
     "path_delete_failed": "The deletion could not be prepared.",
+    "project_delete_invalid": "This project removal request is invalid.",
+    "project_delete_failed": "The project removal could not be prepared.",
     "own_scratch_list_failed": "The leftover list could not be built.",
     "own_scratch_notice_not_found": "No leftover notice to dismiss."
   }
