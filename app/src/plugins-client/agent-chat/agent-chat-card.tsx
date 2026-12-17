@@ -278,8 +278,10 @@ export function AgentChatCard({
             internal state (mission, messages, stream) would leak from one
             agent to the next. */}
         <div className="min-h-0 flex-1">
-          <Suspense fallback={null}>
-            {held ? null : (
+          <Suspense fallback={<p role="status" className="p-4 text-sm text-muted-foreground">{t('common.loading')}</p>}>
+            {held ? (
+              <p role="status" data-chat-holding="" className="p-4 text-sm text-muted-foreground">{t('common.loading')}</p>
+            ) : (
               <ChatClient
                 key={`${agent}:${blank.turn}`}
                 forcedAgent={agent}

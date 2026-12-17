@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils';
 import { HUD_SURFACE } from '@/components/cockpit/hud-surface';
 import { isZoneVisible, useCapabilities } from '@/lib/capabilities';
 import { useStoredLayout } from '@/hooks/use-stored-layout';
+import { layoutWhileUnknown } from '@/lib/keep-workspace-layout';
 import { workspaceRowHandover } from '@/lib/workspace-route';
 import { useWorkspaceLayout } from '@/components/workspace-layout-provider';
 import { t } from '@/lib/i18n';
@@ -308,13 +309,26 @@ export function WidgetHost({ children }: { children: React.ReactNode }) {
   // The top bar is on every page, but its cards live in each page's row: on a
   // page change the bar went empty for the seconds the new row took to answer.
   // Until it answers, the bar keeps the cards of the last row that did.
+  // The same for the board: when the workspace key is briefly null (or the row
+  // not yet known), returning to the cockpit painted an empty board for the
+  // whole resolve. Keep the last layout of THIS key; another key keeps only
+  // the top bar so another project's cards are never shown as current.
   const lastTopbar = useRef<WidgetLayout[]>([]);
+  const lastBoard = useRef<{ key: string; layout: WidgetLayout[] } | null>(null);
   const layout = useMemo(() => {
     const next = workspaceWidgets(stored, known, catalog.entries, workspace.view, chatZonesMounted);
-    if (!known) return lastTopbar.current;
+    const key = workspace.key;
+    if (!known) {
+      return [...layoutWhileUnknown({
+        key,
+        lastBoard: lastBoard.current,
+        lastTopbar: lastTopbar.current,
+      })];
+    }
     lastTopbar.current = next.filter((entry) => isTopbarZone(entry.rail));
+    if (key) lastBoard.current = { key, layout: next };
     return next;
-  }, [stored, known, catalog, workspace.view, chatZonesMounted]);
+  }, [stored, known, catalog, workspace.view, chatZonesMounted, workspace.key]);
 
   /**
    * The only write path of the placement. `op` receives the merged layout,

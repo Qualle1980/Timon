@@ -3,9 +3,10 @@
 import { useEffect, useState } from 'react';
 
 import { logoFallbackFor, logoUrlFor } from '@/app/multichat/types';
-import { isIconUrl } from '@/lib/project-visual';
 import { avatarModeOf, lookOfAgent } from '@/components/agent-avatar';
 import type { AgentLook } from '@/components/mascot/agent-look';
+import { sharedGet } from '@/lib/shared-read';
+import { isIconUrl } from '@/lib/project-visual';
 
 /** What the card needs of an agent: how to name it, how to picture it, and
  *  what to search it by. */
@@ -41,7 +42,9 @@ function useList<T>(url: string, key: string): T[] {
     let alive = true;
     void (async () => {
       try {
-        const r = await fetch(url, { cache: 'no-store' });
+        // Share overlapping reads with the rest of the page: a remount of the
+        // General's card (cockpit return) must not wait on a second agents GET.
+        const r = await sharedGet(url);
         if (!r.ok) return;
         const j = (await r.json()) as Record<string, unknown>;
         const value = j[key];
