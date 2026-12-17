@@ -34,7 +34,7 @@ test('/api/health names the service that answers', async () => {
     const res = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
-      ok: true, service: BRAND.id, instance: instanceId(HOME), packaged: false, workspace: false,
+      ok: true, service: BRAND.id, instance: instanceId(HOME), packaged: false, workspace: false, settled: false,
     });
     const desktopModule = new URL('../../../../desktop/src/health.ts', import.meta.url).href;
     const desktop = await import(desktopModule);
@@ -44,6 +44,7 @@ test('/api/health names the service that answers', async () => {
     // TODO #477: a daemon run from the sources says so, and the desktop reads it.
     assert.equal(health.packaged, false);
     assert.equal(health.workspace, false);
+    assert.equal(health.settled, false);
   } finally {
     server.close();
   }
