@@ -210,6 +210,7 @@ import {
   type DictationDraft,
 } from '@/lib/dictation/draft-contract';
 import { t as i18n } from '@/lib/i18n';
+import { bindStatusAfterRun, bindStatusWhenKept, emptyNoticeFor, type BindStatus } from './history-notice';
 import { regionalTag } from '@/lib/intl';
 import { BRAND } from '@/lib/brand';
 import { formatMsgTime } from '@/lib/message-time';
@@ -1900,6 +1901,8 @@ export function ChatClient({
   const freshStart = useRef(false);
   /** The project's chat could not be looked up. Not a blank chat: a send must not start one. */
   const [projectChatUnopened, setProjectChatUnopened] = useState(false);
+  /** Whether the history of the conversation being opened is still being read, was read, or could not be. */
+  const [bindStatus, setBindStatus] = useState<BindStatus>(initialFresh ? 'idle' : 'loading');
   /** Bumped by "try again": the bind effect looks the project's chat up once more. */
   const [projectLookupRound, setProjectLookupRound] = useState(0);
   /** "Try again" was pressed: what was written meanwhile is for the project's chat. */
@@ -3078,6 +3081,12 @@ export function ChatClient({
         optimisticUser.current = null;
       };
       clearView();
+      setBindStatus('loading');
+      /** The history could not be read: said so, unless a newer bind took over. */
+      const fail = (): false => {
+        if (bindGeneration.current === mine) setBindStatus('failed');
+        return false;
+      };
       const timer = startChatBind(missionId);
       /** Ends a bind: what is shown is this mission, live if it runs. */
       const settle = (detail: Record<string, unknown>, owner: string | null) => {
@@ -3094,6 +3103,7 @@ export function ChatClient({
         activeMissionId.current = missionId;
         pinMissionInUrl(missionId, owner);
         freshStart.current = false;
+        setBindStatus('ready');
         // A summary runs with no process registered yet: `running` is still
         // false, and the turn it leads to only reaches a stream already open.
         if (detail.running || preparing) openStream(missionId);
@@ -3112,7 +3122,7 @@ export function ChatClient({
             // Deleted, or no longer visible to this account.
             forgetChatMission(missionId);
             clearView();
-            return false;
+            return fail();
           }
           if (r.ok) {
             const body = await r.text();
@@ -3147,7 +3157,7 @@ export function ChatClient({
         if (bindGeneration.current !== mine) return false;
         if (!r.ok) {
           if (cached) clearView();
-          return false;
+          return fail();
         }
         const body = await r.text();
         const detail = JSON.parse(body);
@@ -3198,7 +3208,7 @@ export function ChatClient({
       } catch {
         /* best-effort */
         if (cached && bindGeneration.current === mine) clearView();
-        return false;
+        return fail();
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3252,6 +3262,7 @@ export function ChatClient({
     setMissionAgent(null);
     setCurrentSessionId(null);
     freshStart.current = true;
+    setBindStatus('idle');
     setProjectChatUnopened(false);
     // A conversation opened for a project tells the new thread about it again.
     contextSent.current = false;
@@ -3321,6 +3332,8 @@ export function ChatClient({
       // The agent list came late. The conversation on screen stays when the person already
       // typed, picked or sent in it, or when no project is open after all.
       const bound = activeMissionId.current !== null || freshStart.current;
+      // The run cancelled here may have been the one to end the loading; a rebind sets it again.
+      if (bound) setBindStatus((s) => bindStatusWhenKept(s, activeMissionId.current !== null));
       if (bound && (bindEngaged.current || !bindProject)) return leave;
       dropBind();
     }
@@ -3328,6 +3341,7 @@ export function ChatClient({
       setProjectChatUnopened(false);
       setMissionAgent(null);
       freshStart.current = true;
+      setBindStatus('idle');
       markConversationShown();
       void refreshMissions(); // populate the sidebar list without binding
       return leave;
@@ -3335,13 +3349,18 @@ export function ChatClient({
     // Already showing the requested mission — just refresh the sidebar list,
     // no need to rebind and re-replay the full event log.
     if (missionParam && activeMissionId.current === missionParam) {
+      setBindStatus('ready');
       void refreshMissions();
       return leave;
     }
+    setBindStatus('loading');
     (async () => {
       try {
         await bindInitialMission();
       } finally {
+        // Nothing to bind (no conversation yet, an empty list): not loading any more. A bind
+        // that ran has set its own outcome.
+        if (!cancelled) setBindStatus((s) => bindStatusAfterRun(s, freshStart.current));
         // Bound, empty or failed: the side panels may start either way.
         markConversationShown();
       }
@@ -6792,22 +6811,29 @@ export function ChatClient({
                   {i18n(purge.key, { days: purge.days })}
                 </p>
               )}
-              {!purge && messages.length === 0 && !thinking && (
-                <p className="my-12 text-center text-[12.5px] text-muted-foreground/70">
-                  {projectChatUnopened
-                    ? (
-                      <>
-                        {i18n('chatSurface.projectChatUnopened')}{' '}
-                        <button type="button" onClick={retryProjectLookup} className="underline underline-offset-2 hover:text-foreground">
-                          {i18n('chatSurface.projectChatRetry')}
-                        </button>
-                      </>
-                    )
-                    : freshStart.current
-                      ? i18n('chatSurface.newConversationEmpty')
-                      : i18n('chatSurface.missionEmpty', { agent: agent.name })}
-                </p>
-              )}
+              {!purge && messages.length === 0 && !thinking && (() => {
+                const notice = emptyNoticeFor({ bind: bindStatus, projectChatUnopened, freshStart: freshStart.current });
+                return (
+                  <p className="my-12 text-center text-[12.5px] text-muted-foreground/70">
+                    {notice === 'projectUnopened'
+                      ? (
+                        <>
+                          {i18n('chatSurface.projectChatUnopened')}{' '}
+                          <button type="button" onClick={retryProjectLookup} className="underline underline-offset-2 hover:text-foreground">
+                            {i18n('chatSurface.projectChatRetry')}
+                          </button>
+                        </>
+                      )
+                      : notice === 'loading'
+                        ? i18n('chatSurface.historyLoading')
+                        : notice === 'loadFailed'
+                          ? i18n('chatSurface.historyLoadFailed')
+                          : notice === 'newConversation'
+                            ? i18n('chatSurface.newConversationEmpty')
+                            : i18n('chatSurface.missionEmpty', { agent: agent.name })}
+                  </p>
+                );
+              })()}
               {(threadStart > 0 || hasOlderHistory) && (
                 <button
                   type="button"
