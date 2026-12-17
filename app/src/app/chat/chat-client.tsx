@@ -180,6 +180,7 @@ import {
   type UiDocumentBlock,
 } from '@/lib/ui-documents';
 import { scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
+import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
 import { TopBar } from '@/components/topbar';
 import { estConflitMicro, interdireVisualiseur, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
@@ -8294,7 +8295,7 @@ function PermissionCard({
           <span className="tabular-nums text-[11.5px] font-medium text-foreground">{agentName}</span>
           {!hideToolNoise && (
             <span className="rounded border border-[hsl(var(--warning)/0.3)] bg-[hsl(var(--warning)/0.08)] px-1.5 py-0.5 tabular-nums text-[10px] lowercase text-[hsl(var(--warning))]">
-              {i18n('chatSurface.permission')}
+              {i18n(permissionCardBadgeKey(perm.tool_name))}
             </span>
           )}
           <span className="text-[10.5px] tabular-nums text-muted-foreground/60">{msg.t}</span>
