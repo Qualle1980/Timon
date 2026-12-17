@@ -2,6 +2,7 @@
  * Every registered setting must have English and German copy in the app
  * locales, so the German UI does not fall back to the daemon's English text.
  */
+import './test-home.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';

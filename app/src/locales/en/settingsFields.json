@@ -899,7 +899,7 @@
     },
     "TIMON_VAULT_FOLDER_WEIGHTS": {
       "label": "Vault folder weights",
-      "description": "JSON list of {\"prefix\": \"folder/sub\", \"weight\": 1.1}: notes under a folder rank a little higher or lower. Weights are kept between 0.5 and 1.5. Empty: only inbox and archive folders count less."
+      "description": "JSON list of '{'\"prefix\": \"folder/sub\", \"weight\": 1.1'}': notes under a folder rank a little higher or lower. Weights are kept between 0.5 and 1.5. Empty: only inbox and archive folders count less."
     },
     "TIMON_LIVE_UPDATE_TASK": {
       "label": "Live update scheduled task",
@@ -907,7 +907,7 @@
     },
     "TIMON_LIVE_UPDATE_RESULT": {
       "label": "Live update result file",
-      "description": "Absolute path of the JSON file the live-update task writes ({state, detail, from, to, at}). Empty = no last result."
+      "description": "Absolute path of the JSON file the live-update task writes ('{'state, detail, from, to, at'}'). Empty = no last result."
     },
     "TIMON_PUBLISH_COMMAND": {
       "label": "Publish command argv",

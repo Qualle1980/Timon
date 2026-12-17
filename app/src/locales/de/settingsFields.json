@@ -899,7 +899,7 @@
     },
     "TIMON_VAULT_FOLDER_WEIGHTS": {
       "label": "Vault-Ordnergewichte",
-      "description": "JSON-Liste von {\"prefix\": \"folder/sub\", \"weight\": 1.1}: Notizen unter einem Ordner liegen etwas höher oder niedriger. Gewichte bleiben zwischen 0,5 und 1,5. Leer: nur Inbox- und Archivordner zählen weniger."
+      "description": "JSON-Liste von '{'\"prefix\": \"folder/sub\", \"weight\": 1.1'}': Notizen unter einem Ordner liegen etwas höher oder niedriger. Gewichte bleiben zwischen 0,5 und 1,5. Leer: nur Inbox- und Archivordner zählen weniger."
     },
     "TIMON_LIVE_UPDATE_TASK": {
       "label": "Geplante Aufgabe für Live-Update",
@@ -907,7 +907,7 @@
     },
     "TIMON_LIVE_UPDATE_RESULT": {
       "label": "Ergebnisdatei des Live-Updates",
-      "description": "Absoluter Pfad der JSON-Datei, die die Live-Update-Aufgabe schreibt ({state, detail, from, to, at}). Leer = kein letztes Ergebnis."
+      "description": "Absoluter Pfad der JSON-Datei, die die Live-Update-Aufgabe schreibt ('{'state, detail, from, to, at'}'). Leer = kein letztes Ergebnis."
     },
     "TIMON_PUBLISH_COMMAND": {
       "label": "Publish-Befehl argv",
