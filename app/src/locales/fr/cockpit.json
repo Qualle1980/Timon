@@ -121,6 +121,7 @@
         "summary": "{count, plural, one {# reste} other {# restes}}, {size}",
         "folder": "dossier",
         "file": "fichier",
+        "sizeUnknown": "taille non mesurée",
         "askGeneral": "Demander au Général",
         "dismiss": "Écarter"
       }

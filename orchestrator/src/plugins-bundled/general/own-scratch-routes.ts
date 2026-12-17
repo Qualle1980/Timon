@@ -60,7 +60,8 @@ function liveForgotten() {
   if (!notice || notice.dismissed) return null;
   const still = notice.entries.filter((e) => existsSync(e.path));
   if (still.length === 0) return null;
-  const bytes = still.reduce((sum, e) => sum + e.bytes, 0);
+  // Only measured sizes enter the total; an unmeasured entry must not count as 0 bytes.
+  const bytes = still.reduce((sum, e) => (e.sizeMeasured ? sum + e.bytes : sum), 0);
   return {
     listedAt: notice.listedAt,
     workDir: notice.workDir,
@@ -75,6 +76,7 @@ function liveForgotten() {
       forgottenBytes: bytes,
       recentCount: 0,
       truncated: false,
+      undecidedCount: 0,
     }),
     entries: still,
   };

@@ -134,6 +134,7 @@
         "summary": "{count, plural, one {# Rest} other {# Reste}}, {size}",
         "folder": "Ordner",
         "file": "Datei",
+        "sizeUnknown": "Größe nicht gemessen",
         "askGeneral": "Den General fragen",
         "dismiss": "Weglegen"
       }

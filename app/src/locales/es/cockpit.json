@@ -71,6 +71,7 @@
         "summary": "{count, plural, one {# resto} other {# restos}}, {size}",
         "folder": "carpeta",
         "file": "archivo",
+        "sizeUnknown": "tamaño no medido",
         "askGeneral": "Preguntar al General",
         "dismiss": "Descartar"
       }

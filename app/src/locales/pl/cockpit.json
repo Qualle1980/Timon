@@ -71,6 +71,7 @@
         "summary": "{count, plural, one {# pozostałość} other {# pozostałości}}, {size}",
         "folder": "folder",
         "file": "plik",
+        "sizeUnknown": "rozmiar niezmierzony",
         "askGeneral": "Zapytaj Generała",
         "dismiss": "Odrzuć"
       }

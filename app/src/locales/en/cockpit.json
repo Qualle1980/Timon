@@ -129,6 +129,7 @@
         "summary": "{count, plural, one {# leftover} other {# leftovers}}, {size}",
         "folder": "folder",
         "file": "file",
+        "sizeUnknown": "size not measured",
         "askGeneral": "Ask the General",
         "dismiss": "Dismiss"
       }

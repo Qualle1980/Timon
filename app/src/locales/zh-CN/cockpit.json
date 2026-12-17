@@ -66,6 +66,7 @@
         "summary": "{count, plural, other {# 项残留}}，{size}",
         "folder": "文件夹",
         "file": "文件",
+        "sizeUnknown": "未测大小",
         "askGeneral": "请将军处理",
         "dismiss": "忽略"
       }

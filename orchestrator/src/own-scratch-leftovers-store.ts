@@ -70,6 +70,7 @@ function parseEntries(raw: string): OwnScratchEntry[] {
       if (row.kind !== 'file' && row.kind !== 'directory') continue;
       if (row.age !== 'recent' && row.age !== 'forgotten') continue;
       if (typeof row.under !== 'string') continue;
+      const sizeMeasured = row.sizeMeasured !== false;
       out.push({
         path: row.path,
         name: row.name,
@@ -77,6 +78,7 @@ function parseEntries(raw: string): OwnScratchEntry[] {
         files: typeof row.files === 'number' ? row.files : 0,
         dirs: typeof row.dirs === 'number' ? row.dirs : 0,
         bytes: typeof row.bytes === 'number' ? row.bytes : 0,
+        sizeMeasured,
         empty: row.empty === true,
         mtimeMs: typeof row.mtimeMs === 'number' ? row.mtimeMs : 0,
         age: row.age,
