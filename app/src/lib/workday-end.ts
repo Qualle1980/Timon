@@ -124,6 +124,7 @@ export function panelRun(status: WorkdayEndStatus | null | undefined): WorkdayRu
 const REASONS: ReadonlyArray<[RegExp, string]> = [
   [/TIMON_EVALUATION_ENABLED|evaluation_judge is not in/, 'judgeOff'],
   [/^nothing to judge/, 'nothingToJudge'],
+  [/^daily limit of model opinions reached/, 'judgeLimit'],
   [/TIMON_WORKDAY_CLI_UPDATE_TASK is empty/, 'updateTaskNotSet'],
   [/interrupted by daemon restart/, 'interrupted'],
   [/^cancelled$/, 'cancelled'],

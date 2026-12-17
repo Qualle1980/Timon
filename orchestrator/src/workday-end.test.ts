@@ -23,6 +23,7 @@ invalidateSettingsCache();
 const {
   cancelWorkdayEnd,
   defaultAdvanceBackupNextRun,
+  emptyJudgeDetail,
   getWorkdayRun,
   isWorkdayEndDispatchHeld,
   latestWorkdayRun,
@@ -769,4 +770,9 @@ test('9: the judge is told to stop at the step time limit', async () => {
   assert.equal(hooksSeen!.stopped(), true);
   release();
   await flush();
+});
+
+test('9: an unasked judge step names the daily limit and does not claim that nothing waited', () => {
+  assert.match(emptyJudgeDetail({ today: 10, cap: 10 }), /^daily limit of model opinions reached/);
+  assert.match(emptyJudgeDetail({ today: 3, cap: 10 }), /^nothing to judge/);
 });

@@ -123,5 +123,6 @@ test('stepReasonKey knows the daemon reasons and nothing else', () => {
   assert.equal(key('TIMON_WORKDAY_CLI_UPDATE_TASK is empty'), 'updateTaskNotSet');
   assert.equal(key('interrupted by daemon restart'), 'interrupted');
   assert.equal(key('nothing to judge: no finished job or run waits for an opinion'), 'nothingToJudge');
+  assert.equal(key('daily limit of model opinions reached (10 of 10): not asked'), 'judgeLimit');
   assert.equal(key('Exited with code 1: boom'), null);
 });

@@ -80,6 +80,7 @@
       "reasons": {
         "judgeOff": "Bewertung durch das Modell ist aus",
         "nothingToJudge": "Nichts zu bewerten: Es wartete kein Auftrag, kein Lauf und keine Regel",
+        "judgeLimit": "Tageslimit für Bewertungen durch das Modell ist erreicht",
         "updateTaskNotSet": "Keine Update-Aufgabe eingerichtet",
         "interrupted": "Lauf unterbrochen (TIMON wurde neu gestartet)",
         "cancelled": "Abgebrochen",
