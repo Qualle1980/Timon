@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, renameSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -60,6 +60,7 @@ const { watchLessons } = await import('./lessons.js');
 const { judgeFinishedJobs } = await import('./evaluation.js');
 const { recordRulesShown } = await import('./lesson-patterns.js');
 
+const IDLE_VAULT = mkdtempSync(join(tmpdir(), 'timon-idle-vault-'));
 const configure = (values: Record<string, string>): void => {
   for (const [key, value] of Object.entries(values)) setSetting(key, value);
   invalidateSettingsCache();
@@ -71,7 +72,7 @@ configure({
   TIMON_MEMORY_SYNTH_HOUR: '0', TIMON_MEMORY_SYNTH_WINDOW_H: '24', TIMON_MEMORY_SYNTH_MIN_FACTS: '1',
   TIMON_DREAM_MIN_PRIORITY: '0', TIMON_DREAM_OPP_MAX: '1', TIMON_MISSION_TITLE_MODEL: 'claude:haiku',
   // A lesson candidate needs a vault to be stored in, and a vault never sits inside the home.
-  TIMON_LESSONS_ENABLED: '1', TIMON_VAULT_PATH: mkdtempSync(join(tmpdir(), 'timon-idle-vault-')),
+  TIMON_LESSONS_ENABLED: '1', TIMON_VAULT_PATH: IDLE_VAULT,
 });
 for (const name of ['idle.chat', 'idle.worker', 'TIMON.librarian']) {
   upsertAgent({
@@ -90,6 +91,10 @@ function freshProviders(): void {
 function seed(): { chat: string; taskMission: string; failingTask: string } {
   dbApi.upsertProject('idle-project', { kind: 'product', status: 'active', speech: 'ship it' });
   db.prepare(`UPDATE projects SET score_updated_at = NULL, revenue_potential = 90, progress = 50 WHERE slug = 'idle-project'`).run();
+  // The opportunity hunt starts from the objectives and the ideas folder: with neither it asks nothing.
+  const ideas = join(IDLE_VAULT, 'wiki', 'idees');
+  mkdirSync(ideas, { recursive: true });
+  writeFileSync(join(ideas, 'an-idea.md'), 'A small tool for tidy invoices.\n');
   db.prepare('DELETE FROM learnings').run();
   dbApi.insertLearning({ project: 'idle-project', kind: 'decision', text: `A fact ${randomUUID()}.` });
   const chat = randomUUID();

@@ -22,11 +22,18 @@ import { getRole } from './agent-roles.js';
 import { settingBool, settingNum, settingStr } from './settings.js';
 import { oneShotTarget } from './backends/index.js';
 import {
+  BackgroundCallWithdrawnError,
   backgroundCallAllowed,
   countedOneShot,
   type ModelCallRequester,
   type NightlyJobClock,
 } from './background-model-calls.js';
+import {
+  catchUpDue,
+  holdNightlyJob,
+  markPassAttempt,
+  markPassSucceeded,
+} from './nightly-passes.js';
 
 const MAX_DECISIONS = 24;
 const TICK_MS = 30 * 60_000; // checks the window every 30 min
@@ -239,11 +246,18 @@ export function storeCuration(
   })();
 }
 
+/** What curating one scope came to. */
+type ScopeResult =
+  | { kind: 'too_few' }
+  | { kind: 'not_allowed' }
+  | { kind: 'failed' }
+  | { kind: 'answered'; proposals: number };
+
 /** Curation of a scope (null slug = cross-project → global rules). */
-async function curateProject(slug: string | null, requestedBy: ModelCallRequester): Promise<void> {
+async function curateProject(slug: string | null, requestedBy: ModelCallRequester): Promise<ScopeResult> {
   const all = dbApi.listRawLearnings(slug);
-  if (all.length < settingNum('TIMON_MEMORY_SYNTH_MIN_FACTS')) return;
-  if (requestedBy !== 'person' && !backgroundCallAllowed('memory_synth')) return;
+  if (all.length < settingNum('TIMON_MEMORY_SYNTH_MIN_FACTS')) return { kind: 'too_few' };
+  if (requestedBy !== 'person' && !backgroundCallAllowed('memory_synth')) return { kind: 'not_allowed' };
   const rows = all.slice(0, settingNum('TIMON_MEMORY_SYNTH_MAX_FACTS'));
   const label = slug ?? '(global)';
   const scope: 'project' | 'global' = slug ? 'project' : 'global';
@@ -269,7 +283,7 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
       oneShotPrompt(name, cfg, userMsg, CURATOR_SYSTEM_PROMPT, undefined, undefined, beforeLaunch));
   } catch (err) {
     console.warn(`[memory-curate] ${label}: extraction failed — ${(err as Error).message}`);
-    return;
+    return err instanceof BackgroundCallWithdrawnError ? { kind: 'not_allowed' } : { kind: 'failed' };
   }
   const decisions = parseDecisions(out);
 
@@ -277,12 +291,12 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
   const stats = storeCuration(rows, decisions, scope, slug, null, existing, runId);
   if (decisions.length === 0) {
     console.log(`[memory-curate] ${label}: ${rows.length} facts analysed, 0 decision`);
-    return;
+    return { kind: 'answered', proposals: 0 };
   }
 
   if (stats.proposed === 0 && stats.rejected === decisions.length) {
     console.log(`[memory-curate] ${label}: ${rows.length} facts → all rejected (${stats.rejected})`);
-    return;
+    return { kind: 'answered', proposals: 0 };
   }
   // Digest: proposals wait for a person on /memory.
   if (stats.proposed > 0) {
@@ -298,18 +312,87 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
     });
   }
   console.log(`[memory-curate] ${label}: ${rows.length} facts → ${stats.proposed} proposed, ${stats.rejected} reject`);
+  return { kind: 'answered', proposals: stats.proposed };
+}
+
+export type SynthesisControl = {
+  /** Asked between two calls: true ends the pass before the next one. */
+  stopped?: () => boolean;
+  /** Pause between two calls; the setting when absent. */
+  spacingMs?: number;
+  /** Told after every scope, so a caller that gives up on the pass still knows how far it got. */
+  onProgress?: (p: SynthesisOutcome) => void;
+};
+
+export type SynthesisOutcome = {
+  /** Another pass of the job was running: nothing was done. */
+  busy: boolean;
+  /** Scopes holding raw facts at the start. */
+  scopes: number;
+  /** Scopes with too few facts to ask about. */
+  tooFew: number;
+  /** Scopes the permission refused (background passes only). */
+  notAllowed: number;
+  /** Calls started, failed ones among them. */
+  calls: number;
+  failed: number;
+  proposals: number;
+  /** Scopes that got at least one proposal. */
+  projects: number;
+  /** The pass ended before it was done because `stopped` said so. */
+  stoppedEarly: boolean;
+};
+
+/** A pass did its work: it was not refused or cut short, and not every call failed. */
+export function synthesisPassSucceeded(o: SynthesisOutcome): boolean {
+  if (o.busy || o.stoppedEarly || o.notAllowed > 0) return false;
+  return !(o.calls > 0 && o.failed === o.calls);
+}
+
+export async function runSynthesisPassDetailed(
+  requestedBy: ModelCallRequester = 'background',
+  control: SynthesisControl = {},
+): Promise<SynthesisOutcome> {
+  const outcome: SynthesisOutcome = {
+    busy: false, scopes: 0, tooFew: 0, notAllowed: 0, calls: 0, failed: 0, proposals: 0, projects: 0, stoppedEarly: false,
+  };
+  const release = requestedBy === 'person' ? () => { /* a person's own request is not queued behind a timer */ } : holdNightlyJob('memory');
+  if (!release) return { ...outcome, busy: true };
+  try {
+    const slugs = dbApi.projectsWithRawLearnings();
+    outcome.scopes = slugs.length;
+    if (!slugs.length) { markPassSucceeded('memory'); return outcome; }
+    console.log(`[memory-curate] nightly pass: ${slugs.length} target(s) with raw facts`);
+    const spacing = control.spacingMs ?? settingNum('TIMON_MEMORY_SYNTH_SPACING_MS');
+    for (const [i, slug] of slugs.entries()) {
+      if (control.stopped?.()) { outcome.stoppedEarly = true; break; }
+      let result: ScopeResult;
+      try { result = await curateProject(slug, requestedBy); } catch (err) {
+        console.error(`[memory-curate] error ${slug ?? '(global)'}: ${(err as Error).message}`);
+        result = { kind: 'failed' };
+      }
+      if (result.kind === 'too_few') outcome.tooFew++;
+      else if (result.kind === 'not_allowed') outcome.notAllowed++;
+      else {
+        outcome.calls++;
+        if (result.kind === 'failed') outcome.failed++;
+        else if (result.proposals > 0) { outcome.proposals += result.proposals; outcome.projects++; }
+      }
+      control.onProgress?.({ ...outcome });
+      // Credit spacing, only after a call and only when another scope follows.
+      const madeCall = result.kind === 'answered' || result.kind === 'failed';
+      if (madeCall && i < slugs.length - 1 && !control.stopped?.()) await delay(spacing);
+    }
+    if (!outcome.stoppedEarly && control.stopped?.()) outcome.stoppedEarly = true;
+    if (synthesisPassSucceeded(outcome)) markPassSucceeded('memory');
+    return outcome;
+  } finally {
+    release();
+  }
 }
 
 async function runSynthesisPass(requestedBy: ModelCallRequester = 'background'): Promise<void> {
-  const slugs = dbApi.projectsWithRawLearnings();
-  if (!slugs.length) return;
-  console.log(`[memory-curate] nightly pass: ${slugs.length} target(s) with raw facts`);
-  for (const slug of slugs) {
-    try { await curateProject(slug, requestedBy); } catch (err) {
-      console.error(`[memory-curate] error ${slug ?? '(global)'}: ${(err as Error).message}`);
-    }
-    await delay(settingNum('TIMON_MEMORY_SYNTH_SPACING_MS')); // credit spacing
-  }
+  await runSynthesisPassDetailed(requestedBy);
 }
 
 export function startMemorySynthesizer(deps: NightlyJobClock = {}): () => void {
@@ -327,8 +410,11 @@ export function startMemorySynthesizer(deps: NightlyJobClock = {}): () => void {
     const day = now.toISOString().slice(0, 10);
     const h = now.getHours();
     if (day === lastRunDay) return;
-    if (h < settingNum('TIMON_MEMORY_SYNTH_HOUR') || h >= settingNum('TIMON_MEMORY_SYNTH_HOUR') + settingNum('TIMON_MEMORY_SYNTH_WINDOW_H')) return;
+    const inWindow = h >= settingNum('TIMON_MEMORY_SYNTH_HOUR') && h < settingNum('TIMON_MEMORY_SYNTH_HOUR') + settingNum('TIMON_MEMORY_SYNTH_WINDOW_H');
+    // Outside the night window only the catch-up may start a pass (the PC was off at night).
+    if (!inWindow && !catchUpDue('memory', now.getTime(), day, deps.catchUp)) return;
     lastRunDay = day;
+    markPassAttempt('memory', day);
     runSynthesisPass('background').catch((err) => console.error(`[memory-curate] pass failed: ${(err as Error).message}`));
   };
   const timer = setInt(tick, tickMs);
