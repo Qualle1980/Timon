@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { PACKAGED_DEFAULTS } from './config.js';
@@ -144,7 +144,7 @@ test('TIM-0162: a Linux x64 package ships pty.node, built for the glibc it promi
   const hooks = readFileSync(join(root, 'scripts', 'release-hooks.mjs'), 'utf8');
   assert.match(hooks, /assertPackagedLinuxNatives\(app, resources, platform\)/, 'afterPack checks what electron-builder packed');
 
-  const native = await import(join(root, 'scripts', 'native-linux.mjs')) as {
+  const native = await import(pathToFileURL(join(root, 'scripts', 'native-linux.mjs')).href) as {
     GLIBC_FLOOR: string; LINUX_PACKAGE_NATIVES: readonly string[];
   };
   assert.ok(native.LINUX_PACKAGE_NATIVES.includes(join('orchestrator', 'node_modules', 'node-pty', 'build', 'Release', 'pty.node')));

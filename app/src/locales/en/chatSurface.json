@@ -11,6 +11,8 @@
     "elapsed": "Elapsed: {duration}",
     "newConversationEmpty": "New conversation. Type a message to start.",
     "missionEmpty": "No messages in this mission — start the conversation with {agent}.",
+    "historyLoading": "Loading…",
+    "historyLoadFailed": "This conversation could not be loaded. Open it again to retry.",
     "projectChatUnopened": "This project's chat could not be opened. Try again.",
     "projectChatRetry": "Try again",
     "sendOutcomeUnknown": "The connection broke while sending. Your message may have arrived: check the conversation before you send it again.",

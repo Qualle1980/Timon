@@ -150,6 +150,9 @@
         "checkNoArchive": "Rien à vérifier : la sauvegarde ne s’est pas terminée",
         "checkMissing": "L’archive est absente ou vide"
       },
+      "unsavedShow": "Afficher le détail de {count, plural, one {# projet} other {# projets}}",
+      "unsavedShowUnreadable": "Afficher le détail de {count, plural, one {# projet} other {# projets}}, {unreadable} illisible(s)",
+      "unsavedHide": "Masquer le détail",
       "unsavedLine": {
         "unreadable": "{slug} : n’a pas pu être lu",
         "noRemote": "{slug} : {files, plural, one {# fichier} other {# fichiers}} non validé, pas de dépôt distant",

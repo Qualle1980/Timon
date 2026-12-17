@@ -252,3 +252,14 @@ export function stepReasons(step: WorkdayStep): StepReason[] {
 export function stepReasonKey(step: WorkdayStep): string | null {
   return stepReasons(step)[0]?.key ?? null;
 }
+
+/**
+ * The count line above the folded project list of the `unsaved` step. A project that could
+ * not be read is counted on its own: it is never part of "saved", and the folded list must
+ * not hide it. Null when the step lists no project.
+ */
+export function unsavedSummary(step: WorkdayStep): { total: number; unreadable: number } | null {
+  const projects = step.result?.unsaved?.projects ?? [];
+  if (projects.length === 0) return null;
+  return { total: projects.length, unreadable: projects.filter((p) => p.state === 'unreadable').length };
+}

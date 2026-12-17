@@ -4,6 +4,7 @@
  * `npm test -- src/lib/workday-end.test.ts`
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { lookup, readLocaleDictionary } from '../../scripts/build-locales.mjs';
@@ -20,6 +21,7 @@ import {
   runDurationMs,
   shouldShowMorningReport,
   stepCountLabel,
+  unsavedSummary,
   type WorkdayRun,
   type WorkdayStep,
 } from './workday-end';
@@ -229,5 +231,47 @@ test('every thinking reason and step label reads in de, en and fr with the same 
         for (const value of Object.values(reason.vars)) assert.match(text, new RegExp(`\\b${value}\\b`), `${tag}: ${key} shows ${value}`);
       }
     }
+  }
+});
+
+test('the unsaved step folds to a count; an unreadable project stays in it and is never saved', () => {
+  const unsaved = (projects: NonNullable<NonNullable<WorkdayStep['result']>['unsaved']>['projects']): WorkdayStep =>
+    step({ id: 'unsaved', state: 'done', result: { unsaved: { checked: projects.length, projects } } });
+  assert.equal(unsavedSummary(step({ id: 'unsaved', state: 'done' })), null);
+  assert.equal(unsavedSummary(unsaved([])), null);
+  assert.deepEqual(unsavedSummary(unsaved([
+    { slug: 'a', state: 'unsaved', uncommitted: 2, unpushed: 0, noRemote: false },
+    { slug: 'b', state: 'unreadable', uncommitted: 0, unpushed: null, noRemote: false },
+    { slug: 'c', state: 'unreadable', uncommitted: 0, unpushed: null, noRemote: true },
+  ])), { total: 3, unreadable: 2 });
+});
+
+test('the Feierabend box and the morning report stay inside the window; only the step list scrolls', () => {
+  const source = readFileSync(join(process.cwd(), 'src', 'components', 'cockpit', 'workday-end-panel.tsx'), 'utf8');
+  // Both boxes share one frame with a height bound to the window and a column layout.
+  assert.match(source, /BOX_CLASS = '[^']*max-h-\[calc\(100dvh-[\d.]+rem\)\][^']*flex-col/);
+  assert.equal((source.match(/\$\{BOX_CLASS\}/g) ?? []).length, 2);
+  // The title row never shrinks away; the list is the one scrolling part, in both boxes.
+  assert.match(source, /HEAD_CLASS = '[^']*shrink-0/);
+  assert.match(source, /LIST_CLASS = 'min-h-0[^']*overflow-y-auto/);
+  assert.equal((source.match(/className=\{HEAD_CLASS\}/g) ?? []).length, 2);
+  assert.equal((source.match(/className=\{LIST_CLASS\}/g) ?? []).length, 2);
+  // The folded details are a real button with its state, and the open state lives in the row.
+  assert.match(source, /aria-expanded=\{open\}/);
+  assert.match(source, /const \[open, setOpen\] = useState\(false\)/);
+});
+
+test('the folded-details texts read in en, de and fr with the numbers', () => {
+  const root = join(process.cwd(), 'src', 'locales');
+  for (const tag of ['en', 'de', 'fr']) {
+    const dictionary = readLocaleDictionary(join(root, tag));
+    const layer = { tag, dictionary };
+    for (const key of ['unsavedShow', 'unsavedShowUnreadable', 'unsavedHide']) {
+      const path = `maintenance.workdayEnd.${key}`;
+      assert.equal(typeof lookup(dictionary, path), 'string', `${tag}: ${path}`);
+      const text = translate([layer], path, { count: 7, unreadable: 3 }) ?? '';
+      assert.ok(text.length > 0 && !/[{}]/.test(text), `${tag}: ${path} renders: ${text}`);
+    }
+    assert.match(translate([layer], 'maintenance.workdayEnd.unsavedShowUnreadable', { count: 7, unreadable: 3 }) ?? '', /\b3\b/);
   }
 });

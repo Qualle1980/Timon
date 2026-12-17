@@ -674,6 +674,8 @@ for (const platform of ['win32', 'darwin', 'linux']) {
         originOf: () => 'http://127.0.0.1', probeHealth: async () => ({ ok: true }),
         isTimon: () => true, daemonUp: false, tray: {},
         trayWanted: () => true,
+        // An outside watcher starting the daemon is its own branch (`tray-wanted.test.ts`); here the app starts it.
+        daemonStartedOutside: () => false, OUTSIDE_BOOT_BUDGET_MS: 0,
         buildTray: () => { calls.push('tray'); },
         completeApprovedUpdate: async () => { if (pending) calls.push('ready'); context.updateWindow = null; },
         showWindow: () => { calls.push('window'); }, rearmAppIfDown: () => { calls.push('rearm'); }, noteDesktopOpened: () => {}, snapshotFailure: () => null, unshownSnapshotWarning: () => null,
