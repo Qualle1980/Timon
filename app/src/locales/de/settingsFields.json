@@ -773,13 +773,13 @@
       "description": "Obergrenze der Missionen für eine Wurzelaufgabe (einschließlich Review, Iteration und erneuter Einreihung). 0 = aus. Unbeaufsichtigte Läufe dürfen sie anheben; eine Person darf sie weiter anheben."
     },
     "TIMON_TASK_BUDGET_MAX_WALL_MS": {
-      "label": "Aufgabenbudget: max. Wandzeit",
-      "description": "Obergrenze der Wanduhrzeit, summiert über jede Mission einer Wurzelaufgabe. 0 = aus.",
+      "label": "Aufgabenbudget: max. Laufzeit",
+      "description": "Obergrenze der tatsächlich vergangenen Zeit, zusammengezählt über alle Missionen einer Wurzelaufgabe. 0 = aus.",
       "unit": "ms"
     },
     "TIMON_TASK_BUDGET_MAX_TURNS": {
       "label": "Aufgabenbudget: max. Runden",
-      "description": "Obergrenze der beendeten Runden über jede Mission einer Wurzelaufgabe. 0 = aus."
+      "description": "Obergrenze der beendeten Runden über alle Missionen einer Wurzelaufgabe. 0 = aus."
     },
     "TIMON_TASK_BUDGET_MAX_CHILDREN_PER_MISSION": {
       "label": "Aufgabenbudget: max. Kindmissionen je Mission",
@@ -898,40 +898,40 @@
       "description": "Wie der Vault durchsucht wird. index: ein Volltextindex neben Timons Daten, neu aufgebaut, wann immer er gelöscht wird. scan: liest bei jeder Suche jede Notiz, gleiche Rangfolge. legacy: die frühere Suche, jedes Wort muss vorkommen und nichts wird gerankt."
     },
     "TIMON_VAULT_FOLDER_WEIGHTS": {
-      "label": "Vault-Ordnergewichte",
+      "label": "Gewichtung der Vault-Ordner",
       "description": "JSON-Liste von '{'\"prefix\": \"folder/sub\", \"weight\": 1.1'}': Notizen unter einem Ordner liegen etwas höher oder niedriger. Gewichte bleiben zwischen 0,5 und 1,5. Leer: nur Inbox- und Archivordner zählen weniger."
     },
     "TIMON_LIVE_UPDATE_TASK": {
       "label": "Geplante Aufgabe für Live-Update",
-      "description": "Name der Windows-Aufgabenplanung, den die nur für Personen bestimmte Live-Update-Route ausführt (`schtasks /Run /TN`). Leer = Funktion aus."
+      "description": "Name der geplanten Windows-Aufgabe, die das Live-Update startet; nur eine Person kann es auslösen (`schtasks /Run /TN`). Leer = Funktion aus."
     },
     "TIMON_LIVE_UPDATE_RESULT": {
       "label": "Ergebnisdatei des Live-Updates",
       "description": "Absoluter Pfad der JSON-Datei, die die Live-Update-Aufgabe schreibt ('{'state, detail, from, to, at'}'). Leer = kein letztes Ergebnis."
     },
     "TIMON_PUBLISH_COMMAND": {
-      "label": "Publish-Befehl argv",
+      "label": "Befehl zum Hochladen (argv)",
       "description": "JSON-Array von argv für den kontrollierten Publish-Helfer (z. B. [\"python\",\"-I\",\"C:/Users/…/controlled_publish.py\"]). Leer = Funktion aus."
     },
     "TIMON_PUBLISH_CHECK_COMMAND": {
-      "label": "Publish-Prüfbefehl argv",
+      "label": "Prüfbefehl vor dem Hochladen (argv)",
       "description": "JSON-Array von argv, das vor dem Veröffentlichen ausgeführt wird, mit dem Worktree als letztem Argument. Leer = keine Vorprüfung."
     },
     "TIMON_PUBLISH_CHECK_TIMEOUT_MS": {
-      "label": "Zeitlimit der Publish-Prüfung",
+      "label": "Zeitlimit der Prüfung vor dem Hochladen",
       "description": "Millisekunden, die die Publish-Vorprüfung laufen darf, bevor sie beendet wird (Standard 45 min, zwischen 5 und 120 min). Nur Umgebung oder timon.config.json."
     },
     "TIMON_MERGE_COMMAND": {
-      "label": "Merge-Befehl argv",
+      "label": "Befehl zum Mergen (argv)",
       "description": "JSON-Array von argv für den kontrollierten Merge-Helfer. Leer = Funktion aus."
     },
     "TIMON_WORKDAY_END_TASK": {
       "label": "Geplante Aufgabe der Feierabend-Wache",
-      "description": "Name der Windows-Aufgabenplanung, den die nur für Personen bestimmte Feierabend-Route startet, nachdem sie den Wachvertrag geschrieben hat (`schtasks /Run /TN`). Leer = Funktion aus."
+      "description": "Name der geplanten Windows-Aufgabe, die den Feierabend überwacht. Timon startet sie, nachdem es die Datei für die Wache geschrieben hat; nur eine Person kann das auslösen (`schtasks /Run /TN`). Leer = Funktion aus."
     },
     "TIMON_WORKDAY_CLI_UPDATE_TASK": {
       "label": "Geplante Aufgabe für CLI-Update am Feierabend",
-      "description": "Name der Windows-Aufgabenplanung, den der Feierabend-Lauf für den CLI-Update-Schritt startet und auf den er wartet. Leer = dieser Schritt entfällt."
+      "description": "Name der geplanten Windows-Aufgabe, die der Feierabend-Lauf für das CLI-Update startet und auf die er wartet. Leer = dieser Schritt entfällt."
     },
     "TIMON_COMPOSE_PROJECT": {
       "label": "Docker-Compose-Projektname",
