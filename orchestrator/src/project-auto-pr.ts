@@ -87,6 +87,22 @@ async function githubRemote(run: Runner): Promise<{ remote: string; url: string 
   return null;
 }
 
+/**
+ * The GitHub repository (`owner/name`) of the git folder `cwd` and the remote it was found through, or null
+ * when the folder is not a git repository or has no github.com remote. Reads only; never throws.
+ */
+export async function githubRemoteOf(
+  cwd: string, git: (cwd: string, args: string[]) => Promise<ExecResult> = hostGit,
+): Promise<{ remote: string; url: string; repo: string } | null> {
+  const run: Runner = async (args) => {
+    try { return await git(cwd, args); } catch { return null; }
+  };
+  if ((await read(run, ['rev-parse', '--is-inside-work-tree'])) !== 'true') return null;
+  const found = await githubRemote(run);
+  const repo = found ? githubRepoFromUrl(found.url) : null;
+  return found && repo ? { ...found, repo } : null;
+}
+
 /** The branch the pull requests target: the remote's default branch as the
  *  clone recorded it, else the branch checked out, else the default `main`. */
 async function targetBranch(run: Runner, remote: string): Promise<string> {

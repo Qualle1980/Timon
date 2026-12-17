@@ -68,6 +68,7 @@ import { proposeAskContributor, proposeBranchUpdate } from './forge-branch-api';
 import { ConflictDialog } from './conflict-dialog';
 import { useLandingChanges, useLandingFallbackPoll, type LandingChange } from './landing-events';
 import { landsLocally, LocalLandingEmpty, useLandingMode } from './local-landing';
+import { LocalPullList } from './local-pull-list';
 import { onIntegrationChanged } from './project-integration-api';
 import { PullRequestDialog } from './pull-request-dialog';
 import { PullActionMenuItems, PullLinkItems } from './pull-request-actions';
@@ -423,7 +424,7 @@ export function PullRequestsWidget({ handle, className }: WidgetProps) {
       {!slug && !allProjects ? (
         <Empty text={t('pullRequests.chooseProject')} />
       ) : !allProjects && slug && landsLocally(landingMode) ? (
-        <LocalLandingEmpty project={slug} />
+        <><LocalLandingEmpty project={slug} /><LocalPullList project={slug} /></>
       ) : load.kind === 'loading' || load.kind === 'idle' ? (
         <Empty text={t('pullRequests.loading')} />
       ) : load.kind === 'error' ? (

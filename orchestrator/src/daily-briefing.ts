@@ -17,6 +17,7 @@ import { db, dbApi } from './db.js';
 import { gitLog } from './git.js';
 import { upstreamReleases, validRepo } from './general-upstream.js';
 import { createNotification } from './notifications.js';
+import { mainAgentName } from './main-agent.js';
 import { listPending } from './permissions.js';
 import { readContinue } from './project-continue.js';
 import { listProjects } from './projects.js';
@@ -126,6 +127,17 @@ function endedBadly(status: string): boolean {
   return status === 'failed' || status === 'killed' || status === 'error';
 }
 
+/**
+ * The General's chat is one long mission whose process ends when Timon is switched off, which stores it as
+ * `failed`. When its last turn had finished well, nothing failed: it is an end, not a failure. A real
+ * failure (a turn that ended in error, a process that died in the middle of a turn) stays one.
+ */
+function endedWhileIdle(m: { id: string; agent_name: string; status: string }): boolean {
+  if (m.status !== 'failed') return false;
+  const main = mainAgentName();
+  return !!main && main.toLowerCase() === m.agent_name.toLowerCase() && dbApi.lastTurnEndedWell(m.id);
+}
+
 export const defaultBriefingSources: BriefingSources = {
   async approvals() {
     const cards = listPending().map((p) => ({
@@ -151,7 +163,9 @@ export const defaultBriefingSources: BriefingSources = {
   async missions(since) {
     const ended = dbApi.listMissions(500).filter((m) => m.ended_at !== null && m.ended_at >= since);
     const byStatus = new Map<string, number>();
-    for (const m of ended) byStatus.set(m.status, (byStatus.get(m.status) ?? 0) + 1);
+    const statusOf = (m: { id: string; agent_name: string; status: string }): string =>
+      endedWhileIdle(m) ? 'terminated' : m.status;
+    for (const m of ended) byStatus.set(statusOf(m), (byStatus.get(statusOf(m)) ?? 0) + 1);
     const statusPairs = [...byStatus.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([status, count]) => ({
@@ -161,7 +175,7 @@ export const defaultBriefingSources: BriefingSources = {
     // One summary line joins the status counts for the old prose field.
     const summaryText = statusPairs.map((p) => p.text).join(', ');
     const summaryStructured = statusPairs.map((p) => p.structured);
-    const bad = ended.filter((m) => endedBadly(m.status)).map((m) => {
+    const bad = ended.filter((m) => endedBadly(statusOf(m))).map((m) => {
       const name = m.title ?? m.agent_name;
       return {
         text: `${m.status}: ${name}`,

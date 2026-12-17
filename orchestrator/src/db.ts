@@ -8323,6 +8323,20 @@ export const dbApi = {
    *  for a replay (`timon_retry`, agent.ts) and nothing came after: no replay
    *  input, no new input, no `turn_retry_abandoned`. The replay timer lives in
    *  memory, so after a daemon restart this is a turn nobody will ever finish. */
+  /** True when the newest turn edge of the mission (`result`, `user` or the end of a replay series) is a
+   *  `result` that finished without an error, was not cut by a steer and is no replay to come: the mission
+   *  was idle between two turns. A process that ends then (Timon switched off) did not fail a turn. */
+  lastTurnEndedWell(missionId: string): boolean {
+    const row = latestTurnEdgeStmt.get(missionId) as { type: string; payload: string } | undefined;
+    if (row?.type !== 'result') return false;
+    try {
+      const p = JSON.parse(row.payload) as Record<string, unknown> | null;
+      return !!p && p.is_error !== true && p.subtype !== 'error' && p.timon_steered !== true
+        && (p.timon_retry === undefined || p.timon_retry === null);
+    } catch {
+      return false;
+    }
+  },
   lastTurnAwaitsReplay(missionId: string): boolean {
     const row = latestTurnEdgeStmt.get(missionId) as { type: string; payload: string } | undefined;
     if (row?.type !== 'result') return false;

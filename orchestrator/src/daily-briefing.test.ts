@@ -236,3 +236,35 @@ test('default mission and project sources emit structured fields beside English 
   assert.deepEqual(projects.items, []);
   assert.deepEqual(projects.structuredItems, []);
 });
+
+test('missions: the General\'s chat that ended because Timon was switched off is not a failure; real failures stay', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { defaultBriefingSources } = await import('./daily-briefing.js');
+  const { setMainAgentName } = await import('./main-agent.js');
+  const { upsertAgent } = await import('./agent.js');
+  for (const name of ['brief.main', 'brief.worker']) {
+    upsertAgent({ name, system_prompt: 'Test agent.', config: { cwd: process.env.TIMON_HOME, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  }
+  setMainAgentName('brief.main');
+  const ended = (agent: string, title: string, tail: Array<[string, object]>): void => {
+    const id = randomUUID();
+    dbApi.createMission(id, agent, title);
+    dbApi.setMissionTitle(id, title);
+    dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'hello' } });
+    for (const [type, payload] of tail) dbApi.insertEvent(id, type, payload);
+    dbApi.finishMission(id, 'failed', 1, 'crash');
+  };
+  const good = { type: 'result', subtype: 'success', is_error: false };
+  ended('brief.main', 'idle chat', [['assistant', { type: 'assistant' }], ['result', good]]);
+  ended('brief.main', 'chat with an error turn', [['result', { type: 'result', subtype: 'error', is_error: true }]]);
+  ended('brief.main', 'chat cut in a turn', [['result', good], ['user', { type: 'user', message: { role: 'user', content: 'and more' } }]]);
+  ended('brief.worker', 'worker crash after a good turn', [['result', good]]);
+  const missions = await defaultBriefingSources.missions(Date.now() - 60_000, Date.now());
+  assert.ok(missions);
+  const named = (name: string) => missions.structuredItems?.some((i) => i.type === 'mission_ended' && i.name === name);
+  assert.equal(named('idle chat'), false, 'switched off between two turns: not a failure');
+  assert.equal(named('chat with an error turn'), true);
+  assert.equal(named('chat cut in a turn'), true);
+  assert.equal(named('worker crash after a good turn'), true, 'only the General\'s chat is read this way');
+  assert.ok(!missions.items.some((line) => line.includes('idle chat')));
+});

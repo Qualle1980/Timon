@@ -3369,6 +3369,7 @@
     "saveError": "Das Ergebnis konnte nicht gespeichert werden"
   },
   "pullRequests": {
+    "localList": {"hint": "Nur zum Ansehen: Timon prüft oder führt diese nicht zusammen.", "draft": "Entwurf", "open": "#{number} auf GitHub öffnen: {title}", "failed": "Die offenen Pull Requests konnten nicht aufgelistet werden: {reason}"},
     "openDetail": "Pull Request #{number} öffnen: {title}",
     "detail": {
       "noDescription": "Keine Beschreibung angegeben.",

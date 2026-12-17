@@ -196,6 +196,13 @@ test('stepReasons maps every sentence of the memory and dream steps, with its nu
     { key: 'memorySomeFailed', vars: { failed: 1, calls: 2 } },
     { key: 'thinkingTimeLimit', vars: {} },
   ]);
+  assert.deepEqual(reasons('memory', 'facts: 4 new fact(s) from 2 chat(s); facts: too few new messages in 1 chat(s); facts: nothing new in 3 chat(s); facts: the call failed for 1 chat(s); facts: not allowed (fact_capture is not in TIMON_BACKGROUND_MODEL_CALLS)'), [
+    { key: 'factsCaptured', vars: { facts: 4, chats: 2 } },
+    { key: 'factsTooFew', vars: { chats: 1 } },
+    { key: 'factsNothing', vars: { chats: 3 } },
+    { key: 'factsFailed', vars: { chats: 1 } },
+    { key: 'factsNotAllowed', vars: {} },
+  ]);
   assert.deepEqual(reasons('dream', 'improve: no recent work; opportunity: skipped, no objectives and no ideas to go on').map((r) => r.key),
     ['dreamNoRecentWork', 'dreamOpportunitySkipped']);
   assert.equal(stepReasonKey(step({ id: 'memory', state: 'skipped', detail: 'no new facts' })), 'memoryNoFacts');
