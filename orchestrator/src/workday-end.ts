@@ -14,6 +14,7 @@ import {
   type EveningStepResult,
 } from './evening-thinking.js';
 import { judgeUsage } from './evaluation-judge.js';
+import { runEveningUnsaved, type UnsavedHooks, type UnsavedStepResult } from './unsaved-work.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
 import {
   BACKUP_ROUTINE_ID,
@@ -126,6 +127,7 @@ export type WorkdayEndDeps = {
   }) => Promise<{ detail: string; done: number | null; total: number | null }>;
   runCleanup?: () => Promise<{ detail: string; leftovers?: ReturnType<typeof listOwnScratchLeftovers> }>;
   runNoteLinks?: (opts: { deadlineMs: number }) => Promise<NoteLinksReport>;
+  runUnsaved?: (hooks: UnsavedHooks) => Promise<UnsavedStepResult>;
   runMemory?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runDream?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
@@ -549,6 +551,34 @@ async function stepNoteLinks(run: WorkdayRun, epoch: number, runDeadline: number
 }
 
 /**
+ * The `unsaved` step: reads every project repository, offline, and reports what no commit or remote holds.
+ * A failure never stops the shutdown; the backup keeps its reserved time.
+ */
+async function stepUnsaved(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  const runRead = deps().runUnsaved ?? runEveningUnsaved;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS.unsaved, runDeadline, async (deadline) =>
+    runRead({
+      stopped: () => stopped(run) || nowMs() >= deadline,
+      onProgress: (done, total) => { if (total > 0) patchStepCounts(run, 'unsaved', epoch, done, total); },
+    }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, 'unsaved', epoch, 'timeout', 'time limit reached');
+    return;
+  }
+  if (outcome.error) {
+    finishStep(run, 'unsaved', epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(
+    run, 'unsaved', epoch, value.state, value.detail,
+    { done: value.done, total: value.total },
+    value.result ? { unsaved: value.result } : undefined,
+  );
+}
+
+/**
  * The two thinking steps. Each ends before its next model call once the run is cancelled or its time is
  * used up; what they say about themselves is the reason in `detail` (see `evening-thinking.ts`).
  */
@@ -681,6 +711,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'cleanup') await stepCleanup(run, epoch, bound);
       else if (id === 'cli-update') await stepCliUpdate(run, epoch, bound);
       else if (id === 'note-links') await stepNoteLinks(run, epoch, bound);
+      else if (id === 'unsaved') await stepUnsaved(run, epoch, bound);
       else if (id === 'memory' || id === 'dream') await stepThinking(run, epoch, bound, id);
       else if (id === 'backup') await stepBackup(run, epoch, bound);
     }

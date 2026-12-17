@@ -6,7 +6,9 @@
 import { randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import {
+  UNSAVED_LIST_MAX,
   WORKDAY_END_STEPS,
+  type UnsavedProject,
   type WorkdayRun,
   type WorkdayRunState,
   type WorkdayStep,
@@ -128,14 +130,48 @@ function parseNoteLinks(raw: unknown): WorkdayStepResult['noteLinks'] | undefine
   };
 }
 
+const UNSAVED_REASONS: ReadonlySet<string> = new Set(['folder', 'timeout', 'git_failed', 'too_large']);
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
+
+function parseUnsaved(raw: unknown): WorkdayStepResult['unsaved'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const U = raw as Record<string, unknown>;
+  const projects: UnsavedProject[] = [];
+  for (const item of (Array.isArray(U.projects) ? U.projects : []).slice(0, UNSAVED_LIST_MAX)) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    if (typeof e.slug !== 'string') continue;
+    if (e.state !== 'unsaved' && e.state !== 'unreadable') continue;
+    projects.push({
+      slug: e.slug.slice(0, 100),
+      state: e.state,
+      uncommitted: count(e.uncommitted),
+      unpushed: typeof e.unpushed === 'number' ? count(e.unpushed) : null,
+      noRemote: e.noRemote === true,
+      ...(typeof e.reason === 'string' && UNSAVED_REASONS.has(e.reason)
+        ? { reason: e.reason as UnsavedProject['reason'] }
+        : {}),
+    });
+  }
+  return {
+    checked: count(U.checked),
+    clean: count(U.clean),
+    unreadable: count(U.unreadable),
+    noRemote: count(U.noRemote),
+    projects,
+  };
+}
+
 function parseStepResult(raw: unknown): WorkdayStepResult | null {
   if (!raw || typeof raw !== 'object') return null;
   const leftovers = parseLeftovers((raw as { leftovers?: unknown }).leftovers);
   const noteLinks = parseNoteLinks((raw as { noteLinks?: unknown }).noteLinks);
-  if (!leftovers && !noteLinks) return null;
+  const unsaved = parseUnsaved((raw as { unsaved?: unknown }).unsaved);
+  if (!leftovers && !noteLinks && !unsaved) return null;
   return {
     ...(leftovers ? { leftovers } : {}),
     ...(noteLinks ? { noteLinks } : {}),
+    ...(unsaved ? { unsaved } : {}),
   };
 }
 

@@ -921,3 +921,51 @@ test('a run stored before the thinking steps existed still loads and shows its o
   assert.equal(after.steps.length, 6);
   assert.deepEqual(after.steps.map((s) => s.state), ['done', 'done', 'failed', 'skipped', 'skipped', 'skipped']);
 });
+
+test('unsaved step: runs after note-links and before the memory, stores its result, a throw fails only that step', async () => {
+  const order: string[] = [];
+  const result = { checked: 2, clean: 1, unreadable: 0, noRemote: 0, projects: [{ slug: 'p', state: 'unsaved' as const, uncommitted: 2, unpushed: 1, noRemote: false }] };
+  withDeps({
+    runNoteLinks: async () => { order.push('note-links'); return { preview: true, linked: 0, leftWithoutReason: 0, skipped: 0, items: [], detail: 'x' }; },
+    runUnsaved: async (hooks) => {
+      order.push('unsaved');
+      hooks.onProgress?.(1, 2);
+      return { state: 'done', detail: '1 of 2 project(s) with unsaved work', done: 2, total: 2, result };
+    },
+    runMemory: async () => { order.push('memory'); return { state: 'done', detail: 'x', done: null, total: null }; },
+    runBackup: backupStub('unsaved-1.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual(order, ['note-links', 'unsaved', 'memory']);
+  assert.deepEqual([stateOf('unsaved'), stepOf('unsaved').detail, stepOf('unsaved').done], ['done', '1 of 2 project(s) with unsaved work', 2]);
+  assert.deepEqual(stepOf('unsaved').result?.unsaved, result);
+  // Still there after a restart.
+  recoverWorkdayEndOnBoot();
+  assert.deepEqual(latestWorkdayRun()!.steps.find((s) => s.id === 'unsaved')!.result?.unsaved, result);
+
+  resetWorkdayEndForTest();
+  clock += 86_400_000;
+  withDeps({ runUnsaved: async () => { throw new Error('git boom'); }, runBackup: backupStub('unsaved-2.tar.gz') });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready again');
+  assert.deepEqual([stateOf('unsaved'), stepOf('unsaved').detail], ['failed', 'git boom']);
+  assert.equal(stateOf('backup'), 'done');
+});
+
+test('unsaved step: a hang is cut by the time limit, and the reader is told to stop', async () => {
+  let seen: { stopped: () => boolean } | null = null;
+  withDeps({
+    runUnsaved: (hooks) => { seen = hooks; return new Promise(() => undefined); },
+    runBackup: backupStub('unsaved-3.tar.gz'),
+  });
+  const t0 = clock;
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => seen !== null, 'started');
+  assert.equal(seen!.stopped(), false);
+  clock = t0 + 6 * 60_000;
+  assert.equal(seen!.stopped(), true, 'past the 5 minutes of the step');
+  assert.equal(STEP_LIMIT_MS.unsaved, 5 * 60_000);
+  cancelWorkdayEnd();
+  await flush();
+});

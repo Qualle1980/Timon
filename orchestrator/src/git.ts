@@ -572,3 +572,60 @@ export async function gitDeleteBranch(
     return { ok: false, error: (e.stderr || e.message || 'deletion failed').trim() };
   }
 }
+
+/** What a repository holds that is not safe elsewhere yet (the end-of-day `unsaved` step). */
+export type GitUnsaved =
+  | {
+    state: 'ok';
+    /** Changed, staged and new files (untracked folders count as one entry, as `git status` lists them). */
+    uncommitted: number;
+    /** Commits on a local branch that no remote-tracking branch holds; null without a remote. */
+    unpushed: number | null;
+    noRemote: boolean;
+  }
+  | { state: 'not_git' }
+  | { state: 'unreadable'; reason: 'folder' | 'timeout' | 'git_failed' | 'too_large' };
+
+/** Each of the three reads may take this long; a repository too big for it is "unreadable", never "clean". */
+const UNSAVED_READ_TIMEOUT_MS = 20_000;
+
+/**
+ * Reads only, offline: `status`, `remote` and a `rev-list` against the remote-tracking branches git already
+ * has. Nothing is fetched, committed, stashed or uploaded, no lock file is written (`--no-optional-locks`),
+ * and the call goes through the daemon's neutral git, so a repository's hooks, fsmonitor and helpers never run.
+ * "Not on the remote" is therefore as of the last time that repository talked to its remote.
+ */
+export async function gitUnsaved(cwd: string): Promise<GitUnsaved> {
+  if (!cwd || cwdProblem(cwd)) return { state: 'unreadable', reason: 'folder' };
+  const run = async (args: string[]): Promise<string> => {
+    const { stdout } = await exec('git', ['-C', cwd, '--no-optional-locks', ...args], {
+      timeout: UNSAVED_READ_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    return stdout;
+  };
+  try {
+    let inside: string;
+    try {
+      inside = (await run(['rev-parse', '--is-inside-work-tree'])).trim();
+    } catch (error) {
+      // Git's own "not a repository" is an answer; anything else is no answer.
+      if ((error as { timedOut?: boolean }).timedOut) throw error;
+      if (/not a git repository/i.test((error as { stderr?: string }).stderr ?? '')) return { state: 'not_git' };
+      throw error;
+    }
+    if (inside !== 'true') return { state: 'not_git' };
+    const status = await run(['status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=dirty']);
+    const uncommitted = status.split('\n').filter((line) => line.trim() !== '').length;
+    const remotes = (await run(['remote'])).split('\n').filter((line) => line.trim() !== '').length;
+    if (remotes === 0) return { state: 'ok', uncommitted, unpushed: null, noRemote: true };
+    const unpushed = Number((await run(['rev-list', '--count', '--branches', '--not', '--remotes'])).trim());
+    if (!Number.isSafeInteger(unpushed) || unpushed < 0) return { state: 'unreadable', reason: 'git_failed' };
+    return { state: 'ok', uncommitted, unpushed, noRemote: false };
+  } catch (error) {
+    const e = error as { timedOut?: boolean; message?: string };
+    if (e.timedOut) return { state: 'unreadable', reason: 'timeout' };
+    if (/maxBuffer/i.test(e.message ?? '')) return { state: 'unreadable', reason: 'too_large' };
+    return { state: 'unreadable', reason: 'git_failed' };
+  }
+}

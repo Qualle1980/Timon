@@ -18,7 +18,10 @@ import { gitLog } from './git.js';
 import { upstreamReleases, validRepo } from './general-upstream.js';
 import { createNotification } from './notifications.js';
 import { listPending } from './permissions.js';
+import { readContinue } from './project-continue.js';
 import { listProjects } from './projects.js';
+import { latestWorkdayRun } from './workday-end-store.js';
+import type { WorkdayStep, WorkdayStepId } from './workday-end-types.js';
 import { settingBool, settingStr } from './settings.js';
 import { configuredVaultRoot, listVaultProposals } from './vault.js';
 import { recentVaultNotes } from './vault-map.js';
@@ -35,7 +38,10 @@ export const BRIEFING_COMMIT_WINDOW_MS = 5 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const MAX_ITEMS = 8;
 
-export type BriefingSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
+type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
+/** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
+type LaterSectionKey = 'continue' | 'unsaved';
+export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
 export const BRIEFING_WATCH_MAX = 10;
@@ -51,7 +57,11 @@ export type BriefingStructuredItem =
   | { type: 'approval'; name: string }
   | { type: 'blocked_task'; title: string; reason?: string }
   | { type: 'upstream_release'; repo: string; tag: string; date: string }
-  | { type: 'vault_note'; title: string; path: string };
+  | { type: 'vault_note'; title: string; path: string }
+  /** `next` absent: no next step is stored for the project. */
+  | { type: 'continue_project'; slug: string; finished: number; open: number; next?: string }
+  /** `unpushed` absent: the repository has no remote. `unreadable`: it could not be read. */
+  | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean };
 
 export type BriefingSection = {
   key: BriefingSectionKey;
@@ -96,7 +106,8 @@ function cappedStructured(
  * What one section reads; injectable so tests never touch git, a vault or the network.
  * Null leaves the section out: it is not switched on, which is not the same as empty.
  */
-export type BriefingSources = Record<BriefingSectionKey, (since: number, now: number) => Promise<SectionReading | null>>;
+type SectionSource = (since: number, now: number) => Promise<SectionReading | null>;
+export type BriefingSources = Record<CoreSectionKey, SectionSource> & Partial<Record<LaterSectionKey, SectionSource>>;
 
 export function localDay(at: number): string {
   const d = new Date(at);
@@ -220,9 +231,52 @@ export const defaultBriefingSources: BriefingSources = {
       structured: { type: 'vault_note' as const, title: n.title, path: n.path },
     })));
   },
+  async continue(since, now) {
+    return cappedStructured(readContinue(since, now).map((p) => ({
+      text: `${p.slug}: ${p.finished} finished, ${p.open} open; ${p.next ? `next: ${p.next}` : 'no next step stored'}`,
+      structured: {
+        type: 'continue_project' as const,
+        slug: p.slug,
+        finished: p.finished,
+        open: p.open,
+        ...(p.next ? { next: p.next } : {}),
+      },
+    })));
+  },
+  async unsaved(since) {
+    // What the last end-of-day run found: the briefing itself reads no repository.
+    const step = lastRunStep('unsaved', since);
+    if (!step) return null;
+    if (step.state === 'failed') throw new Error(step.detail || 'the repositories could not be read');
+    const result = step.result?.unsaved;
+    if (!result) return null;
+    return cappedStructured(result.projects.map((p) => ({
+      text: p.state === 'unreadable'
+        ? `${p.slug}: could not be read`
+        : `${p.slug}: ${p.uncommitted} uncommitted file(s), ${p.noRemote ? 'no remote' : `${p.unpushed ?? 0} commit(s) not on the remote`}`,
+      structured: {
+        type: 'unsaved_project' as const,
+        slug: p.slug,
+        uncommitted: p.uncommitted,
+        ...(p.unpushed !== null ? { unpushed: p.unpushed } : {}),
+        noRemote: p.noRemote,
+        ...(p.state === 'unreadable' ? { unreadable: true } : {}),
+      },
+    })));
+  },
 };
 
-const ORDER: BriefingSectionKey[] = ['approvals', 'blocked', 'missions', 'projects', 'upstream', 'vault'];
+/** A step of the latest end-of-day run that ended after `since`; null when there is none to report. */
+export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | null {
+  const run = latestWorkdayRun();
+  if (!run?.endedAt || run.state === 'cancelled' || Date.parse(run.endedAt) < since) return null;
+  const step = run.steps.find((s) => s.id === id);
+  return step && step.state !== 'waiting' && step.state !== 'running' ? step : null;
+}
+
+const ORDER: BriefingSectionKey[] = [
+  'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'vault',
+];
 
 /** `TIMON_BRIEFING_WATCH`: the repositories whose new releases the briefing lists. */
 export function briefingWatchList(): string[] {
@@ -234,7 +288,7 @@ export function briefingWatchList(): string[] {
 export async function collectBriefing(since: number, now: number, sources: BriefingSources = defaultBriefingSources): Promise<Briefing> {
   const read = await Promise.all(ORDER.map(async (key): Promise<BriefingSection | null> => {
     try {
-      const reading = await sources[key](since, now);
+      const reading = await sources[key]?.(since, now);
       return reading ? { key, ok: true, ...reading } : null;
     } catch (err) {
       return { key, ok: false, count: 0, items: [], error: (err as Error).message || 'unreadable' };
@@ -257,6 +311,7 @@ export function latestBriefing(): Briefing | null {
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
+  continue: 'projects to continue', unsaved: 'projects with unsaved work',
 };
 
 /**

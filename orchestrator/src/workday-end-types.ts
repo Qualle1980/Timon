@@ -4,9 +4,9 @@
  * This package never issues a shutdown command.
  */
 
-/** `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they are cut. */
+/** `unsaved`, `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they are cut. */
 export const WORKDAY_END_STEPS = [
-  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'memory', 'dream', 'backup',
+  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'memory', 'dream', 'backup',
 ] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
 
@@ -24,8 +24,36 @@ export type WorkdayContractState = 'running' | 'ready' | 'cancelled';
 /** Stored run states (includes restart recovery). */
 export type WorkdayRunState = WorkdayContractState | 'interrupted';
 
+export type UnsavedProjectReason = 'folder' | 'timeout' | 'git_failed' | 'too_large';
+
+export type UnsavedProject = {
+  slug: string;
+  /** `unreadable` says it could not be read (see `reason`); it is never shown as clean. */
+  state: 'unsaved' | 'unreadable';
+  /** Files changed or new that no commit holds. */
+  uncommitted: number;
+  /** Commits on a local branch that no remote branch holds; null when the repository has no remote. */
+  unpushed: number | null;
+  noRemote: boolean;
+  reason?: UnsavedProjectReason;
+};
+
+export type UnsavedResult = {
+  /** Projects that are git repositories and were read or tried. */
+  checked: number;
+  clean: number;
+  unreadable: number;
+  noRemote: number;
+  /** The projects that are not clean, at most `UNSAVED_LIST_MAX`. */
+  projects: ReadonlyArray<UnsavedProject>;
+};
+
+export const UNSAVED_LIST_MAX = 50;
+
 /** Optional structured result of a step (cleanup leftovers; note-links preview/write). */
 export type WorkdayStepResult = {
+  /** Step `unsaved`: what a project holds that no commit or remote has yet. Only projects that are not clean. */
+  unsaved?: UnsavedResult;
   leftovers?: {
     forgottenCount: number;
     forgottenBytes: number;
@@ -106,6 +134,7 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   cleanup: 15 * 60_000,
   'cli-update': 15 * 60_000,
   'note-links': 10 * 60_000,
+  unsaved: 5 * 60_000,
   memory: 20 * 60_000,
   dream: 30 * 60_000,
   backup: 20 * 60_000,
