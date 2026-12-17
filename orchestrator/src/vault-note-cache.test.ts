@@ -406,3 +406,40 @@ test('an unreadable note is omitted and not stored as an empty extract', async (
     assert.equal(cached.has('wiki/gamma.md'), false);
   });
 });
+
+test('a note changed while the graph is being read is picked up without another edit (Wrong: the closed watcher misses it for good)', async () => {
+  await withVault(async (vault) => {
+    seedBasic(vault);
+    let moved = false;
+    setVaultNoteTextReader(async (abs) => {
+      const text = readFileSync(abs, 'utf8');
+      if (!moved && basename(abs) === 'alpha.md') {
+        moved = true;
+        writeFileSync(abs, '---\ntitle: Alpha renamed meanwhile\n---\nSee [[beta]].\n');
+      }
+      return text;
+    });
+    await getVaultGraph();
+    assert.ok(moved);
+    const until = Date.now() + 10_000;
+    let title = '';
+    while (Date.now() < until) {
+      title = (await getVaultGraph()).nodes.find((n) => n.id === 'alpha')?.title ?? '';
+      if (title === 'Alpha renamed meanwhile') break;
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    assert.equal(title, 'Alpha renamed meanwhile');
+  });
+});
+
+test('another daily-notes folder changes the type of unchanged notes on the disc (Wrong: the cached type stays)', async () => {
+  await withVault(async (vault) => {
+    seedBasic(vault);
+    const typeOfGamma = (disc: VaultDiscData) => disc.nodes.find((n) => n.label === 'gamma')?.type;
+    const before = typeOfGamma(await getVaultDisc());
+    assert.notEqual(before, 'daily');
+    mkdirSync(join(vault, '.obsidian'), { recursive: true });
+    writeFileSync(join(vault, '.obsidian', 'daily-notes.json'), JSON.stringify({ folder: 'wiki' }));
+    assert.equal(typeOfGamma(await discCached()), 'daily');
+  });
+});

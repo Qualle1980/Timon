@@ -5,6 +5,7 @@ import { VAULT_SKIP_DIRS, configuredVaultRoot } from './vault-root.js';
 import {
   type CachedGraphEntry,
   type GraphNotePayload,
+  type NoteStamp,
   loadGraphNoteCache,
   readNoteText,
   saveNoteCacheKind,
@@ -175,6 +176,25 @@ function graphPayloadFromContent(content: string, relPath: string): GraphNotePay
   };
 }
 
+/** Path -> size and mtime, to tell whether the vault moved while it was read. */
+function stampKeys(files: readonly string[], stamps: readonly (NoteStamp | null)[]): Map<string, string> {
+  const out = new Map<string, string>();
+  files.forEach((rel, i) => {
+    const stamp = stamps[i];
+    if (stamp) out.set(rel, `${stamp.size}:${stamp.mtimeMs}`);
+  });
+  return out;
+}
+
+/** True when a note was added, removed or changed since `before` was taken. */
+async function vaultMoved(root: string, before: ReadonlyMap<string, string>): Promise<boolean> {
+  const files = await listNotes(root);
+  const now = stampKeys(files, await statNotesLimited(files.map((rel) => join(root, rel))));
+  if (now.size !== before.size) return true;
+  for (const [rel, stamp] of now) if (before.get(rel) !== stamp) return true;
+  return false;
+}
+
 /**
  * Reads changed notes (size/mtime) and links them. Asynchronous and sliced: the walk of a large
  * vault on a USB disk took 75 to 255 s and, done in one synchronous run, froze the daemon for that
@@ -182,7 +202,7 @@ function graphPayloadFromContent(content: string, relPath: string): GraphNotePay
  * personal vault they held 83 % of the notes. Unchanged notes reuse extracts from the Timon-home
  * cache; wikilink targets are resolved fresh against the current note set.
  */
-async function buildGraph(root: string): Promise<VaultGraph> {
+async function buildGraph(root: string): Promise<{ graph: VaultGraph; stamps: ReadonlyMap<string, string> }> {
   const nodes: NoteNode[] = [];
   const nodeMap = new Map<string, NoteNode>();
   const basenameIndex = new Map<string, string[]>();
@@ -195,6 +215,7 @@ async function buildGraph(root: string): Promise<VaultGraph> {
 
   const absPaths = files.map((rel) => join(root, rel));
   const stamps = await statNotesLimited(absPaths);
+  const seen = stampKeys(files, stamps);
 
   let sinceYield = 0;
   for (let i = 0; i < files.length; i++) {
@@ -284,7 +305,7 @@ async function buildGraph(root: string): Promise<VaultGraph> {
     if (tgt) tgt.degree++;
   }
 
-  return {
+  const graph: VaultGraph = {
     nodes,
     links,
     stats: {
@@ -293,6 +314,7 @@ async function buildGraph(root: string): Promise<VaultGraph> {
       generatedAt: Date.now(),
     },
   };
+  return { graph, stamps: seen };
 }
 
 // --- Cache + invalidation ---
@@ -417,10 +439,14 @@ export async function getVaultGraph(): Promise<VaultGraph> {
     // Watching while a cooperative walk stats/reads many notes aborts libuv on
     // Windows (`fs-event.c`). The disc path closes for the same reason.
     stopWatcher();
-    const walk = buildGraph(root).then((graph) => {
+    const walk = buildGraph(root).then(async ({ graph, stamps }) => {
       // An empty graph almost always comes from an unavailable vault: we do not
       // cache it, otherwise the orchestrator has to be restarted to get out of it.
-      if (generation === startedAt && root === VAULT_ROOT && graph.stats.noteCount > 0) cachedGraph = graph;
+      if (generation === startedAt && root === VAULT_ROOT && graph.stats.noteCount > 0) {
+        cachedGraph = graph;
+        // Nobody watched during the walk: a note changed meanwhile drops this graph like a watcher event would.
+        if (await vaultMoved(root, stamps).catch(() => false) && generation === startedAt) invalidateCache();
+      }
       return graph;
     }).finally(() => {
       if (building === walk) building = null;

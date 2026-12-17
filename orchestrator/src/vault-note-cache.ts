@@ -49,6 +49,8 @@ export interface DiscNotePayload {
   links: string[];
   aliasKeys: string[];
   dateSource: DateSource;
+  /** The daily-notes folder set in Obsidian when `type` was derived; another one means a new read. */
+  dailyDir: string;
 }
 
 export interface CachedGraphEntry {
@@ -317,6 +319,7 @@ function isDiscPayload(value: unknown): value is DiscNotePayload {
     && v.links.every((t) => typeof t === 'string')
     && Array.isArray(v.aliasKeys)
     && v.aliasKeys.every((t) => typeof t === 'string')
+    && typeof v.dailyDir === 'string'
     && typeof v.dateSource === 'string'
     && sources.has(v.dateSource)
   );

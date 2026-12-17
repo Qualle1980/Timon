@@ -461,6 +461,7 @@ function discPayloadFromRaw(
     links: note.links,
     aliasKeys,
     dateSource,
+    dailyDir: daily,
   };
 }
 
@@ -721,7 +722,7 @@ async function buildDisc(): Promise<{ disc: VaultDiscData; stamps: Map<string, N
     const prior = previous.get(rel);
     let payload: DiscNotePayload;
 
-    if (stampMatches(prior, stamp) && prior) {
+    if (prior && stampMatches(prior, stamp) && prior.payload.dailyDir === daily) {
       payload = prior.payload;
       nextCache.set(rel, {
         size: stamp.size,
