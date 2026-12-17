@@ -7,6 +7,7 @@
  * shortcut: the setting itself is not even asked.
  */
 import { test } from 'node:test';
+import { existsSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
 type Who = 'reader' | 'manager';
@@ -197,7 +198,7 @@ test('pulls: a local project lists its open pull requests under the sentence, re
   try {
     const list = view.document.querySelector('[data-local-pulls="acme"]');
     assert.ok(list, 'the read-only list');
-    const rows = [...list.querySelectorAll('a')];
+    const rows = Array.from(list.querySelectorAll('a'));
     assert.equal(rows.length, 2, 'the link that is not on GitHub is left out');
     assert.equal(rows[0]!.getAttribute('href'), 'https://github.com/acme/widgets/pull/5');
     assert.equal(rows[0]!.getAttribute('rel'), 'noopener noreferrer');
@@ -213,7 +214,7 @@ test('pulls: a local project lists its open pull requests under the sentence, re
 
 test('pulls: when the list cannot be read, the reason is shown beside the sentence', async () => {
   const before = localPulls;
-  localPulls = () => Response.json({ error: 'No GitHub remote', code: 'pr_repository_unknown' }, { status: 409 });
+  localPulls = () => Response.json({ error: 'gh is not signed in', code: 'forge_read_failed' }, { status: 502 });
   const view = await mount('pulls', 'manager', LOCAL);
   try {
     assert.ok(view.document.querySelector('[data-local-landing="acme"]'));
@@ -225,6 +226,23 @@ test('pulls: when the list cannot be read, the reason is shown beside the senten
     localPulls = before;
     await view.unmount();
   }
+});
+
+test('pulls: a project without a GitHub remote shows the sentence and no error', async () => {
+  const before = localPulls;
+  localPulls = () => Response.json({ error: 'No GitHub remote', code: 'pr_repository_unknown' }, { status: 409 });
+  const view = await mount('pulls', 'manager', LOCAL);
+  try {
+    assert.ok(view.document.querySelector('[data-local-landing="acme"]'));
+    assert.ok(!view.document.querySelector('[data-local-pulls-failed], [data-local-pulls]'));
+  } finally {
+    localPulls = before;
+    await view.unmount();
+  }
+});
+
+test('the app passes the list on to the daemon (the widget\'s address has a route)', () => {
+  assert.ok(existsSync(new URL('../../app/api/ui/projects/[slug]/local-pull-requests/route.ts', import.meta.url)));
 });
 
 test('jobs: the Jobs tab does not list pull requests', async () => {

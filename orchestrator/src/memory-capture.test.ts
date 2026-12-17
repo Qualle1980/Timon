@@ -217,6 +217,24 @@ test('a failing model call leaves the mark where it was', async () => {
   assert.equal(learnings(id), 2, 'the same part is read again and captured');
 });
 
+test('the quiet timer does not repeat a failed call until the chat goes on; the evening step tries again', async () => {
+  const id = chat();
+  say(id, 'one'); say(id, 'two'); say(id, 'three');
+  answer = null;
+  const later = Date.now() + QUIET_MS + 60_000;
+  await captureQuietChats(later);
+  const asked = launches;
+  assert.ok(asked >= 1);
+  resetBreakers();
+  for (const name of backendNames()) clearBackendCooldown(name);
+  await captureQuietChats(later + 5 * 60_000);
+  assert.equal(launches, asked, 'no second call for the same part');
+  assert.equal(captureMark(id), 0);
+  answer = FACTS;
+  await captureMainChats({ stopped: stop });
+  assert.equal(learnings(id), 2);
+});
+
 test('without the permission fact_capture nothing is asked and the mark stays', async () => {
   const id = chat();
   say(id, 'one'); say(id, 'two'); say(id, 'three');

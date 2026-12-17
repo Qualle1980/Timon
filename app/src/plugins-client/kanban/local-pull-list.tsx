@@ -4,8 +4,8 @@
  * The open pull requests of a project that merges its jobs locally, under the local-mode sentence of the
  * Pull requests tab: number, title, draft mark and a link to GitHub, nothing else. Read only on purpose:
  * no review, no merge, no menu. The daemon lists them from the project folder's GitHub remote
- * (`GET /api/projects/:slug/local-pull-requests`); when it cannot (no remote, no `gh` sign-in), the reason
- * is shown instead. Without `projects:manage` the daemon refuses and nothing is shown at all.
+ * (`GET /api/projects/:slug/local-pull-requests`); when it cannot (no `gh` sign-in), the reason is shown
+ * instead. A project without a GitHub remote has nothing to list: nothing is shown. Without `projects:manage` the daemon refuses and nothing is shown at all.
  */
 
 import { useEffect, useState, type ReactElement } from 'react';
@@ -48,7 +48,8 @@ export function LocalPullList({ project }: { project: string }): ReactElement | 
       try {
         const res = await fetch(path(project), { cache: 'no-store' });
         const body: unknown = await res.json().catch(() => null);
-        if (res.status === 401 || res.status === 403) value = { kind: 'hidden' };
+        const code = (body as { code?: unknown } | null)?.code;
+        if (res.status === 401 || res.status === 403 || code === 'pr_repository_unknown') value = { kind: 'hidden' };
         else if (!res.ok) value = { kind: 'failed', reason: apiErrorMessage(body, { status: res.status }) };
         else {
           const pulls = readLocalPulls(body);

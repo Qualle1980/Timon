@@ -283,7 +283,8 @@ export async function captureQuietChats(now: number = Date.now()): Promise<numbe
     const last = dbApi.getLastEventId(id);
     if (seen.get(id) === last) continue;
     const outcome = await captureMission(id);
-    if (outcome === 'captured' || outcome === 'nothing_new' || outcome === 'too_few') seen.set(id, last);
+    // A failed call too: asked again when the chat goes on or in the evening, not every five minutes.
+    if (outcome === 'captured' || outcome === 'nothing_new' || outcome === 'too_few' || outcome === 'failed') seen.set(id, last);
     if (outcome === 'captured') captured++;
   }
   return captured;
