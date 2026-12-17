@@ -51,6 +51,11 @@ export type WorkProjectsInput = {
   /** The open conversation; its children point here via `parent_mission_id`. */
   missionId: string | null;
   /**
+   * True while the stack sits beside an open chat: an absent `missionId` then
+   * means a blank chat, not "count every past mission of the agent".
+   */
+  openConversation?: boolean;
+  /**
    * Projects linked to the open conversation (`conversation_projects`), newest
    * link first. Worker activity can still outrank a quieter linked project.
    */
@@ -81,7 +86,9 @@ export function workProjectsOf(input: WorkProjectsInput): WorkProjectHit[] {
   const ownMissionIds = new Set(
     input.missionId
       ? [input.missionId]
-      : input.missions.filter((m) => m.agent_name === input.agentName).map((m) => m.id),
+      : input.openConversation
+        ? []
+        : input.missions.filter((m) => m.agent_name === input.agentName).map((m) => m.id),
   );
 
   // Linked projects of this chat (newest link first): enough for the stack to

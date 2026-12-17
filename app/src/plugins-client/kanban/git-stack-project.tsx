@@ -191,6 +191,7 @@ export function useStackProject(): StackProject {
     return workProjectsOf({
       agentName: chat.agentId,
       missionId: chat.currentMissionId,
+      openConversation: true,
       conversationProjects,
       delegations: chat.delegations,
       missions,
