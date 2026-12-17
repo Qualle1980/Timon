@@ -51,7 +51,8 @@ function fixture() {
     setTimeout: (callback: () => void) => { const timer = { callback, cleared: false, unref() {} }; timers.push(timer); return timer; },
     clearTimeout: (timer: FakeTimer) => { timer.cleared = true; },
     require: (name: string) => name === 'electron' ? { ipcMain: new EventEmitter() }
-      : name === './native-browser-protocol.js' ? protocol : nodeRequire(name),
+      : name === './native-browser-protocol.js' ? protocol
+        : name === './native-browser-annotation-overlay.js' ? {} : nodeRequire(name),
   });
   const engine = new exports.NativeBrowserEngine!('/unused', {
     annotationRoutesForWindow: (window: FakeWindow) => async () => { routed.push(window); return { status: 200 }; },

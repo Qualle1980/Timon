@@ -19,8 +19,16 @@ test('provider publishes a private descriptor, authenticates requests, cleans up
     const descriptor = JSON.parse(await readFile(path, 'utf8'));
     assert.deepEqual(descriptor, provider.descriptor);
     assert.match(descriptor.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
-    assert.equal((await stat(join(home, 'browser-native'))).mode & 0o777, 0o700);
+    // On Windows, Node's mode bits do not describe the file or directory ACL.
+    const descriptorStat = await stat(path);
+    const directoryStat = await stat(join(home, 'browser-native'));
+    if (process.platform === 'win32') {
+      assert.ok(descriptorStat.isFile());
+      assert.ok(directoryStat.isDirectory());
+    } else {
+      assert.equal(descriptorStat.mode & 0o777, 0o600);
+      assert.equal(directoryStat.mode & 0o777, 0o700);
+    }
     const url = `${descriptor.origin}/command`;
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${descriptor.token}` };
     for (const invalidHeaders of [

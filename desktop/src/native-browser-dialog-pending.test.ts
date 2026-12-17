@@ -34,7 +34,8 @@ function fixture() {
     exports, console, Buffer, URL, setTimeout, clearTimeout,
     require: (name: string) => name === 'electron' ? { ipcMain }
       : name === './native-browser-protocol.js' ? protocol
-        : name === './native-browser-credentials.js' ? credentials : nodeRequire(name),
+        : name === './native-browser-credentials.js' ? credentials
+          : name === './native-browser-annotation-overlay.js' ? {} : nodeRequire(name),
   });
   const engine = new exports.NativeBrowserEngine('/unused');
   const contents: Record<string, unknown> = { getURL: () => 'https://example.com/', getTitle: () => 'Fixture',

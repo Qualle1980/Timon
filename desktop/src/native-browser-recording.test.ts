@@ -45,7 +45,8 @@ function fixture() {
     require: (name: string) => name === 'electron' ? { ipcMain }
       : name === './native-browser-protocol.js' ? protocol
         : name === './native-browser-credentials.js' ? credentials
-          : name === './native-browser-recorder.js' ? recorder : nodeRequire(name),
+          : name === './native-browser-recorder.js' ? recorder
+            : name === './native-browser-annotation-overlay.js' ? {} : nodeRequire(name),
   });
   const engine = new exports.NativeBrowserEngine('/unused');
   const tabs = {

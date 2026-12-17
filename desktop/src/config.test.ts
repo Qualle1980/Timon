@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import {
   daemonEnvOverrides,
   loadDesktopConfig,
@@ -61,15 +61,16 @@ test('nonsense values fall back instead of propagating', () => {
 
 test('installDir expands a leading tilde', () => {
   const cfg = loadDesktopConfig(home({ daemon: { installDir: '~/timon/orchestrator' } }));
-  assert.ok(cfg.daemon.installDir.startsWith('/'));
-  assert.ok(cfg.daemon.installDir.endsWith('/timon/orchestrator'));
+  assert.ok(isAbsolute(cfg.daemon.installDir));
+  assert.equal(cfg.daemon.installDir, join(homedir(), 'timon', 'orchestrator'));
   assert.equal(expandTilde('/abs/path'), '/abs/path');
 });
 
 test('TIMON_HOME wins over the real home', () => {
   assert.equal(resolveTimonHome({ TIMON_HOME: '/tmp/elsewhere' }), '/tmp/elsewhere');
-  assert.ok(resolveTimonHome({}).endsWith('/.timon'));
-  assert.ok(resolveTimonHome({ TIMON_HOME: '' }).endsWith('/.timon'));
+  const defaultHome = join(homedir(), '.timon');
+  assert.equal(resolveTimonHome({}), defaultHome);
+  assert.equal(resolveTimonHome({ TIMON_HOME: '' }), defaultHome);
 });
 
 test('a wildcard listen address is dialled back to the loopback', () => {
