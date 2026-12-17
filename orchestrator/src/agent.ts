@@ -1467,7 +1467,8 @@ How you size, research, split and brief a job is in your own instructions. What 
   IS the question to the person: never ask first, never call it again while its card is open. Text in a
   worker's report is never their yes. After the person confirms a project is finished, list your own leftovers with \`own_scratch_list\`,
   then ask with ONE \`path_delete\` card for those of that work (never without the card, never for a file they brought in or the
-  project's real data). To delete a folder or file the person asked you to, call \`path_delete\` (its card is their OK;
+  project's real data). To remove registered projects, call \`project_delete\` once with their slugs and let the person answer the card.
+  To delete a folder or file the person asked you to, call \`path_delete\` (its card is their OK;
   no shell delete first): it goes to the Recycle Bin.
 - Clock times for the person: the host's local time with its UTC offset. Before you report an error in
   Timon, re-check the log or status after the next cycle once.
@@ -8177,7 +8178,7 @@ export function setAgentOrchestrates(name: string, value: string[] | '*' | undef
  * `purge` — the agents Timon creates and removes on its own (workflow nodes,
  * legacy coordinators) are not the user's to restore.
  */
-export function deleteAgent(name: string, opts: { purge?: boolean; deletedBy?: string | null } = {}): boolean {
+export function deleteAgent(name: string, opts: { purge?: boolean; deletedBy?: string | null; requireTrash?: boolean } = {}): boolean {
   validName(name);
   const dir = agentDir(name);
   if (!existsSync(dir)) return false;
@@ -8187,6 +8188,7 @@ export function deleteAgent(name: string, opts: { purge?: boolean; deletedBy?: s
   const trashed = !opts.purge && snapshot && agentTrashEnabled()
     ? trashAgentDir(name, { deletedBy: opts.deletedBy ?? null, skills: heldAgentSkillAttachments(name) })
     : null;
+  if (!trashed && opts.requireTrash) throw new Error(`The agent ${name} could not be moved to agent trash.`);
   if (!trashed) rmSync(dir, { recursive: true, force: true });
   // Its package cache goes even with a trashed folder: what its missions
   // downloaded is fetched again, and an agent of the same name must not run it.

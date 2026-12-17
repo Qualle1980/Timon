@@ -136,6 +136,7 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   // Deleting into the trash: the card only a person answers IS the guard (`general-path-delete.ts`),
   // so a second harness card in front of it would only ask the same question twice.
   'mcp__timon__path_delete',
+  'mcp__timon__project_delete',
 ]);
 
 /**

@@ -6,7 +6,7 @@
  * answers the card itself. The route only opens the card (`general-path-delete.ts`); nothing is
  * deleted until a person clicks Allow.
  */
-import type { Router } from 'express';
+import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { apiError } from '../../api-error.js';
 import { isGeneralConversation } from '../../general-conversation.js';
@@ -22,18 +22,24 @@ const BodySchema = z.strictObject({
   reason: z.string().trim().max(300).optional(),
 });
 
+export function requireGeneralDeletionMission(req: Request, res: Response): ReturnType<typeof tokenMission> {
+  const auth = requireAuth(req, res);
+  if (!auth) return null;
+  const mission = isMissionAuth(auth) && auth.missionId ? tokenMission(req) : null;
+  const general = mainAgentName();
+  const isGeneral = !!mission && (isGeneralConversation(mission.id)
+    || (!!general && mission.agent_name.toLowerCase() === general.toLowerCase()));
+  if (!mission || !isGeneral) {
+    res.status(403).json(apiError('general_only', 'only the General can request deletion, and only a person can allow it'));
+    return null;
+  }
+  return mission;
+}
+
 export function registerPathDeleteRoutes(app: Router): void {
   app.post('/api/general/path-delete', async (req, res) => {
-    const auth = requireAuth(req, res);
-    if (!auth) return;
-    const mission = isMissionAuth(auth) && auth.missionId ? tokenMission(req) : null;
-    const general = mainAgentName();
-    const isGeneral = !!mission && (isGeneralConversation(mission.id)
-      || (!!general && mission.agent_name.toLowerCase() === general.toLowerCase()));
-    if (!mission || !isGeneral) {
-      res.status(403).json(apiError('general_only', 'only the General deletes folders or files, and only after a person said yes'));
-      return;
-    }
+    const mission = requireGeneralDeletionMission(req, res);
+    if (!mission) return;
     const body = BodySchema.safeParse(req.body ?? {});
     if (!body.success) {
       const detail = `The body takes "paths" (1 to ${MAX_PATHS} absolute paths) and an optional short "reason".`;

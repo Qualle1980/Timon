@@ -43,7 +43,7 @@ export type PathDeleteCardItem = Omit<PathSnapshot, 'identity' | 'longestPath'>;
 
 export type PathDeleteDeps = {
   /** `asking`: whose own work folder gets the scratch exception (`path-delete-rules.ts`). */
-  context: (asking?: ProtectionAsking) => ProtectionContext;
+  context: (asking?: ProtectionAsking, ownProject?: string) => ProtectionContext;
   disk: DiskApi;
   trash: TrashFn;
   preflight: (items: TrashItem[]) => Promise<TrashOutcome[]>;
@@ -77,7 +77,7 @@ export type ProtectionAsking = { missionId: string } | { ownWorkDir: string };
  * (every other running mission's is) but in `ownWorkDirs`, where only what lies below its scratch
  * folders may go. A second running mission in the very same folder still protects all of it.
  */
-export function buildProtectionContext(asking?: ProtectionAsking): ProtectionContext {
+export function buildProtectionContext(asking?: ProtectionAsking, ownProject?: string): ProtectionContext {
   const platform = process.platform;
   const withReal = (paths: string[]): string[] => {
     const out = new Set<string>();
@@ -90,7 +90,8 @@ export function buildProtectionContext(asking?: ProtectionAsking): ProtectionCon
     return [...out];
   };
   const projectRoots: string[] = [];
-  for (const row of dbApi.listProjectRows()) if (row.cwd) projectRoots.push(row.cwd);
+  const ownProjectRow = ownProject ? dbApi.getProjectRow(ownProject) : undefined;
+  for (const row of dbApi.listProjectRows()) if (row.cwd && row.slug !== ownProject) projectRoots.push(row.cwd);
   const workDirs: string[] = [];
   const ownDirs: string[] = [];
   const askingMissionId = asking && 'missionId' in asking ? asking.missionId : undefined;
@@ -122,6 +123,7 @@ export function buildProtectionContext(asking?: ProtectionAsking): ProtectionCon
     timonHome: TIMON_HOME,
     installDirs: withReal([fileURLToPath(new URL('../../', import.meta.url)), dirname(process.execPath), process.cwd()]),
     projectRoots: withReal(projectRoots),
+    ...(ownProjectRow?.cwd ? { ownRepo: ownProjectRow.cwd } : {}),
     workDirs: withReal(workDirs),
     ownWorkDirs,
     ownScratchDirs,
@@ -145,7 +147,7 @@ export const defaultDeps = (): PathDeleteDeps => ({
   ...testDeps,
 });
 
-const toTrashItem = (s: PathSnapshot): TrashItem => ({ path: s.path, kind: s.kind, bytes: s.bytes, longestPath: s.longestPath });
+export const toTrashItem = (s: PathSnapshot): TrashItem => ({ path: s.path, kind: s.kind, bytes: s.bytes, longestPath: s.longestPath });
 
 /** One key for a set of requested paths, whatever their order or letter case. */
 export function requestKey(paths: string[], platform: NodeJS.Platform = process.platform): string {
@@ -154,9 +156,9 @@ export function requestKey(paths: string[], platform: NodeJS.Platform = process.
   return createHash('sha256').update(keys.join('\n')).digest('hex').slice(0, 24);
 }
 
-function openCard(missionId: string, key: string): string | null {
+export function openDeletionCard(missionId: string, key: string, tool = PATH_DELETE_TOOL): string | null {
   for (const p of listPending(missionId)) {
-    if (p.tool_name !== PATH_DELETE_TOOL) continue;
+    if (p.tool_name !== tool) continue;
     const input = p.input as { key?: unknown } | null;
     if (input && input.key === key) return p.id;
   }
@@ -166,7 +168,7 @@ function openCard(missionId: string, key: string): string | null {
 /** What happened to one path after the person answered. */
 export type PathResult = { path: string; outcome: 'trashed' | 'failed' | 'refused' | 'changed'; detail?: string };
 
-function tellGeneral(general: { agent: string; missionId: string }, title: string, body: string): void {
+export function tellGeneral(general: { agent: string; missionId: string }, title: string, body: string, wakeWord = PATH_DELETE_WAKE_WORD): void {
   dbApi.enqueueMessage({
     id: randomUUID(),
     fromMission: general.missionId,
@@ -174,7 +176,7 @@ function tellGeneral(general: { agent: string; missionId: string }, title: strin
     toAgent: general.agent,
     toMission: general.missionId,
     kind: 'notification',
-    payload: JSON.stringify({ kind: 'wake_recap', title: `${PATH_DELETE_WAKE_WORD}: ${title}`, body, task_id: null }),
+    payload: JSON.stringify({ kind: 'wake_recap', title: `${wakeWord}: ${title}`, body, task_id: null }),
   });
 }
 
@@ -210,7 +212,7 @@ export function answerMessage(
   };
 }
 
-function auditEntry(action: string, target: string): void {
+export function auditDeletion(action: string, target: string): void {
   try { dbApi.insertAuditLog({ actor: 'daemon', action, target: target.slice(0, 500) }); } catch (err) {
     console.error(`[path-delete] audit failed: ${(err as Error).message}`);
   }
@@ -262,7 +264,7 @@ export async function requestPathDelete(
   const deps: PathDeleteDeps = { ...defaultDeps(), ...injected };
   const ctx = deps.context(general);
   const key = requestKey(paths, ctx.platform);
-  const open = openCard(general.missionId, key);
+  const open = openDeletionCard(general.missionId, key);
   if (open) return { status: 'waiting_for_person', request_id: open, reused: true };
 
   const refused: { path: string; reason: string }[] = [];
@@ -284,7 +286,7 @@ export async function requestPathDelete(
   if (refused.length > 0) return { status: 'refused', refused };
 
   // The preflight awaited: a second call may have opened the card meanwhile.
-  const raced = openCard(general.missionId, key);
+  const raced = openDeletionCard(general.missionId, key);
   if (raced) return { status: 'waiting_for_person', request_id: raced, reused: true };
 
   const cardItems: PathDeleteCardItem[] = snapshots.map(({ identity: _identity, longestPath: _longest, ...rest }) => rest);
@@ -318,13 +320,13 @@ export async function requestPathDelete(
         console.error(`[path-delete] after the person's yes: ${(err as Error).message}`);
         results = snapshots.map((s) => ({ path: s.path, outcome: 'failed' as const, detail: 'it stopped with an unexpected error (see the daemon log)' }));
       }
-      for (const r of results) auditEntry(`path_delete.${r.outcome}`, r.path);
+      for (const r of results) auditDeletion(`path_delete.${r.outcome}`, r.path);
     } else {
-      auditEntry('path_delete.declined', target);
+      auditDeletion('path_delete.declined', target);
     }
     const { title, body } = answerMessage(answer, results, Date.now(), newCard);
     tellGeneral(general, title, body);
   });
-  const id = openCard(general.missionId, key);
+  const id = openDeletionCard(general.missionId, key);
   return { status: 'waiting_for_person', request_id: id ?? 'pending', reused: false };
 }

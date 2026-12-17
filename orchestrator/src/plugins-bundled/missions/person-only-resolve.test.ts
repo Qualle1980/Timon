@@ -115,3 +115,12 @@ test('daemon token cannot allow path_delete either (personOnlyReason already cla
   resolvePermission(cardId, { behavior: 'deny', message: 'cleanup' }, 'user');
   await decision;
 });
+
+test('project removal cards require a signed-in person to allow', async () => {
+  const { cardId, decision } = openCard('mcp__timon__project_delete', { items: [] });
+  const daemon = await resolve(cardId, { kind: 'daemon-token' }, { behavior: 'allow' });
+  assert.equal(daemon.status, 403, JSON.stringify(daemon.json));
+  const person = await resolve(cardId, { kind: 'session', userId: owner.id }, { behavior: 'allow', origin: 'ui_card_allow' });
+  assert.equal(person.status, 200, JSON.stringify(person.json));
+  assert.equal((await decision as { behavior: string }).behavior, 'allow');
+});

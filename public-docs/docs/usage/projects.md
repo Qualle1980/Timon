@@ -73,3 +73,11 @@ A coding task's worktree has its own branch and files. The final merge integrate
 Databases, credentials and services outside the repository remain shared. Coordinate changes to those resources separately from Git changes.
 
 The chat's [Git stack](git.md) shows a project's branches, its commit graph with every worktree, its remotes, its pull requests and the Kanban jobs that land through them.
+
+## Remove projects with the General
+
+Ask the General to remove one or more projects by name or slug. One confirmation card shows the projects and the number of agents going to agent trash. Working folders stay by default, and Timon keeps learned lessons.
+
+To recycle the working folders too, say so in your request. The card shows the paths and sizes before you approve. A project's own Git repository goes with its folder, and the card warns when work is not on a remote. A folder that other Git worktrees still use, or that holds another repository or another registered project, stays. A disconnected drive is reported as unavailable. You can still approve removing the project entries with folders kept.
+
+Timon protects its own project, projects with running work, and projects that contain the main agent. After approval, Timon checks each project again and reports the result separately. If a folder move fails, the project stays listed.

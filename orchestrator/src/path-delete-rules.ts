@@ -46,6 +46,11 @@ export type ProtectionContext = {
   installDirs: string[];
   /** Root folders of the projects registered in Timon. */
   projectRoots: string[];
+  /**
+   * The folder of the one project `project_delete` was asked to remove with its folder: its own
+   * repository (a `.git` folder directly in it) may go with it. Unset everywhere else.
+   */
+  ownRepo?: string;
   /** Folders another running mission works in (the asking mission's own folder is `ownWorkDirs`). */
   workDirs: string[];
   /**
@@ -170,7 +175,7 @@ export function protectedPaths(ctx: ProtectionContext, candidate: string): { tre
   for (const dir of ctx.installDirs) tree.push({ path: dir, label: 'the running Timon installation' });
   for (const dir of ctx.configured) tree.push({ path: dir, label: 'a path protected by TIMON_PROTECTED_PATHS' });
   for (const dir of ctx.workDirs) tree.push({ path: dir, label: 'a folder another running mission works in (it can go once that mission has ended, or by hand)' });
-  for (const dir of ctx.projectRoots) whole.push({ path: dir, label: 'a registered Timon project (or a folder that holds one)' });
+  for (const dir of ctx.projectRoots) whole.push({ path: dir, label: 'a registered Timon project (use project_delete to request project removal)' });
   return { tree, whole };
 }
 
@@ -233,7 +238,7 @@ function ownFolderRefusal(real: string, ctx: ProtectionContext): string | null {
       }
     }
     for (const root of ctx.projectRoots) {
-      if (isWithin(real, root, ctx.platform)) return 'it lies inside a registered Timon project: remove the project first, or the person can delete it by hand';
+      if (isWithin(real, root, ctx.platform)) return 'it lies inside a registered Timon project: use project_delete to request project removal';
     }
     return null; // strictly below a real scratch folder: allowed as far as this rule goes
   }
@@ -307,6 +312,28 @@ function ownScratchRefusal(given: string, real: string, ctx: ProtectionContext, 
 }
 
 /**
+ * Why the `.git` entry in `dir` keeps the folder, or null when it is the repository of the project
+ * being removed. A `.git` file (a linked worktree or submodule) and a repository other worktrees
+ * still use stay refused: their history lives there.
+ */
+function repositoryRefusal(dir: string, ctx: ProtectionContext, disk: DiskApi): string | null {
+  const api = pathApiFor(ctx.platform);
+  const git = api.join(dir, '.git');
+  const refusal = `it is or holds a git repository (${git}): repositories are never deleted this way`;
+  if (!ctx.ownRepo || compareKey(dir, ctx.platform) !== compareKey(api.resolve(ctx.ownRepo), ctx.platform)) return refusal;
+  try {
+    const st = disk.lstat(git);
+    if (st.isSymbolicLink() || !st.isDirectory()) return `it is a linked git worktree or submodule (${git}): remove it with git, or keep the folder`;
+  } catch { return refusal; }
+  let linked: string[];
+  try { linked = disk.readdir(api.join(git, 'worktrees')); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return `its git worktrees could not be checked (${git})`;
+  }
+  return linked.length > 0 ? `other git worktrees still use its repository (${linked.slice(0, 5).join(', ')}): remove them first, or keep the folder` : null;
+}
+
+/**
  * Looks at one path the General named: refuses what must never go, and measures what would.
  * `limits` are the tests' way to see the bound without 20 000 files.
  * `unmeasuredOnTimeout` is for the leftover list only: a count that stops early still returns
@@ -357,7 +384,10 @@ export function inspectPath(
       let names: string[];
       try { names = disk.readdir(dir); } catch { return { ok: false, reason: `a folder inside it cannot be read: ${dir}` }; }
       for (const name of names) {
-        if (name === '.git') return { ok: false, reason: `it is or holds a git repository (${api.join(dir, name)}): repositories are never deleted this way` };
+        if (name === '.git') {
+          const repo = repositoryRefusal(dir, ctx, disk);
+          if (repo) return { ok: false, reason: repo };
+        }
         const full = api.join(dir, name);
         let s: Stats;
         try { s = disk.lstat(full); } catch (err) {

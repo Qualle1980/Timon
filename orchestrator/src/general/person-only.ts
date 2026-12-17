@@ -316,7 +316,7 @@ function namedToolPersonOnlyReason(toolName: string, input: unknown): PersonOnly
   }
 
   // delete: the General's `path_delete` (a folder or file into the trash, only after a person's click)
-  if (name === 'path_delete') return 'delete';
+  if (name === 'path_delete' || name === 'project_delete') return 'delete';
 
   // delete: name starts with delete_ or remove_
   if (name.startsWith('delete_') || name.startsWith('remove_')) return 'delete';
