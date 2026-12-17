@@ -763,6 +763,191 @@
     "TIMON_GPT_LIVE_ENABLED": {
       "label": "GPT-Live conversation mode",
       "description": "Adds a live voice conversation button to the chat composer. Uses the OPENAI_GPT_LIVE_API_KEY secret, billed per minute by OpenAI."
+    },
+    "TIMON_MAX_WORKER_PLACES": {
+      "label": "Worker places at once",
+      "description": "Hard ceiling on worker missions running at the same time (builders, reviewers, helpers together), from 1 to 3. The main agent's own conversation and chats a person opens are not counted."
+    },
+    "TIMON_TASK_BUDGET_MAX_MISSIONS": {
+      "label": "Task budget: max missions",
+      "description": "Ceiling of missions for one root task (including review, iteration and requeue). 0 = off. Unattended runs may raise this; a person can raise it further."
+    },
+    "TIMON_TASK_BUDGET_MAX_WALL_MS": {
+      "label": "Task budget: max wall time",
+      "description": "Ceiling of wall-clock time summed over every mission of a root task. 0 = off.",
+      "unit": "ms"
+    },
+    "TIMON_TASK_BUDGET_MAX_TURNS": {
+      "label": "Task budget: max turns",
+      "description": "Ceiling of finished turns across every mission of a root task. 0 = off."
+    },
+    "TIMON_TASK_BUDGET_MAX_CHILDREN_PER_MISSION": {
+      "label": "Task budget: max children per mission",
+      "description": "Ceiling of child missions one parent mission may spawn. 0 = off."
+    },
+    "TIMON_TASK_BUDGET_MAX_TOKENS": {
+      "label": "Task budget: max tokens",
+      "description": "Optional ceiling of input+output tokens for a root task. 0 = off. Unknown token usage never counts as 0 and never blocks.",
+      "unit": "tokens"
+    },
+    "TIMON_RETRY_JITTER": {
+      "label": "Spread retry waits",
+      "description": "Stretches each task's requeue backoff, turn replay and quota reopening by a fixed per-task amount (up to +20 %, reopening up to +3 min), so tasks stopped together do not all come back on the same second. Never shortens a wait. Off: the exact waits as before."
+    },
+    "TIMON_SECRET_KEY_ACL_CHECK": {
+      "label": "Check the secret key file ACL (Windows)",
+      "description": "On Windows, reads the vault key file's ACL before using it and refuses the key when another account is allowed to read it (an unreadable ACL is only warned). Costs one PowerShell call per key read. Off: not checked, as before."
+    },
+    "TIMON_REVIEW_INDEPENDENT_PROVIDER": {
+      "label": "Reviews by another provider",
+      "description": "A review runs on another model vendor than every mission that wrote the code it judges (two accounts of one vendor count as one). When the planned reviewer is the same vendor, the review moves to an available provider of another vendor, Claude and Grok first; when there is none, or the code's vendor cannot be told, the review is BLOCKED with the reason instead of passing. Off = the review runs where it was planned."
+    },
+    "TIMON_REVIEW_PREFERRED_BACKEND": {
+      "label": "Review provider",
+      "description": "The provider every review runs on when it can (for example \"codex\"), wherever the review was planned. It is skipped when it is not available or, with \"Reviews by another provider\" on, when it wrote the code itself; the review then takes the usual route. A review set to a provider by hand keeps it. Empty = the usual route."
+    },
+    "TIMON_DISK_MIN_FREE_MB": {
+      "label": "Free space floor for starting tasks",
+      "description": "Below this much free space where Timon keeps its worktrees, no task starts and no worktree is created: the tasks wait, and you get one alert. Each task adds a worktree and writes to the database, and a full disk stops Timon itself. Dispatching resumes on its own once space is back. 0 = no floor.",
+      "unit": "MB"
+    },
+    "TIMON_AGENT_LOG_MAX_MB": {
+      "label": "Size cap of an agent's event archive",
+      "description": "Every agent appends its missions' events to memory/log.jsonl. Past this size the file becomes log.1.jsonl (replacing the previous one) and a new one starts, so an agent keeps at most twice this on disk. 0 = no cap.",
+      "unit": "MB"
+    },
+    "TIMON_WINDOWS_UNATTENDED": {
+      "label": "Unattended launches on Windows",
+      "description": "warn: unattended missions on Windows may start without a fence and carry the UNFENCED label. block: unattended launches wait until a Windows fence is ready (E1). When unset, a readiness binding (even stale) selects block; without one, warn. Has no effect on Linux or macOS."
+    },
+    "TIMON_GENERAL_HELPER_NOTICE_MS": {
+      "label": "Long General helper before a notice",
+      "description": "5 min by default, 0 turns it off. When a Claude Code helper of the General has been running this long, Timon delivers one short notice to the General's conversation with the helper's name or type and how many minutes it has been running. The helper is not stopped; each helper is named at most once.",
+      "unit": "ms"
+    },
+    "TIMON_INTEGRATION_CLEANUP_ENABLED": {
+      "label": "Cleanup after a job lands",
+      "description": "Experimental, off by default, env or config only. Once a job's integration branch has landed, removes the branch and the worktree its sequential agent coded in, when both are proven in the target, and proposes the deletion of its remote copy for a person to approve. Task worktrees are left to the worktree cleanup."
+    },
+    "TIMON_WORKTREE_GC_REMOTE_TARGET": {
+      "label": "Free worktrees already in the remote's target",
+      "description": "A job that lands through a pull request keeps its worktrees until Timon sees the pull request merged. When the pull request is merged on the forge outside Timon, that never happens: with this setting, the folder of a finished task goes as soon as its work is in the remote's target branch as the last fetch left it (origin/main), clean and with a merge recorded. Its branch is kept."
+    },
+    "TIMON_WORKTREE_GC_BUILD_CACHE": {
+      "label": "Remove build caches of finished worktrees",
+      "description": "A worktree kept after its task is done (its job has not landed yet, or it holds unmerged work) still carries the build output written in it, such as a Next.js .next folder of several hundred MB. With this setting, such a folder goes once every task of the worktree is done, only when git ignores it."
+    },
+    "TIMON_GENERAL": {
+      "label": "General (one conversation that plans the work)",
+      "description": "off: the General is not used and the app shows the usual chat. shadow: the General talks, plans and shows what it would start, but creates no task. on: full effect. Any other value reads off. Only a signed-in person may change this setting."
+    },
+    "TIMON_BRIEFING": {
+      "label": "Daily briefing",
+      "description": "On: once a day, at the first start of Timon that day (or from 05:00 when it runs through the night), a short briefing appears in the notifications and on the cockpit: what waits for you, blocked tasks, missions ended since the last briefing, projects with commits in the last five days and new vault notes. Read from Timon itself, no model is called. A source that cannot be read says so instead of showing nothing."
+    },
+    "TIMON_BRIEFING_WATCH": {
+      "label": "Daily briefing: watched repositories",
+      "description": "GitHub repositories (owner/name, separated by commas) whose new releases the daily briefing lists, at most 10. Each briefing then asks api.github.com once per repository, without any account or token. Empty: nothing is asked and the section is left out."
+    },
+    "TIMON_GENERAL_LEAN_LAUNCH": {
+      "label": "Lean General launch (Claude CLI)",
+      "description": "On: a General on the Claude CLI starts with the General's own system prompt instead of Claude Code's, only the read-only file tools Read, Glob and Grep besides Timon's General tools (no shell, no write, no edit), no user, project or local settings (hooks, plugins), no skills, no CLAUDE.md and no auto memory. Off: the full Claude Code launch, with Timon's servers still the only MCP servers. Applies to General sessions started after the change."
+    },
+    "TIMON_GENERAL_CONTEXT_WINDOW_TOKENS": {
+      "label": "General's context limit (Claude CLI)",
+      "description": "The context limit of the General's conversation on the Claude CLI, in tokens. Once its context reaches the handoff threshold (a share of this limit, set below), the General is asked at the end of its turn to write its handoff, and its next turn starts on a fresh session that begins by reading it. The CLI's own compaction is only the safety net, at this limit plus 10 % (at least 80000 tokens above the threshold); after such a compaction the General also writes its handoff and goes on in a fresh session. Between 100000 and 1000000; the model's own window caps it. Applies to turns started after the change."
+    },
+    "TIMON_PLAN_REQUIRED": {
+      "label": "Work plan required before a worker starts",
+      "description": "On (with the worker fence on and a main agent seated): a task the General creates for a worker must belong to a package of its work plan, and the General starts packages with plan_item_start; a task without one is refused, and one that slipped through is blocked before it starts. Follow-up tasks of the daemon (review, merge, documentation), routines, triggers and the tasks you create yourself are never concerned. Off: the General may create tasks freely, as before."
+    },
+    "TIMON_GENERAL_HANDOFF_THRESHOLD_PCT": {
+      "label": "General's handoff threshold (percent of its context limit)",
+      "description": "Once the context of the General's conversation on the Claude CLI reaches this share of its context limit, the General is asked, at the end of a turn and never in the middle of one, to write its handoff. Timon checks the file and starts its next turn on a fresh session that reads it. Between 50 and 95."
+    },
+    "TIMON_GENERAL_FRESH_ON_PROJECT_MIN_TOKENS": {
+      "label": "Fresh General chat when a new project starts (tokens)",
+      "description": "When a new project is created, or the General submits the first plan of a project that had none, and the General's context has grown by at least this many tokens since its session started (its rules and tools alone never count), Timon asks it at the next clean end of turn for the same handoff as at the context threshold, then continues in a fresh session. 0 turns it off. Never mid-turn, never twice for the same project, and never when the General has no session yet."
+    },
+    "TIMON_CONTEXT_MODE": {
+      "label": "Context measurement (remote agents)",
+      "description": "off: nothing is measured. shadow: each request a remote agent (ChatGPT plan) sends is measured — sizes, counts, a short hash and the usage the provider reported, never a text — and kept per mission; the requests stay exactly as they are. on: measured as in shadow, and Timon manages the context: a request over the context budget is not sent (the turn ends with context_over_budget), after a finished turn whose last request passed the threshold the session continues from a record Timon builds (plans and the latest part of the thread) instead of its whole history, and a ChatGPT plan conversation reopened after a restart starts from that record instead of empty. Applies to sessions opened after the change. Any other value reads off."
+    },
+    "TIMON_CONTEXT_THRESHOLD_TOKENS": {
+      "label": "Context threshold (remote agents, mode on)",
+      "description": "With the context mode on: once the history a request of a remote agent carries (its fixed instructions and tools not counted) passed this many tokens (estimated at 4 characters each), the next finished turn rebuilds its context from Timon's record; after a rebuild, only once it grew again by half this value. At least 16000."
+    },
+    "TIMON_CONTEXT_REBASE_MIN_TURNS": {
+      "label": "Turns between context rebuilds (remote agents, mode on)",
+      "description": "With the context mode on: after Timon rebuilt the context of a remote agent, at least this many answered turns run before the next rebuild (each one starts the provider cache anew). A history past the context budget is rebuilt sooner."
+    },
+    "TIMON_CONTEXT_BUDGET_TOKENS": {
+      "label": "Context budget (remote agents, mode on)",
+      "description": "With the context mode on: a request of a remote agent above this many tokens (estimated at 4 characters each) is not sent; the turn ends with context_over_budget instead of a silent cut."
+    },
+    "TIMON_CONTEXT_RESULTS": {
+      "label": "Keep tool results for later reading (remote agents)",
+      "description": "Stores the text of each successful host tool result a remote agent received (file contents, git diffs and logs, after secret redaction) in Timon's database, per mission, so it can be read back later by the same mission and owner. Each result is kept for 7 days, then deleted; deleting the mission deletes them at once. Private vault reads and failed calls are never stored. Off by default."
+    },
+    "TIMON_HOST_TOOLS_ENABLED": {
+      "label": "Host tools for remote agents",
+      "description": "Offers remote agents tools that run on this machine, inside the mission's folder: read and list files, git status, log and diff, and, with a person's approval for each call, write or delete a file, git add and git commit. Writes need a task worktree and a person watching the mission; main and master are never written. Off by default. Only a signed-in person may change this setting."
+    },
+    "TIMON_VAULT_SEARCH_VARIANT": {
+      "label": "Vault search method",
+      "description": "How the vault is searched. index: a full-text index kept beside Timon's data, rebuilt whenever it is deleted. scan: reads every note at each search, same ranking. legacy: the earlier search, every word must occur and nothing is ranked."
+    },
+    "TIMON_VAULT_FOLDER_WEIGHTS": {
+      "label": "Vault folder weights",
+      "description": "JSON list of {\"prefix\": \"folder/sub\", \"weight\": 1.1}: notes under a folder rank a little higher or lower. Weights are kept between 0.5 and 1.5. Empty: only inbox and archive folders count less."
+    },
+    "TIMON_LIVE_UPDATE_TASK": {
+      "label": "Live update scheduled task",
+      "description": "Windows scheduled task name the person-only live-update route runs (`schtasks /Run /TN`). Empty = feature off."
+    },
+    "TIMON_LIVE_UPDATE_RESULT": {
+      "label": "Live update result file",
+      "description": "Absolute path of the JSON file the live-update task writes ({state, detail, from, to, at}). Empty = no last result."
+    },
+    "TIMON_PUBLISH_COMMAND": {
+      "label": "Publish command argv",
+      "description": "JSON array of argv for the controlled publish helper (e.g. [\"python\",\"-I\",\"C:/Users/…/controlled_publish.py\"]). Empty = feature off."
+    },
+    "TIMON_PUBLISH_CHECK_COMMAND": {
+      "label": "Publish check command argv",
+      "description": "JSON array of argv run before publishing, with the worktree as last argument. Empty = no pre-check."
+    },
+    "TIMON_PUBLISH_CHECK_TIMEOUT_MS": {
+      "label": "Publish check timeout",
+      "description": "Milliseconds the publish pre-check may run before it is killed (default 45 min, between 5 and 120 min). Env or timon.config.json only."
+    },
+    "TIMON_MERGE_COMMAND": {
+      "label": "Merge command argv",
+      "description": "JSON array of argv for the controlled merge helper. Empty = feature off."
+    },
+    "TIMON_WORKDAY_END_TASK": {
+      "label": "End-of-workday guard scheduled task",
+      "description": "Windows scheduled task name the person-only end-of-workday (Feierabend) route starts after writing the guard contract (`schtasks /Run /TN`). Empty = feature off."
+    },
+    "TIMON_WORKDAY_CLI_UPDATE_TASK": {
+      "label": "End-of-workday CLI update scheduled task",
+      "description": "Windows scheduled task name the end-of-workday run starts for the CLI update step and waits on. Empty = that step is skipped."
+    },
+    "TIMON_COMPOSE_PROJECT": {
+      "label": "Docker Compose project name",
+      "description": "Trusted Compose project name (-p) for post-merge rebuilds. Empty (default) = no rebuild card is offered. Never guessed from the checkout folder name."
+    },
+    "TIMON_VOICE_USE_GPT_LIVE": {
+      "label": "Use GPT-Live for the voice conversation",
+      "description": "The voice conversation runs on Gemini Live by default. On: it runs on OpenAI GPT-Live instead, with its own switch and key."
+    },
+    "TIMON_GEMINI_LIVE_ENABLED": {
+      "label": "Gemini Live conversation mode",
+      "description": "Adds a live voice conversation button to the chat composer and lets the General's screen speak with Gemini's voice. Uses the GEMINI_API_KEY secret, billed by Google."
+    },
+    "TIMON_GEMINI_LIVE_VOICE": {
+      "label": "Gemini Live voice",
+      "description": "One of the voices the Live API offers (the Gemini app's own voices are not among them). Empty = Google's default voice. Applies from the next conversation; Interface › Dictation plays a sample of each."
     }
   }
 }
