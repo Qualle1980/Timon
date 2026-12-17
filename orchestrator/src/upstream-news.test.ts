@@ -189,6 +189,21 @@ test('hostile release text is data: it cannot add a link, a proposal for another
   assert.equal(prompt.match(/<notes>/g)!.length, 1);
 });
 
+test('the owner\'s objectives go along, so the proposals come in the owner\'s language', async () => {
+  let prompt = '';
+  await runEveningNews({
+    stopped: never, now: () => NOW, watch: watch('o/r'), objectives: () => 'Timon soll mir die Arbeit abnehmen.',
+    readReleases: async () => ({ releases: [release('v3', 1)] }),
+    ask: async (system, user) => {
+      prompt = user;
+      assert.match(system, /in the language the owner's objectives are written in/);
+      return '[]';
+    },
+  });
+  assert.match(prompt, /^# The owner's objectives\nTimon soll mir die Arbeit abnehmen\.\n\n# Releases\nRelease 1: o\/r v3/);
+  assert.ok(buildNewsPrompt([], 'x'.repeat(50_000)).length < 3_200);
+});
+
 test('the prompt is bounded however long the notes are, and answers are cut to five', () => {
   const releases = Array.from({ length: 12 }, (_, i) => ({ ...release(`v${i}`, 1, 'x'.repeat(4000)), repo: 'o/r' }));
   assert.ok(buildNewsPrompt(releases).length < 16_000 + 12 * 200);

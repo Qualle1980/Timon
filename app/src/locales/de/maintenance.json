@@ -120,18 +120,18 @@
         "dreamNothing": "Nichts zum Vorausdenken",
         "unsavedNoRepo": "Kein Projekt ist ein Git-Repository",
         "unsavedNothing": "{projects, plural, one {# Projekt} other {# Projekte}} gelesen, nichts Ungesichertes",
-        "unsavedSome": "{withWork} von {projects, plural, one {# Projekt} other {# Projekten}} haben Arbeit, die noch nicht gesichert ist",
-        "unsavedNoRemote": "{projects, plural, one {# Projekt hat} other {# Projekte haben}} kein Remote: nichts liegt woanders",
-        "unsavedUnreadable": "{projects, plural, one {# Projekt} other {# Projekte}} konnten nicht gelesen werden, darüber ist nichts bekannt",
+        "unsavedSome": "{withWork} von {projects, plural, one {# Projekt} other {# Projekten}} mit Arbeit, die noch nicht gesichert ist",
+        "unsavedNoRemote": "{projects, plural, one {# Projekt liegt} other {# Projekte liegen}} nur auf diesem PC",
+        "unsavedUnreadable": "{projects, plural, one {# Projekt konnte} other {# Projekte konnten}} nicht gelesen werden, darüber ist nichts bekannt",
         "newsNoWatch": "Kein Repository wird beobachtet (Einstellungen, Tägliche Übersicht)",
         "newsGithub": "GitHub konnte nicht gelesen werden",
         "newsNone": "Keine neue Version seit dem letzten Blick",
         "newsNotAllowed": "{releases, plural, one {# neue Version wurde} other {# neue Versionen wurden}} nicht geprüft: Hintergrund-Modellaufrufe für Release-Notizen sind nicht erlaubt",
         "newsCallFailed": "Der Prüfaufruf ist fehlgeschlagen",
         "newsAnswer": "Die Antwort der Prüfung war nicht lesbar",
-        "newsProposals": "{proposals, plural, one {# Vorschlag} other {# Vorschläge}} aus {releases, plural, one {# neuen Version} other {# neuen Versionen}}",
-        "newsNothing": "Nichts, was TIMON hilft, in {releases, plural, one {# neuen Version} other {# neuen Versionen}}",
-        "newsPartial": "{repos, plural, one {# Repository} other {# Repositories}} konnten nicht gelesen werden",
+        "newsProposals": "{proposals, plural, one {# Vorschlag} other {# Vorschläge}} aus {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
+        "newsNothing": "Nichts, was TIMON hilft, in {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
+        "newsPartial": "{repos, plural, one {# Repository konnte} other {# Repositories konnten}} nicht gelesen werden",
         "checkRead": "Das Archiv wurde bis zum Ende gelesen",
         "checkQuick": "Die Datenbankkopie besteht den Schnelltest von SQLite",
         "checkCounts": "Zeilenzahlen stimmen in {tables, plural, one {# Tabelle} other {# Tabellen}} überein",
@@ -147,8 +147,8 @@
       },
       "unsavedLine": {
         "unreadable": "{slug}: konnte nicht gelesen werden",
-        "noRemote": "{slug}: {files, plural, one {# Datei} other {# Dateien}} nicht committet, kein Remote",
-        "work": "{slug}: {files, plural, one {# Datei} other {# Dateien}} nicht committet, {commits, plural, one {# Commit} other {# Commits}} nicht auf dem Remote"
+        "noRemote": "{slug}: liegt nur auf diesem PC, {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert",
+        "work": "{slug}: {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert, {commits, plural, one {# Commit} other {# Commits}} noch nicht hochgeladen"
       }
     }
   }

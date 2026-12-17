@@ -93,7 +93,8 @@ export function baseCfg(): { name: string; cfg: AgentConfig } {
   return { name, cfg: { ...cfg, ...oneShotTarget(settingStr('TIMON_DREAM_MODEL')) } };
 }
 
-function readObjectives(): string {
+/** The person's objectives grid, or "(not filled in)"; also shown to the release-notes review. */
+export function readObjectives(): string {
   try {
     if (!existsSync(OBJECTIVES_FILE)) return '(not filled in)';
     const b = readFileSync(OBJECTIVES_FILE, 'utf8').replace(/<!--[\s\S]*?-->/g, '').trim();

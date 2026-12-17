@@ -165,7 +165,7 @@
         "vault": "Neue Vault-Notizen",
         "continue": "Weitermachen",
         "unsaved": "Noch nicht gesichert",
-        "news": "Vorschläge aus Release-Notizen"
+        "news": "Nützliche Neuerungen"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -178,8 +178,8 @@
         "vaultNote": "{title} ({path})",
         "continueNext": "{slug}: {finished} erledigt, {open} offen. Als Nächstes: {next}",
         "continueNoNext": "{slug}: {finished} erledigt, {open} offen. Kein nächster Schritt gespeichert.",
-        "unsavedWork": "{slug}: {files, plural, one {# Datei} other {# Dateien}} nicht committet, {commits, plural, one {# Commit} other {# Commits}} nicht auf dem Remote",
-        "unsavedNoRemote": "{slug}: {files, plural, one {# Datei} other {# Dateien}} nicht committet, kein Remote",
+        "unsavedWork": "{slug}: {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert, {commits, plural, one {# Commit} other {# Commits}} noch nicht hochgeladen",
+        "unsavedNoRemote": "{slug}: liegt nur auf diesem PC, {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert",
         "unsavedUnreadable": "{slug}: konnte nicht gelesen werden",
         "newsProposal": "{title} ({repo} {tag}, Aufwand {effort}): {why}"
       },
@@ -189,7 +189,7 @@
         "large": "groß"
       },
       "news": {
-        "open": "Release öffnen",
+        "open": "Neuerungen ansehen",
         "copy": "Für den General kopieren",
         "copied": "Kopiert",
         "copyText": "Bitte sieh dir diesen Vorschlag aus den Release-Notizen von {repo} {tag} an: {title}. {why} Quelle: {url}"
