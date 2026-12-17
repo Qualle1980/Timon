@@ -64,6 +64,31 @@ function pathDeleteLine(item: PathDeleteItem): string {
     : line;
 }
 
+type ProjectDeleteItem = {
+  slug?: string; name?: string; agents?: number; path?: string; state?: string; bytes?: number; warnings?: string[];
+};
+
+function projectDeleteLine(item: ProjectDeleteItem): string {
+  const name = item.name === item.slug ? item.name : `${item.name} (${item.slug})`;
+  const path = item.path ?? '';
+  const folder = item.state === 'trash'
+    ? t('chatSurface.permissionProjectDeleteTrash', { path, size: formatBytes(item.bytes ?? 0) })
+    : item.state === 'unavailable' ? t('chatSurface.permissionProjectDeleteUnavailable', { path })
+    : item.state === 'missing' ? t('chatSurface.permissionProjectDeleteMissing', { path })
+    : item.state === 'none' ? t('chatSurface.permissionProjectDeleteNone')
+    : t('chatSurface.permissionProjectDeleteKeep');
+  const warnings = Array.isArray(item.warnings) ? item.warnings.flatMap((warning) => {
+    switch (warning) {
+      case 'dirty': return [t('chatSurface.permissionProjectDeleteDirty')];
+      case 'localCommits': return [t('chatSurface.permissionProjectDeleteLocalCommits')];
+      case 'dubiousOwnership': return [t('chatSurface.permissionProjectDeleteOwnership')];
+      case 'unknown': return [t('chatSurface.permissionProjectDeleteGitUnknown')];
+      default: return [];
+    }
+  }) : [];
+  return [`- ${name} · ${t('chatSurface.permissionProjectDeleteAgents', { count: item.agents ?? 0 })} · ${folder}`, ...warnings].join('\n');
+}
+
 export function permissionRequestText(toolName: string, input: unknown): PermissionRequestText {
   const label = toolLabel(toolName);
   // The General's merge into a base waits for the person (daemon `general-integrate-approval.ts`):
@@ -101,6 +126,24 @@ export function permissionRequestText(toolName: string, input: unknown): Permiss
       rawName: complete ? null : toolName,
       complete,
       allowLabel: t('chatSurface.permissionPathDeleteAllow'),
+    };
+  }
+  if (toolName === 'mcp__timon__project_delete') {
+    const raw = (input as { items?: unknown } | null)?.items;
+    const items = Array.isArray(raw) ? (raw as ProjectDeleteItem[]).filter((item) =>
+      typeof item?.name === 'string' && typeof item.slug === 'string' && typeof item.agents === 'number') : [];
+    const reason = field(input, 'reason').slice(0, 300);
+    const complete = Array.isArray(raw) && items.length > 0 && items.length === raw.length;
+    return {
+      heading: t('chatSurface.permissionProjectDelete', { count: items.length }),
+      intent: [
+        items.map(projectDeleteLine).join('\n'),
+        reason ? t('chatSurface.permissionPathDeleteReason', { reason }) : '',
+        t('chatSurface.permissionProjectDeleteNote'),
+      ].filter(Boolean).join('\n\n'),
+      rawName: complete ? null : toolName,
+      complete,
+      allowLabel: t('chatSurface.permissionProjectDeleteAllow'),
     };
   }
   // An MCP tool's generic sentence is its server and action again: the

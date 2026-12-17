@@ -100,3 +100,23 @@ test('the General\'s delete card names every path in full, what it is and how mu
     setLocale('en');
   }
 });
+
+test('a project approval lists all 24 projects and a Git ownership warning', () => {
+  try {
+    setLocale('de');
+    const items = Array.from({ length: 24 }, (_, i) => ({
+      slug: `test-${i}`, name: `Projekt ${i}`, agents: 3, state: 'keep',
+    }));
+    const text = permissionRequestText('mcp__timon__project_delete', {
+      reason: 'Abgeschlossen',
+      items: [...items.slice(0, -1), { ...items[23], state: 'trash', path: 'D:\test-23', bytes: 42, warnings: ['dubiousOwnership'] }],
+    });
+    assert.equal(text.complete, true);
+    assert.equal(text.rawName, null);
+    assert.match(text.heading, /24 Projekte/);
+    assert.equal(text.intent?.split('\n').filter((line) => line.startsWith('- ')).length, 24);
+    assert.match(text.intent ?? '', /- Projekt 23 \(test-23\) · 3 Agenten werden entfernt · .*Papierkorb verschieben/);
+    assert.match(text.intent ?? '', /anderen Benutzer gehört/);
+    assert.match(text.intent ?? '', /Gelernte Lektionen bleiben erhalten/);
+  } finally { setLocale('en'); }
+});
