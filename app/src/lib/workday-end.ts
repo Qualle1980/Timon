@@ -123,6 +123,7 @@ export function panelRun(status: WorkdayEndStatus | null | undefined): WorkdayRu
 /** Locale keys (under `maintenance.workdayEnd.reasons`) for the daemon's English step details we know. */
 const REASONS: ReadonlyArray<[RegExp, string]> = [
   [/TIMON_EVALUATION_ENABLED|evaluation_judge is not in/, 'judgeOff'],
+  [/^nothing to judge/, 'nothingToJudge'],
   [/TIMON_WORKDAY_CLI_UPDATE_TASK is empty/, 'updateTaskNotSet'],
   [/interrupted by daemon restart/, 'interrupted'],
   [/^cancelled$/, 'cancelled'],

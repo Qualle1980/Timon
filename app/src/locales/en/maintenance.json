@@ -79,6 +79,7 @@
       },
       "reasons": {
         "judgeOff": "Model judgement is switched off",
+        "nothingToJudge": "Nothing to judge: no job, run or wording was waiting",
         "updateTaskNotSet": "No update task set up",
         "interrupted": "Run interrupted (TIMON restarted)",
         "cancelled": "Cancelled",

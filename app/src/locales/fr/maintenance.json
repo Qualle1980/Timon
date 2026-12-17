@@ -79,6 +79,7 @@
       },
       "reasons": {
         "judgeOff": "L’évaluation par le modèle est désactivée",
+        "nothingToJudge": "Rien à évaluer : aucune tâche, aucun lancement ni aucune règle n’attendait",
         "updateTaskNotSet": "Aucune tâche de mise à jour configurée",
         "interrupted": "Exécution interrompue (TIMON a redémarré)",
         "cancelled": "Annulé",
