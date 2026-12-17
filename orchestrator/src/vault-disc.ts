@@ -15,7 +15,22 @@ import {
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join, sep } from 'node:path';
 import { VAULT_SKIP_DIRS, configuredVaultRoot } from './vault-root.js';
-import { dateTally, localDay, resolveCreated, type DateTally } from './vault-disc-dates.js';
+import {
+  dateTally,
+  localDay,
+  resolveCreated,
+  type DateSource,
+  type DateTally,
+} from './vault-disc-dates.js';
+import {
+  type CachedDiscEntry,
+  type DiscNotePayload,
+  loadDiscNoteCache,
+  readNoteText,
+  saveNoteCacheKind,
+  stampMatches,
+  statNotesLimited,
+} from './vault-note-cache.js';
 
 /** Notes read between two yields to the event loop (same slice as the cockpit graph). */
 const NOTES_PER_SLICE = 25;
@@ -394,7 +409,7 @@ function noteFromRaw(
   daily: string,
   isTpl: (rel: string) => boolean,
   dates: ReturnType<typeof dateTally>,
-): { note: RawNote; aliasKeys: string[] } {
+): { note: RawNote; aliasKeys: string[]; dateSource: DateSource } {
   const relPath = relativePosix(abs);
   const { fm, body } = parseFrontmatter(raw);
   const name = basename(abs, '.md');
@@ -419,6 +434,50 @@ function noteFromRaw(
       links: mineLinks(body, fm),
     },
     aliasKeys: [...flattenFmList(fm.aliases), ...flattenFmList(fm.alias)],
+    dateSource: dated.source,
+  };
+}
+
+function discPayloadFromRaw(
+  abs: string,
+  raw: string,
+  ctimeMs: number,
+  mtimeMs: number,
+  daily: string,
+  isTpl: (rel: string) => boolean,
+): DiscNotePayload {
+  const dates = dateTally();
+  const { note, aliasKeys, dateSource } = noteFromRaw(abs, raw, ctimeMs, mtimeMs, daily, isTpl, dates);
+  return {
+    label: note.label,
+    folder: note.folder,
+    dirs: note.dirs,
+    sub: note.sub,
+    type: note.type,
+    tags: note.tags,
+    created: note.created,
+    touched: note.touched,
+    words: note.words,
+    links: note.links,
+    aliasKeys,
+    dateSource,
+    dailyDir: daily,
+  };
+}
+
+function rawNoteFromDiscPayload(relPath: string, payload: DiscNotePayload): RawNote {
+  return {
+    id: relPath,
+    label: payload.label,
+    folder: payload.folder,
+    dirs: payload.dirs,
+    sub: payload.sub,
+    type: payload.type,
+    tags: payload.tags,
+    created: payload.created,
+    touched: payload.touched,
+    words: payload.words,
+    links: payload.links,
   };
 }
 
@@ -625,9 +684,10 @@ async function listNoteStamps(
 }
 
 /**
- * Reads every note and links them. Asynchronous and sliced like the cockpit graph: a sync walk of
- * ~2500 notes blocked the daemon for many seconds (no chat, no request answered).
- * Returns the disc and the path/mtime/size set actually read (watcher is closed during the walk).
+ * Reads changed notes (size/mtime) and links them. Asynchronous and sliced like the cockpit graph:
+ * a sync walk of ~2500 notes blocked the daemon for many seconds (no chat, no request answered).
+ * Unchanged notes reuse extracts from the Timon-home cache; link targets are resolved fresh.
+ * Returns the disc and the path/mtime/size set actually used (watcher is closed during the walk).
  */
 async function buildDisc(): Promise<{ disc: VaultDiscData; stamps: Map<string, NoteStamp> }> {
   const root = vaultRoot();
@@ -639,31 +699,60 @@ async function buildDisc(): Promise<{ disc: VaultDiscData; stamps: Map<string, N
   const listed = await walkAsync(root);
   const files = listed.filter((abs) => !isTpl(relativePosix(abs)));
 
+  const previous = loadDiscNoteCache(root);
+  const nextCache = new Map<string, CachedDiscEntry>();
   const notes: RawNote[] = [];
   const byKey = new Map<string, number>();
   const dates = dateTally();
   const stamps = new Map<string, NoteStamp>();
 
+  const fileStamps = await statNotesLimited(files);
+
   let sinceYield = 0;
-  for (const abs of files) {
+  for (let i = 0; i < files.length; i++) {
     if (++sinceYield >= NOTES_PER_SLICE) {
       sinceYield = 0;
       await yieldToLoop();
     }
-    let raw: string;
-    let st;
-    try {
-      st = await stat(abs);
-      raw = await readFile(abs, 'utf8');
-    } catch {
-      continue;
-    }
+    const abs = files[i]!;
+    const stamp = fileStamps[i];
+    if (!stamp) continue;
+
     const rel = relativePosix(abs);
-    stamps.set(rel, { mtimeMs: Math.round(st.mtimeMs), size: st.size });
-    const { note, aliasKeys } = noteFromRaw(abs, raw, st.ctimeMs, st.mtimeMs, daily, isTpl, dates);
+    const prior = previous.get(rel);
+    let payload: DiscNotePayload;
+
+    if (prior && stampMatches(prior, stamp) && prior.payload.dailyDir === daily) {
+      payload = prior.payload;
+      nextCache.set(rel, {
+        size: stamp.size,
+        mtimeMs: stamp.mtimeMs,
+        payload: prior.payload,
+      });
+    } else {
+      let raw: string;
+      try {
+        raw = await readNoteText(abs);
+      } catch {
+        // Unreadable: not cached and not shown as an empty note.
+        continue;
+      }
+      payload = discPayloadFromRaw(abs, raw, stamp.ctimeMs, stamp.mtimeMs, daily, isTpl);
+      nextCache.set(rel, {
+        size: stamp.size,
+        mtimeMs: stamp.mtimeMs,
+        payload,
+      });
+    }
+
+    stamps.set(rel, { mtimeMs: stamp.mtimeMs, size: stamp.size });
+    dates[payload.dateSource]++;
+    const note = rawNoteFromDiscPayload(rel, payload);
     const idx = notes.push(note) - 1;
-    indexNote(byKey, note, idx, aliasKeys);
+    indexNote(byKey, note, idx, payload.aliasKeys);
   }
+
+  saveNoteCacheKind(root, 'disc', nextCache);
 
   const linked = await linkNotesCooperative(notes, byKey);
   return {
@@ -722,6 +811,22 @@ function invalidateCache(): void {
     dirty = true;
     generation++;
   }, 2000);
+}
+
+/**
+ * Drops the in-memory disc so the next get rebuilds. The on-disk note cache
+ * still applies (tests prove a second walk reads no unchanged note).
+ */
+export function dropVaultDiscMemory(): void {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  clearFollowUp();
+  cachedDisc = null;
+  building = null;
+  dirty = true;
+  generation++;
 }
 
 function stopWatcher(): void {
