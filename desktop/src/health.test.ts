@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
-import { isTimon, probeFailureReason, probeHealth, waitForHealth, SERVICE_ID } from './health.js';
+import { instanceId } from './service.js';
+import { isTimon, noteAskedHome, probeFailureReason, probeHealth, startIsOver, waitForHealth, SERVICE_ID } from './health.js';
 
 /** What the daemon actually answers — see `plugins-bundled/http/routes.ts`. */
 const TIMON_BODY = JSON.stringify({ ok: true, service: SERVICE_ID });
@@ -160,4 +161,27 @@ test('TODO #477: the probe reports whether the daemon is packaged, and only when
       assert.equal(result.ok && result.packaged, result.ok ? packaged : false);
     } finally { server.close(); }
   }
+});
+
+test('a daemon named after the link its home was asked for by is this home, another one is not', () => {
+  const answer = (home: string) => ({ ok: true as const, status: 200, identity: 'timon' as const, instance: instanceId(home) });
+  const real = '/disk-a/linked-home';
+  assert.equal(isTimon(answer('/disk-b/linked-home'), real), false);
+  noteAskedHome(real, '/disk-b/linked-home');
+  assert.equal(isTimon(answer('/disk-b/linked-home'), real), true);
+  assert.equal(isTimon(answer(real), real), true);
+  assert.equal(isTimon(answer('/disk-b/other'), real), false);
+});
+
+test('the window opens only when the first view and the background work are done', async () => {
+  const home = '/data/settled-home';
+  const ask = async (extra: object) => {
+    const { origin, server } = await listen(() => 200, JSON.stringify({ ok: true, service: SERVICE_ID, instance: instanceId(home), ...extra }));
+    try { return startIsOver(await probeHealth(origin), home); } finally { server.close(); }
+  };
+  assert.equal(await ask({ workspace: true, settled: false }), false);
+  assert.equal(await ask({ workspace: false, settled: true }), false);
+  assert.equal(await ask({ workspace: true, settled: true }), true);
+  assert.equal(await ask({ workspace: true }), true, 'a daemon from before the flag');
+  assert.equal(startIsOver({ ok: false, status: null }, home), false);
 });

@@ -64,7 +64,8 @@
         "plugins": "Loading plugins…",
         "providers": "Checking AI providers…",
         "recovery": "Resuming running tasks…",
-        "workspace": "Preparing your project and conversation…"
+        "workspace": "Preparing your project and conversation…",
+        "warmup": "Loading your notes and their graph…"
       },
       "recovering": "The interface is coming up — this window will open by itself."
     },

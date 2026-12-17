@@ -59,7 +59,8 @@
         "plugins": "Caricamento dei plugin…",
         "providers": "Verifica dei fornitori di IA…",
         "recovery": "Ripresa delle attività in corso…",
-        "workspace": "Preparazione del progetto e della conversazione…"
+        "workspace": "Preparazione del progetto e della conversazione…",
+        "warmup": "Caricamento delle note e del loro grafo…"
       },
       "recovering": "L’interfaccia sta partendo: questa finestra si aprirà da sola."
     },

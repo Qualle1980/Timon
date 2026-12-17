@@ -43,6 +43,7 @@ import { packagedDaemon } from '../../data-version.js';
 import { onboardingStep } from '../../onboarding-events.js';
 import { apiError } from '../../api-error.js';
 import { isWorkspaceReady } from '../../boot-workspace.js';
+import { isBootSettled } from '../../boot-settled.js';
 import { alreadyCompleteBody, invalidIdentityBody, invalidPresetBody, mainAgentErrorBody, restartRefusalBody, restartRequiredBody, resumeErrorBody, teamErrorBody } from './setup-errors.js';
 
 export function registerRoutes(app: Router): void {
@@ -64,12 +65,14 @@ export function registerRoutes(app: Router): void {
     // offering it a data migration could only end in a failure (TODO #477).
     // `workspace`: the project list and the General's conversation (first page)
     // have been read and the event loop answers, so the first view can load.
+    // `settled`: the background warm-ups of the start have ended as well.
     res.json({
       ok: true,
       service: BRAND.id,
       instance: instanceId(TIMON_HOME),
       packaged: packagedDaemon(),
       workspace: isWorkspaceReady(),
+      settled: isBootSettled(),
     });
   });
 

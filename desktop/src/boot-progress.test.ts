@@ -34,6 +34,7 @@ test('the bar only moves forward through the steps', () => {
     { phase: 'providers' as const },
     { phase: 'recovery' as const },
     { phase: 'workspace' as const },
+    { phase: 'warmup' as const },
   ];
   const fractions = steps.map(bootFraction);
   for (let i = 1; i < fractions.length; i++) assert.ok(fractions[i]! > fractions[i - 1]!, `step ${i}`);

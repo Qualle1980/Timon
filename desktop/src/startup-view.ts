@@ -34,8 +34,8 @@ export type ViewDeps = {
   firstRun?: boolean;
   probe: (url: string) => Promise<boolean>;
   /**
-   * True once the daemon says the first view can load its project and conversation
-   * (`/api/health.workspace`). Absent on an older daemon: treated as ready once
+   * True once the daemon says the first view can load its project and conversation and
+   * the start's background work has ended (`startIsOver`). Absent on an older daemon: treated as ready once
    * the interface answers, so a browser-less or foreign probe still progresses.
    */
   workspaceReady?: () => Promise<boolean>;
@@ -58,9 +58,10 @@ export const STILL_LOADING_DWELL_MS = 4_000;
 
 /**
  * How long the workspace step may wait after the interface answers before the
- * window opens anyway and says what is still loading. Never a trap.
+ * window opens anyway and says what is still loading. Never a trap. It covers the
+ * vault's warm-up on a slow disk, right after the computer was switched on.
  */
-export const WORKSPACE_BUDGET_MS = 90_000;
+export const WORKSPACE_BUDGET_MS = 180_000;
 
 /**
  * What the window shows while Timon boots. The window used to open straight on

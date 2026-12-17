@@ -9,7 +9,7 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The steps of the boot, in order. The desktop app words them; the file carries only the id. */
-export type BootPhase = 'core' | 'modules' | 'plugins' | 'providers' | 'recovery' | 'listening' | 'workspace';
+export type BootPhase = 'core' | 'modules' | 'plugins' | 'providers' | 'recovery' | 'listening' | 'workspace' | 'warmup';
 
 export interface BootProgress {
   pid: number;

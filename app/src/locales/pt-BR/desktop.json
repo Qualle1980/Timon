@@ -59,7 +59,8 @@
         "plugins": "Carregando plugins…",
         "providers": "Verificando provedores de IA…",
         "recovery": "Retomando tarefas em andamento…",
-        "workspace": "Preparando seu projeto e conversa…"
+        "workspace": "Preparando seu projeto e conversa…",
+        "warmup": "Carregando suas notas e o grafo…"
       },
       "recovering": "A interface está iniciando — esta janela abre sozinha."
     },
