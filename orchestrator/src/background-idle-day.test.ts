@@ -183,6 +183,13 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
       for (const tick of ticks) tick();
     }
     await settle();
+    // The opportunity comes last in a dream pass, after one process per project: on a slow machine
+    // the launches stand still for longer than `settle` waits before it starts.
+    const giveUp = Date.now() + 20_000;
+    while (allowed.includes('dream_opportunity') && !counted().dream_opportunity && Date.now() < giveUp) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await settle();
   } finally {
     for (const stop of stops) stop();
   }
