@@ -9,6 +9,7 @@
  */
 import type { Router } from 'express';
 import { apiError } from '../../api-error.js';
+import { adviserConfigured, leftoverAdviserView } from '../../evening-adviser.js';
 import { isGeneralConversation } from '../../general-conversation.js';
 import { mainAgentName } from '../../main-agent.js';
 import { leftoversDetail, listOwnScratchLeftovers } from '../../own-scratch-list.js';
@@ -54,12 +55,31 @@ function rejectUnlessSessionSuperadmin(req: Parameters<typeof requireAuth>[0], r
   return false;
 }
 
-/** Live-filter stored forgotten entries: gone paths drop out; empty notice clears the line. */
-function liveForgotten() {
+/**
+ * Live-filter stored forgotten entries: gone paths drop out; empty notice clears the line.
+ * With the evening adviser set up, only what it handed to the person stays on the list; what it still
+ * has to look at is counted in `waiting` (a calm line, no card), and what it decided to leave is gone.
+ */
+function liveForgotten(): { live: ReturnType<typeof buildLive> | null; waiting: number } {
   const notice = readLeftoversNotice();
-  if (!notice || notice.dismissed) return null;
-  const still = notice.entries.filter((e) => existsSync(e.path));
-  if (still.length === 0) return null;
+  if (!notice || notice.dismissed) return { live: null, waiting: 0 };
+  let still = notice.entries.filter((e) => existsSync(e.path));
+  let waiting = 0;
+  if (adviserConfigured()) {
+    const listedAt = Date.parse(notice.listedAt) || Date.now();
+    const shown: typeof still = [];
+    for (const e of still) {
+      const view = leftoverAdviserView(e, listedAt);
+      if (view === 'waiting') waiting += 1;
+      else if (view !== 'done') shown.push(e);
+    }
+    still = shown;
+  }
+  if (still.length === 0) return { live: null, waiting };
+  return { live: buildLive(notice, still), waiting };
+}
+
+function buildLive(notice: NonNullable<ReturnType<typeof readLeftoversNotice>>, still: NonNullable<ReturnType<typeof readLeftoversNotice>>['entries']) {
   // Only measured sizes enter the total; an unmeasured entry must not count as 0 bytes.
   const bytes = still.reduce((sum, e) => (e.sizeMeasured ? sum + e.bytes : sum), 0);
   return {
@@ -111,12 +131,8 @@ export function registerOwnScratchRoutes(app: Router): void {
 
   app.get('/api/own-scratch-leftovers', (req, res) => {
     if (rejectUnlessSessionSuperadmin(req, res)) return;
-    const live = liveForgotten();
-    if (!live) {
-      res.json({ notice: null, generalAgent: mainAgentName() });
-      return;
-    }
-    res.json({ notice: live, generalAgent: mainAgentName() });
+    const { live, waiting } = liveForgotten();
+    res.json({ notice: live, generalAgent: mainAgentName(), adviserWaiting: waiting });
   });
 
   app.post('/api/own-scratch-leftovers/dismiss', (req, res) => {

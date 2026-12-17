@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import {
+  ADVISER_ENTRIES_MAX,
   NEWS_PROPOSALS_MAX,
   UNSAVED_LIST_MAX,
   type NewsProposal,
@@ -186,18 +187,51 @@ function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
   return { repos: count(N.repos), releases: count(N.releases), proposals };
 }
 
+const ADVISER_KINDS: ReadonlySet<string> = new Set(['rule', 'leftover', 'idea']);
+
+function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const A = raw as Record<string, unknown>;
+  const part = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
+  const rules = part(A.rules);
+  const leftovers = part(A.leftovers);
+  const ideas = part(A.ideas);
+  const entries: NonNullable<WorkdayStepResult['adviser']>['entries'][number][] = [];
+  for (const item of (Array.isArray(A.entries) ? A.entries : []).slice(0, ADVISER_ENTRIES_MAX)) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    if (typeof e.kind !== 'string' || !ADVISER_KINDS.has(e.kind) || typeof e.decision !== 'string') continue;
+    entries.push({
+      kind: e.kind as 'rule' | 'leftover' | 'idea',
+      decision: e.decision.slice(0, 20),
+      label: typeof e.label === 'string' ? e.label.slice(0, 200) : '',
+      reason: typeof e.reason === 'string' ? e.reason.slice(0, 200) : '',
+    });
+  }
+  return {
+    rules: { adopted: count(rules.adopted), dropped: count(rules.dropped), asked: count(rules.asked), waiting: count(rules.waiting) },
+    leftovers: { trashed: count(leftovers.trashed), left: count(leftovers.left), asked: count(leftovers.asked), unchecked: count(leftovers.unchecked) },
+    ideas: { dropped: count(ideas.dropped), kept: count(ideas.kept) },
+    asked: count(A.asked),
+    waitingRules: count(A.waitingRules),
+    entries,
+  };
+}
+
 function parseStepResult(raw: unknown): WorkdayStepResult | null {
   if (!raw || typeof raw !== 'object') return null;
   const leftovers = parseLeftovers((raw as { leftovers?: unknown }).leftovers);
   const noteLinks = parseNoteLinks((raw as { noteLinks?: unknown }).noteLinks);
   const unsaved = parseUnsaved((raw as { unsaved?: unknown }).unsaved);
   const news = parseNews((raw as { news?: unknown }).news);
-  if (!leftovers && !noteLinks && !unsaved && !news) return null;
+  const adviser = parseAdviser((raw as { adviser?: unknown }).adviser);
+  if (!leftovers && !noteLinks && !unsaved && !news && !adviser) return null;
   return {
     ...(leftovers ? { leftovers } : {}),
     ...(noteLinks ? { noteLinks } : {}),
     ...(unsaved ? { unsaved } : {}),
     ...(news ? { news } : {}),
+    ...(adviser ? { adviser } : {}),
   };
 }
 

@@ -23,6 +23,7 @@ import {
   type EveningStepResult,
 } from './evening-thinking.js';
 import { judgeUsage } from './evaluation-judge.js';
+import { runEveningAdviser, type AdviserHooks, type AdviserResult, type AdviserStepResult } from './evening-adviser.js';
 import { runEveningNews, type NewsHooks, type NewsStepResult } from './upstream-news.js';
 import { runEveningUnsaved, type UnsavedHooks, type UnsavedStepResult } from './unsaved-work.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
@@ -143,6 +144,7 @@ export type WorkdayEndDeps = {
   runNews?: (hooks: NewsHooks) => Promise<NewsStepResult>;
   runMemory?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runDream?: (hooks: EveningHooks) => Promise<EveningStepResult>;
+  runAdviser?: (hooks: AdviserHooks) => Promise<AdviserStepResult>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
   /** Row counts of the live main tables, read just before and after the backup; tests name them. */
   rowCounts?: () => Record<string, number>;
@@ -657,6 +659,38 @@ async function stepThinking(
   finishStep(run, id, epoch, value.state, value.detail, { done: value.done, total: value.total });
 }
 
+/**
+ * The `adviser` step: the independent model decides what waits for the person (memory rules, forgotten
+ * leftovers, ideas of the dreaming). It is one of the steps cut when time runs out; a failure never
+ * stops the shutdown, and the backup keeps its reserved time (`evening-adviser.ts`).
+ */
+async function stepAdviser(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  const runPass = deps().runAdviser ?? runEveningAdviser;
+  let partial: AdviserResult | undefined;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS.adviser, runDeadline, async (deadline) =>
+    runPass({
+      stopped: () => stopped(run) || nowMs() >= deadline,
+      onProgress: (done, total) => { if (total > 0) patchStepCounts(run, 'adviser', epoch, done, total); },
+      onPartial: (result) => { partial = result; },
+    }));
+  if (stopped(run)) return;
+  // What was decided before the limit is applied already: the report keeps it.
+  if (outcome.timedOut) {
+    finishStep(run, 'adviser', epoch, 'timeout', 'time limit reached', undefined, partial ? { adviser: structuredClone(partial) } : undefined);
+    return;
+  }
+  if (outcome.error) {
+    finishStep(run, 'adviser', epoch, 'failed', outcome.error, undefined, partial ? { adviser: structuredClone(partial) } : undefined);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(
+    run, 'adviser', epoch, value.state, value.detail,
+    { done: value.done, total: value.total },
+    value.result ? { adviser: value.result } : undefined,
+  );
+}
+
 /** Moves the nightly backup past the coming night: the one just made covers it. */
 export function defaultAdvanceBackupNextRun(): void {
   const row = dbApi.getRoutine(BACKUP_ROUTINE_ID);
@@ -846,6 +880,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'unsaved') await stepUnsaved(run, epoch, bound);
       else if (id === 'news') await stepNews(run, epoch, bound);
       else if (id === 'memory' || id === 'dream') await stepThinking(run, epoch, bound, id);
+      else if (id === 'adviser') await stepAdviser(run, epoch, bound);
       else if (id === 'backup') made = await stepBackup(run, epoch, bound);
       else if (id === 'backup-check') await stepBackupCheck(run, epoch, bound, made);
     }

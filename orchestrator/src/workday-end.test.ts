@@ -803,9 +803,10 @@ const stateOf = (id: string): string => latestWorkdayRun()!.steps.find((s) => s.
 const stepOf = (id: string) => latestWorkdayRun()!.steps.find((s) => s.id === id)!;
 
 test('thinking steps: memory then dream run after note-links and before the backup, with their own limits', () => {
-  assert.deepEqual([...WORKDAY_END_STEPS].slice(-4), ['memory', 'dream', 'backup', 'backup-check']);
+  assert.deepEqual([...WORKDAY_END_STEPS].slice(-5), ['memory', 'dream', 'adviser', 'backup', 'backup-check']);
   assert.equal(STEP_LIMIT_MS.memory, 20 * 60_000);
   assert.equal(STEP_LIMIT_MS.dream, 30 * 60_000);
+  assert.equal(STEP_LIMIT_MS.adviser, 15 * 60_000);
   assert.equal(RUN_LIMIT_MS, 2 * 60 * 60_000);
 });
 
@@ -858,6 +859,69 @@ test('thinking steps: when time is short only memory and dream are cut, and the 
   assert.equal(stateOf('memory'), 'timeout');
   assert.equal(stepOf('dream').detail, 'left out: the time is kept for the backup');
   assert.equal(stateOf('backup'), 'done');
+});
+
+const adviserSummary = {
+  rules: { adopted: 12, dropped: 9, asked: 1, waiting: 0 },
+  leftovers: { trashed: 99, left: 0, asked: 0, unchecked: 0 },
+  ideas: { dropped: 0, kept: 0 },
+  asked: 1,
+  waitingRules: 0,
+  entries: [{ kind: 'rule' as const, decision: 'adopt', label: 'Run the formatter.', reason: 'general' }],
+};
+
+test('adviser step: runs after dreaming and before the backup, and its decisions are stored for the report', async () => {
+  const order: string[] = [];
+  withDeps({
+    runDream: async () => { order.push('dream'); return { state: 'skipped', detail: 'improve: no recent work', done: null, total: null }; },
+    runAdviser: async () => { order.push('adviser'); return { state: 'done', detail: 'adviser: 12 rule(s) adopted, 9 dropped, 1 asked', done: null, total: null, result: adviserSummary }; },
+    runBackup: async () => { order.push('backup'); return backupStub('adviser-1.tar.gz')(); },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual(order, ['dream', 'adviser', 'backup']);
+  assert.equal(stateOf('adviser'), 'done');
+  // Read back from the stored row, as the morning report does after a restart.
+  assert.deepEqual(getWorkdayRun(latestWorkdayRun()!.id)!.steps.find((x) => x.id === 'adviser')!.result?.adviser, adviserSummary);
+});
+
+test('adviser step: a failure never stops the backup', async () => {
+  withDeps({
+    runAdviser: async () => { throw new Error('adviser boom'); },
+    runBackup: backupStub('adviser-2.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual([stateOf('adviser'), stepOf('adviser').detail], ['failed', 'adviser boom']);
+  assert.equal(stateOf('backup'), 'done');
+});
+
+test('adviser step: a hang is cut by its limit, and what was decided before stays in the report', async () => {
+  const t0 = clock;
+  withDeps({
+    runCleanup: async () => { clock = t0 + 95 * 60_000 - 50; return { detail: 'cleaned' }; },
+    runAdviser: (hooks) => new Promise(() => { hooks.onPartial?.({ ...adviserSummary, rules: { ...adviserSummary.rules, adopted: 3 } }); }),
+    runBackup: backupStub('adviser-3.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  for (let i = 0; i < 150 && latestWorkdayRun()?.state !== 'ready'; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(latestWorkdayRun()?.state, 'ready');
+  assert.equal(stateOf('adviser'), 'timeout');
+  assert.equal(stepOf('adviser').result?.adviser?.rules.adopted, 3, 'applied before the limit: reported');
+  assert.equal(stateOf('backup'), 'done');
+});
+
+test('adviser step: when time is short it is cut and the backup keeps its time', async () => {
+  const ran: string[] = [];
+  withDeps({
+    runJudge: async () => { clock += 101 * 60_000; return { detail: 'slow', done: 0, total: 0 }; },
+    runAdviser: async () => { ran.push('adviser'); return { state: 'done', detail: 'x', done: null, total: null }; },
+    runBackup: async () => { ran.push('backup'); return backupStub('adviser-4.tar.gz')(); },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual(ran, ['backup']);
+  assert.equal(stepOf('adviser').detail, 'left out: the time is kept for the backup');
 });
 
 test('thinking steps: a cancel or the step time limit tells the pass to stop before its next call', async () => {

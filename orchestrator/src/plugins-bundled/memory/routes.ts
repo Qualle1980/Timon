@@ -10,6 +10,7 @@ import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, loadConfig, projectFromCwd, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
 import { dbApi } from '../../db.js';
+import { adviserConfigured, lastAdviserRunAt, listAdoptedByAdviser, proposalAdviserView } from '../../evening-adviser.js';
 import { delegatingAgent, delegationRefusal, tokenMission } from '../../delegation-guard.js';
 import {
   forbidden,
@@ -555,6 +556,35 @@ export function registerRoutes(app: Router): void {
       if (!edited) { res.status(404).json(apiError('rule_not_found', 'rule not found')); return; }
       res.json({ ...edited.rule, fresh_conversation: edited.freshConversation });
     } catch (err) { res.status(400).json(apiError('memory_rule_refused', (err as Error).message, { detail: (err as Error).message })); }
+  });
+
+  /**
+   * What the evening adviser did with the memory (`evening-adviser.ts`): which pending proposals it
+   * hands to the person (`ask`) or still looks at (`waiting`), and the rules it took over, each with
+   * whether it still stands. A signed-in person only: the rules span every project.
+   */
+  app.get('/api/memory/adviser', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    if (!isPersonAuth(req.auth)) {
+      forbidden(req, res, {
+        kind: 'permission',
+        permission: 'memory:read',
+        reason: 'only a signed-in person may read what the evening adviser decided',
+        hint: 'Open the Memory page while signed in.',
+      });
+      return;
+    }
+    try {
+      const now = Date.now();
+      const proposals: Record<string, 'ask' | 'waiting'> = {};
+      for (const p of scopedDb(viewerFromRequest(req)).listPendingProposals()) {
+        const view = proposalAdviserView(p, now);
+        if (view) proposals[String(p.id)] = view;
+      }
+      res.json({ configured: adviserConfigured(), lastRunAt: lastAdviserRunAt(), proposals, adopted: listAdoptedByAdviser(50) });
+    } catch (err) {
+      res.status(500).json(apiError('memory_read_failed', (err as Error).message, { detail: (err as Error).message }));
+    }
   });
 
   app.get('/api/memory/audit', (req, res) => {
