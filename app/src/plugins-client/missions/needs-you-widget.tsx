@@ -38,7 +38,7 @@ import { useLeftoversNotice, usePendingPermissions, useRuleProposals } from './w
 
 export function NeedsYouWidget({ handle, className }: WidgetProps) {
   const permissions = usePendingPermissions();
-  const { rules, source: rulesSource, decide } = useRuleProposals();
+  const { rules, adviserWaiting, source: rulesSource, decide } = useRuleProposals();
   const blockedTasks = useBlockedTasks();
   const leftovers = useLeftoversNotice();
   const [ticked, setNow] = useState(() => Date.now());
@@ -61,6 +61,11 @@ export function NeedsYouWidget({ handle, className }: WidgetProps) {
     sources: [permissions.source, rulesSource, blockedTasks.source, leftovers.source],
   }), [permissions, rules, rulesSource, blockedTasks, agentProjects, slug, fresh, leftovers.notice, leftovers.source]);
   const waiting = view.total > 0;
+  // What the evening adviser looks at tonight is no card: one calm line.
+  const adviserLines = [
+    adviserWaiting > 0 ? t('cockpit.needsYou.adviser.rules', { count: adviserWaiting }) : null,
+    (leftovers.adviserWaiting ?? 0) > 0 ? t('cockpit.needsYou.adviser.leftovers', { count: leftovers.adviserWaiting ?? 0 }) : null,
+  ].filter((line): line is string => line !== null);
 
   // The waiting times move while something waits, and only then.
   useEffect(() => {
@@ -113,6 +118,11 @@ export function NeedsYouWidget({ handle, className }: WidgetProps) {
             : view.status === 'unreadable' ? t('cockpit.needsYou.unreadable') : t('cockpit.needsYou.none')}
         </p>
       )}
+      {adviserLines.length > 0 ? (
+        <div className="px-1 pt-1 text-center text-[10.5px] text-muted-foreground" data-testid="needs-you-adviser">
+          {adviserLines.map((line) => <p key={line}>{line}</p>)}
+        </div>
+      ) : null}
     </Tile>
   );
 }

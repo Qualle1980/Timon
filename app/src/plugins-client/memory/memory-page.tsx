@@ -18,6 +18,7 @@ import { t } from '@/lib/i18n';
 import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
 import { ACTION_CLASS, actionLabel, missingTextKey, runLabels } from './audit-labels';
+import { AdviserAdopted, AdviserAsksBadge, useAdviserMemory } from './adviser-section';
 import { acceptedLine, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 /* ───────── types ───────── */
@@ -198,6 +199,8 @@ export function MemoryClient() {
 function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (runId: string) => void }) {
   const [ov, setOv] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
+  const adviser = useAdviserMemory();
+  const reloadAdviser = adviser.reload;
 
   const fetchOverview = useCallback(async () => {
     setLoading(true);
@@ -205,7 +208,8 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
       const r = await fetch('/api/ui/memory/overview', { cache: 'no-store' });
       setOv(r.ok ? await r.json() : null);
     } finally { setLoading(false); }
-  }, []);
+    void reloadAdviser();
+  }, [reloadAdviser]);
 
   useEffect(() => { fetchOverview(); }, [fetchOverview]);
 
@@ -247,10 +251,12 @@ function Dashboard({ onBrowse, onOpenRun }: { onBrowse: () => void; onOpenRun: (
       ) : (
         <ul className="mt-3 flex flex-col gap-2">
           {ov.proposals.map((p) => (
-            <ProposalRow key={p.id} p={p} onAccept={() => act(p, 'accept')} onReject={() => act(p, 'reject')} />
+            <ProposalRow key={p.id} p={p} adviserAsks={adviser.read?.proposals[String(p.id)] === 'ask'} onAccept={() => act(p, 'accept')} onReject={() => act(p, 'reject')} />
           ))}
         </ul>
       )}
+
+      <AdviserAdopted read={adviser.read} reload={adviser.reload} />
 
       <CurationRuns onOpenRun={onOpenRun} refresh={ov} />
 
@@ -360,7 +366,7 @@ function StatCard({ label, value, accent }: { label: string; value?: number; acc
   );
 }
 
-function ProposalRow({ p, onAccept, onReject }: { p: Proposal; onAccept: () => void; onReject: () => void }) {
+function ProposalRow({ p, adviserAsks, onAccept, onReject }: { p: Proposal; adviserAsks: boolean; onAccept: () => void; onReject: () => void }) {
   const k = KIND[p.kind];
   const [busy, setBusy] = useState(false);
   const wrap = (fn: () => void) => async () => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
@@ -373,6 +379,7 @@ function ProposalRow({ p, onAccept, onReject }: { p: Proposal; onAccept: () => v
         <span className="tabular-nums text-muted-foreground">×{p.count}</span>
         <span className="text-muted-foreground/70">{proposalAudience(p)}</span>
         {p.tier === 'core' && <Badge variant="outline" className="h-5 px-1.5 text-[10px]">{t('memoryPage.core')}</Badge>}
+        {adviserAsks && <AdviserAsksBadge />}
         <span className="ml-auto flex items-center gap-1.5">
           <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" disabled={busy || p.stale} onClick={wrap(onAccept)}>✓ {t('memoryPage.promote')}</Button>
           <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-muted-foreground" disabled={busy} onClick={wrap(onReject)}>✗ {t('memoryPage.reject')}</Button>

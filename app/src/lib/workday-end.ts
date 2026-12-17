@@ -3,7 +3,7 @@
  */
 
 export type WorkdayStepId =
-  | 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'unsaved' | 'news' | 'memory' | 'dream' | 'backup' | 'backup-check';
+  | 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'unsaved' | 'news' | 'memory' | 'dream' | 'adviser' | 'backup' | 'backup-check';
 export type WorkdayStepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'timeout';
 export type WorkdayRunState = 'running' | 'ready' | 'cancelled' | 'interrupted';
 
@@ -15,8 +15,19 @@ export type WorkdayStep = {
   detail: string;
   done: number | null;
   total: number | null;
-  /** Only the `unsaved` step carries a result the report shows. */
-  result?: { unsaved?: UnsavedResult } | null;
+  /** The `unsaved` and `adviser` steps carry a result the report shows. */
+  result?: { unsaved?: UnsavedResult; adviser?: AdviserResult } | null;
+};
+
+/** What the evening adviser decided (the daemon's `AdviserStepSummary`). A run stored before it existed has none. */
+export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea'; decision: string; label: string; reason: string };
+export type AdviserResult = {
+  rules: { adopted: number; dropped: number; asked: number; waiting: number };
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number };
+  ideas: { dropped: number; kept: number };
+  asked: number;
+  waitingRules: number;
+  entries: AdviserEntry[];
 };
 
 export type UnsavedProject = {
@@ -178,6 +189,13 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^(\d+) of (\d+) project\(s\) with unsaved work$/, 'unsavedSome', ['withWork', 'projects']],
   [/^(\d+) project\(s\) without a remote$/, 'unsavedNoRemote', ['projects']],
   [/^(\d+) project\(s\) could not be read$/, 'unsavedUnreadable', ['projects']],
+  [/^switched off \(TIMON_EVENING_ADVISER_ENABLED\)$/, 'adviserOff', []],
+  [/^switched off \(TIMON_EVALUATION_DAILY_MODEL_CALLS is 0\)$/, 'adviserNoCalls', []],
+  [/^not allowed \(evaluation_judge is not in/, 'adviserNotAllowed', []],
+  [/^adviser: not allowed \(evaluation_judge was withdrawn\)$/, 'adviserWithdrawn', []],
+  [/^nothing waits for the adviser$/, 'adviserNothing', []],
+  [/^adviser: all (\d+) call\(s\) failed$/, 'adviserAllFailed', ['calls']],
+  [/^adviser: (\d+) of (\d+) call\(s\) failed$/, 'adviserSomeFailed', ['failed', 'calls']],
   [/^no repositories are watched/, 'newsNoWatch', []],
   [/^GitHub could not be read$/, 'newsGithub', []],
   [/^no new release since the last look$/, 'newsNone', []],
@@ -231,7 +249,7 @@ function generalReasonKey(text: string): string | null {
  * Every known reason a step's detail holds, in order. The thinking steps tell several things in one detail
  * (joined with "; "), each mapped on its own; a sentence not known is left out, the daemon's wording is only a hint.
  */
-const MULTI_SENTENCE_STEPS: ReadonlySet<WorkdayStepId> = new Set(['memory', 'dream', 'unsaved', 'news', 'backup-check']);
+const MULTI_SENTENCE_STEPS: ReadonlySet<WorkdayStepId> = new Set(['memory', 'dream', 'adviser', 'unsaved', 'news', 'backup-check']);
 
 export function stepReasons(step: WorkdayStep): StepReason[] {
   if (!MULTI_SENTENCE_STEPS.has(step.id)) {
@@ -262,4 +280,31 @@ export function unsavedSummary(step: WorkdayStep): { total: number; unreadable: 
   const projects = step.result?.unsaved?.projects ?? [];
   if (projects.length === 0) return null;
   return { total: projects.length, unreadable: projects.filter((p) => p.state === 'unreadable').length };
+}
+
+/** One figure of the adviser's summary line: its locale key under `maintenance.workdayEnd.adviser.summary` and the count. */
+export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'left' | 'ideasDropped' | 'asked'; count: number };
+
+/**
+ * The figures of the adviser's one-line summary ("12 rules adopted, 9 dropped, 99 leftovers in the
+ * bin, 1 question for you"), the ones that are not zero, in that order. Empty for a run stored before the
+ * adviser existed, and when it decided nothing.
+ */
+export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
+  const r = step.result?.adviser;
+  if (!r) return [];
+  const parts: AdviserSummaryPart[] = [
+    { key: 'adopted', count: r.rules.adopted },
+    { key: 'dropped', count: r.rules.dropped },
+    { key: 'trashed', count: r.leftovers.trashed },
+    { key: 'left', count: r.leftovers.left },
+    { key: 'ideasDropped', count: r.ideas.dropped },
+    { key: 'asked', count: r.asked },
+  ];
+  return parts.filter((p) => p.count > 0);
+}
+
+/** The decisions behind the summary, to unfold: none for a run that has none stored. */
+export function adviserEntries(step: WorkdayStep): AdviserEntry[] {
+  return step.result?.adviser?.entries ?? [];
 }

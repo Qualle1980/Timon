@@ -125,6 +125,10 @@
         "blocked": "Blocked tasks · {count}",
         "leftovers": "Leftovers · {count}"
       },
+      "adviser": {
+        "rules": "The adviser looks at {count, plural, one {# memory rule} other {# memory rules}} this evening",
+        "leftovers": "The adviser looks at {count, plural, one {# leftover} other {# leftovers}} this evening"
+      },
       "leftovers": {
         "summary": "{count, plural, one {# leftover} other {# leftovers}}, {size}",
         "folder": "folder",

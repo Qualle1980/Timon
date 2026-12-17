@@ -71,6 +71,7 @@
         "news": "Neuigkeiten",
         "memory": "Gedächtnis",
         "dream": "Vorausdenken",
+        "adviser": "Berater",
         "backup": "Sicherung",
         "backupCheck": "Sicherungsprüfung"
       },
@@ -137,6 +138,13 @@
         "newsProposals": "{proposals, plural, one {# Vorschlag} other {# Vorschläge}} aus {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
         "newsNothing": "Nichts, was TIMON hilft, in {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
         "newsPartial": "{repos, plural, one {# Repository konnte} other {# Repositories konnten}} nicht gelesen werden",
+        "adviserOff": "Der Berater ist aus",
+        "adviserNoCalls": "Der Berater ist aus: für die Bewertung sind keine Modellaufrufe pro Tag erlaubt",
+        "adviserNotAllowed": "Nicht erlaubt: Hintergrund-Modellaufrufe für die Bewertung sind nicht freigegeben",
+        "adviserWithdrawn": "Zwischendurch entzogen: der Rest wurde nicht gefragt",
+        "adviserNothing": "Für den Berater lag nichts an",
+        "adviserAllFailed": "{calls, plural, one {Der Aufruf ist fehlgeschlagen} other {Alle # Aufrufe sind fehlgeschlagen}}",
+        "adviserSomeFailed": "{failed} von {calls, plural, one {# Aufruf} other {# Aufrufen}} fehlgeschlagen",
         "checkRead": "Das Archiv wurde bis zum Ende gelesen",
         "checkQuick": "Die Datenbankkopie besteht den Schnelltest von SQLite",
         "checkCounts": "Zeilenzahlen stimmen in {tables, plural, one {# Tabelle} other {# Tabellen}} überein",
@@ -149,6 +157,33 @@
         "checkNoSpace": "Übersprungen: zu wenig freier Platz für die vorübergehende Kopie",
         "checkNoArchive": "Nichts zu prüfen: die Sicherung wurde nicht fertig",
         "checkMissing": "Das Archiv fehlt oder ist leer"
+      },
+      "adviser": {
+        "summary": {
+          "adopted": "{count, plural, one {# Regel übernommen} other {# Regeln übernommen}}",
+          "dropped": "{count} verworfen",
+          "trashed": "{count, plural, one {# Rest} other {# Reste}} in den Papierkorb",
+          "left": "{count, plural, one {# Rest} other {# Reste}} liegen gelassen",
+          "ideasDropped": "{count, plural, one {# Idee verworfen} other {# Ideen verworfen}}",
+          "asked": "{count, plural, one {# Frage} other {# Fragen}} an dich",
+          "nothing": "Nichts entschieden"
+        },
+        "show": "{count, plural, one {# Entscheidung} other {# Entscheidungen}} zeigen",
+        "hide": "Einzelheiten ausblenden",
+        "waiting": "{count, plural, one {# Regel wartet} other {# Regeln warten}} auf den nächsten Abend",
+        "kind": {
+          "rule": "Regel",
+          "leftover": "Rest",
+          "idea": "Idee"
+        },
+        "decision": {
+          "adopt": "Übernommen",
+          "drop": "Verworfen",
+          "ask": "Frage an dich",
+          "trash": "Im Papierkorb",
+          "leave": "Liegen gelassen",
+          "keep": "Behalten"
+        }
       },
       "unsavedShow": "Einzelheiten zu {count, plural, one {# Projekt} other {# Projekten}} anzeigen",
       "unsavedShowUnreadable": "Einzelheiten zu {count, plural, one {# Projekt} other {# Projekten}} anzeigen, {unreadable} nicht lesbar",

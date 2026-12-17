@@ -5,11 +5,12 @@
  */
 
 /**
- * `unsaved`, `news`, `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they
- * are cut. `backup-check` follows the backup and has its own reserved time.
+ * `unsaved`, `news`, `memory`, `dream` and `adviser` come after the steps that tidy up and before the backup: if time runs out,
+ * only they are cut. `adviser` follows `dream`, so that it sees the proposals the two thinking steps just made.
+ * `backup-check` follows the backup and has its own reserved time.
  */
 export const WORKDAY_END_STEPS = [
-  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'news', 'memory', 'dream', 'backup',
+  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'news', 'memory', 'dream', 'adviser', 'backup',
   'backup-check',
 ] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
@@ -73,8 +74,22 @@ export type NewsResult = {
 
 export const NEWS_PROPOSALS_MAX = 5;
 
+/** What the evening adviser decided: counts per kind and the decisions with their reasons (`evening-adviser.ts`). */
+export type AdviserStepSummary = {
+  rules: { adopted: number; dropped: number; asked: number; waiting: number };
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number };
+  ideas: { dropped: number; kept: number };
+  asked: number;
+  waitingRules: number;
+  entries: ReadonlyArray<{ kind: 'rule' | 'leftover' | 'idea'; decision: string; label: string; reason: string }>;
+};
+
+export const ADVISER_ENTRIES_MAX = 60;
+
 /** Optional structured result of a step (cleanup leftovers; note-links preview/write). */
 export type WorkdayStepResult = {
+  /** Step `adviser`: what the independent model decided in the evening. */
+  adviser?: AdviserStepSummary;
   /** Step `unsaved`: what a project holds that no commit or remote has yet. Only projects that are not clean. */
   unsaved?: UnsavedResult;
   /** Step `news`: what the release notes of the watched repositories could mean for Timon. */
@@ -163,6 +178,7 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   news: 8 * 60_000,
   memory: 20 * 60_000,
   dream: 30 * 60_000,
+  adviser: 15 * 60_000,
   backup: 20 * 60_000,
   /** Reserved after the backup: the backup stops that much before the run limit, so the check is never the step that is cut. */
   'backup-check': 5 * 60_000,

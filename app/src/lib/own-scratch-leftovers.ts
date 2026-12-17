@@ -30,4 +30,6 @@ export type LeftoversNotice = {
 export type LeftoversPayload = {
   notice: LeftoversNotice | null;
   generalAgent: string | null;
+  /** Forgotten leftovers the evening adviser still looks at: counted, not listed. 0 or absent without an adviser. */
+  adviserWaiting?: number;
 };

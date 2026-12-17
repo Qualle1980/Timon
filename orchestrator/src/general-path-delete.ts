@@ -136,7 +136,8 @@ export function setPathDeleteDepsForTest(deps: Partial<PathDeleteDeps>): void {
   testDeps = deps;
 }
 
-const defaultDeps = (): PathDeleteDeps => ({
+/** The machine's own disk, trash and rules, with the tests' replacements: the evening adviser moves its leftovers the same way. */
+export const defaultDeps = (): PathDeleteDeps => ({
   context: buildProtectionContext,
   disk: nodeDisk,
   trash: (items) => moveToTrash(items),
@@ -216,7 +217,7 @@ function auditEntry(action: string, target: string): void {
 }
 
 /** Carries out what the card showed, after the person's yes. Every path is looked at again first. */
-async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps, asking: { missionId: string }): Promise<{ results: PathResult[]; changed: string[] }> {
+export async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps, asking: ProtectionAsking): Promise<{ results: PathResult[]; changed: string[] }> {
   const results: PathResult[] = [];
   const changed: string[] = [];
   const ready: PathSnapshot[] = [];

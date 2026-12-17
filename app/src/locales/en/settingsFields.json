@@ -385,6 +385,10 @@
       "label": "Evaluation model calls per day",
       "description": "Most jobs the evaluation model may be asked about in one day (UTC), the most doubtful first. 0 = never a model."
     },
+    "TIMON_EVENING_ADVISER_ENABLED": {
+      "label": "Evening adviser",
+      "description": "In the end-of-day run, after dreaming and before the backup, the evaluation model (Evaluation model) looks at what waits for you and decides it, so that only delicate things reach you. Memory rules from the night synthesis: it adopts what is right and new, drops what is wrong, trivial or doubled, and hands anything that changes, replaces or lowers a rule, or touches approvals, protections, money, credentials or publishing, to you; at most three new core rules a day. Forgotten leftovers in the General's own scratch folders (older than 24 hours): it moves clearly temporary ones to the Recycle Bin, never deleting for good, after checking each again with the same protection as the General's delete card, and never while a mission works in that folder. Ideas from dreaming: it may drop weak or doubled ones, never adopt or start one. It runs only while the reason evaluation_judge is allowed in Background model calls and Evaluation model calls per day is above 0; every decision is listed with its reason in the end-of-day report, and a rule it adopted shows on the Memory page with a one-click Take back. Off = nothing is decided for you and the cards stay as they were."
+    },
     "TIMON_VAULT_DUPES_WEEKLY": {
       "label": "Weekly duplicate check of the vault",
       "description": "Once a week Timon looks for notes in the vault that likely say the same thing and opens at most ten proposals for you: a copy is proposed to be marked as replaced (gilt: nein), a similar note to be compared, two notes that may contradict each other are marked as a conflict. Nothing is deleted and no note changes until you approve. A pair you refused is not proposed again while both notes stay the same. Off (default) = no pass runs."

@@ -10,6 +10,8 @@ import { test } from 'node:test';
 import { lookup, readLocaleDictionary } from '../../scripts/build-locales.mjs';
 import { translate } from './i18n-core';
 import {
+  adviserEntries,
+  adviserSummaryParts,
   countdownSeconds,
   formatDuration,
   isActiveRun,
@@ -160,6 +162,14 @@ const THINKING_SENTENCES: ReadonlyArray<readonly [WorkdayStep['id'], string]> = 
   ['unsaved', 'nothing unsaved in 4 project(s)'],
   ['unsaved', '2 of 5 project(s) with unsaved work; 1 project(s) without a remote; 1 project(s) could not be read; time limit reached'],
   ['unsaved', '3 project(s) could not be read'],
+  // evening-adviser.ts
+  ['adviser', 'switched off (TIMON_EVENING_ADVISER_ENABLED)'],
+  ['adviser', 'switched off (TIMON_EVALUATION_DAILY_MODEL_CALLS is 0)'],
+  ['adviser', 'not allowed (evaluation_judge is not in TIMON_BACKGROUND_MODEL_CALLS)'],
+  ['adviser', 'nothing waits for the adviser'],
+  ['adviser', 'adviser: all 2 call(s) failed'],
+  ['adviser', 'adviser: 1 of 3 call(s) failed; adviser: not allowed (evaluation_judge was withdrawn); time limit reached'],
+  ['adviser', 'left out: the time is kept for the backup'],
   // upstream-news.ts
   ['news', 'no repositories are watched (TIMON_BRIEFING_WATCH is empty)'],
   ['news', 'GitHub could not be read'],
@@ -217,7 +227,7 @@ test('stepReasons maps every sentence of the memory and dream steps, with its nu
 
 test('every thinking reason and step label reads in de, en and fr with the same numbers', () => {
   const root = join(process.cwd(), 'src', 'locales');
-  const labels = ['memory', 'dream', 'unsaved', 'news', 'backupCheck'] as const;
+  const labels = ['memory', 'dream', 'adviser', 'unsaved', 'news', 'backupCheck'] as const;
   for (const tag of ['en', 'de', 'fr']) {
     const dictionary = readLocaleDictionary(join(root, tag));
     const layer = { tag, dictionary };
@@ -274,4 +284,46 @@ test('the folded-details texts read in en, de and fr with the numbers', () => {
     }
     assert.match(translate([layer], 'maintenance.workdayEnd.unsavedShowUnreadable', { count: 7, unreadable: 3 }) ?? '', /\b3\b/);
   }
+});
+
+test('the adviser step folds to one line of figures, shows only what is not zero, and an older run has none', () => {
+  const adviser = (over: Partial<NonNullable<NonNullable<WorkdayStep['result']>['adviser']>> = {}): WorkdayStep => step({
+    id: 'adviser', state: 'done',
+    result: {
+      adviser: {
+        rules: { adopted: 12, dropped: 9, asked: 1, waiting: 0 },
+        leftovers: { trashed: 99, left: 0, asked: 0, unchecked: 0 },
+        ideas: { dropped: 0, kept: 0 },
+        asked: 1, waitingRules: 0,
+        entries: [{ kind: 'rule', decision: 'adopt', label: 'Run the formatter.', reason: 'general' }],
+        ...over,
+      },
+    },
+  });
+  assert.deepEqual(adviserSummaryParts(adviser()), [
+    { key: 'adopted', count: 12 }, { key: 'dropped', count: 9 }, { key: 'trashed', count: 99 }, { key: 'asked', count: 1 },
+  ]);
+  assert.equal(adviserEntries(adviser()).length, 1);
+  assert.deepEqual(adviserSummaryParts(step({ id: 'adviser', state: 'done' })), [], 'a run stored before it existed');
+  assert.deepEqual(adviserEntries(step({ id: 'adviser', state: 'done' })), []);
+  // Every figure reads in the three languages with its number.
+  const root = join(process.cwd(), 'src', 'locales');
+  for (const tag of ['en', 'de', 'fr']) {
+    const dictionary = readLocaleDictionary(join(root, tag));
+    for (const part of adviserSummaryParts(adviser({ ideas: { dropped: 2, kept: 0 }, leftovers: { trashed: 99, left: 3, asked: 0, unchecked: 0 } }))) {
+      const key = `maintenance.workdayEnd.adviser.summary.${part.key}`;
+      const text = translate([{ tag, dictionary }], key, { count: part.count }) ?? '';
+      assert.match(text, new RegExp(`\\b${part.count}\\b`), `${tag}: ${key}: ${text}`);
+    }
+    for (const key of ['summary.nothing', 'show', 'hide', 'waiting', 'kind.rule', 'kind.leftover', 'kind.idea', 'decision.adopt', 'decision.drop', 'decision.ask', 'decision.trash', 'decision.leave', 'decision.keep']) {
+      assert.equal(typeof lookup(dictionary, `maintenance.workdayEnd.adviser.${key}`), 'string', `${tag}: ${key}`);
+    }
+  }
+});
+
+test('the step list of the panel names the adviser', () => {
+  const source = readFileSync(join(process.cwd(), 'src', 'components', 'cockpit', 'workday-end-panel.tsx'), 'utf8');
+  assert.match(source, /adviser: 'maintenance\.workdayEnd\.steps\.adviser'/);
+  assert.match(source, /workday-adviser-toggle/);
+  assert.match(source, /aria-expanded=\{open\}/);
 });
