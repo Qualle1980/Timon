@@ -54,16 +54,16 @@ async function mount(opts: { gate?: Promise<void>; first?: unknown; list?: () =>
   const calls: Call[] = [];
   install('fetch', async (url: string, init?: { method?: string; body?: string }) => {
     calls.push({ url, method: init?.method ?? 'GET', body: init?.body ?? null });
-    if (url === '/api/ui/agents') return { ok: true, json: async () => ({ agents: [{ name: 'timon.coder' }, { name: 'timon.reviewer' }] }) };
+    if (url === '/api/ui/agents') return Response.json({ agents: [{ name: 'timon.coder' }, { name: 'timon.reviewer' }] });
     if (url.endsWith('/timon.reviewer/injections')) {
       // The reviewer's list can be held back, to look at the card in between.
       await opts.gate;
-      return { ok: true, json: async () => OTHER };
+      return Response.json(OTHER);
     }
-    if (url.endsWith('/injections')) return { ok: true, json: async () => (opts.list ? opts.list() : opts.first ?? DATA) };
-    if (url.endsWith('/skill-reads') && opts.reads) return { ok: true, json: async () => opts.reads };
-    if (url.startsWith('/api/ui/projects')) return { ok: true, json: async () => ({ projects: [] }) };
-    return { ok: true, json: async () => ({ ok: true }) };
+    if (url.endsWith('/injections')) return Response.json(opts.list ? opts.list() : opts.first ?? DATA);
+    if (url.endsWith('/skill-reads') && opts.reads) return Response.json(opts.reads);
+    if (url.startsWith('/api/ui/projects')) return Response.json({ projects: [] });
+    return Response.json({ ok: true });
   });
   const React = await import('react');
   install('React', React);

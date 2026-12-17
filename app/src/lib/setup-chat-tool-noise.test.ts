@@ -129,14 +129,15 @@ async function renderMission(setup: boolean, asked = true): Promise<Rendered> {
   }
 }
 
-test('the normal chat still shows the tool calls, the permission badge and the running call', async () => {
+test('the normal chat still shows the tool calls, the question badge and the running call', async () => {
   const r = await renderMission(false);
   assert.equal(r.bubbles, 3, 'the tools-only bubble, the text bubble and the running one');
   assert.match(r.text, /Timon · Docs Search/, 'the tool pills');
   assert.match(r.text, /step 2/);
   assert.match(r.text, /running Timon Ask · Question/, 'the live bubble');
   assert.match(r.text, /Timon Ask · Question\d/, 'the running-tool bar and its timer');
-  assert.match(r.text, /permission/);
+  assert.match(r.text, /Question\?question/, 'the badge names a question, not a permission');
+  assert.doesNotMatch(r.text, /permission/);
   assert.match(r.text, /The agent has a question:/);
   assert.match(r.text, /Which language do you prefer\?/);
 });
@@ -148,7 +149,7 @@ test('the setup conversation hides the tool noise and keeps the question', async
   assert.doesNotMatch(r.text, /Docs Search|Timon Ask/, 'no tool pill, live bubble nor running-tool bar');
   assert.doesNotMatch(r.text, /thinking/, 'no sign of life while the question waits');
   assert.doesNotMatch(r.text, /step 2/, 'its first step is gone, so is the numbering');
-  assert.doesNotMatch(r.text, /permission/);
+  assert.doesNotMatch(r.text, /permission|Question\?question/);
   assert.doesNotMatch(r.text, /The agent has a question:/);
   assert.match(r.text, /Language/);
   assert.match(r.text, /Which language do you prefer\?/);
