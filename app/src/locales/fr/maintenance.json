@@ -67,9 +67,12 @@
         "cleanup": "Nettoyage",
         "cliUpdate": "Mise à jour CLI",
         "noteLinks": "Liens de notes",
+        "unsaved": "Travail non sauvegardé",
+        "news": "Nouveautés",
         "memory": "Mémoire",
         "dream": "Réflexion",
-        "backup": "Sauvegarde"
+        "backup": "Sauvegarde",
+        "backupCheck": "Vérification de la sauvegarde"
       },
       "stepState": {
         "waiting": "En attente",
@@ -114,7 +117,38 @@
         "dreamOpportunityFailed": "Opportunités : l’appel a échoué",
         "dreamOpportunityProposals": "Opportunités : {proposals, plural, one {# proposition} other {# propositions}}",
         "dreamOpportunityNothing": "Opportunités : rien de nouveau",
-        "dreamNothing": "Rien à étudier"
+        "dreamNothing": "Rien à étudier",
+        "unsavedNoRepo": "Aucun projet n’est un dépôt git",
+        "unsavedNothing": "{projects, plural, one {# projet lu} other {# projets lus}}, rien de non sauvegardé",
+        "unsavedSome": "{withWork} sur {projects, plural, one {# projet} other {# projets}} contiennent du travail pas encore sauvegardé",
+        "unsavedNoRemote": "{projects, plural, one {# projet n’a} other {# projets n’ont}} pas de dépôt distant : rien n’est conservé ailleurs",
+        "unsavedUnreadable": "{projects, plural, one {# projet n’a} other {# projets n’ont}} pas pu être lu : on ne sait rien à leur sujet",
+        "newsNoWatch": "Aucun dépôt n’est surveillé (Réglages, Briefing quotidien)",
+        "newsGithub": "GitHub n’a pas pu être lu",
+        "newsNone": "Aucune nouvelle version depuis le dernier regard",
+        "newsNotAllowed": "{releases, plural, one {# nouvelle version n’a} other {# nouvelles versions n’ont}} pas été examinée : les appels de modèle en arrière-plan pour les notes de version ne sont pas activés",
+        "newsCallFailed": "L’appel d’examen a échoué",
+        "newsAnswer": "La réponse de l’examen n’a pas pu être lue",
+        "newsProposals": "{proposals, plural, one {# proposition} other {# propositions}} issues de {releases, plural, one {# nouvelle version} other {# nouvelles versions}}",
+        "newsNothing": "Rien qui aide TIMON dans {releases, plural, one {# nouvelle version} other {# nouvelles versions}}",
+        "newsPartial": "{repos, plural, one {# dépôt n’a} other {# dépôts n’ont}} pas pu être lu",
+        "checkRead": "L’archive a été lue jusqu’au bout",
+        "checkQuick": "La copie de la base réussit le contrôle rapide de SQLite",
+        "checkCounts": "Les nombres de lignes concordent dans {tables, plural, one {# table} other {# tables}}",
+        "checkNotRestore": "Ce n’est pas un test de restauration complet",
+        "checkUnreadable": "L’archive n’a pas pu être lue jusqu’au bout : elle est endommagée ou tronquée",
+        "checkNoDb": "L’archive ne contient pas de copie de la base",
+        "checkQuickFailed": "La copie de la base échoue au contrôle rapide de SQLite",
+        "checkCountsDiffer": "Les nombres de lignes diffèrent de la base au moment de la sauvegarde",
+        "checkCouldNot": "La vérification n’a pas pu s’exécuter",
+        "checkNoSpace": "Ignorée : pas assez d’espace libre pour la copie temporaire",
+        "checkNoArchive": "Rien à vérifier : la sauvegarde ne s’est pas terminée",
+        "checkMissing": "L’archive est absente ou vide"
+      },
+      "unsavedLine": {
+        "unreadable": "{slug} : n’a pas pu être lu",
+        "noRemote": "{slug} : {files, plural, one {# fichier} other {# fichiers}} non validé, pas de dépôt distant",
+        "work": "{slug} : {files, plural, one {# fichier} other {# fichiers}} non validé, {commits, plural, one {# commit} other {# commits}} absent du dépôt distant"
       }
     }
   }

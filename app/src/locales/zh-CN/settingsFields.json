@@ -96,7 +96,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "后台模型调用",
-      "description": "以逗号分隔、可在无人、无任务或无会话当场请求时调用模型的原因 ID（dream_improve、dream_opportunity、librarian、fact_capture、project_score、memory_synth、mission_title、closure_question、lesson_draft、evaluation_judge）。留空（默认）表示全部禁止。无法读取的值也不允许任何调用。各功能自身的开关仍然生效。仅已登录的用户可更改此设置。"
+      "description": "以逗号分隔、可在无人、无任务或无会话当场请求时调用模型的原因 ID（dream_improve、dream_opportunity、librarian、fact_capture、project_score、memory_synth、mission_title、closure_question、lesson_draft、evaluation_judge、upstream_review）。留空（默认）表示全部禁止。无法读取的值也不允许任何调用。各功能自身的开关仍然生效。仅已登录的用户可更改此设置。"
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "备用后端（最后选择）",

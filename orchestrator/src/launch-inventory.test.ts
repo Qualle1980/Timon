@@ -100,6 +100,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/repo-branches.ts': 'S',
   'src/fenced-landing.ts': 'S', // the daemon's own `git config --get` of the project's and its account's global commit identity, read-only
   'src/routines.ts': 'S', // the backup worker, Timon's own module
+  'src/backup-check.ts': 'S', // the check worker after the backup, Timon's own module; tar through export.ts
   'src/series-integration.ts': 'S',
   'src/worktree-build-cache.ts': 'S',
   'src/worktree-fixture.ts': 'S',

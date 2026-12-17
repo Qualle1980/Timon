@@ -3,9 +3,18 @@
  * steps, guard contract file. Never issues a shutdown or power-off command.
  */
 import { existsSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { missionNeedsWorkdayWait } from './agent.js';
+import {
+  BACKUP_CHECK_TABLES,
+  verifyBackup,
+  type BackupCheckOutcome,
+  type RowCountRange,
+} from './backup-check.js';
 import { backgroundCallStillAllowed } from './background-model-calls.js';
-import { dbApi } from './db.js';
+import { config } from './config/load.js';
+import { daemonMessage } from './daemon-message.js';
+import { db, dbApi } from './db.js';
 import { askTheModel, evaluationEnabled } from './evaluation.js';
 import {
   runEveningDream,
@@ -14,12 +23,16 @@ import {
   type EveningStepResult,
 } from './evening-thinking.js';
 import { judgeUsage } from './evaluation-judge.js';
+import { runEveningNews, type NewsHooks, type NewsStepResult } from './upstream-news.js';
+import { runEveningUnsaved, type UnsavedHooks, type UnsavedStepResult } from './unsaved-work.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
 import {
   BACKUP_ROUTINE_ID,
   nextRunFromCron,
   runNightlyBackup,
 } from './routines.js';
+import { createNotification } from './notifications.js';
+import { TIMON_HOME } from './paths.js';
 import { settingStr } from './settings.js';
 import { runVaultDupeWeek } from './vault-dupe-week.js';
 import { configuredVaultRoot } from './vault-root.js';
@@ -126,9 +139,19 @@ export type WorkdayEndDeps = {
   }) => Promise<{ detail: string; done: number | null; total: number | null }>;
   runCleanup?: () => Promise<{ detail: string; leftovers?: ReturnType<typeof listOwnScratchLeftovers> }>;
   runNoteLinks?: (opts: { deadlineMs: number }) => Promise<NoteLinksReport>;
+  runUnsaved?: (hooks: UnsavedHooks) => Promise<UnsavedStepResult>;
+  runNews?: (hooks: NewsHooks) => Promise<NewsStepResult>;
   runMemory?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runDream?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
+  /** Row counts of the live main tables, read just before and after the backup; tests name them. */
+  rowCounts?: () => Record<string, number>;
+  runBackupCheck?: (opts: {
+    archive: string;
+    bytes: number;
+    counts: Readonly<Record<string, RowCountRange>>;
+    timeoutMs: number;
+  }) => Promise<BackupCheckOutcome>;
   evaluationOn?: () => boolean;
   judgeOn?: () => boolean;
   advanceBackupNextRun?: () => void;
@@ -549,6 +572,59 @@ async function stepNoteLinks(run: WorkdayRun, epoch: number, runDeadline: number
 }
 
 /**
+ * The `unsaved` step: reads every project repository, offline, and reports what no commit or remote holds.
+ * A failure never stops the shutdown; the backup keeps its reserved time.
+ */
+async function stepUnsaved(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  const runRead = deps().runUnsaved ?? runEveningUnsaved;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS.unsaved, runDeadline, async (deadline) =>
+    runRead({
+      stopped: () => stopped(run) || nowMs() >= deadline,
+      onProgress: (done, total) => { if (total > 0) patchStepCounts(run, 'unsaved', epoch, done, total); },
+    }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, 'unsaved', epoch, 'timeout', 'time limit reached');
+    return;
+  }
+  if (outcome.error) {
+    finishStep(run, 'unsaved', epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(
+    run, 'unsaved', epoch, value.state, value.detail,
+    { done: value.done, total: value.total },
+    value.result ? { unsaved: value.result } : undefined,
+  );
+}
+
+/**
+ * The `news` step: the release notes of the watched repositories since the last look, reviewed by one model call
+ * without tools when the person allowed it (`upstream-news.ts`). A failure never stops the shutdown.
+ */
+async function stepNews(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  const runReview = deps().runNews ?? runEveningNews;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS.news, runDeadline, async (deadline) =>
+    runReview({ stopped: () => stopped(run) || nowMs() >= deadline, now: nowMs }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, 'news', epoch, 'timeout', 'time limit reached');
+    return;
+  }
+  if (outcome.error) {
+    finishStep(run, 'news', epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(
+    run, 'news', epoch, value.state, value.detail,
+    { done: value.done, total: value.total },
+    value.result ? { news: value.result } : undefined,
+  );
+}
+
+/**
  * The two thinking steps. Each ends before its next model call once the run is cancelled or its time is
  * used up; what they say about themselves is the reason in `detail` (see `evening-thinking.ts`).
  */
@@ -609,41 +685,127 @@ async function defaultBackup(): Promise<{ out: string; bytes: number }> {
   return { out: result.out, bytes: result.bytes };
 }
 
-async function stepBackup(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+/** The live row counts of the main tables; a table this build does not have is left out. */
+function defaultRowCounts(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const table of BACKUP_CHECK_TABLES) {
+    try {
+      out[table] = (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+    } catch { /* not a table of this build */ }
+  }
+  return out;
+}
+
+/** What the check needs of a finished backup: the archive and the range each row count may lie in. */
+type BackupMade = { archive: string; bytes: number; counts: Record<string, RowCountRange> };
+
+async function stepBackup(run: WorkdayRun, epoch: number, runDeadline: number): Promise<BackupMade | null> {
   const runBackup = deps().runBackup ?? defaultBackup;
   const advance = deps().advanceBackupNextRun ?? defaultAdvanceBackupNextRun;
+  const rowCounts = deps().rowCounts ?? defaultRowCounts;
+  let before: Record<string, number> = {};
+  try { before = rowCounts(); } catch { before = {}; }
   const outcome = await withStepTimeout(STEP_LIMIT_MS.backup, runDeadline, () => runBackup());
-  if (stopped(run)) return;
+  if (stopped(run)) return null;
   if (outcome.timedOut) {
     finishStep(run, 'backup', epoch, 'timeout', 'backup step reached its time limit');
-    return;
+    return null;
   }
   if (outcome.error) {
     finishStep(run, 'backup', epoch, 'failed', outcome.error);
-    return;
+    return null;
   }
   const { out, bytes } = outcome.value!;
   if (!out || !existsSync(out)) {
     finishStep(run, 'backup', epoch, 'failed', 'backup archive missing after the run');
-    return;
+    return null;
   }
   let size = 0;
   try { size = statSync(out).size; } catch { size = 0; }
   if (size <= 0 || bytes <= 0) {
     finishStep(run, 'backup', epoch, 'failed', 'backup archive is empty');
-    return;
+    return null;
   }
+  let after: Record<string, number> = {};
+  try { after = rowCounts(); } catch { after = {}; }
+  // The copy was taken somewhere between the two readings: its count lies between them.
+  const counts: Record<string, RowCountRange> = {};
+  for (const [table, a] of Object.entries(before)) {
+    const b = after[table];
+    if (b !== undefined) counts[table] = { min: Math.min(a, b), max: Math.max(a, b) };
+  }
+  const made: BackupMade = { archive: out, bytes, counts };
   try { advance(); } catch (err) {
     finishStep(run, 'backup', epoch, 'failed', `archive ok but next_run_at not moved: ${(err as Error).message}`);
-    return;
+    return made;
   }
   finishStep(run, 'backup', epoch, 'done', `archive ${out} (${bytes} bytes); nightly next_run_at moved`);
+  return made;
+}
+
+async function defaultBackupCheck(opts: {
+  archive: string;
+  bytes: number;
+  counts: Readonly<Record<string, RowCountRange>>;
+  timeoutMs: number;
+}): Promise<BackupCheckOutcome> {
+  let dbBytes: number | null = null;
+  try { dbBytes = statSync(join(TIMON_HOME, 'timon.db')).size; } catch { dbBytes = null; }
+  return verifyBackup({ ...opts, dbBytes, tarPin: config().host.binaries.tar ?? null });
+}
+
+/** A failed check is loud: the archive stays (so do the older ones), but nobody may think it is proven. */
+function notifyBackupCheckFailed(detail: string): void {
+  try {
+    createNotification({
+      type: 'alert',
+      title: 'Backup check failed',
+      body: `The backup just made did not pass its check: ${detail}. The archive and the older backups were kept; make a new backup and look at this one before relying on it.`,
+      source: 'backup',
+      anchor: 'backup:check',
+      message: daemonMessage('backup_check_failed', { detail }),
+    });
+  } catch (err) {
+    console.error(`[workday-end] backup check notice not written: ${(err as Error).message}`);
+  }
+}
+
+async function stepBackupCheck(
+  run: WorkdayRun,
+  epoch: number,
+  runDeadline: number,
+  made: BackupMade | null,
+): Promise<void> {
+  if (!made) {
+    finishStep(run, 'backup-check', epoch, 'skipped', 'no new archive to check: the backup did not finish');
+    return;
+  }
+  const check = deps().runBackupCheck ?? defaultBackupCheck;
+  const deadline = Math.min(nowMs() + STEP_LIMIT_MS['backup-check'], runDeadline);
+  const outcome = await withStepTimeout(STEP_LIMIT_MS['backup-check'], runDeadline, () =>
+    check({ archive: made.archive, bytes: made.bytes, counts: made.counts, timeoutMs: Math.max(0, deadline - nowMs()) }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, 'backup-check', epoch, 'timeout', 'time limit reached');
+    return;
+  }
+  if (outcome.error) {
+    finishStep(run, 'backup-check', epoch, 'failed', `the check could not run (${outcome.error.slice(0, 200)})`);
+    notifyBackupCheckFailed('the check could not run');
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(run, 'backup-check', epoch, value.state, value.detail);
+  if (value.state === 'failed') notifyBackupCheckFailed(value.detail);
 }
 
 async function runSteps(run: WorkdayRun): Promise<void> {
   const runDeadline = Date.parse(run.deadlineAt);
-  // Every step before the backup stops early enough that the backup, the most important one, still gets its turn.
-  const beforeBackup = runDeadline - STEP_LIMIT_MS.backup;
+  // Every step before the backup stops early enough that the backup, the most important one, still gets its turn,
+  // and the backup stops early enough that its check does.
+  const afterBackup = runDeadline - STEP_LIMIT_MS['backup-check'];
+  const beforeBackup = afterBackup - STEP_LIMIT_MS.backup;
+  let made: BackupMade | null = null;
   const heartbeat = setInterval(() => {
     if (stopped(run)) return;
     const live = getWorkdayRun(run.id);
@@ -654,7 +816,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
   try {
     for (const id of WORKDAY_END_STEPS) {
       if (stopped(run)) break;
-      const bound = id === 'backup' ? runDeadline : beforeBackup;
+      const bound = id === 'backup-check' ? runDeadline : id === 'backup' ? afterBackup : beforeBackup;
       if (nowMs() >= runDeadline) {
         // Mark remaining waiting steps as timeout/skipped under the run limit.
         for (const step of run.steps) {
@@ -681,8 +843,11 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'cleanup') await stepCleanup(run, epoch, bound);
       else if (id === 'cli-update') await stepCliUpdate(run, epoch, bound);
       else if (id === 'note-links') await stepNoteLinks(run, epoch, bound);
+      else if (id === 'unsaved') await stepUnsaved(run, epoch, bound);
+      else if (id === 'news') await stepNews(run, epoch, bound);
       else if (id === 'memory' || id === 'dream') await stepThinking(run, epoch, bound, id);
-      else if (id === 'backup') await stepBackup(run, epoch, bound);
+      else if (id === 'backup') made = await stepBackup(run, epoch, bound);
+      else if (id === 'backup-check') await stepBackupCheck(run, epoch, bound, made);
     }
   } finally {
     clearInterval(heartbeat);

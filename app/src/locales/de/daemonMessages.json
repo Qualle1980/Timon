@@ -253,6 +253,10 @@
       "title": "Nächtliche Sicherung {nights} Nächte in Folge fehlgeschlagen",
       "body": "Letzter Fehler: {error}. Seit dem ersten dieser Fehler wurde keine neue Sicherung geschrieben."
     },
+    "backup_check_failed": {
+      "title": "Prüfung der Sicherung fehlgeschlagen",
+      "body": "Die eben erstellte Sicherung hat ihre Prüfung nicht bestanden: {detail}. Das Archiv und die älteren Sicherungen wurden behalten; mach eine neue Sicherung und sieh dir diese an, bevor du dich darauf verlässt."
+    },
     "license_build_expired": {
       "title": "Dieser Timon-Beta-Build ist abgelaufen",
       "body": "Installiere den aktuellen Beta-Build, um weiterzuarbeiten. Deine Daten bleiben erhalten."

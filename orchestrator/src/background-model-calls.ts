@@ -26,6 +26,8 @@ export const BACKGROUND_MODEL_REASONS = [
   'closure_question',
   'lesson_draft',
   'evaluation_judge',
+  /** The evening review of the watched repositories' release notes (`upstream-news.ts`). */
+  'upstream_review',
 ] as const;
 
 export type BackgroundModelReason = (typeof BACKGROUND_MODEL_REASONS)[number];

@@ -2,7 +2,8 @@
  * Client shapes and pure display logic for the end-of-workday (Feierabend) UI.
  */
 
-export type WorkdayStepId = 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'memory' | 'dream' | 'backup';
+export type WorkdayStepId =
+  | 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'unsaved' | 'news' | 'memory' | 'dream' | 'backup' | 'backup-check';
 export type WorkdayStepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'timeout';
 export type WorkdayRunState = 'running' | 'ready' | 'cancelled' | 'interrupted';
 
@@ -14,7 +15,19 @@ export type WorkdayStep = {
   detail: string;
   done: number | null;
   total: number | null;
+  /** Only the `unsaved` step carries a result the report shows. */
+  result?: { unsaved?: UnsavedResult } | null;
 };
+
+export type UnsavedProject = {
+  slug: string;
+  state: 'unsaved' | 'unreadable';
+  uncommitted: number;
+  unpushed: number | null;
+  noRemote: boolean;
+};
+
+export type UnsavedResult = { checked: number; projects: UnsavedProject[] };
 
 export type WorkdayRun = {
   id: string;
@@ -54,8 +67,9 @@ const DONE_STATES = new Set<WorkdayStepState>(['done', 'skipped']);
 /** Failed steps first (backup failed at the very top), then the done ones. */
 export function orderReportSteps(steps: readonly WorkdayStep[]): WorkdayStep[] {
   const failed = steps.filter((s) => FAIL_STATES.has(s.state));
-  const backupFail = failed.filter((s) => s.id === 'backup');
-  const otherFail = failed.filter((s) => s.id !== 'backup');
+  const isBackup = (s: WorkdayStep): boolean => s.id === 'backup' || s.id === 'backup-check';
+  const backupFail = failed.filter(isBackup);
+  const otherFail = failed.filter((s) => !isBackup(s));
   const done = steps.filter((s) => DONE_STATES.has(s.state));
   return [...backupFail, ...otherFail, ...done];
 }
@@ -136,7 +150,7 @@ const REASONS: ReadonlyArray<[RegExp, string]> = [
 export type StepReason = { key: string; vars: Record<string, number> };
 
 /**
- * The sentences of the two thinking steps (`orchestrator/src/evening-thinking.ts`). Their detail joins several
+ * The sentences of the steps that tell several things (`evening-thinking.ts`, `unsaved-work.ts`, `upstream-news.ts`, `backup-check.ts`). Their detail joins several
  * with "; ", so each one is mapped on its own. The names after the pattern give the numbers it captures.
  */
 const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[]]> = [
@@ -154,6 +168,32 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^time limit reached before the first call$/, 'timeLimitFirst', []],
   [/^time limit reached$/, 'thinkingTimeLimit', []],
   [/^nothing to think about$/, 'dreamNothing', []],
+  [/^no project is a git repository$/, 'unsavedNoRepo', []],
+  [/^nothing unsaved in (\d+) project\(s\)$/, 'unsavedNothing', ['projects']],
+  [/^(\d+) of (\d+) project\(s\) with unsaved work$/, 'unsavedSome', ['withWork', 'projects']],
+  [/^(\d+) project\(s\) without a remote$/, 'unsavedNoRemote', ['projects']],
+  [/^(\d+) project\(s\) could not be read$/, 'unsavedUnreadable', ['projects']],
+  [/^no repositories are watched/, 'newsNoWatch', []],
+  [/^GitHub could not be read$/, 'newsGithub', []],
+  [/^no new release since the last look$/, 'newsNone', []],
+  [/^(\d+) new release\(s\) not reviewed: not allowed/, 'newsNotAllowed', ['releases']],
+  [/^the call failed$/, 'newsCallFailed', []],
+  [/^the answer could not be read$/, 'newsAnswer', []],
+  [/^(\d+) proposal\(s\) from (\d+) new release\(s\)$/, 'newsProposals', ['proposals', 'releases']],
+  [/^nothing that helps Timon in (\d+) new release\(s\)$/, 'newsNothing', ['releases']],
+  [/^(\d+) repo\(s\) could not be read$/, 'newsPartial', ['repos']],
+  [/^archive read to its end$/, 'checkRead', []],
+  [/^database copy passes the quick check$/, 'checkQuick', []],
+  [/^row counts match in (\d+) table\(s\)$/, 'checkCounts', ['tables']],
+  [/^not a full restore test$/, 'checkNotRestore', []],
+  [/^archive could not be read to its end/, 'checkUnreadable', []],
+  [/^archive holds no database copy/, 'checkNoDb', []],
+  [/^database copy failed the quick check/, 'checkQuickFailed', []],
+  [/^row counts differ from the snapshot/, 'checkCountsDiffer', []],
+  [/^the check could not run/, 'checkCouldNot', []],
+  [/^not enough free space for the check/, 'checkNoSpace', []],
+  [/^no new archive to check/, 'checkNoArchive', []],
+  [/^archive missing or empty/, 'checkMissing', []],
   [/^improve: not allowed/, 'dreamImproveNotAllowed', []],
   [/^improve: no recent work$/, 'dreamNoRecentWork', []],
   [/^improve: all (\d+) call\(s\) failed$/, 'dreamImproveFailed', ['calls']],
@@ -186,8 +226,10 @@ function generalReasonKey(text: string): string | null {
  * Every known reason a step's detail holds, in order. The thinking steps tell several things in one detail
  * (joined with "; "), each mapped on its own; a sentence not known is left out, the daemon's wording is only a hint.
  */
+const MULTI_SENTENCE_STEPS: ReadonlySet<WorkdayStepId> = new Set(['memory', 'dream', 'unsaved', 'news', 'backup-check']);
+
 export function stepReasons(step: WorkdayStep): StepReason[] {
-  if (step.id !== 'memory' && step.id !== 'dream') {
+  if (!MULTI_SENTENCE_STEPS.has(step.id)) {
     const key = generalReasonKey(step.detail);
     return key ? [{ key, vars: {} }] : [];
   }

@@ -404,6 +404,7 @@ test('every production oneShotPrompt / librarian / closure caller is guarded or 
 
   const backgroundFiles = new Set([
     join(srcRoot, 'dreaming.ts'),
+    join(srcRoot, 'upstream-news.ts'),
     join(srcRoot, 'evaluation-judge.ts'),
     join(srcRoot, 'memory-capture.ts'),
     join(srcRoot, 'lessons.ts'),

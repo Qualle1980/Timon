@@ -132,7 +132,7 @@ test('stepReasonKey knows the daemon reasons and nothing else', () => {
 });
 
 // What the daemon's two thinking steps say (orchestrator/src/evening-thinking.ts, tested there).
-const THINKING_SENTENCES: ReadonlyArray<readonly ['memory' | 'dream', string]> = [
+const THINKING_SENTENCES: ReadonlyArray<readonly [WorkdayStep['id'], string]> = [
   ['memory', 'already running, started by its own timer'],
   ['memory', 'switched off (TIMON_MEMORY_SYNTH_ENABLED)'],
   ['memory', 'no new facts'],
@@ -153,10 +153,44 @@ const THINKING_SENTENCES: ReadonlyArray<readonly ['memory' | 'dream', string]> =
   ['dream', 'nothing to think about'],
   ['dream', 'left out: the time is kept for the backup'],
   ['memory', 'interrupted by daemon restart'],
+  // unsaved-work.ts
+  ['unsaved', 'no project is a git repository'],
+  ['unsaved', 'nothing unsaved in 4 project(s)'],
+  ['unsaved', '2 of 5 project(s) with unsaved work; 1 project(s) without a remote; 1 project(s) could not be read; time limit reached'],
+  ['unsaved', '3 project(s) could not be read'],
+  // upstream-news.ts
+  ['news', 'no repositories are watched (TIMON_BRIEFING_WATCH is empty)'],
+  ['news', 'GitHub could not be read'],
+  ['news', 'no new release since the last look; 1 repo(s) could not be read'],
+  ['news', '3 new release(s) not reviewed: not allowed (upstream_review is not in TIMON_BACKGROUND_MODEL_CALLS)'],
+  ['news', '2 proposal(s) from 4 new release(s)'],
+  ['news', 'nothing that helps Timon in 4 new release(s)'],
+  ['news', 'the call failed'],
+  ['news', 'the answer could not be read'],
+  // backup-check.ts and the step around it
+  ['backup-check', 'archive read to its end; database copy passes the quick check; row counts match in 5 table(s); not a full restore test'],
+  ['backup-check', 'archive could not be read to its end (unexpected end of file); not a full restore test'],
+  ['backup-check', 'archive holds no database copy (tar: not found); not a full restore test'],
+  ['backup-check', 'database copy failed the quick check (row 3 missing); not a full restore test'],
+  ['backup-check', 'row counts differ from the snapshot (missions: 3 in the archive, 5 now); not a full restore test'],
+  ['backup-check', 'the check could not run (boom)'],
+  ['backup-check', 'not enough free space for the check (1 MiB free, about 90 MiB needed); not a full restore test'],
+  ['backup-check', 'no new archive to check: the backup did not finish'],
+  ['backup-check', 'archive missing or empty'],
+  ['backup-check', 'time limit reached'],
 ];
 
+test('a failed backup check is listed with the backup, before other failures', () => {
+  const ordered = orderReportSteps([
+    step({ id: 'missions', state: 'failed' }),
+    step({ id: 'backup', state: 'done' }),
+    step({ id: 'backup-check', state: 'failed' }),
+  ]);
+  assert.deepEqual(ordered.map((s) => s.id), ['backup-check', 'missions', 'backup']);
+});
+
 test('stepReasons maps every sentence of the memory and dream steps, with its numbers', () => {
-  const reasons = (id: 'memory' | 'dream', detail: string) => stepReasons(step({ id, state: 'done', detail }));
+  const reasons = (id: WorkdayStep['id'], detail: string) => stepReasons(step({ id, state: 'done', detail }));
   assert.deepEqual(reasons('memory', '3 proposal(s) for 2 project(s); 1 of 2 call(s) failed; time limit reached'), [
     { key: 'memoryProposals', vars: { proposals: 3, projects: 2 } },
     { key: 'memorySomeFailed', vars: { failed: 1, calls: 2 } },
@@ -174,7 +208,7 @@ test('stepReasons maps every sentence of the memory and dream steps, with its nu
 
 test('every thinking reason and step label reads in de, en and fr with the same numbers', () => {
   const root = join(process.cwd(), 'src', 'locales');
-  const labels = ['memory', 'dream'] as const;
+  const labels = ['memory', 'dream', 'unsaved', 'news', 'backupCheck'] as const;
   for (const tag of ['en', 'de', 'fr']) {
     const dictionary = readLocaleDictionary(join(root, tag));
     const layer = { tag, dictionary };

@@ -17,7 +17,7 @@ import { missionStatusLabel } from '@/lib/mission-status-label';
 import { sseOn } from '@/lib/sse-stream';
 import { useCallback, useEffect, useState } from 'react';
 
-type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault';
+type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault' | 'continue' | 'unsaved' | 'news';
 
 type StructuredItem =
   | { type: 'mission_status'; count: number; status: string }
@@ -26,7 +26,10 @@ type StructuredItem =
   | { type: 'approval'; name: string }
   | { type: 'blocked_task'; title: string; reason?: string }
   | { type: 'upstream_release'; repo: string; tag: string; date: string }
-  | { type: 'vault_note'; title: string; path: string };
+  | { type: 'vault_note'; title: string; path: string }
+  | { type: 'continue_project'; slug: string; finished: number; open: number; next?: string }
+  | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean }
+  | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string };
 
 type Section = {
   key: SectionKey;
@@ -47,7 +50,7 @@ export type Reply = { enabled: boolean; briefing: Briefing | null };
  * briefing said 3 while nothing waited any more): what waits is read there,
  * live, and the briefing keeps what happened.
  */
-const SECTION_KEYS: readonly SectionKey[] = ['missions', 'projects', 'upstream', 'vault'];
+const SECTION_KEYS: readonly SectionKey[] = ['continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'vault'];
 
 function sectionLabel(key: SectionKey): string {
   switch (key) {
@@ -57,11 +60,14 @@ function sectionLabel(key: SectionKey): string {
     case 'projects': return t('cockpit.briefing.section.projects');
     case 'upstream': return t('cockpit.briefing.section.upstream');
     case 'vault': return t('cockpit.briefing.section.vault');
+    case 'continue': return t('cockpit.briefing.section.continue');
+    case 'unsaved': return t('cockpit.briefing.section.unsaved');
+    case 'news': return t('cockpit.briefing.section.news');
   }
 }
 
 /** Prefer structured fields through `t()`; fall back to the English prose when absent. */
-function sectionLines(section: Section): string[] {
+export function sectionLines(section: Section): string[] {
   if (section.structuredItems && section.structuredItems.length > 0) {
     return section.structuredItems.map((item) => {
       switch (item.type) {
@@ -85,6 +91,19 @@ function sectionLines(section: Section): string[] {
           });
         case 'vault_note':
           return t('cockpit.briefing.line.vaultNote', { title: item.title, path: item.path });
+        case 'continue_project':
+          return item.next
+            ? t('cockpit.briefing.line.continueNext', { slug: item.slug, finished: item.finished, open: item.open, next: item.next })
+            : t('cockpit.briefing.line.continueNoNext', { slug: item.slug, finished: item.finished, open: item.open });
+        case 'unsaved_project':
+          if (item.unreadable) return t('cockpit.briefing.line.unsavedUnreadable', { slug: item.slug });
+          return item.noRemote
+            ? t('cockpit.briefing.line.unsavedNoRemote', { slug: item.slug, files: item.uncommitted })
+            : t('cockpit.briefing.line.unsavedWork', { slug: item.slug, files: item.uncommitted, commits: item.unpushed ?? 0 });
+        case 'news_proposal':
+          return t('cockpit.briefing.line.newsProposal', {
+            title: item.title, repo: item.repo, tag: item.tag, effort: t(`cockpit.briefing.effort.${item.effort}`), why: item.why,
+          });
       }
     });
   }
@@ -100,6 +119,41 @@ export function briefingNotice(reply: Reply | null, failed: boolean, fresh: bool
   // The first answer is still on its way: neither "off" nor "none" is known yet.
   if (reply === null) return 'loading';
   return reply.enabled === false ? 'off' : 'none';
+}
+
+type NewsItem = Extract<StructuredItem, { type: 'news_proposal' }>;
+
+/** Only a release page on GitHub is ever linked; anything else (an old or hostile stored value) shows no link. */
+export function safeReleaseUrl(url: string): string | null {
+  return /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/releases\/[A-Za-z0-9._/-]*$/.test(url) ? url : null;
+}
+
+/** The sentence a person pastes to the General: nothing is started by this button. */
+export function newsHandOverText(item: NewsItem): string {
+  return t('cockpit.briefing.news.copyText', { repo: item.repo, tag: item.tag, title: item.title, why: item.why, url: item.url });
+}
+
+function NewsActions({ item }: { item: NewsItem }) {
+  const [copied, setCopied] = useState(false);
+  const url = safeReleaseUrl(item.url);
+  return (
+    <div className="mt-0.5 flex items-center gap-2 text-[11px]">
+      {url ? (
+        <a href={url} target="_blank" rel="noopener noreferrer" className="pointer-events-auto text-primary hover:underline">
+          {t('cockpit.briefing.news.open')}
+        </a>
+      ) : null}
+      <button
+        type="button"
+        className="pointer-events-auto text-muted-foreground transition-colors hover:text-foreground"
+        onClick={() => {
+          void navigator.clipboard?.writeText(newsHandOverText(item)).then(() => setCopied(true), () => setCopied(false));
+        }}
+      >
+        {copied ? t('cockpit.briefing.news.copied') : t('cockpit.briefing.news.copy')}
+      </button>
+    </div>
+  );
 }
 
 export function BriefingWidget({ handle, className }: WidgetProps) {
@@ -179,6 +233,9 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
                 {sectionLines(section).map((item, i) => (
                   <p key={i} className="mt-0.5 truncate text-[11px] text-muted-foreground" title={item}>{item}</p>
                 ))}
+                {key === 'news' ? (section.structuredItems ?? []).map((item, i) => (
+                  item.type === 'news_proposal' ? <NewsActions key={i} item={item} /> : null
+                )) : null}
               </li>
             );
           })}

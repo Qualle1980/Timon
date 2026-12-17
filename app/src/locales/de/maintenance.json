@@ -67,9 +67,12 @@
         "cleanup": "Aufräumen",
         "cliUpdate": "CLI-Update",
         "noteLinks": "Notiz-Links",
+        "unsaved": "Ungesicherte Arbeit",
+        "news": "Neuigkeiten",
         "memory": "Gedächtnis",
         "dream": "Vorausdenken",
-        "backup": "Sicherung"
+        "backup": "Sicherung",
+        "backupCheck": "Sicherungsprüfung"
       },
       "stepState": {
         "waiting": "Wartend",
@@ -114,7 +117,38 @@
         "dreamOpportunityFailed": "Chancen: der Aufruf ist fehlgeschlagen",
         "dreamOpportunityProposals": "Chancen: {proposals, plural, one {# Vorschlag} other {# Vorschläge}}",
         "dreamOpportunityNothing": "Chancen: nichts Neues",
-        "dreamNothing": "Nichts zum Vorausdenken"
+        "dreamNothing": "Nichts zum Vorausdenken",
+        "unsavedNoRepo": "Kein Projekt ist ein Git-Repository",
+        "unsavedNothing": "{projects, plural, one {# Projekt} other {# Projekte}} gelesen, nichts Ungesichertes",
+        "unsavedSome": "{withWork} von {projects, plural, one {# Projekt} other {# Projekten}} mit Arbeit, die noch nicht gesichert ist",
+        "unsavedNoRemote": "{projects, plural, one {# Projekt liegt} other {# Projekte liegen}} nur auf diesem PC",
+        "unsavedUnreadable": "{projects, plural, one {# Projekt konnte} other {# Projekte konnten}} nicht gelesen werden, darüber ist nichts bekannt",
+        "newsNoWatch": "Kein Repository wird beobachtet (Einstellungen, Tägliche Übersicht)",
+        "newsGithub": "GitHub konnte nicht gelesen werden",
+        "newsNone": "Keine neue Version seit dem letzten Blick",
+        "newsNotAllowed": "{releases, plural, one {# neue Version wurde} other {# neue Versionen wurden}} nicht geprüft: Hintergrund-Modellaufrufe für Release-Notizen sind nicht erlaubt",
+        "newsCallFailed": "Der Prüfaufruf ist fehlgeschlagen",
+        "newsAnswer": "Die Antwort der Prüfung war nicht lesbar",
+        "newsProposals": "{proposals, plural, one {# Vorschlag} other {# Vorschläge}} aus {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
+        "newsNothing": "Nichts, was TIMON hilft, in {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
+        "newsPartial": "{repos, plural, one {# Repository konnte} other {# Repositories konnten}} nicht gelesen werden",
+        "checkRead": "Das Archiv wurde bis zum Ende gelesen",
+        "checkQuick": "Die Datenbankkopie besteht den Schnelltest von SQLite",
+        "checkCounts": "Zeilenzahlen stimmen in {tables, plural, one {# Tabelle} other {# Tabellen}} überein",
+        "checkNotRestore": "Das ist kein vollständiger Wiederherstellungstest",
+        "checkUnreadable": "Das Archiv ließ sich nicht bis zum Ende lesen: beschädigt oder abgeschnitten",
+        "checkNoDb": "Das Archiv enthält keine Datenbankkopie",
+        "checkQuickFailed": "Die Datenbankkopie besteht den Schnelltest von SQLite nicht",
+        "checkCountsDiffer": "Zeilenzahlen weichen von der Datenbank zur Zeit der Sicherung ab",
+        "checkCouldNot": "Die Prüfung konnte nicht laufen",
+        "checkNoSpace": "Übersprungen: zu wenig freier Platz für die vorübergehende Kopie",
+        "checkNoArchive": "Nichts zu prüfen: die Sicherung wurde nicht fertig",
+        "checkMissing": "Das Archiv fehlt oder ist leer"
+      },
+      "unsavedLine": {
+        "unreadable": "{slug}: konnte nicht gelesen werden",
+        "noRemote": "{slug}: liegt nur auf diesem PC, {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert",
+        "work": "{slug}: {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert, {commits, plural, one {# Commit} other {# Commits}} noch nicht hochgeladen"
       }
     }
   }

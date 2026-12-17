@@ -157,7 +157,10 @@
         "missions": "Missions ended",
         "projects": "Active projects (5 days)",
         "upstream": "New releases",
-        "vault": "New vault notes"
+        "vault": "New vault notes",
+        "continue": "Continue",
+        "unsaved": "Not saved yet",
+        "news": "Proposals from release notes"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -167,7 +170,24 @@
         "blockedTask": "{title} ({reason})",
         "blockedTaskNoReason": "{title}",
         "upstreamRelease": "{repo} {tag} ({date})",
-        "vaultNote": "{title} ({path})"
+        "vaultNote": "{title} ({path})",
+        "continueNext": "{slug}: {finished} finished, {open} open. Next: {next}",
+        "continueNoNext": "{slug}: {finished} finished, {open} open. No next step stored.",
+        "unsavedWork": "{slug}: {files, plural, one {# file} other {# files}} not committed, {commits, plural, one {# commit} other {# commits}} not on the remote",
+        "unsavedNoRemote": "{slug}: {files, plural, one {# file} other {# files}} not committed, no remote",
+        "unsavedUnreadable": "{slug}: could not be read",
+        "newsProposal": "{title} ({repo} {tag}, effort {effort}): {why}"
+      },
+      "effort": {
+        "small": "small",
+        "medium": "medium",
+        "large": "large"
+      },
+      "news": {
+        "open": "Open release",
+        "copy": "Copy for the General",
+        "copied": "Copied",
+        "copyText": "Please look at this proposal from the release notes of {repo} {tag}: {title}. {why} Source: {url}"
       }
     },
     "lessons": {

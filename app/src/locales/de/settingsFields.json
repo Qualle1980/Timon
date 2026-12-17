@@ -96,7 +96,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Modellaufrufe im Hintergrund",
-      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
+      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Ausweich-Backend (letzte Möglichkeit)",
@@ -763,6 +763,191 @@
     "TIMON_GPT_LIVE_ENABLED": {
       "label": "GPT-Live-Unterhaltungsmodus",
       "description": "Fügt dem Chat-Eingabefeld eine Schaltfläche für Live-Sprachunterhaltungen hinzu. Verwendet das Secret OPENAI_GPT_LIVE_API_KEY; OpenAI rechnet pro Minute ab."
+    },
+    "TIMON_MAX_WORKER_PLACES": {
+      "label": "Worker-Plätze gleichzeitig",
+      "description": "Harte Obergrenze für gleichzeitig laufende Worker-Missionen (Builder, Reviewer und Helfer zusammen), von 1 bis 3. Die eigene Unterhaltung des Hauptagenten und Chats, die eine Person öffnet, zählen nicht."
+    },
+    "TIMON_TASK_BUDGET_MAX_MISSIONS": {
+      "label": "Aufgabenbudget: max. Missionen",
+      "description": "Obergrenze der Missionen für eine Wurzelaufgabe (einschließlich Review, Iteration und erneuter Einreihung). 0 = aus. Unbeaufsichtigte Läufe dürfen sie anheben; eine Person darf sie weiter anheben."
+    },
+    "TIMON_TASK_BUDGET_MAX_WALL_MS": {
+      "label": "Aufgabenbudget: max. Laufzeit",
+      "description": "Obergrenze der tatsächlich vergangenen Zeit, zusammengezählt über alle Missionen einer Wurzelaufgabe. 0 = aus.",
+      "unit": "ms"
+    },
+    "TIMON_TASK_BUDGET_MAX_TURNS": {
+      "label": "Aufgabenbudget: max. Runden",
+      "description": "Obergrenze der beendeten Runden über alle Missionen einer Wurzelaufgabe. 0 = aus."
+    },
+    "TIMON_TASK_BUDGET_MAX_CHILDREN_PER_MISSION": {
+      "label": "Aufgabenbudget: max. Kindmissionen je Mission",
+      "description": "Obergrenze der Kindmissionen, die eine Elternmission starten darf. 0 = aus."
+    },
+    "TIMON_TASK_BUDGET_MAX_TOKENS": {
+      "label": "Aufgabenbudget: max. Token",
+      "description": "Optionale Obergrenze der Ein- und Ausgabe-Token für eine Wurzelaufgabe. 0 = aus. Unbekannter Tokenverbrauch zählt nie als 0 und blockiert nie.",
+      "unit": "Token"
+    },
+    "TIMON_RETRY_JITTER": {
+      "label": "Wartezeiten bei Wiederholungen streuen",
+      "description": "Dehnt die erneute Einreihung, die Wiederholung einer Runde und die Kontingent-Wiederöffnung jeder Aufgabe um einen festen Betrag je Aufgabe (bis +20 %, Wiederöffnung bis +3 min), damit Aufgaben, die zusammen gestoppt wurden, nicht alle in derselben Sekunde zurückkommen. Verkürzt eine Wartezeit nie. Aus: die bisherigen exakten Wartezeiten."
+    },
+    "TIMON_SECRET_KEY_ACL_CHECK": {
+      "label": "ACL der Geheimschlüsseldatei prüfen (Windows)",
+      "description": "Unter Windows liest Timon vor der Nutzung die ACL der Vault-Schlüsseldatei und lehnt den Schlüssel ab, wenn ein anderes Konto ihn lesen darf (eine unlesbare ACL führt nur zu einer Warnung). Kostet einen PowerShell-Aufruf je Schlüsselzugriff. Aus: wie bisher keine Prüfung."
+    },
+    "TIMON_REVIEW_INDEPENDENT_PROVIDER": {
+      "label": "Reviews durch einen anderen Anbieter",
+      "description": "Ein Review läuft bei einem anderen Hersteller als jede Mission, die den beurteilten Code geschrieben hat (zwei Konten desselben Herstellers zählen als einer). Ist der geplante Reviewer derselbe Hersteller, wechselt das Review zu einem verfügbaren Anbieter eines anderen Herstellers, zuerst Claude und Grok; gibt es keinen, oder lässt sich der Hersteller des Codes nicht erkennen, wird das Review mit dem Grund BLOCKED statt als bestanden zu gelten. Aus = das Review läuft dort, wo es geplant war."
+    },
+    "TIMON_REVIEW_PREFERRED_BACKEND": {
+      "label": "Review-Anbieter",
+      "description": "Der Anbieter, auf dem jedes Review möglichst läuft (zum Beispiel „codex“), egal wo das Review geplant war. Er wird übersprungen, wenn er nicht verfügbar ist oder, bei eingeschaltetem „Reviews durch einen anderen Anbieter“, wenn er den Code selbst geschrieben hat; dann nimmt das Review den üblichen Weg. Ein von Hand auf einen Anbieter gesetztes Review behält ihn. Leer = der übliche Weg."
+    },
+    "TIMON_DISK_MIN_FREE_MB": {
+      "label": "Freier Speicherplatz als Untergrenze für Aufgabenstarts",
+      "description": "Unterhalb dieses freien Speichers dort, wo Timon seine Worktrees hält, startet keine Aufgabe und es wird kein Worktree angelegt: Die Aufgaben warten, und du erhältst eine Warnung. Jede Aufgabe legt einen Worktree an und schreibt in die Datenbank, und eine volle Festplatte stoppt Timon selbst. Die Verteilung setzt von allein wieder ein, sobald wieder Platz da ist. 0 = keine Untergrenze.",
+      "unit": "MB"
+    },
+    "TIMON_AGENT_LOG_MAX_MB": {
+      "label": "Größenobergrenze des Ereignisarchivs eines Agenten",
+      "description": "Jeder Agent hängt die Ereignisse seiner Missionen an memory/log.jsonl an. Über dieser Größe wird die Datei zu log.1.jsonl (ersetzt die vorherige) und eine neue beginnt, sodass ein Agent höchstens das Doppelte davon auf der Festplatte behält. 0 = keine Obergrenze.",
+      "unit": "MB"
+    },
+    "TIMON_WINDOWS_UNATTENDED": {
+      "label": "Unbeaufsichtigte Starts unter Windows",
+      "description": "warn: Unbeaufsichtigte Missionen unter Windows dürfen ohne Zaun starten und tragen die Kennzeichnung UNFENCED. block: Unbeaufsichtigte Starts warten, bis ein Windows-Zaun bereit ist (E1). Ist nichts gesetzt, wählt eine Bereitschaftsbindung (auch eine veraltete) block; ohne eine solche warn. Wirkt nicht unter Linux oder macOS."
+    },
+    "TIMON_GENERAL_HELPER_NOTICE_MS": {
+      "label": "Langer General-Helfer vor einer Mitteilung",
+      "description": "Standardmäßig 5 min, 0 schaltet es aus. Wenn ein Claude-Code-Helfer des Generals so lange läuft, liefert Timon eine kurze Mitteilung in die Unterhaltung des Generals mit dem Namen oder Typ des Helfers und wie viele Minuten er schon läuft. Der Helfer wird nicht gestoppt; jeder Helfer wird höchstens einmal genannt.",
+      "unit": "ms"
+    },
+    "TIMON_INTEGRATION_CLEANUP_ENABLED": {
+      "label": "Aufräumen, nachdem ein Job gelandet ist",
+      "description": "Experimentell, standardmäßig aus, nur über Umgebung oder Konfiguration. Sobald der Integrationsbranch eines Jobs gelandet ist, entfernt Timon den Branch und den Worktree, in dem sein sequentieller Agent kodiert hat, wenn beides im Ziel nachgewiesen ist, und schlägt die Löschung seiner Remote-Kopie zur Freigabe durch eine Person vor. Task-Worktrees bleiben der Worktree-Bereinigung überlassen."
+    },
+    "TIMON_WORKTREE_GC_REMOTE_TARGET": {
+      "label": "Worktrees freigeben, die schon im Remote-Ziel sind",
+      "description": "Ein Job, der über einen Pull Request landet, behält seine Worktrees, bis Timon den gemergten Pull Request sieht. Wird der Pull Request auf der Forge außerhalb von Timon gemergt, geschieht das nie: Mit dieser Einstellung verschwindet der Ordner einer erledigten Aufgabe, sobald ihre Arbeit im Zielbranch des Remotes steht, so wie ihn der letzte Fetch hinterlassen hat (origin/main), sauber und mit verzeichnetem Merge. Ihr Branch bleibt erhalten."
+    },
+    "TIMON_WORKTREE_GC_BUILD_CACHE": {
+      "label": "Build-Caches erledigter Worktrees entfernen",
+      "description": "Ein Worktree, der nach erledigter Aufgabe behalten wird (sein Job ist noch nicht gelandet, oder er hält ungemergte Arbeit), trägt weiterhin die darin geschriebene Build-Ausgabe, etwa einen Next.js-.next-Ordner von mehreren hundert MB. Mit dieser Einstellung verschwindet ein solcher Ordner, sobald jede Aufgabe des Worktrees erledigt ist, und nur wenn git ihn ignoriert."
+    },
+    "TIMON_GENERAL": {
+      "label": "General (eine Unterhaltung, die die Arbeit plant)",
+      "description": "off: Der General wird nicht genutzt und die App zeigt den üblichen Chat. shadow: Der General spricht, plant und zeigt, was er starten würde, legt aber keine Aufgabe an. on: volle Wirkung. Jeder andere Wert gilt als off. Nur eine angemeldete Person darf diese Einstellung ändern."
+    },
+    "TIMON_BRIEFING": {
+      "label": "Tägliches Briefing",
+      "description": "An: Einmal am Tag, beim ersten Start von Timon an diesem Tag (oder ab 05:00, wenn es die Nacht durchläuft), erscheint ein kurzes Briefing in den Benachrichtigungen und im Cockpit: was auf dich wartet, blockierte Aufgaben, seit dem letzten Briefing beendete Missionen, Projekte mit Commits in den letzten fünf Tagen und neue Vault-Notizen. Aus Timon selbst gelesen, kein Modell wird aufgerufen. Eine Quelle, die nicht gelesen werden kann, sagt das, statt nichts zu zeigen."
+    },
+    "TIMON_BRIEFING_WATCH": {
+      "label": "Tägliches Briefing: beobachtete Repositories",
+      "description": "GitHub-Repositories (owner/name, durch Kommas getrennt), deren neue Releases das tägliche Briefing auflistet, höchstens 10. Jedes Briefing fragt dann api.github.com einmal je Repository ab, ohne Konto oder Token. Leer: Es wird nichts abgefragt und der Abschnitt entfällt."
+    },
+    "TIMON_GENERAL_LEAN_LAUNCH": {
+      "label": "Schlanker General-Start (Claude-CLI)",
+      "description": "An: Ein General auf der Claude-CLI startet mit dem eigenen System-Prompt des Generals statt dem von Claude Code, nur mit den schreibgeschützten Dateiwerkzeugen Read, Glob und Grep neben den General-Werkzeugen von Timon (keine Shell, kein Schreiben, kein Bearbeiten), ohne Benutzer-, Projekt- oder lokale Einstellungen (Hooks, Plugins), ohne Skills, ohne CLAUDE.md und ohne Auto-Gedächtnis. Aus: der volle Claude-Code-Start, wobei Timons Server weiterhin die einzigen MCP-Server sind. Gilt für General-Sitzungen, die nach der Änderung gestartet werden."
+    },
+    "TIMON_GENERAL_CONTEXT_WINDOW_TOKENS": {
+      "label": "Kontextlimit des Generals (Claude-CLI)",
+      "description": "Das Kontextlimit der Unterhaltung des Generals auf der Claude-CLI, in Token. Sobald sein Kontext die Übergabe-Schwelle erreicht (einen Anteil dieses Limits, unten eingestellt), wird der General am Ende seiner Runde gebeten, seine Übergabe zu schreiben, und seine nächste Runde startet in einer frischen Sitzung, die damit beginnt, sie zu lesen. Die eigene Verdichtung der CLI ist nur das Sicherheitsnetz, bei diesem Limit plus 10 % (mindestens 80000 Token über der Schwelle); nach einer solchen Verdichtung schreibt der General ebenfalls seine Übergabe und macht in einer frischen Sitzung weiter. Zwischen 100000 und 1000000; das eigene Fenster des Modells begrenzt es. Gilt für Runden, die nach der Änderung gestartet werden."
+    },
+    "TIMON_PLAN_REQUIRED": {
+      "label": "Arbeitsplan nötig, bevor ein Worker startet",
+      "description": "An (bei eingeschaltetem Worker-Zaun und sitzendem Hauptagenten): Eine Aufgabe, die der General für einen Worker anlegt, muss zu einem Paket seines Arbeitsplans gehören, und der General startet Pakete mit plan_item_start; eine Aufgabe ohne eines wird abgelehnt, und eine, die durchgerutscht ist, wird vor dem Start blockiert. Folgeaufgaben des Daemons (Review, Merge, Dokumentation), Routinen, Auslöser und die Aufgaben, die du selbst anlegst, sind nie betroffen. Aus: Der General darf Aufgaben frei anlegen, wie zuvor."
+    },
+    "TIMON_GENERAL_HANDOFF_THRESHOLD_PCT": {
+      "label": "Übergabe-Schwelle des Generals (Prozent seines Kontextlimits)",
+      "description": "Sobald der Kontext der Unterhaltung des Generals auf der Claude-CLI diesen Anteil seines Kontextlimits erreicht, wird der General am Ende einer Runde und nie mitten in einer gebeten, seine Übergabe zu schreiben. Timon prüft die Datei und startet seine nächste Runde in einer frischen Sitzung, die sie liest. Zwischen 50 und 95."
+    },
+    "TIMON_GENERAL_FRESH_ON_PROJECT_MIN_TOKENS": {
+      "label": "Frischer General-Chat beim Start eines neuen Projekts (Token)",
+      "description": "Wenn ein neues Projekt angelegt wird, oder der General den ersten Plan eines Projekts einreicht, das noch keinen hatte, und der Kontext des Generals seit Sitzungsbeginn um mindestens so viele Token gewachsen ist (seine Regeln und Werkzeuge allein zählen nie), bittet Timon ihn am nächsten sauberen Rundenende um dieselbe Übergabe wie bei der Kontextschwelle und macht dann in einer frischen Sitzung weiter. 0 schaltet das aus. Nie mitten in einer Runde, nie zweimal für dasselbe Projekt, und nie wenn der General noch keine Sitzung hat."
+    },
+    "TIMON_CONTEXT_MODE": {
+      "label": "Kontextmessung (Remote-Agenten)",
+      "description": "off: Es wird nichts gemessen. shadow: Jede Anfrage, die ein Remote-Agent (ChatGPT-Plan) sendet, wird gemessen — Größen, Anzahlen, ein kurzer Hash und der vom Anbieter gemeldete Verbrauch, nie ein Text — und je Mission aufbewahrt; die Anfragen bleiben genau wie sie sind. on: gemessen wie bei shadow, und Timon verwaltet den Kontext: Eine Anfrage über dem Kontextbudget wird nicht gesendet (die Runde endet mit context_over_budget), nach einer beendeten Runde, deren letzte Anfrage die Schwelle überschritten hat, setzt die Sitzung aus einem von Timon gebauten Datensatz fort (Pläne und der jüngste Teil des Fadens) statt aus der ganzen Geschichte, und eine nach einem Neustart wieder geöffnete ChatGPT-Plan-Unterhaltung startet aus diesem Datensatz statt leer. Gilt für Sitzungen, die nach der Änderung geöffnet werden. Jeder andere Wert gilt als off."
+    },
+    "TIMON_CONTEXT_THRESHOLD_TOKENS": {
+      "label": "Kontextschwelle (Remote-Agenten, Modus an)",
+      "description": "Bei eingeschaltetem Kontextmodus: Sobald die Geschichte, die eine Anfrage eines Remote-Agenten trägt (feste Anweisungen und Werkzeuge nicht mitgezählt), diese vielen Token überschritten hat (geschätzt mit 4 Zeichen je Token), baut die nächste beendete Runde ihren Kontext aus Timons Datensatz neu auf; nach einem Neuaufbau erst wieder, wenn er erneut um die Hälfte dieses Werts gewachsen ist. Mindestens 16000."
+    },
+    "TIMON_CONTEXT_REBASE_MIN_TURNS": {
+      "label": "Runden zwischen Kontext-Neuaufbauten (Remote-Agenten, Modus an)",
+      "description": "Bei eingeschaltetem Kontextmodus: Nachdem Timon den Kontext eines Remote-Agenten neu aufgebaut hat, laufen mindestens so viele beantwortete Runden, bevor der nächste Neuaufbau kommt (jede startet den Anbieter-Cache neu). Eine Geschichte über dem Kontextbudget wird früher neu aufgebaut."
+    },
+    "TIMON_CONTEXT_BUDGET_TOKENS": {
+      "label": "Kontextbudget (Remote-Agenten, Modus an)",
+      "description": "Bei eingeschaltetem Kontextmodus: Eine Anfrage eines Remote-Agenten über dieser Tokenzahl (geschätzt mit 4 Zeichen je Token) wird nicht gesendet; die Runde endet mit context_over_budget statt mit einem stillen Abschneiden."
+    },
+    "TIMON_CONTEXT_RESULTS": {
+      "label": "Werkzeugergebnisse zum späteren Lesen behalten (Remote-Agenten)",
+      "description": "Speichert den Text jedes erfolgreichen Host-Werkzeugergebnisses, das ein Remote-Agent erhalten hat (Dateiinhalt, Git-Diffs und Protokolle, nach dem Schwärzen von Geheimnissen) in Timons Datenbank je Mission, damit dieselbe Mission und derselbe Eigentümer ihn später wieder lesen können. Jedes Ergebnis bleibt 7 Tage, dann wird es gelöscht; das Löschen der Mission löscht sie sofort. Private Vault-Lesezugriffe und fehlgeschlagene Aufrufe werden nie gespeichert. Standardmäßig aus."
+    },
+    "TIMON_HOST_TOOLS_ENABLED": {
+      "label": "Host-Werkzeuge für Remote-Agenten",
+      "description": "Bietet Remote-Agenten Werkzeuge, die auf diesem Rechner im Ordner der Mission laufen: Dateien lesen und auflisten, git status, Protokoll und Diff, und mit Freigabe einer Person je Aufruf eine Datei schreiben oder löschen, git add und git commit. Schreiben braucht einen Task-Worktree und eine Person, die die Mission beobachtet; main und master werden nie beschrieben. Standardmäßig aus. Nur eine angemeldete Person darf diese Einstellung ändern."
+    },
+    "TIMON_VAULT_SEARCH_VARIANT": {
+      "label": "Vault-Suchmethode",
+      "description": "Wie der Vault durchsucht wird. index: ein Volltextindex neben Timons Daten, neu aufgebaut, wann immer er gelöscht wird. scan: liest bei jeder Suche jede Notiz, gleiche Rangfolge. legacy: die frühere Suche, jedes Wort muss vorkommen und nichts wird gerankt."
+    },
+    "TIMON_VAULT_FOLDER_WEIGHTS": {
+      "label": "Gewichtung der Vault-Ordner",
+      "description": "JSON-Liste von '{'\"prefix\": \"folder/sub\", \"weight\": 1.1'}': Notizen unter einem Ordner liegen etwas höher oder niedriger. Gewichte bleiben zwischen 0,5 und 1,5. Leer: nur Inbox- und Archivordner zählen weniger."
+    },
+    "TIMON_LIVE_UPDATE_TASK": {
+      "label": "Geplante Aufgabe für Live-Update",
+      "description": "Name der geplanten Windows-Aufgabe, die das Live-Update startet; nur eine Person kann es auslösen (`schtasks /Run /TN`). Leer = Funktion aus."
+    },
+    "TIMON_LIVE_UPDATE_RESULT": {
+      "label": "Ergebnisdatei des Live-Updates",
+      "description": "Absoluter Pfad der JSON-Datei, die die Live-Update-Aufgabe schreibt ('{'state, detail, from, to, at'}'). Leer = kein letztes Ergebnis."
+    },
+    "TIMON_PUBLISH_COMMAND": {
+      "label": "Befehl zum Hochladen (argv)",
+      "description": "JSON-Array von argv für den kontrollierten Publish-Helfer (z. B. [\"python\",\"-I\",\"C:/Users/…/controlled_publish.py\"]). Leer = Funktion aus."
+    },
+    "TIMON_PUBLISH_CHECK_COMMAND": {
+      "label": "Prüfbefehl vor dem Hochladen (argv)",
+      "description": "JSON-Array von argv, das vor dem Veröffentlichen ausgeführt wird, mit dem Worktree als letztem Argument. Leer = keine Vorprüfung."
+    },
+    "TIMON_PUBLISH_CHECK_TIMEOUT_MS": {
+      "label": "Zeitlimit der Prüfung vor dem Hochladen",
+      "description": "Millisekunden, die die Publish-Vorprüfung laufen darf, bevor sie beendet wird (Standard 45 min, zwischen 5 und 120 min). Nur Umgebung oder timon.config.json."
+    },
+    "TIMON_MERGE_COMMAND": {
+      "label": "Befehl zum Mergen (argv)",
+      "description": "JSON-Array von argv für den kontrollierten Merge-Helfer. Leer = Funktion aus."
+    },
+    "TIMON_WORKDAY_END_TASK": {
+      "label": "Geplante Aufgabe der Feierabend-Wache",
+      "description": "Name der geplanten Windows-Aufgabe, die den Feierabend überwacht. Timon startet sie, nachdem es die Datei für die Wache geschrieben hat; nur eine Person kann das auslösen (`schtasks /Run /TN`). Leer = Funktion aus."
+    },
+    "TIMON_WORKDAY_CLI_UPDATE_TASK": {
+      "label": "Geplante Aufgabe für CLI-Update am Feierabend",
+      "description": "Name der geplanten Windows-Aufgabe, die der Feierabend-Lauf für das CLI-Update startet und auf die er wartet. Leer = dieser Schritt entfällt."
+    },
+    "TIMON_COMPOSE_PROJECT": {
+      "label": "Docker-Compose-Projektname",
+      "description": "Vertrauenswürdiger Compose-Projektname (-p) für Neuaufbauten nach dem Merge. Leer (Standard) = es wird keine Neuaufbau-Karte angeboten. Wird nie aus dem Ordnernamen des Checkouts geraten."
+    },
+    "TIMON_VOICE_USE_GPT_LIVE": {
+      "label": "GPT-Live für die Sprachunterhaltung nutzen",
+      "description": "Die Sprachunterhaltung läuft standardmäßig über Gemini Live. An: Sie läuft stattdessen über OpenAI GPT-Live, mit eigenem Schalter und Schlüssel."
+    },
+    "TIMON_GEMINI_LIVE_ENABLED": {
+      "label": "Gemini-Live-Unterhaltungsmodus",
+      "description": "Fügt dem Chat-Eingabefeld eine Schaltfläche für Live-Sprachunterhaltungen hinzu und lässt den Bildschirm des Generals mit der Stimme von Gemini sprechen. Verwendet das Secret GEMINI_API_KEY; Google rechnet ab."
+    },
+    "TIMON_GEMINI_LIVE_VOICE": {
+      "label": "Gemini-Live-Stimme",
+      "description": "Eine der Stimmen, die die Live-API anbietet (die eigenen Stimmen der Gemini-App gehören nicht dazu). Leer = Googles Standardstimme. Gilt ab der nächsten Unterhaltung; unter Oberfläche › Diktat kannst du jede anhören."
     }
   }
 }

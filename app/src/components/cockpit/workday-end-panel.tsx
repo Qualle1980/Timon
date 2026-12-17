@@ -42,9 +42,12 @@ const STEP_LABEL: Record<WorkdayStepId, string> = {
   cleanup: 'maintenance.workdayEnd.steps.cleanup',
   'cli-update': 'maintenance.workdayEnd.steps.cliUpdate',
   'note-links': 'maintenance.workdayEnd.steps.noteLinks',
+  unsaved: 'maintenance.workdayEnd.steps.unsaved',
+  news: 'maintenance.workdayEnd.steps.news',
   memory: 'maintenance.workdayEnd.steps.memory',
   dream: 'maintenance.workdayEnd.steps.dream',
   backup: 'maintenance.workdayEnd.steps.backup',
+  'backup-check': 'maintenance.workdayEnd.steps.backupCheck',
 };
 
 const STATE_LABEL: Record<WorkdayStep['state'], string> = {
@@ -66,6 +69,15 @@ async function fetchStatus(): Promise<WorkdayEndStatus | null> {
   }
 }
 
+/** One line per project that is not saved yet; a project that could not be read says so, it is never "saved". */
+function unsavedLines(step: WorkdayStep): string[] {
+  return (step.result?.unsaved?.projects ?? []).map((p) => {
+    if (p.state === 'unreadable') return t('maintenance.workdayEnd.unsavedLine.unreadable', { slug: p.slug });
+    if (p.noRemote) return t('maintenance.workdayEnd.unsavedLine.noRemote', { slug: p.slug, files: p.uncommitted });
+    return t('maintenance.workdayEnd.unsavedLine.work', { slug: p.slug, files: p.uncommitted, commits: p.unpushed ?? 0 });
+  });
+}
+
 function StepRow({ step }: { step: WorkdayStep }): ReactElement {
   const counts = stepCountLabel(step);
   const reasons = stepReasons(step);
@@ -80,6 +92,9 @@ function StepRow({ step }: { step: WorkdayStep }): ReactElement {
             {t(`maintenance.workdayEnd.reasons.${reason.key}`, reason.vars)}
           </div>
         ))}
+        {step.id === 'unsaved' ? unsavedLines(step).map((line, i) => (
+          <div key={i} className="text-xs text-muted-foreground" data-testid="workday-unsaved-line">{line}</div>
+        )) : null}
       </div>
       <div className="shrink-0 text-right text-sm text-muted-foreground">
         <div>{t(STATE_LABEL[step.state])}</div>
