@@ -20,6 +20,8 @@ import { warmVaultDisc } from '../../vault-disc.js';
 import { warmVaultGraph } from '../../vault-graph.js';
 import { runVaultDupeWeek } from '../../vault-dupe-week.js';
 import { whenBootWorkAllowed } from '../../deferred-boot.js';
+import { announceWarmup } from '../../boot-settled.js';
+import { configuredVaultRoot } from '../../vault-root.js';
 import { bootStallMark } from '../../boot-stall-mark.js';
 
 declare module '@deepseek-ai/cordis' {
@@ -65,6 +67,8 @@ export function apply(ctx: Context): void {
   // used to race the cockpit open on a USB home.
   ctx.effect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
+    // Announced now, before the port opens, so the start does not count as over before the walk began.
+    const warmed = configuredVaultRoot() ? announceWarmup('vault') : () => {};
     const stopWait = whenBootWorkAllowed(() => {
       timer = setTimeout(() => {
         bootStallMark('vault:search');
@@ -74,11 +78,11 @@ export function apply(ctx: Context): void {
           .catch((err: unknown) => console.warn('[vault] graph warm-up failed:', (err as Error).message))
           .then(() => { bootStallMark('vault:disc'); return warmVaultDisc(); })
           .catch((err: unknown) => console.warn('[vault] disc warm-up failed:', (err as Error).message))
-          .finally(() => { bootStallMark(null); });
+          .finally(() => { bootStallMark(null); warmed(); });
       }, VAULT_WARM_DELAY_MS);
       timer.unref?.();
     });
-    return () => { stopWait(); if (timer) clearTimeout(timer); closeVaultSearch(); };
+    return () => { stopWait(); if (timer) clearTimeout(timer); warmed(); closeVaultSearch(); };
   });
   // The duplicate pass runs at most once a week (its own record says which week ran); the hourly
   // look costs one small file read. It writes no note: it only opens proposals for the person.

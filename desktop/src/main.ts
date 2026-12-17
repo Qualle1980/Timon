@@ -44,7 +44,7 @@ import {
 import { queueAppImageRelaunch } from './appimage-restart.js';
 import { LEAVE as UNLOAD_LEAVE, unloadPrompt } from './unload-prompt.js';
 import { daemonEnvOverrides, loadDesktopConfig, originOf, packagedFirstRun, resolveTimonHome, type DesktopConfig } from './config.js';
-import { isTimon, probeHealth, waitForHealth, type HealthResult } from './health.js';
+import { isTimon, noteAskedHome, probeHealth, startIsOver, waitForHealth, type HealthResult } from './health.js';
 import {
   daemonEntryOf,
   daemonInstallDirOf,
@@ -613,10 +613,7 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
     probe: probeUi,
     workspaceReady: async () => {
       if (!startupCfg) return true;
-      const health = await probeHealth(originOf(startupCfg.daemon.listen));
-      if (!health.ok || !isTimon(health, startupCfg.home)) return false;
-      // An older daemon has no `workspace` flag: once it answers as Timon, open.
-      return health.workspace !== false;
+      return startIsOver(await probeHealth(originOf(startupCfg.daemon.listen)), startupCfg.home);
     },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now,
@@ -1948,6 +1945,11 @@ if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId(WINDOW
 const requestedHome = resolve(resolveTimonHome());
 mkdirSync(requestedHome, { recursive: true });
 desktopHome = realpathSync(requestedHome);
+// A relaunch inherits the resolved home (below), so the path first asked for travels beside it.
+const inheritedHome = process.env.TIMON_ASKED_HOME;
+const askedHome = inheritedHome && existsSync(inheritedHome) && realpathSync(inheritedHome) === desktopHome ? inheritedHome : requestedHome;
+process.env.TIMON_ASKED_HOME = askedHome;
+noteAskedHome(desktopHome, askedHome);
 currentUiZoom = readUiZoom(desktopHome);
 installDesktopLog(desktopHome);
 console.log(`[desktop] Timon ${app.getVersion()} starting on ${process.platform} (packaged: ${app.isPackaged}), home ${desktopHome}`);

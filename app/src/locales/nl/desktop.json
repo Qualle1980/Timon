@@ -59,7 +59,8 @@
         "plugins": "Plug-ins worden geladen…",
         "providers": "AI-aanbieders worden gecontroleerd…",
         "recovery": "Lopende taken worden hervat…",
-        "workspace": "Je project en gesprek voorbereiden…"
+        "workspace": "Je project en gesprek voorbereiden…",
+        "warmup": "Je notities en hun graaf worden geladen…"
       },
       "recovering": "De interface start op — dit venster opent vanzelf."
     },

@@ -6,20 +6,21 @@ export type Identity = 'timon' | 'foreign';
 
 export type HealthResult =
   /** `packaged` is absent before 0.1.6: unknown, never read as "not packaged". */
-  | { ok: true; status: number; identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean; workspace?: boolean }
+  | { ok: true; status: number; identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean; workspace?: boolean; settled?: boolean }
   | { ok: false; status: number | null; error?: string };
 
 /** The daemon's own id, as `plugins-bundled/http/routes.ts` publishes it. */
 export const SERVICE_ID = 'timon';
 
-async function identify(res: Response): Promise<{ identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean; workspace?: boolean }> {
+async function identify(res: Response): Promise<{ identity: Identity; instance?: string; updatePending?: boolean; packaged?: boolean; workspace?: boolean; settled?: boolean }> {
   if (!res.ok) return { identity: 'foreign' };
   try {
-    const body = await res.json() as { service?: unknown; instance?: unknown; status?: unknown; packaged?: unknown; workspace?: unknown } | null;
+    const body = await res.json() as { service?: unknown; instance?: unknown; status?: unknown; packaged?: unknown; workspace?: unknown; settled?: unknown } | null;
     if (body?.service !== SERVICE_ID) return { identity: 'foreign' };
     return { identity: 'timon', ...(body.status === 'update_pending' ? { updatePending: true } : {}), ...(typeof body.instance === 'string' ? { instance: body.instance } : {}),
       ...(typeof body.packaged === 'boolean' ? { packaged: body.packaged } : {}),
-      ...(typeof body.workspace === 'boolean' ? { workspace: body.workspace } : {}) };
+      ...(typeof body.workspace === 'boolean' ? { workspace: body.workspace } : {}),
+      ...(typeof body.settled === 'boolean' ? { settled: body.settled } : {}) };
   } catch { return { identity: 'foreign' }; }
 }
 
@@ -58,9 +59,32 @@ export async function probeHealth(origin: string, timeoutMs = 1500): Promise<Hea
   }
 }
 
+/**
+ * The path each resolved home was asked for by: the desktop resolves links, the daemon names
+ * itself after the path it was given. With the home behind a junction (data moved to another
+ * disk, the old path kept as a link) the window took its own daemon for another home's (17/12/2026).
+ */
+const askedSpelling = new Map<string, string>();
+
+/** `home` (already resolved) was asked for as `asked`: a daemon named after either is this home's. */
+export function noteAskedHome(home: string, asked: string): void {
+  askedSpelling.set(home, asked);
+}
+
+/**
+ * Whether the window may leave its waiting page: the first view can load and the start's
+ * background work has ended. A daemon that does not report one of the two is taken at its word.
+ */
+export function startIsOver(result: HealthResult, home: string): boolean {
+  return isTimon(result, home) && result.ok && result.workspace !== false && result.settled !== false;
+}
+
 /** Answered, and answered as Timon. */
 export function isTimon(result: HealthResult, home?: string): boolean {
-  return result.ok && result.identity === 'timon' && (home === undefined || result.instance === instanceId(home));
+  if (!result.ok || result.identity !== 'timon') return false;
+  if (home === undefined) return true;
+  const asked = askedSpelling.get(home);
+  return result.instance === instanceId(home) || (asked !== undefined && result.instance === instanceId(asked));
 }
 
 /**

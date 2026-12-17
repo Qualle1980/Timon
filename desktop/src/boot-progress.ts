@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type BootPhase = 'core' | 'modules' | 'plugins' | 'providers' | 'recovery' | 'workspace';
+export type BootPhase = 'core' | 'modules' | 'plugins' | 'providers' | 'recovery' | 'workspace' | 'warmup';
 
 export interface BootStep {
   phase: BootPhase;
@@ -14,7 +14,7 @@ export interface BootStep {
   total?: number;
 }
 
-const PHASES: readonly string[] = ['core', 'modules', 'plugins', 'providers', 'recovery', 'workspace'];
+const PHASES: readonly string[] = ['core', 'modules', 'plugins', 'providers', 'recovery', 'workspace', 'warmup'];
 
 export interface BootProgressDeps {
   read: (path: string) => string;
@@ -57,7 +57,8 @@ export function bootFraction(step: BootStep): number {
     case 'plugins': return 0.87;
     case 'providers': return 0.92;
     case 'recovery': return 0.96;
-    case 'workspace': return 0.98;
+    case 'workspace': return 0.97;
+    case 'warmup': return 0.98;
   }
 }
 

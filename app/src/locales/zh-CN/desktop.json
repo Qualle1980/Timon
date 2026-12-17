@@ -59,7 +59,8 @@
         "plugins": "正在加载插件…",
         "providers": "正在检查 AI 提供商…",
         "recovery": "正在恢复运行中的任务…",
-        "workspace": "正在准备你的项目和对话…"
+        "workspace": "正在准备你的项目和对话…",
+        "warmup": "正在加载笔记及其图谱…"
       },
       "recovering": "界面正在启动，此窗口会自行打开。"
     },

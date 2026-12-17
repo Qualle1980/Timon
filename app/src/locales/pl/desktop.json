@@ -59,7 +59,8 @@
         "plugins": "Ładowanie wtyczek…",
         "providers": "Sprawdzanie dostawców AI…",
         "recovery": "Wznawianie trwających zadań…",
-        "workspace": "Przygotowywanie projektu i rozmowy…"
+        "workspace": "Przygotowywanie projektu i rozmowy…",
+        "warmup": "Wczytywanie notatek i ich grafu…"
       },
       "recovering": "Interfejs się uruchamia — to okno otworzy się samo."
     },

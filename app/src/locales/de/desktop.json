@@ -64,7 +64,8 @@
         "plugins": "Erweiterungen werden geladen…",
         "providers": "KI-Anbieter werden geprüft…",
         "recovery": "Laufende Aufträge werden fortgesetzt…",
-        "workspace": "Projekt und Unterhaltung werden vorbereitet…"
+        "workspace": "Projekt und Unterhaltung werden vorbereitet…",
+        "warmup": "Notizen und Wissensnetz werden geladen…"
       },
       "recovering": "Die Oberfläche startet — dieses Fenster öffnet sich von selbst."
     },

@@ -59,7 +59,8 @@
         "plugins": "Chargement des extensions…",
         "providers": "Vérification des fournisseurs d’IA…",
         "recovery": "Reprise des tâches en cours…",
-        "workspace": "Préparation de votre projet et de la conversation…"
+        "workspace": "Préparation de votre projet et de la conversation…",
+        "warmup": "Chargement de vos notes et de leur graphe…"
       },
       "recovering": "L’interface démarre — cette fenêtre s’ouvrira toute seule."
     },

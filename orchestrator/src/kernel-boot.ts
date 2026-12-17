@@ -44,6 +44,7 @@ import { join } from 'node:path';
 import { DB_PATH, TIMON_HOME } from './paths.js';
 import { createBootProgress } from './boot-progress.js';
 import { markWorkspaceReady, primeFirstView } from './boot-workspace.js';
+import { settleBoot } from './boot-settled.js';
 import { armBootWorkLimit, whenBootWorkAllowed } from './deferred-boot.js';
 import { startEventLoopStallLog } from './event-loop-stall.js';
 import { setBootStallMarker } from './boot-stall-mark.js';
@@ -412,8 +413,12 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
       whenBootWorkAllowed(() => {
         startReconcile({ mark: (step) => stall?.mark(step) });
       });
-      void primeFirstView({ mark: (step) => stall?.mark(step) }).then(() => {
+      void primeFirstView({ mark: (step) => stall?.mark(step) }).then(async () => {
+        // The desktop's window stays on its waiting page until the warm-ups have ended too.
+        progress?.phase('warmup');
+        await settleBoot();
         progress?.phase('listening');
+        console.log(`[timon] start settled after ${Math.round(process.uptime())} s`);
       });
       // The app and the browser host start beside the daemon: give them time to offer the browser.
       setTimeout(() => {
