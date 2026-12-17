@@ -162,7 +162,10 @@
         "missions": "Beendete Missionen",
         "projects": "Aktive Projekte (5 Tage)",
         "upstream": "Neue Versionen",
-        "vault": "Neue Vault-Notizen"
+        "vault": "Neue Vault-Notizen",
+        "continue": "Weitermachen",
+        "unsaved": "Noch nicht gesichert",
+        "news": "Vorschläge aus Release-Notizen"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -172,7 +175,24 @@
         "blockedTask": "{title} ({reason})",
         "blockedTaskNoReason": "{title}",
         "upstreamRelease": "{repo} {tag} ({date})",
-        "vaultNote": "{title} ({path})"
+        "vaultNote": "{title} ({path})",
+        "continueNext": "{slug}: {finished} erledigt, {open} offen. Als Nächstes: {next}",
+        "continueNoNext": "{slug}: {finished} erledigt, {open} offen. Kein nächster Schritt gespeichert.",
+        "unsavedWork": "{slug}: {files, plural, one {# Datei} other {# Dateien}} nicht committet, {commits, plural, one {# Commit} other {# Commits}} nicht auf dem Remote",
+        "unsavedNoRemote": "{slug}: {files, plural, one {# Datei} other {# Dateien}} nicht committet, kein Remote",
+        "unsavedUnreadable": "{slug}: konnte nicht gelesen werden",
+        "newsProposal": "{title} ({repo} {tag}, Aufwand {effort}): {why}"
+      },
+      "effort": {
+        "small": "klein",
+        "medium": "mittel",
+        "large": "groß"
+      },
+      "news": {
+        "open": "Release öffnen",
+        "copy": "Für den General kopieren",
+        "copied": "Kopiert",
+        "copyText": "Bitte sieh dir diesen Vorschlag aus den Release-Notizen von {repo} {tag} an: {title}. {why} Quelle: {url}"
       }
     },
     "lessons": {

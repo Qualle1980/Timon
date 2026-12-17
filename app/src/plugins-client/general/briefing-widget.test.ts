@@ -42,3 +42,34 @@ test('the Learning tile is folded while a new project starts, and shows its cont
   const open = renderToStaticMarkup(React.createElement(FreshFold, { fresh: false, children: React.createElement('p', null, 'LEARNED-RULES') }));
   assert.match(open, /LEARNED-RULES/);
 });
+
+test('the new sections read their structured items; a project with no stored next step says so', async () => {
+  const { sectionLines, safeReleaseUrl, newsHandOverText } = await import('./briefing-widget');
+  const lines = sectionLines({
+    key: 'continue', ok: true, count: 2, items: [],
+    structuredItems: [
+      { type: 'continue_project', slug: 'a', finished: 2, open: 3, next: 'Write the test' },
+      { type: 'continue_project', slug: 'b', finished: 0, open: 0 },
+    ],
+  });
+  assert.deepEqual(lines, ['a: 2 finished, 3 open. Next: Write the test', 'b: 0 finished, 0 open. No next step stored.']);
+  const unsaved = sectionLines({
+    key: 'unsaved', ok: true, count: 3, items: [],
+    structuredItems: [
+      { type: 'unsaved_project', slug: 'p', uncommitted: 1, unpushed: 2, noRemote: false },
+      { type: 'unsaved_project', slug: 'q', uncommitted: 0, noRemote: true },
+      { type: 'unsaved_project', slug: 'r', uncommitted: 0, noRemote: false, unreadable: true },
+    ],
+  });
+  assert.deepEqual(unsaved, [
+    'p: 1 file not committed, 2 commits not on the remote', 'q: 0 files not committed, no remote', 'r: could not be read',
+  ]);
+  const news = { type: 'news_proposal' as const, repo: 'o/r', tag: 'v3', title: 'Use the flag', why: 'It helps.', effort: 'small' as const, url: 'https://github.com/o/r/releases/tag/v3' };
+  assert.equal(sectionLines({ key: 'news', ok: true, count: 1, items: [], structuredItems: [news] })[0], 'Use the flag (o/r v3, effort small): It helps.');
+  assert.match(newsHandOverText(news), /^Please look at this proposal from the release notes of o\/r v3: Use the flag\. It helps\. Source: https:\/\/github\.com/);
+  // Only a release page on GitHub is linked.
+  assert.equal(safeReleaseUrl('https://github.com/o/r/releases/tag/v3'), 'https://github.com/o/r/releases/tag/v3');
+  for (const bad of ['https://evil.example/o/r/releases/tag/v3', 'javascript:alert(1)', 'https://github.com/o/r', 'http://github.com/o/r/releases/x']) {
+    assert.equal(safeReleaseUrl(bad), null, bad);
+  }
+});

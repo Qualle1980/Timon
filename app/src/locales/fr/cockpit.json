@@ -149,7 +149,10 @@
         "missions": "Missions terminées",
         "projects": "Projets actifs (5 jours)",
         "upstream": "Nouvelles versions",
-        "vault": "Nouvelles notes du coffre"
+        "vault": "Nouvelles notes du coffre",
+        "continue": "Reprendre",
+        "unsaved": "Pas encore sauvegardé",
+        "news": "Propositions issues des notes de version"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -159,7 +162,24 @@
         "blockedTask": "{title} ({reason})",
         "blockedTaskNoReason": "{title}",
         "upstreamRelease": "{repo} {tag} ({date})",
-        "vaultNote": "{title} ({path})"
+        "vaultNote": "{title} ({path})",
+        "continueNext": "{slug} : {finished} terminé, {open} ouvert. Ensuite : {next}",
+        "continueNoNext": "{slug} : {finished} terminé, {open} ouvert. Aucune prochaine étape enregistrée.",
+        "unsavedWork": "{slug} : {files, plural, one {# fichier} other {# fichiers}} non validé, {commits, plural, one {# commit} other {# commits}} absent du dépôt distant",
+        "unsavedNoRemote": "{slug} : {files, plural, one {# fichier} other {# fichiers}} non validé, pas de dépôt distant",
+        "unsavedUnreadable": "{slug} : n’a pas pu être lu",
+        "newsProposal": "{title} ({repo} {tag}, effort {effort}) : {why}"
+      },
+      "effort": {
+        "small": "faible",
+        "medium": "moyen",
+        "large": "important"
+      },
+      "news": {
+        "open": "Ouvrir la version",
+        "copy": "Copier pour le Général",
+        "copied": "Copié",
+        "copyText": "Merci d’examiner cette proposition issue des notes de version de {repo} {tag} : {title}. {why} Source : {url}"
       }
     },
     "lessons": {

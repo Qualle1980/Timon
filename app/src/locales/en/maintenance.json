@@ -67,9 +67,12 @@
         "cleanup": "Cleanup",
         "cliUpdate": "CLI update",
         "noteLinks": "Note links",
+        "unsaved": "Unsaved work",
+        "news": "Release news",
         "memory": "Memory",
         "dream": "Dreaming",
-        "backup": "Backup"
+        "backup": "Backup",
+        "backupCheck": "Backup check"
       },
       "stepState": {
         "waiting": "Waiting",
@@ -114,7 +117,38 @@
         "dreamOpportunityFailed": "Opportunities: the call failed",
         "dreamOpportunityProposals": "Opportunities: {proposals, plural, one {# proposal} other {# proposals}}",
         "dreamOpportunityNothing": "Opportunities: nothing new",
-        "dreamNothing": "Nothing to think about"
+        "dreamNothing": "Nothing to think about",
+        "unsavedNoRepo": "No project is a git repository",
+        "unsavedNothing": "{projects, plural, one {# project} other {# projects}} read, nothing unsaved",
+        "unsavedSome": "{withWork} of {projects, plural, one {# project} other {# projects}} hold work that is not saved yet",
+        "unsavedNoRemote": "{projects, plural, one {# project has} other {# projects have}} no remote: nothing is kept elsewhere",
+        "unsavedUnreadable": "{projects, plural, one {# project} other {# projects}} could not be read, so nothing is known about {projects, plural, one {it} other {them}}",
+        "newsNoWatch": "No repository is watched (Settings, Daily briefing)",
+        "newsGithub": "GitHub could not be read",
+        "newsNone": "No new release since the last look",
+        "newsNotAllowed": "{releases, plural, one {# new release was} other {# new releases were}} not reviewed: background model calls for release notes are not enabled",
+        "newsCallFailed": "The review call failed",
+        "newsAnswer": "The answer of the review could not be read",
+        "newsProposals": "{proposals, plural, one {# proposal} other {# proposals}} from {releases, plural, one {# new release} other {# new releases}}",
+        "newsNothing": "Nothing that helps Timon in {releases, plural, one {# new release} other {# new releases}}",
+        "newsPartial": "{repos, plural, one {# repository} other {# repositories}} could not be read",
+        "checkRead": "The archive was read to its end",
+        "checkQuick": "The database copy passes SQLite's quick check",
+        "checkCounts": "Row counts match in {tables, plural, one {# table} other {# tables}}",
+        "checkNotRestore": "This is not a full restore test",
+        "checkUnreadable": "The archive could not be read to its end: it is damaged or cut off",
+        "checkNoDb": "The archive holds no database copy",
+        "checkQuickFailed": "The database copy failed SQLite's quick check",
+        "checkCountsDiffer": "Row counts differ from the database at the time of the backup",
+        "checkCouldNot": "The check could not run",
+        "checkNoSpace": "Skipped: not enough free space for the temporary copy",
+        "checkNoArchive": "Nothing to check: the backup did not finish",
+        "checkMissing": "The archive is missing or empty"
+      },
+      "unsavedLine": {
+        "unreadable": "{slug}: could not be read",
+        "noRemote": "{slug}: {files, plural, one {# file} other {# files}} not committed, no remote",
+        "work": "{slug}: {files, plural, one {# file} other {# files}} not committed, {commits, plural, one {# commit} other {# commits}} not on the remote"
       }
     }
   }
