@@ -28,6 +28,7 @@ import {
   listPullRequests, prepareReview, readPullRequestDiff,
   type ExternalPrDeps, type ExternalPrRefusal,
 } from '../../external-pr-review.js';
+import { listLocalModePulls } from '../../local-mode-pulls.js';
 import { branchGestures } from '../../forge-branch-update.js';
 import { pullRequestLinks } from '../../forge-links.js';
 import { readCheckLog, readPullRequestPage, type PageDeps } from '../../pull-request-page.js';
@@ -125,6 +126,18 @@ export function registerExternalPrRoutes(app: Router, deps: ExternalPrDeps & Pag
           ...pull, links: links.get(pull.number)!, gestures: branchGestures(out.repo, pull, setting),
         })),
       });
+    } catch (err) { failed(res, err); }
+  });
+
+  // Read only list for a project that lands locally (`local-mode-pulls.ts`). A route of its own: nothing
+  // that acts on a pull request is reachable through it, and those routes keep refusing a local project.
+  app.get('/api/projects/:slug/local-pull-requests', async (req, res) => {
+    const p = guard(req, res);
+    if (!p) return;
+    try {
+      const out = await listLocalModePulls(p.slug, deps);
+      if (!out.ok) { res.status(out.status).json(refusalBody(out)); return; }
+      res.json({ repo: out.repo, pulls: out.pulls });
     } catch (err) { failed(res, err); }
   });
 
