@@ -251,6 +251,7 @@ export function registerVaultRoutes(app: Router): void {
         text: body.text,
         tags: body.tags,
         kind: body.kind,
+        project: body.project,
       }, proposer(req));
       res.status(201).json({ note });
     } catch (err) { refuse(res, err); }

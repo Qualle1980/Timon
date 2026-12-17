@@ -198,6 +198,35 @@ export function recordAgentWrite(rel: string, text: string): void {
 }
 
 /**
+ * Runs `write`, which turns the note's text from `before` into `after` by Timon's own addition, and
+ * keeps the note's trust status (Wrong: the new hash matches no ledger, so an agent's note counts as
+ * a person's). The entry moves before the write and back when the write fails.
+ */
+export function rewriteKeepingTrust(rel: string, before: string, after: string, write: () => void): void {
+  const approved = readTrustLedger(ledgerFile());
+  const written = readTrustLedger(agentLedgerFile());
+  if (!approved || !written) throw new VaultError('ledger_unreadable', 'the record of agent-written notes cannot be read; nothing was written');
+  const trust = trustOf(rel, before, approved, written);
+  if (trust === 'person') {
+    write();
+    noteVaultWrite(rel);
+    return;
+  }
+  recordAgentWrite(rel, after);
+  try {
+    write();
+  } catch (err) {
+    recordAgentWrite(rel, before);
+    throw err;
+  }
+  // Only now: until the write is done the note's old text stays approved.
+  if (trust === 'agent-approved') {
+    approved[rel] = sha(after);
+    atomicWrite(ledgerFile(), JSON.stringify(approved, null, 2));
+  }
+}
+
+/**
  * The trust status of one note. An unreadable ledger never raises it: without the record nobody
  * can tell an agent's note from a person's, so every note it cannot vouch for counts as `agent`.
  */

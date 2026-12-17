@@ -68,11 +68,9 @@ function emptySteps(): WorkdayStep[] {
   }));
 }
 
-function parseStepResult(raw: unknown): WorkdayStepResult | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const leftovers = (raw as { leftovers?: unknown }).leftovers;
-  if (!leftovers || typeof leftovers !== 'object') return null;
-  const L = leftovers as Record<string, unknown>;
+function parseLeftovers(raw: unknown): WorkdayStepResult['leftovers'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const L = raw as Record<string, unknown>;
   const entriesRaw = Array.isArray(L.entries) ? L.entries : [];
   const entries = [];
   for (const item of entriesRaw.slice(0, 100)) {
@@ -95,14 +93,49 @@ function parseStepResult(raw: unknown): WorkdayStepResult | null {
     });
   }
   return {
-    leftovers: {
-      forgottenCount: typeof L.forgottenCount === 'number' ? L.forgottenCount : entries.length,
-      forgottenBytes: typeof L.forgottenBytes === 'number' ? L.forgottenBytes : 0,
-      recentCount: typeof L.recentCount === 'number' ? L.recentCount : 0,
-      truncated: L.truncated === true,
-      workDir: typeof L.workDir === 'string' ? L.workDir : null,
-      entries,
-    },
+    forgottenCount: typeof L.forgottenCount === 'number' ? L.forgottenCount : entries.length,
+    forgottenBytes: typeof L.forgottenBytes === 'number' ? L.forgottenBytes : 0,
+    recentCount: typeof L.recentCount === 'number' ? L.recentCount : 0,
+    truncated: L.truncated === true,
+    workDir: typeof L.workDir === 'string' ? L.workDir : null,
+    entries,
+  };
+}
+
+function parseNoteLinks(raw: unknown): WorkdayStepResult['noteLinks'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const N = raw as Record<string, unknown>;
+  const entriesRaw = Array.isArray(N.entries) ? N.entries : [];
+  const entries = [];
+  for (const item of entriesRaw.slice(0, 200)) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    if (typeof e.path !== 'string') continue;
+    if (e.action !== 'linked' && e.action !== 'left_without_reason' && e.action !== 'skipped') continue;
+    entries.push({
+      path: e.path,
+      action: e.action as 'linked' | 'left_without_reason' | 'skipped',
+      link: typeof e.link === 'string' ? e.link : null,
+      reason: typeof e.reason === 'string' ? e.reason.slice(0, 200) : '',
+    });
+  }
+  return {
+    preview: N.preview === true,
+    linked: typeof N.linked === 'number' ? N.linked : 0,
+    leftWithoutReason: typeof N.leftWithoutReason === 'number' ? N.leftWithoutReason : 0,
+    skipped: typeof N.skipped === 'number' ? N.skipped : 0,
+    entries,
+  };
+}
+
+function parseStepResult(raw: unknown): WorkdayStepResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const leftovers = parseLeftovers((raw as { leftovers?: unknown }).leftovers);
+  const noteLinks = parseNoteLinks((raw as { noteLinks?: unknown }).noteLinks);
+  if (!leftovers && !noteLinks) return null;
+  return {
+    ...(leftovers ? { leftovers } : {}),
+    ...(noteLinks ? { noteLinks } : {}),
   };
 }
 

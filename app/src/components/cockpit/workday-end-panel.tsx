@@ -41,6 +41,7 @@ const STEP_LABEL: Record<WorkdayStepId, string> = {
   judge: 'maintenance.workdayEnd.steps.judge',
   cleanup: 'maintenance.workdayEnd.steps.cleanup',
   'cli-update': 'maintenance.workdayEnd.steps.cliUpdate',
+  'note-links': 'maintenance.workdayEnd.steps.noteLinks',
   backup: 'maintenance.workdayEnd.steps.backup',
 };
 

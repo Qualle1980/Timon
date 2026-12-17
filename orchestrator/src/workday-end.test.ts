@@ -155,6 +155,10 @@ test('steps run in order; probe flag reaches the contract; hold blocks dispatch'
     runJudge: async () => { order.push('judge'); return { detail: 'ok', done: 0, total: 0 }; },
     runCleanup: async () => { order.push('cleanup'); return { detail: 'ok' }; },
     runCliUpdateTask: async () => { order.push('cli-update'); return { ok: true, detail: 'ok', timedOut: false }; },
+    runNoteLinks: async () => {
+      order.push('note-links');
+      return { preview: true, linked: 0, leftWithoutReason: 0, skipped: 0, items: [], detail: 'preview: linked 0, left without a reason 0, skipped 0' };
+    },
     runBackup: async () => {
       order.push('backup');
       const out = join(process.env.TIMON_HOME!, 'backups', 'a.tar.gz');
@@ -182,7 +186,7 @@ test('steps run in order; probe flag reaches the contract; hold blocks dispatch'
   assert.ok(contract.updatedAt);
 
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'run becomes ready');
-  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'backup']);
+  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'note-links', 'backup']);
   const run = latestWorkdayRun()!;
   assert.equal(run.probe, true);
   assert.deepEqual(run.steps.map((s) => s.id), [...WORKDAY_END_STEPS]);
@@ -254,6 +258,10 @@ test('a failed or timed-out step does not stop the run', async () => {
       order.push('cli-update');
       return { ok: false, detail: 'still running', timedOut: true };
     },
+    runNoteLinks: async () => {
+      order.push('note-links');
+      return { preview: true, linked: 0, leftWithoutReason: 0, skipped: 0, items: [], detail: 'preview ok' };
+    },
     runBackup: async () => {
       order.push('backup');
       const out = join(process.env.TIMON_HOME!, 'backups', 'b.tar.gz');
@@ -268,11 +276,12 @@ test('a failed or timed-out step does not stop the run', async () => {
 
   assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready after failures');
-  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'backup']);
+  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'note-links', 'backup']);
   const steps = Object.fromEntries(latestWorkdayRun()!.steps.map((s) => [s.id, s.state]));
   assert.equal(steps.judge, 'failed');
   assert.equal(steps.cleanup, 'done');
   assert.equal(steps['cli-update'], 'timeout');
+  assert.equal(steps['note-links'], 'done');
   assert.equal(steps.backup, 'done');
 });
 

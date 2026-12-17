@@ -15,6 +15,8 @@ import {
 } from './routines.js';
 import { settingStr } from './settings.js';
 import { runVaultDupeWeek } from './vault-dupe-week.js';
+import { configuredVaultRoot } from './vault-root.js';
+import { runNoteLinks, type NoteLinksReport } from './vault-note-links.js';
 import {
   readWorkdayEndContract,
   readWorkdayGuardState,
@@ -116,6 +118,7 @@ export type WorkdayEndDeps = {
     stopped: () => boolean;
   }) => Promise<{ detail: string; done: number | null; total: number | null }>;
   runCleanup?: () => Promise<{ detail: string; leftovers?: ReturnType<typeof listOwnScratchLeftovers> }>;
+  runNoteLinks?: (opts: { deadlineMs: number }) => Promise<NoteLinksReport>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
   evaluationOn?: () => boolean;
   judgeOn?: () => boolean;
@@ -467,6 +470,65 @@ async function stepCliUpdate(run: WorkdayRun, epoch: number, runDeadline: number
   finishStep(run, 'cli-update', epoch, 'done', outcome.value.detail);
 }
 
+async function defaultNoteLinks(opts: { deadlineMs: number }): Promise<NoteLinksReport> {
+  const root = configuredVaultRoot();
+  if (!root) {
+    return {
+      preview: true,
+      linked: 0,
+      leftWithoutReason: 0,
+      skipped: 0,
+      items: [],
+      detail: 'vault off; note-links skipped',
+    };
+  }
+  return runNoteLinks({ root, deadlineMs: opts.deadlineMs });
+}
+
+async function stepNoteLinks(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  if (!configuredVaultRoot() && !deps().runNoteLinks) {
+    finishStep(run, 'note-links', epoch, 'skipped', 'vault off; note-links skipped');
+    return;
+  }
+  const runLinks = deps().runNoteLinks ?? defaultNoteLinks;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS['note-links'], runDeadline, async (deadline) =>
+    runLinks({ deadlineMs: deadline }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, 'note-links', epoch, 'timeout', 'note-links step reached its time limit');
+    return;
+  }
+  if (outcome.error) {
+    // A failure never stops shutdown: record it and continue.
+    finishStep(run, 'note-links', epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  const total = value.linked + value.leftWithoutReason + value.skipped;
+  finishStep(
+    run,
+    'note-links',
+    epoch,
+    'done',
+    value.detail,
+    { done: value.linked, total },
+    {
+      noteLinks: {
+        preview: value.preview,
+        linked: value.linked,
+        leftWithoutReason: value.leftWithoutReason,
+        skipped: value.skipped,
+        entries: value.items.slice(0, 200).map((item) => ({
+          path: item.path,
+          action: item.action,
+          link: item.link,
+          reason: item.reason,
+        })),
+      },
+    },
+  );
+}
+
 /** Moves the nightly backup past the coming night: the one just made covers it. */
 export function defaultAdvanceBackupNextRun(): void {
   const row = dbApi.getRoutine(BACKUP_ROUTINE_ID);
@@ -566,6 +628,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'judge') await stepJudge(run, epoch, bound);
       else if (id === 'cleanup') await stepCleanup(run, epoch, bound);
       else if (id === 'cli-update') await stepCliUpdate(run, epoch, bound);
+      else if (id === 'note-links') await stepNoteLinks(run, epoch, bound);
       else if (id === 'backup') await stepBackup(run, epoch, bound);
     }
   } finally {

@@ -4,7 +4,7 @@
  * This package never issues a shutdown command.
  */
 
-export const WORKDAY_END_STEPS = ['missions', 'judge', 'cleanup', 'cli-update', 'backup'] as const;
+export const WORKDAY_END_STEPS = ['missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'backup'] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
 
 export type WorkdayStepState =
@@ -21,7 +21,7 @@ export type WorkdayContractState = 'running' | 'ready' | 'cancelled';
 /** Stored run states (includes restart recovery). */
 export type WorkdayRunState = WorkdayContractState | 'interrupted';
 
-/** Optional structured result of a step (cleanup stores the leftover list here). */
+/** Optional structured result of a step (cleanup leftovers; note-links preview/write). */
 export type WorkdayStepResult = {
   leftovers?: {
     forgottenCount: number;
@@ -40,6 +40,18 @@ export type WorkdayStepResult = {
       files: number;
       dirs: number;
       empty: boolean;
+    }>;
+  };
+  noteLinks?: {
+    preview: boolean;
+    linked: number;
+    leftWithoutReason: number;
+    skipped: number;
+    entries: ReadonlyArray<{
+      path: string;
+      action: 'linked' | 'left_without_reason' | 'skipped';
+      link: string | null;
+      reason: string;
     }>;
   };
 };
@@ -90,6 +102,7 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   judge: 45 * 60_000,
   cleanup: 15 * 60_000,
   'cli-update': 15 * 60_000,
+  'note-links': 10 * 60_000,
   backup: 20 * 60_000,
 };
 

@@ -87,6 +87,10 @@ export const tools = [
           items: { type: 'string' },
           description: 'Optional tags, at most 10, each [A-Za-z0-9_-]{1,40}.',
         },
+        project: {
+          type: 'string',
+          description: 'Project the note belongs to, spelled like its folder in the vault. Links the note to the project index when that exists.',
+        },
       },
       required: ['title', 'text'],
     },
@@ -119,6 +123,7 @@ export const handlers = {
     const body = { title: args.title, text: args.text };
     if (args.kind !== undefined) body.kind = args.kind;
     if (args.tags !== undefined) body.tags = args.tags;
+    if (args.project !== undefined) body.project = args.project;
     return await call('POST', '/api/vault/remember', body);
   },
 };

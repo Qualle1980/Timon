@@ -42,7 +42,7 @@
     "workdayEnd": {
       "button": "Fin de journée",
       "confirmTitle": "Terminer la journée maintenant ?",
-      "confirmBody": "TIMON termine le travail d’arrière-plan dans l’ordre : missions ouvertes, évaluation, nettoyage, mise à jour CLI si configurée, puis la sauvegarde nocturne.",
+      "confirmBody": "TIMON termine le travail d’arrière-plan dans l’ordre : missions ouvertes, évaluation, nettoyage, mise à jour CLI si configurée, liaison des notes orphelines si cela est activé, puis la sauvegarde nocturne.",
       "confirmPowerOff": "Quand c’est fini, ce PC s’éteint.",
       "confirmUnsaved": "Les programmes ouverts sont fermés. Le travail non enregistré dans ces programmes est perdu.",
       "probe": "Essai (le PC reste allumé)",
@@ -66,6 +66,7 @@
         "judge": "Évaluation",
         "cleanup": "Nettoyage",
         "cliUpdate": "Mise à jour CLI",
+        "noteLinks": "Liens de notes",
         "backup": "Sauvegarde"
       },
       "stepState": {

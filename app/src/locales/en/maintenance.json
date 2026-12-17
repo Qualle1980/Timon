@@ -42,7 +42,7 @@
     "workdayEnd": {
       "button": "End of day",
       "confirmTitle": "End the workday now?",
-      "confirmBody": "TIMON finishes background work in order: open missions, evaluation, cleanup, a CLI update if configured, then the nightly backup.",
+      "confirmBody": "TIMON finishes background work in order: open missions, evaluation, cleanup, a CLI update if configured, linking orphan notes when that is turned on, then the nightly backup.",
       "confirmPowerOff": "When that is done, this PC switches off.",
       "confirmUnsaved": "Open programs are closed. Unsaved work in those programs is lost.",
       "probe": "Trial run (PC stays on)",
@@ -66,6 +66,7 @@
         "judge": "Evaluation",
         "cleanup": "Cleanup",
         "cliUpdate": "CLI update",
+        "noteLinks": "Note links",
         "backup": "Backup"
       },
       "stepState": {
