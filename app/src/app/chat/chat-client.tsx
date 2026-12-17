@@ -181,6 +181,7 @@ import {
 } from '@/lib/ui-documents';
 import { scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
 import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
+import { composerModelAlias } from '@/lib/composer-model-alias';
 import { TopBar } from '@/components/topbar';
 import { estConflitMicro, interdireVisualiseur, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
@@ -1362,7 +1363,9 @@ export function ChatClient({
   // A new-host alert's link opens the mission's Network view beside the page's chat.
   useEgressDeepLink(missionParam, !compact && !inIsland && params.get(EGRESS_DEEP_LINK_PARAM) === '1');
 
-  const [agent, setAgent] = useState<Agent>({ name: agentId, model: 'sonnet', kind: 'live', status: 'idle' });
+  // Model stays empty until agent details land: a hardcoded "sonnet" flashed
+  // before the General's real model (often opus) arrived.
+  const [agent, setAgent] = useState<Agent>({ name: agentId, model: '', kind: 'live', status: 'idle' });
   /** True once the `/api/ui/agents/:id` fetch has settled (success or
    *  failure). While false, `agent.project` is still `undefined` — a state
    *  that must never be confused with "no project" (`null`, a legitimate
@@ -2061,7 +2064,7 @@ export function ChatClient({
     // the previous agent's face while its details load. The project and cwd
     // stay, the rail and the file links keep working meanwhile.
     setAgent((prev) => (prev.name === agentId ? prev : {
-      ...prev, name: agentId, role: null, emoji: null, color: null, icon_url: null, look: null, avatar: null,
+      ...prev, name: agentId, model: '', role: null, emoji: null, color: null, icon_url: null, look: null, avatar: null,
     }));
     (async () => {
       try {
@@ -2534,10 +2537,14 @@ export function ChatClient({
   const acceptsFiles = capabilitiesFor(backendCatalog, effBackend).attachments;
   acceptsFilesRef.current = acceptsFiles;
   providerNameRef.current = backendLabel(backendCatalog, effBackend);
-  const effModel =
-    (currentMissionId ? missionModel : pendingModelOverride)
-    ?? agent.model
-    ?? defaultModelFor(backendCatalog, effBackend);
+  const effModel = composerModelAlias({
+    missionModel,
+    pendingOverride: pendingModelOverride,
+    agentModel: agent.model,
+    detailsReady: agentDetailsFor === agentId,
+    catalogDefault: defaultModelFor(backendCatalog, effBackend),
+    hasMission: !!currentMissionId,
+  });
 
   /** Switches the LLM of the current mission. The returned status says
    *  when the change takes effect — immediate on a persistent process,
