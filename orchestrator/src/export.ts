@@ -68,7 +68,8 @@ function isGnuTarOnWindows(run: (args: string[]) => { code: number; stdout?: str
   return gnuTarOnWindows;
 }
 
-function tar(args: string[]): void {
+/** Runs the system `tar` (pinned binary, GNU quirks on Windows); also the backup check's way into an archive. */
+export function tar(args: string[]): void {
   let r;
   try {
     // The generic adapter, not `getHost()`: `host/index` pulls in `db.ts`, which

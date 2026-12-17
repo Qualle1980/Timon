@@ -253,6 +253,10 @@
       "title": "La sauvegarde nocturne a échoué {nights} nuits d’affilée",
       "body": "Dernière erreur : {error}. Aucune nouvelle sauvegarde n’a été écrite depuis le premier de ces échecs."
     },
+    "backup_check_failed": {
+      "title": "La vérification de la sauvegarde a échoué",
+      "body": "La sauvegarde qui vient d’être faite n’a pas passé sa vérification : {detail}. L’archive et les sauvegardes plus anciennes ont été conservées ; faites une nouvelle sauvegarde et examinez celle-ci avant de vous y fier."
+    },
     "license_build_expired": {
       "title": "Cette version bêta de Timon a expiré",
       "body": "Installez la version bêta actuelle pour continuer à travailler. Vos données sont conservées."

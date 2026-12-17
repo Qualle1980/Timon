@@ -29,7 +29,7 @@ const {
   latestWorkdayRun,
   recoverWorkdayEndOnBoot,
   resetWorkdayEndForTest,
-  setWorkdayEndDepsForTest,
+  setWorkdayEndDepsForTest: setDepsRaw,
   startWorkdayEnd,
   workdayEndAllowsDispatch,
   workdayEndContractPath,
@@ -42,6 +42,12 @@ const {
 const { runScheduledTaskAndWait } = await import('./workday-end-tasks.js');
 const { db, dbApi } = await import('./db.js');
 const { BACKUP_ROUTINE_ID, enableBackupRoutine } = await import('./routines.js');
+
+type DepsArg = Parameters<typeof setDepsRaw>[0];
+/** Every test names its own steps; the archive check never runs on a stub file unless a test asks for it. */
+function setWorkdayEndDepsForTest(deps: DepsArg): void {
+  setDepsRaw(deps === null ? null : { runBackupCheck: async () => ({ state: 'done', detail: 'checked' }), ...deps });
+}
 
 let clock = 1_700_000_000_000;
 const sleepers: Array<{ at: number; resolve: () => void }> = [];
@@ -797,7 +803,7 @@ const stateOf = (id: string): string => latestWorkdayRun()!.steps.find((s) => s.
 const stepOf = (id: string) => latestWorkdayRun()!.steps.find((s) => s.id === id)!;
 
 test('thinking steps: memory then dream run after note-links and before the backup, with their own limits', () => {
-  assert.deepEqual([...WORKDAY_END_STEPS].slice(-3), ['memory', 'dream', 'backup']);
+  assert.deepEqual([...WORKDAY_END_STEPS].slice(-4), ['memory', 'dream', 'backup', 'backup-check']);
   assert.equal(STEP_LIMIT_MS.memory, 20 * 60_000);
   assert.equal(STEP_LIMIT_MS.dream, 30 * 60_000);
   assert.equal(RUN_LIMIT_MS, 2 * 60 * 60_000);
@@ -822,7 +828,7 @@ test('thinking steps: the backup runs also when memory and dream hang', async ()
   const ran: string[] = [];
   withDeps({
     // Leaves 50 ms before the time kept for the backup: the two hanging steps are cut by their real timers.
-    runCleanup: async () => { clock = t0 + 100 * 60_000 - 50; return { detail: 'cleaned' }; },
+    runCleanup: async () => { clock = t0 + 95 * 60_000 - 50; return { detail: 'cleaned' }; },
     runMemory: () => new Promise(() => { ran.push('memory'); }),
     runDream: () => new Promise(() => { ran.push('dream'); }),
     runBackup: async () => { ran.push('backup'); return backupStub('think-2.tar.gz')(); },
@@ -945,12 +951,107 @@ test('unsaved step: runs after note-links and before the memory, stores its resu
   assert.deepEqual(latestWorkdayRun()!.steps.find((s) => s.id === 'unsaved')!.result?.unsaved, result);
 
   resetWorkdayEndForTest();
-  clock += 86_400_000;
+  clock += 3_600_000;
   withDeps({ runUnsaved: async () => { throw new Error('git boom'); }, runBackup: backupStub('unsaved-2.tar.gz') });
   assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready again');
   assert.deepEqual([stateOf('unsaved'), stepOf('unsaved').detail], ['failed', 'git boom']);
   assert.equal(stateOf('backup'), 'done');
+});
+
+test('backup check: runs right after the backup on that archive, with the counts read before and after it', async () => {
+  const order: string[] = [];
+  let asked: { archive: string; bytes: number; counts: Record<string, { min: number; max: number }>; timeoutMs: number } | null = null;
+  let reading = 0;
+  withDeps({
+    rowCounts: () => { reading += 1; return { missions: reading === 1 ? 4 : 6, tasks: 2 }; },
+    runBackup: async () => { order.push('backup'); return backupStub('check-1.tar.gz')(); },
+    runBackupCheck: async (opts) => { order.push('check'); asked = opts; return { state: 'done', detail: 'archive read to its end' }; },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual(order, ['backup', 'check']);
+  assert.deepEqual(asked!.counts, { missions: { min: 4, max: 6 }, tasks: { min: 2, max: 2 } });
+  assert.ok(asked!.archive.endsWith('check-1.tar.gz'));
+  assert.equal(stateOf('backup-check'), 'done');
+  assert.deepEqual(latestWorkdayRun()!.steps.map((s) => s.id).slice(-2), ['backup', 'backup-check']);
+});
+
+test('backup check: a failed backup means nothing to check, said plainly', async () => {
+  let ran = false;
+  withDeps({
+    runBackup: async () => { throw new Error('disk full'); },
+    runBackupCheck: async () => { ran = true; return { state: 'done', detail: 'x' }; },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.equal(ran, false);
+  assert.deepEqual([stateOf('backup'), stateOf('backup-check')], ['failed', 'skipped']);
+  assert.equal(stepOf('backup-check').detail, 'no new archive to check: the backup did not finish');
+});
+
+test('backup check: a failed check is a failed step and one visible alert; older backups are not touched', async () => {
+  withDeps({
+    runBackup: backupStub('check-3.tar.gz'),
+    runBackupCheck: async () => ({ state: 'failed', detail: 'archive could not be read to its end (unexpected end); not a full restore test' }),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.equal(stateOf('backup-check'), 'failed');
+  assert.equal(stateOf('backup'), 'done');
+  const alerts = dbApi.listActiveNotificationsByAnchorPrefix('backup:check', 'alert');
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]!.title, 'Backup check failed');
+  assert.equal(existsSync(join(process.env.TIMON_HOME!, 'backups', 'check-3.tar.gz')), true);
+  // A check that throws is also a failed step.
+  resetWorkdayEndForTest();
+  clock += 3_600_000;
+  withDeps({ runBackup: backupStub('check-4.tar.gz'), runBackupCheck: async () => { throw new Error('boom'); } });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready again');
+  assert.equal(stateOf('backup-check'), 'failed');
+  assert.match(stepOf('backup-check').detail, /^the check could not run \(boom\)/);
+});
+
+test('backup check: a skipped check raises no alert', async () => {
+  const before = dbApi.listActiveNotificationsByAnchorPrefix('backup:check', 'alert').length;
+  withDeps({
+    runBackup: backupStub('check-5.tar.gz'),
+    runBackupCheck: async () => ({ state: 'skipped', detail: 'not enough free space for the check (1 MiB free, about 90 MiB needed); not a full restore test' }),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.equal(stateOf('backup-check'), 'skipped');
+  assert.equal(dbApi.listActiveNotificationsByAnchorPrefix('backup:check', 'alert').length, before);
+});
+
+test('backup check: the backup stops early enough that the check keeps its own time', async () => {
+  let asked = -1;
+  withDeps({
+    // The judge uses up the time up to the last moment the backup may still start.
+    runJudge: async () => { clock += 114 * 60_000; return { detail: 'slow', done: 0, total: 0 }; },
+    runBackup: async () => { clock += 2 * 60_000; return backupStub('check-6.tar.gz')(); },
+    runBackupCheck: async (opts) => { asked = opts.timeoutMs; return { state: 'done', detail: 'x' }; },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.equal(stateOf('backup'), 'done');
+  assert.equal(stateOf('backup-check'), 'done');
+  assert.ok(asked > 0 && asked <= 4 * 60_000, `the check was given ${asked} ms, at most what is left of the run`);
+  assert.equal(STEP_LIMIT_MS['backup-check'], 5 * 60_000);
+});
+
+test('an old run stored before the check existed loads with its own steps', () => {
+  const id = `old-check-${sequence}`;
+  const old = ['missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'memory', 'dream', 'backup'].map((sid) => ({
+    id: sid, state: 'done', startedAt: null, endedAt: null, detail: `${sid} ok`, done: null, total: null,
+  }));
+  db.prepare(
+    `INSERT INTO workday_end_runs (id, state, probe, started_at, ended_at, deadline_at, steps_json, report_dismissed)
+     VALUES (?, 'ready', 0, ?, ?, ?, ?, 0)`,
+  ).run(id, new Date(clock).toISOString(), new Date(clock + 60_000).toISOString(), new Date(clock + 7_200_000).toISOString(), JSON.stringify(old));
+  assert.equal(getWorkdayRun(id)!.steps.length, 8);
+  assert.equal(getWorkdayRun(id)!.steps.some((s) => s.id === 'backup-check'), false);
 });
 
 test('unsaved step: a hang is cut by the time limit, and the reader is told to stop', async () => {

@@ -4,9 +4,13 @@
  * This package never issues a shutdown command.
  */
 
-/** `unsaved`, `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they are cut. */
+/**
+ * `unsaved`, `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they
+ * are cut. `backup-check` follows the backup and has its own reserved time.
+ */
 export const WORKDAY_END_STEPS = [
   'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'memory', 'dream', 'backup',
+  'backup-check',
 ] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
 
@@ -138,6 +142,8 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   memory: 20 * 60_000,
   dream: 30 * 60_000,
   backup: 20 * 60_000,
+  /** Reserved after the backup: the backup stops that much before the run limit, so the check is never the step that is cut. */
+  'backup-check': 5 * 60_000,
 };
 
 /** Whole run ends after this, even if a step is still going. */
