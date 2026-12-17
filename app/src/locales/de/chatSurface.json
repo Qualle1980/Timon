@@ -4,7 +4,8 @@
       "thinking": "denkt nach",
       "needs_action": "braucht dich",
       "done": "fertig",
-      "idle": "inaktiv"
+      "idle": "inaktiv",
+      "helpersWorking": "Helfer arbeiten"
     },
     "pendingCount": "{count, plural, one {# ausstehende Anfrage} other {# ausstehende Anfragen}}",
     "elapsed": "Vergangen: {duration}",
@@ -34,6 +35,7 @@
       "routine": "Routine"
     },
     "permission": "Berechtigung",
+    "question": "Frage",
     "permissionToUse": "Der Agent bittet um die Erlaubnis, {tool} zu verwenden",
     "permissionIntegrate": "„{title}“ (Branch {branch}) in {base} zusammenführen? Timon führt es zusammen, sobald du es erlaubst.",
     "permissionPathDelete": "{count, plural, one {Dieses Element in den Papierkorb verschieben?} other {Diese # Elemente in den Papierkorb verschieben?}}",

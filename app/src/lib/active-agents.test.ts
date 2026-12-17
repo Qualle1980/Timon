@@ -36,3 +36,41 @@ test('the agent views refetch on a permission card raised, answered or expired, 
     delete globals.EventSource;
   }
 });
+
+test('a burst of tool results asks for the helpers once, and nothing after the reader left', async (t) => {
+  const sources: Source[] = [];
+  const globals = globalThis as Record<string, unknown>;
+  class Source extends EventTarget {
+    static CLOSED = 2;
+    readyState = 1;
+    constructor(readonly url: string) { super(); sources.push(this); }
+    close() { this.readyState = Source.CLOSED; }
+  }
+  globals.window = {};
+  globals.EventSource = Source;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { HELPER_REFRESH_MS, onHelperActivity } = await import('./active-agents');
+    let refetches = 0;
+    const stop = onHelperActivity(() => { refetches++; });
+    const stream = sources[0]!;
+    const burst = () => {
+      for (let i = 0; i < 20; i++) stream.dispatchEvent(new MessageEvent('event', { data: '{"type":"tool_progress"}' }));
+    };
+    stream.dispatchEvent(new MessageEvent('event', { data: 'not json' }));
+    stream.dispatchEvent(new MessageEvent('event', { data: '{"type":"assistant"}' }));
+    t.mock.timers.tick(HELPER_REFRESH_MS);
+    assert.equal(refetches, 0, 'neither a broken frame nor plain text concerns helpers');
+    burst();
+    t.mock.timers.tick(HELPER_REFRESH_MS);
+    assert.equal(refetches, 1);
+    burst();
+    stop();
+    t.mock.timers.tick(HELPER_REFRESH_MS);
+    assert.equal(refetches, 1, 'a pending refetch dies with its reader');
+  } finally {
+    t.mock.timers.reset();
+    delete globals.window;
+    delete globals.EventSource;
+  }
+});

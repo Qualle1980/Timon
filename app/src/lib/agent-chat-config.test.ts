@@ -16,16 +16,15 @@ async function mount(instance: unknown) {
     install(key, (dom.window as unknown as Record<string, unknown>)[key]);
   }
   install('IS_REACT_ACT_ENVIRONMENT', true);
-  install('fetch', async (url: string) => ({
-    ok: true,
-    json: async () => (String(url).includes('projects')
+  install('fetch', async (url: string) => Response.json(
+    String(url).includes('projects')
       ? { projects: [{ slug: 'perso', name: 'Perso', icon: '/perso.png' }] }
       : { agents: [
           { name: 'alice.main', icon_url: '/main.png' },
           { name: 'Alice.helper', project: 'perso' },
           { name: 'timon.coder' },
-        ] }),
-  }));
+        ] },
+  ));
 
   const React = await import('react');
   install('React', React);

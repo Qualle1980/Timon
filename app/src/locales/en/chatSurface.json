@@ -4,7 +4,8 @@
       "thinking": "thinking",
       "needs_action": "needs you",
       "done": "done",
-      "idle": "idle"
+      "idle": "idle",
+      "helpersWorking": "helpers working"
     },
     "pendingCount": "{count, plural, one {# pending request} other {# pending requests}}",
     "elapsed": "Elapsed: {duration}",
@@ -34,6 +35,7 @@
       "routine": "routine"
     },
     "permission": "permission",
+    "question": "question",
     "permissionToUse": "The agent asks permission to use {tool}",
     "permissionIntegrate": "Merge “{title}” (branch {branch}) into {base}? Timon merges it once you allow it.",
     "permissionPathDelete": "{count, plural, one {Move this item to the Recycle Bin?} other {Move these # items to the Recycle Bin?}}",

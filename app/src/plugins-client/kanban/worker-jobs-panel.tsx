@@ -11,10 +11,8 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { BrandMark } from '@/components/brand-mark';
 import { ChatLink } from '@/components/chat/chat-link';
-import { useChatRail } from '@/components/chat/chat-rails';
 import { taskModelMark } from '@/lib/kanban-card';
 import { backendLabel, useBackendCatalog, type BackendCatalog, type BackendName } from '@/lib/backends';
-import { boardFilter, boardFilterSlug, useBoardScope } from '@/lib/board-project';
 import { chatHref } from '@/lib/chat-island-params';
 import { formatElapsed } from '@/lib/elapsed';
 import { formatTime } from '@/lib/intl';
@@ -28,6 +26,7 @@ import {
   type PrWorkingPull,
   type PrWorkingTask,
 } from '@/lib/pr-working';
+import { helperStreamEvent } from '@/lib/helper-stream-event';
 import { sharedGet } from '@/lib/shared-read';
 import { sseOn } from '@/lib/sse-stream';
 import { cn } from '@/lib/utils';
@@ -42,6 +41,7 @@ import {
   type WorkerJobMission,
 } from '@/lib/worker-jobs';
 import { forgeHref } from './pull-request-page-api';
+import { useStackProject } from './git-stack-project';
 import { aggregatePullAnswers, projectsForPullAggregation } from './pull-requests-aggregate';
 import type { PullRequestList } from './pull-requests-model';
 
@@ -65,11 +65,11 @@ export function WorkerJobsPanel() {
   const [prByMission, setPrByMission] = useState<ReadonlyMap<string, PrWorkingLink>>(() => new Map());
   const [now, setNow] = useState(() => Date.now());
   const catalog = useBackendCatalog();
-  // A board waiting for a new project (`fresh`) lists only the work of agents of no project:
-  // the General's own chat and its helpers. No existing project's job, preview or pull request.
-  const filter = boardFilter(useChatRail()?.slug ?? null, useBoardScope());
-  const slug = boardFilterSlug(filter);
-  const fresh = filter.kind === 'fresh';
+  // Same project the Git stack's Jobs / PR tabs already use (chat, board focus,
+  // or a project-less agent's linked / worker projects). Do not resolve a second way.
+  const stack = useStackProject();
+  const slug = stack.slug;
+  const fresh = stack.fresh;
 
   useEffect(() => {
     let alive = true;
@@ -281,32 +281,7 @@ export function WorkerJobPreviewRow({
   );
 }
 
-/** True when a global SSE `event` may have changed a mission's helper list. */
-export function helperStreamEvent(data: {
-  type?: string;
-  payload?: { subtype?: string; message?: { content?: unknown } };
-}): boolean {
-  const type = data.type;
-  if (type === 'system') {
-    const sub = data.payload?.subtype;
-    return sub === 'background_tasks_changed'
-      || sub === 'task_started'
-      || sub === 'task_progress'
-      || sub === 'task_updated'
-      || sub === 'task_notification';
-  }
-  if (type === 'tool_progress') return true;
-  if (type === 'assistant' || type === 'user') {
-    const content = data.payload?.message?.content;
-    if (!Array.isArray(content)) return false;
-    return content.some((b) => {
-      const block = b && typeof b === 'object' ? b as { type?: string; name?: string } : null;
-      return block?.type === 'tool_use' && block.name === 'Agent'
-        || block?.type === 'tool_result';
-    });
-  }
-  return false;
-}
+export { helperStreamEvent } from '@/lib/helper-stream-event';
 
 async function loadPullsForJobs(slug: string | null): Promise<PrWorkingPull[]> {
   if (slug && slug !== ALL_FILTER) {

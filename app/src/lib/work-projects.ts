@@ -7,6 +7,7 @@
  * behind a picker, none with today's empty note.
  *
  * Sources already on the wire — no new daemon shape:
+ * - projects linked to this conversation (`conversation_projects`)
  * - child missions of this agent's missions (`parent_mission_id`)
  * - open-conversation delegations
  * - the active-agents feed for those children
@@ -24,6 +25,8 @@ export type WorkProjectMission = {
   parent_mission_id?: string | null;
   last_event_at?: number | null;
   started_at?: number;
+  /** Linked projects of this conversation, newest link first when present. */
+  conversation_projects?: readonly string[] | null;
 };
 
 export type WorkProjectDelegation = {
@@ -47,6 +50,16 @@ export type WorkProjectsInput = {
   agentName: string;
   /** The open conversation; its children point here via `parent_mission_id`. */
   missionId: string | null;
+  /**
+   * True while the stack sits beside an open chat: an absent `missionId` then
+   * means a blank chat, not "count every past mission of the agent".
+   */
+  openConversation?: boolean;
+  /**
+   * Projects linked to the open conversation (`conversation_projects`), newest
+   * link first. Worker activity can still outrank a quieter linked project.
+   */
+  conversationProjects?: readonly string[] | null;
   delegations: readonly WorkProjectDelegation[];
   missions: readonly WorkProjectMission[];
   active: readonly WorkProjectActive[];
@@ -73,8 +86,17 @@ export function workProjectsOf(input: WorkProjectsInput): WorkProjectHit[] {
   const ownMissionIds = new Set(
     input.missionId
       ? [input.missionId]
-      : input.missions.filter((m) => m.agent_name === input.agentName).map((m) => m.id),
+      : input.openConversation
+        ? []
+        : input.missions.filter((m) => m.agent_name === input.agentName).map((m) => m.id),
   );
+
+  // Linked projects of this chat (newest link first): enough for the stack to
+  // show the project before any worker has started, and to keep it after they end.
+  const linked = input.conversationProjects ?? [];
+  linked.forEach((slug, i) => {
+    bump(bySlug, slug, Math.max(0, linked.length - i));
+  });
 
   const childAgents = new Set<string>();
 

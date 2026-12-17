@@ -26,10 +26,7 @@ async function mount(instance: unknown) {
   }
   install('IS_REACT_ACT_ENVIRONMENT', true);
   // The agents list the card fetches on mount: two known icons, no network.
-  install('fetch', async () => ({
-    ok: true,
-    json: async () => ({ agents: [{ name: 'alice.main', icon_url: '/main.png' }, { name: 'Alice.helper', icon_url: '/health-own.png' }] }),
-  }));
+  install('fetch', async () => Response.json({ agents: [{ name: 'alice.main', icon_url: '/main.png' }, { name: 'Alice.helper', icon_url: '/health-own.png' }] }));
 
   const React = await import('react');
   install('React', React);

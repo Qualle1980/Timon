@@ -179,7 +179,9 @@ import {
   UI_DOCUMENT_RESOLVED_EVENT,
   type UiDocumentBlock,
 } from '@/lib/ui-documents';
-import { scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
+import { readerFollowsBottom, scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
+import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
+import { composerModelAlias } from '@/lib/composer-model-alias';
 import { TopBar } from '@/components/topbar';
 import { estConflitMicro, interdireVisualiseur, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
@@ -292,6 +294,7 @@ import { RAIL_FALLBACK_POLL_MS, RAIL_FRAMES, RAIL_REFRESH_DEBOUNCE_MS, railFrame
 import { fetchLatestMission } from '@/lib/latest-mission';
 import { applyMissionTitleChange, parseMissionTitleChange } from '@/lib/mission-title';
 import { nextHeaderScrollState } from '@/lib/header-scroll';
+import { BOARD_FOCUS_SSE_EVENT } from '@/lib/board-project';
 import { projectSlugOf } from '@/lib/project-slug';
 import {
   buildAskAnswers,
@@ -796,14 +799,6 @@ function trunc(s: string, n: number) {
   const clean = s.replace(/\s+/g, ' ').trim();
   return clean.length > n ? clean.slice(0, n - 1) + '…' : clean;
 }
-
-/**
- * How far from the end the thread still counts as "being followed".
- *
- * Wide on purpose: a turn that just landed added a few lines, and the reader
- * who is watching it arrive has not decided to leave.
- */
-const FOLLOW_SLACK = 160;
 
 /**
  * Render a tool_use block from a claude assistant message into something
@@ -1360,7 +1355,9 @@ export function ChatClient({
   // A new-host alert's link opens the mission's Network view beside the page's chat.
   useEgressDeepLink(missionParam, !compact && !inIsland && params.get(EGRESS_DEEP_LINK_PARAM) === '1');
 
-  const [agent, setAgent] = useState<Agent>({ name: agentId, model: 'sonnet', kind: 'live', status: 'idle' });
+  // Model stays empty until agent details land: a hardcoded "sonnet" flashed
+  // before the General's real model (often opus) arrived.
+  const [agent, setAgent] = useState<Agent>({ name: agentId, model: '', kind: 'live', status: 'idle' });
   /** True once the `/api/ui/agents/:id` fetch has settled (success or
    *  failure). While false, `agent.project` is still `undefined` — a state
    *  that must never be confused with "no project" (`null`, a legitimate
@@ -2059,7 +2056,7 @@ export function ChatClient({
     // the previous agent's face while its details load. The project and cwd
     // stay, the rail and the file links keep working meanwhile.
     setAgent((prev) => (prev.name === agentId ? prev : {
-      ...prev, name: agentId, role: null, emoji: null, color: null, icon_url: null, look: null, avatar: null,
+      ...prev, name: agentId, model: '', role: null, emoji: null, color: null, icon_url: null, look: null, avatar: null,
     }));
     (async () => {
       try {
@@ -2441,7 +2438,7 @@ export function ChatClient({
       // A measurement, not a decision: it is taken even during the windows
       // the header logic below ignores. A programmatic autoscroll lands at
       // the bottom, which is exactly what this must then record.
-      stickToBottom.current = el.scrollHeight - top - el.clientHeight <= FOLLOW_SLACK;
+      stickToBottom.current = readerFollowsBottom(el.scrollHeight - top - el.clientHeight);
       // Programmatic autoscroll window: we touch nothing (the agent just
       // scrolled, it's not the user).
       if (now < programmaticUntil.current) return;
@@ -2532,10 +2529,14 @@ export function ChatClient({
   const acceptsFiles = capabilitiesFor(backendCatalog, effBackend).attachments;
   acceptsFilesRef.current = acceptsFiles;
   providerNameRef.current = backendLabel(backendCatalog, effBackend);
-  const effModel =
-    (currentMissionId ? missionModel : pendingModelOverride)
-    ?? agent.model
-    ?? defaultModelFor(backendCatalog, effBackend);
+  const effModel = composerModelAlias({
+    missionModel,
+    pendingOverride: pendingModelOverride,
+    agentModel: agent.model,
+    detailsReady: agentDetailsFor === agentId,
+    catalogDefault: defaultModelFor(backendCatalog, effBackend),
+    hasMission: !!currentMissionId,
+  });
 
   /** Switches the LLM of the current mission. The returned status says
    *  when the change takes effect — immediate on a persistent process,
@@ -3486,11 +3487,17 @@ export function ChatClient({
     const offs = RAIL_FRAMES.map((kind) => sseOn(kind, (ev) => {
       if (railFrameMatters(kind, String(ev.data), railRowsRef.current)) soon();
     }));
+    // A project created in this chat links the conversation: refresh so the
+    // Git / Jobs stack can show it and its preview without waiting for the poll.
+    offs.push(sseOn(BOARD_FOCUS_SSE_EVENT, soon));
+    const onProjects = () => { soon(); };
+    if (typeof window !== 'undefined') window.addEventListener('timon:projects-changed', onProjects);
     const id = setInterval(refreshMissions, RAIL_FALLBACK_POLL_MS);
     return () => {
       for (const off of offs) off();
       clearInterval(id);
       if (pending !== null) clearTimeout(pending);
+      if (typeof window !== 'undefined') window.removeEventListener('timon:projects-changed', onProjects);
     };
   }, [refreshMissions]);
 
@@ -3692,7 +3699,7 @@ export function ChatClient({
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     // Wide margin: a streaming frame just added a few lines, we still
     // consider the user "at the bottom".
-    if (distanceToBottom > FOLLOW_SLACK) return;
+    if (!readerFollowsBottom(distanceToBottom)) return;
     programmaticUntil.current = performance.now() + 250;
     el.scrollTop = el.scrollHeight;
   }, [streamText]);
@@ -8287,7 +8294,7 @@ function PermissionCard({
           <span className="tabular-nums text-[11.5px] font-medium text-foreground">{agentName}</span>
           {!hideToolNoise && (
             <span className="rounded border border-[hsl(var(--warning)/0.3)] bg-[hsl(var(--warning)/0.08)] px-1.5 py-0.5 tabular-nums text-[10px] lowercase text-[hsl(var(--warning))]">
-              {i18n('chatSurface.permission')}
+              {i18n(permissionCardBadgeKey(perm.tool_name))}
             </span>
           )}
           <span className="text-[10.5px] tabular-nums text-muted-foreground/60">{msg.t}</span>

@@ -36,6 +36,8 @@ import { normalizeAgentNameParam } from '../../agent-name-param.js';
 import { buildInjections } from '../../prompt-injections.js';
 import { chooseMainAgent, mainAgentName, mainSeatRemovalRefusal, mainSeatState, renameAgentKeepingSeat } from '../../main-agent.js';
 import { deliveredItsTask, missionLiveness, type MissionLiveness } from '../../mission-liveness.js';
+import { activeAgentStripState } from '../../active-agent-state.js';
+import { missionHelpers } from '../../mission-helpers.js';
 import { checkReportsTo } from '../../reports-to.js';
 import { orchestratesSchema, mayDelegate } from '../../agent-orchestration.js';
 import { delegatingAgent, delegationRefusal, effectiveOrchestration, tokenMission, UNKNOWN_CALLER } from '../../delegation-guard.js';
@@ -793,6 +795,8 @@ export function registerRoutes(app: express.IRouter): void {
       started_at: number;
       /** Pending permission count when state === 'needs_action'. */
       pending_count: number;
+      /** Live Claude Code helpers on this mission; 0 once they end or the process is gone. */
+      helpers: number;
       /** Fine state of that mission (mission-liveness.ts): `state` cannot tell a
        *  finished turn from a mission that was cut. */
       liveness: MissionLiveness;
@@ -838,12 +842,16 @@ export function registerRoutes(app: express.IRouter): void {
         // The actual "is claude working right now" bit lives in memory.
         const turn = getTurnState(m.id);
         // A replay Timon still owes is work in progress (TODO #666).
-        const isWorking = clientTurnState(m.id, false).turnActive;
-        const state: ActiveState = hasPending
-          ? 'needs_action'
-          : isWorking
-            ? 'thinking'
-            : 'idle';
+        const turnActive = clientTurnState(m.id, false).turnActive;
+        // Helpers (Claude Code sub-agents) keep the strip busy after the
+        // parent's turn ends; missionHelpers is empty once they finish or the
+        // process is gone, so a lost helper cannot leave it "working" forever.
+        const helpers = missionHelpers(m.id).length;
+        const state: ActiveState = activeAgentStripState({
+          hasPending,
+          turnActive,
+          helpers,
+        });
         bump(m.agent_name, {
           name: m.agent_name,
           state,
@@ -854,6 +862,7 @@ export function registerRoutes(app: express.IRouter): void {
           at: turn?.turnSince ?? m.started_at,
           started_at: m.started_at,
           pending_count: pendingForMission.length,
+          helpers,
           ...fineOf(m, turn),
         });
       } else if (
@@ -868,6 +877,7 @@ export function registerRoutes(app: express.IRouter): void {
           at: m.ended_at,
           started_at: m.started_at,
           pending_count: 0,
+          helpers: 0,
           ...fineOf(m, null),
         });
       }

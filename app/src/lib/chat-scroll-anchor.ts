@@ -31,6 +31,18 @@ export type BlockResize = {
 
 export type ScrollAdjustment = { kind: 'none' } | { kind: 'bottom' } | { kind: 'shift'; by: number };
 
+/**
+ * Distance to the end that still counts as "reading the bottom". Wider than
+ * a few lines made a click on a near-end link miss when a new turn grew the
+ * thread and re-pinned the scroll.
+ */
+export const FOLLOW_SLACK_PX = 40;
+
+/** True when the reader is at (or within slack of) the thread's end. */
+export function readerFollowsBottom(distanceToBottom: number, slack = FOLLOW_SLACK_PX): boolean {
+  return distanceToBottom <= slack;
+}
+
 export function scrollOnBlockResize(r: BlockResize): ScrollAdjustment {
   if (r.delta === 0 || r.interacting) return { kind: 'none' };
   if (r.stickToBottom) return { kind: 'bottom' };

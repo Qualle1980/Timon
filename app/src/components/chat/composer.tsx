@@ -1234,7 +1234,7 @@ function ComposerSettingsPills({
 
   return (
     <div className="flex min-w-0 items-center gap-1.5">
-      {appearance.showModel && (
+      {appearance.showModel && !!effModel && (
         <LlmMenu
           backend={effBackend}
           model={effModel}
