@@ -21,7 +21,8 @@ function engineClass(): new (home: string, options?: Record<string, unknown>) =>
   runInNewContext(compiled, {
     exports, console, Buffer, URL, setTimeout, clearTimeout,
     require: (name: string) => name === 'electron' ? { ipcMain: new EventEmitter() }
-      : name === './native-browser-protocol.js' ? protocol : nodeRequire(name),
+      : name === './native-browser-protocol.js' ? protocol
+        : name === './native-browser-annotation-overlay.js' ? {} : nodeRequire(name),
   });
   return exports.NativeBrowserEngine as new (home: string, options?: Record<string, unknown>) => Engine;
 }

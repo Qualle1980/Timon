@@ -10,6 +10,17 @@ import type { SystemCommand } from './computer-use-input.js';
 
 const GEOMETRY = 'WINDOW=42\nX=100\nY=50\nWIDTH=420\nHEIGHT=640\nSCREEN=0\n';
 
+// The Windows Store alias can start successfully without executing Python.
+const pythonProbe = spawnSync('python3', ['-I', '-c', 'print("timon-python-ready")'], {
+  encoding: 'utf8',
+  timeout: 5_000,
+});
+const requiresPython = {
+  skip: !pythonProbe.error && pythonProbe.status === 0 && pythonProbe.stdout.trim() === 'timon-python-ready'
+    ? false
+    : 'requires python3 that can execute code and return the expected output',
+};
+
 /**
  * A scripted executor: xdotool answers about window 42 (at 100,50), xprop gives its CSD shadow
  * (`frame`: xprop's answer, or an Error when xprop is missing), the python reader answers `reply`.
@@ -120,12 +131,12 @@ test('a bad or vanished window is stale, and a reader crash is a failure', async
   await assert.rejects(setup({ truncated: false }).backend.tree({ windowId: '42', maxDepth: 3, maxNodes: 3 }), (e: unknown) => e instanceof A11yError && e.kind === 'failed');
 });
 
-test('the embedded python script is valid python', (t) => {
+test('the embedded python script is valid python', requiresPython, () => {
   const { calls, backend } = setup({ ok: true });
   void backend.probe();
   const script = calls[0]!.args[1]!;
   const check = spawnSync('python3', ['-I', '-c', 'import sys; compile(sys.stdin.read(), "a11y", "exec")'], { input: script });
-  if (check.error) { t.skip('python3 is not installed'); return; }
+  if (check.error) throw check.error;
   assert.equal(check.status, 0, check.stderr.toString());
 });
 
@@ -254,7 +265,7 @@ function editorWindow(): Spec {
 const count = (spec: Spec): number => 1 + (spec.children ?? []).reduce((sum, child) => sum + count(child), 0);
 
 /** Runs the embedded script on `window` and returns its answer and the elements whose children it listed. */
-function walkFake(window: Spec, request: Record<string, unknown>, delay = 0): { out: A11yRawTree; listed: string[] } | null {
+function walkFake(window: Spec, request: Record<string, unknown>, delay = 0): { out: A11yRawTree; listed: string[] } {
   const { calls, backend } = setup({ ok: true });
   void backend.probe();
   const script = calls[0]!.args[1]!;
@@ -268,7 +279,7 @@ function walkFake(window: Spec, request: Record<string, unknown>, delay = 0): { 
     const run = spawnSync('python3', ['-c', script, JSON.stringify({ op: 'tree', title: window.name, pid: 1234, ...request })], {
       env: { ...process.env, PYTHONPATH: dir, FAKE_ATSPI_TREE: join(dir, 'tree.json'), FAKE_ATSPI_DELAY: String(delay) }, timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
     });
-    if (run.error) return null;
+    if (run.error) throw run.error;
     assert.equal(run.status, 0, run.stderr.toString());
     const stderr = run.stderr.toString();
     return { out: JSON.parse(run.stdout.toString()) as A11yRawTree, listed: (JSON.parse(stderr.slice(stderr.lastIndexOf('{"listed"'))) as { listed: string[] }).listed };
@@ -324,8 +335,8 @@ class Atspi:
 _DESKTOP = _Acc(json.loads(os.environ['FAKE_ATSPI_DESKTOP']), None)
 `;
 
-/** Runs the embedded reader against the fake Atspi; null when python3 is not installed. */
-function readTree(desktop: unknown, request: Record<string, unknown>): { nodes: { name: string; bounds?: unknown }[] } | null {
+/** Runs the embedded reader against the fake Atspi. */
+function readTree(desktop: unknown, request: Record<string, unknown>): { nodes: { name: string; bounds?: unknown }[] } {
   const { calls, backend } = setup({ ok: true });
   void backend.probe();
   const script = calls[0]!.args[1]!;
@@ -337,7 +348,7 @@ function readTree(desktop: unknown, request: Record<string, unknown>): { nodes: 
     const run = spawnSync('python3', ['-c', script, JSON.stringify({ op: 'tree', title: 'Calculator', maxDepth: 5, maxNodes: 50, ...request })], {
       env: { ...process.env, PYTHONPATH: dir, FAKE_ATSPI_DESKTOP: JSON.stringify(desktop) },
     });
-    if (run.error) return null;
+    if (run.error) throw run.error;
     assert.equal(run.status, 0, run.stderr.toString());
     return JSON.parse(run.stdout.toString()) as { nodes: { name: string; bounds?: unknown }[] };
   } finally {
@@ -348,12 +359,11 @@ function readTree(desktop: unknown, request: Record<string, unknown>): { nodes: 
 const display = { width: 1000, height: 1000, scaleFactor: 1 };
 const asTree = (out: A11yRawTree, args: { maxDepth: number; maxNodes: number; query?: string }) => buildTree({ id: '42', title: '', app: '' }, out, args, display, { width: 1000, height: 1000 });
 
-test('a query finds the toolbar buttons of a large window: only the matches and their ancestors count against maxNodes', (t) => {
+test('a query finds the toolbar buttons of a large window: only the matches and their ancestors count against maxNodes', requiresPython, () => {
   const window = editorWindow();
   assert.ok(count(window) > 2500);
   for (const maxNodes of [150, 600]) {
     const run = walkFake(window, { maxDepth: 15, maxNodes, query: 'button', deadlineMs: 20_000 });
-    if (!run) { t.skip('python3 is not installed'); return; }
     const tree = asTree(run.out, { maxDepth: 15, maxNodes, query: 'button' });
     const names = tree.nodes.filter((node) => node.role === 'button').map((node) => node.name);
     for (const name of ['Open', 'New tab', 'Main menu']) assert.ok(names.includes(name), `${name} missing with maxNodes ${maxNodes}`);
@@ -365,9 +375,8 @@ test('a query finds the toolbar buttons of a large window: only the matches and 
   }
 });
 
-test('without a query the walk is breadth first: the toolbar comes before the deep content, in reading order', (t) => {
+test('without a query the walk is breadth first: the toolbar comes before the deep content, in reading order', requiresPython, () => {
   const run = walkFake(editorWindow(), { maxDepth: 15, maxNodes: 150, deadlineMs: 20_000 });
-  if (!run) { t.skip('python3 is not installed'); return; }
   assert.equal(run.out.truncated, true);
   assert.equal(run.out.nodes.length, 150);
   assert.ok(['Open', 'New tab', 'Main menu'].every((name) => run.out.nodes.some((node) => node.name === name)));
@@ -379,10 +388,9 @@ test('without a query the walk is breadth first: the toolbar comes before the de
   assert.equal(asTree(run.out, { maxDepth: 15, maxNodes: 150 }).nodes.length, 150);
 });
 
-test('the walk stops at its deadline and answers what it read, marked as timed out', (t) => {
+test('the walk stops at its deadline and answers what it read, marked as timed out', requiresPython, () => {
   const started = Date.now();
   const run = walkFake(editorWindow(), { maxDepth: 15, maxNodes: 1500, query: 'zzz-nothing', deadlineMs: 300 }, 0.002);
-  if (!run) { t.skip('python3 is not installed'); return; }
   assert.ok(Date.now() - started < 15_000);
   assert.equal(run.out.truncated, true);
   assert.equal((run.out as { timedOut?: boolean }).timedOut, true);
@@ -397,29 +405,25 @@ const gtk4 = (button: Record<string, unknown> = { name: '7', screen: [0, 0, 40, 
 });
 const boundsOf = (tree: { nodes: { name: string; bounds?: unknown }[] }) => Object.fromEntries(tree.nodes.map((n) => [n.name, n.bounds ?? null]));
 
-test('GTK4 positions come from the window extents plus the window place and its CSD shadow', (t) => {
+test('GTK4 positions come from the window extents plus the window place and its CSD shadow', requiresPython, () => {
   const tree = readTree(gtk4(), { window: { x: 100, y: 50, width: 420, height: 640 }, frame: [10, 10, 6, 34] });
-  if (!tree) { t.skip('python3 is not installed'); return; }
   assert.deepEqual(boundsOf(tree), {
     Calculator: { x: 110, y: 56, width: 400, height: 600 },
     7: { x: 130, y: 156, width: 40, height: 30 },
   });
 });
 
-test('without the shadow read, it is assumed even around the root the toolkit reports', (t) => {
+test('without the shadow read, it is assumed even around the root the toolkit reports', requiresPython, () => {
   const tree = readTree(gtk4(), { window: { x: 100, y: 50, width: 420, height: 640 } });
-  if (!tree) { t.skip('python3 is not installed'); return; }
   assert.deepEqual(boundsOf(tree)['7'], { x: 130, y: 170, width: 40, height: 30 });
 });
 
-test('with no known window place a GTK4 element has no position rather than 0,0', (t) => {
+test('with no known window place a GTK4 element has no position rather than 0,0', requiresPython, () => {
   const tree = readTree(gtk4(), {});
-  if (!tree) { t.skip('python3 is not installed'); return; }
   assert.deepEqual(boundsOf(tree), { Calculator: null, 7: null });
 });
 
-test('real screen extents are kept as the toolkit gives them', (t) => {
+test('real screen extents are kept as the toolkit gives them', requiresPython, () => {
   const tree = readTree(gtk4({ name: 'OK', screen: [300, 200, 80, 24], window: [5, 5, 80, 24] }), { window: { x: 100, y: 50, width: 420, height: 640 }, frame: [0, 0, 0, 0] });
-  if (!tree) { t.skip('python3 is not installed'); return; }
   assert.deepEqual(boundsOf(tree).OK, { x: 300, y: 200, width: 80, height: 24 });
 });

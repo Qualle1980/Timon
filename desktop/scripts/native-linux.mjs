@@ -19,7 +19,7 @@
  * not spawn is a plain function of its inputs, tested on every OS.
  */
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 /** The newest glibc a shipped binary may require. `public-docs/docs/installation/requirements.md` states it. */
 export const GLIBC_FLOOR = '2.28';
@@ -69,8 +69,8 @@ export function containerCommand({ image, uid, gid, workdir, writable, readonly 
 export function containerBuildEnv(home) {
   return {
     HOME: home,
-    npm_config_cache: join(home, '.npm'),
-    npm_config_devdir: join(home, '.node-gyp'),
+    npm_config_cache: posix.join(home, '.npm'),
+    npm_config_devdir: posix.join(home, '.node-gyp'),
     npm_config_build_from_source: 'true',
     npm_config_python: IMAGE_PYTHON,
     PYTHON: IMAGE_PYTHON,

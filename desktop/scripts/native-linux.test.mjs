@@ -135,8 +135,8 @@ test('TIM-0162: both modules are built from source in the image, never from a pr
   const env = containerBuildEnv('/tmp/stage/home');
   assert.equal(env.npm_config_build_from_source, 'true', 'better-sqlite3 prebuild needs glibc 2.29');
   assert.equal(env.HOME, '/tmp/stage/home');
-  assert.ok(env.npm_config_cache.startsWith('/tmp/stage/home'));
-  assert.ok(env.npm_config_devdir.startsWith('/tmp/stage/home'));
+  assert.equal(env.npm_config_cache, '/tmp/stage/home/.npm');
+  assert.equal(env.npm_config_devdir, '/tmp/stage/home/.node-gyp');
 });
 
 test('TIM-0162: the Linux package requires the terminal addon beside both database drivers', () => {

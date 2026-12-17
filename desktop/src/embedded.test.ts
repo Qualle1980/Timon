@@ -26,7 +26,7 @@ import {
 } from './embedded.js';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 
 class FakeChild extends EventEmitter {
   pid = 4242;
@@ -96,7 +96,12 @@ test('TIM-0115: Windows ends the daemon with its whole tree, and falls back to k
 
 test('the environment is inherited, not replaced — the daemon needs PATH', () => {
   const env = embeddedEnv({ home: '/tmp/h', heapMb: 4096, installDir: '/res/orchestrator' });
-  assert.ok(env['PATH']?.includes(process.env.HOME ? `${process.env.HOME}/.local/bin` : '/usr/bin'));
+  const inheritedPath = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
+  assert.ok(inheritedPath.length > 0);
+  const path = env['PATH']?.split(delimiter) ?? [];
+  for (const entry of inheritedPath) assert.ok(path.includes(entry), `missing PATH entry: ${entry}`);
+  const home = process.env.HOME ?? process.env.USERPROFILE;
+  if (home) assert.ok(path.includes(join(home, '.local', 'bin')));
   assert.equal(env['TIMON_HOME'], '/tmp/h');
 });
 
@@ -132,9 +137,10 @@ test('the DEV instance marker never survives into a packaged client', () => {
 });
 
 test('Finder PATH is completed with user-local and standard macOS locations', () => {
+  const path = ['/usr/bin', '/bin'].join(delimiter);
   assert.equal(
-    embeddedExecutablePath({ HOME: '/Users/sam', PATH: '/usr/bin:/bin' }, 'darwin'),
-    '/Users/sam/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+    embeddedExecutablePath({ HOME: '/Users/sam', PATH: path }, 'darwin'),
+    [join('/Users/sam', '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(delimiter),
   );
 });
 
@@ -146,17 +152,19 @@ test('Finder PATH is completed with user-local and standard macOS locations', ()
  * `/tmp/.mount_XXXX` at every launch.
  */
 test('the daemon is told where it was installed THIS launch', () => {
-  assert.equal(daemonInstallDirOf('/tmp/.mount_abc/resources'), '/tmp/.mount_abc/resources/orchestrator');
+  const resources = join('/tmp', '.mount_abc', 'resources');
+  const installDir = join(resources, 'orchestrator');
+  assert.equal(daemonInstallDirOf(resources), installDir);
   assert.equal(
-    daemonEntryOf('/tmp/.mount_abc/resources'),
-    '/tmp/.mount_abc/resources/orchestrator/dist/boot.js',
+    daemonEntryOf(resources),
+    join(installDir, 'dist', 'boot.js'),
   );
   const env = embeddedEnv({
     home: '/tmp/h',
     heapMb: 4096,
-    installDir: daemonInstallDirOf('/tmp/.mount_abc/resources'),
+    installDir: daemonInstallDirOf(resources),
   });
-  assert.equal(env['TIMON_INSTALL_DIR'], '/tmp/.mount_abc/resources/orchestrator');
+  assert.equal(env['TIMON_INSTALL_DIR'], installDir);
 });
 
 test('restarts back off 2s → 30s, then give up on the 6th rapid fall', (t) => {
@@ -250,7 +258,8 @@ test('an ENOENT emitting both error and exit schedules a single restart', (t) =>
 });
 
 test('the packaged daemon entry sits under the resources directory', () => {
-  assert.equal(daemonEntryOf('/opt/app/resources'), '/opt/app/resources/orchestrator/dist/boot.js');
+  const resources = join('/opt', 'app', 'resources');
+  assert.equal(daemonEntryOf(resources), join(resources, 'orchestrator', 'dist', 'boot.js'));
 });
 
 test('stopping waits for child exit and never respawns during handover', async (t) => {
