@@ -17,6 +17,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { helperStreamEvent } from './helper-stream-event';
 import { sseOn } from './sse-stream';
 import type { ActiveAgent } from './agent-state';
 
@@ -34,6 +35,13 @@ export const AGENT_STATE_EVENTS = [
 
 export function onAgentStateEvent(fn: () => void): () => void {
   const unsubs = AGENT_STATE_EVENTS.map((type) => sseOn(type, () => fn()));
+  // Helpers start and end as ordinary stream events: without this the strip
+  // stayed "idle" until the next 4 s poll after a helper finished.
+  unsubs.push(sseOn('event', (ev) => {
+    try {
+      if (helperStreamEvent(JSON.parse(String(ev.data)))) fn();
+    } catch { /* ignore malformed */ }
+  }));
   return () => { for (const unsub of unsubs) unsub(); };
 }
 

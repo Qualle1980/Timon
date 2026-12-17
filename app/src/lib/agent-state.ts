@@ -20,6 +20,8 @@ export type ActiveAgent = {
   /** Start of that mission; turns move `at`, not this. Absent on an older daemon. */
   started_at?: number;
   pending_count: number;
+  /** Live Claude Code helpers on that mission; 0 or absent when none / older daemon. */
+  helpers?: number;
   /** Fine state of that mission, from the daemon (`missions` liveness): `state`
    *  cannot tell a finished turn from a mission that was cut. Absent on an older daemon. */
   liveness?: 'working' | 'turn_done' | 'open' | 'interrupted' | 'ended';

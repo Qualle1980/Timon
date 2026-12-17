@@ -10,6 +10,7 @@ import {
   STATE_VISUALS,
   type ActiveAgent,
 } from '@/lib/agent-state';
+import { activeAgentLabelKey } from '@/lib/active-agent-label';
 import { ActiveAgentAvatar, AgentAvatar, type AgentIdentity } from '@/components/agent-avatar';
 import { useIslandBus } from '@/lib/island-bus';
 import { canDragToIsland, chatSplitActions, startChatIslandDrag } from '@/lib/chat-island-drag';
@@ -98,11 +99,13 @@ export function AgentChip({
   drag?: TabDrag | null;
 }) {
   const vis = STATE_VISUALS[agent.state];
-  const stateLabel = t(`chatSurface.activeState.${agent.state}`);
+  const stateLabel = t(activeAgentLabelKey(agent));
   const pendingLabel = agent.pending_count > 0 ? t('chatSurface.pendingCount', { count: agent.pending_count }) : '';
   // An idle chip is synthetic (current or pinned agent with no mission
-  // running): its `at` measures nothing, so no counter.
-  const elapsed = agent.state === 'idle' ? null : fmtElapsed(now - agent.at);
+  // running): its `at` measures nothing, so no counter. Helpers count as work.
+  const elapsed = agent.state === 'idle' && !(agent.helpers && agent.helpers > 0)
+    ? null
+    : fmtElapsed(now - agent.at);
   const href = chatHref(agent.name, agent.mission_id);
   // Revealed on hover from `sm` up; always visible on touch (no hover there).
   const reveal = 'sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100';

@@ -4,7 +4,8 @@
       "thinking": "réfléchit",
       "needs_action": "vous attend",
       "done": "terminé",
-      "idle": "inactif"
+      "idle": "inactif",
+      "helpersWorking": "aides en cours"
     },
     "pendingCount": "{count, plural, one {# demande en attente} other {# demandes en attente}}",
     "elapsed": "Écoulé : {duration}",

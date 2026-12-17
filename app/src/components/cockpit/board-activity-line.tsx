@@ -14,7 +14,7 @@ import { usePlaces } from '@/lib/places-store';
 import type { WorkerJobMission } from '@/lib/worker-jobs';
 import { sseOn } from '@/lib/sse-stream';
 import { t } from '@/lib/i18n';
-import { helperStreamEvent } from '@/plugins-client/kanban/worker-jobs-panel';
+import { helperStreamEvent } from '@/lib/helper-stream-event';
 
 const FALLBACK_MS = 30_000;
 

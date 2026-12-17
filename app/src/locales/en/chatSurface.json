@@ -4,7 +4,8 @@
       "thinking": "thinking",
       "needs_action": "needs you",
       "done": "done",
-      "idle": "idle"
+      "idle": "idle",
+      "helpersWorking": "helpers working"
     },
     "pendingCount": "{count, plural, one {# pending request} other {# pending requests}}",
     "elapsed": "Elapsed: {duration}",

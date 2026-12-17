@@ -4,7 +4,8 @@
       "thinking": "denkt nach",
       "needs_action": "braucht dich",
       "done": "fertig",
-      "idle": "inaktiv"
+      "idle": "inaktiv",
+      "helpersWorking": "Helfer arbeiten"
     },
     "pendingCount": "{count, plural, one {# ausstehende Anfrage} other {# ausstehende Anfragen}}",
     "elapsed": "Vergangen: {duration}",
