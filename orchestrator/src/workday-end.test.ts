@@ -36,9 +36,11 @@ const {
   workdayEndGuardPath,
   workdayEndStatus,
   WORKDAY_END_STEPS,
+  STEP_LIMIT_MS,
+  RUN_LIMIT_MS,
 } = await import('./workday-end.js');
 const { runScheduledTaskAndWait } = await import('./workday-end-tasks.js');
-const { dbApi } = await import('./db.js');
+const { db, dbApi } = await import('./db.js');
 const { BACKUP_ROUTINE_ID, enableBackupRoutine } = await import('./routines.js');
 
 let clock = 1_700_000_000_000;
@@ -160,6 +162,8 @@ test('steps run in order; probe flag reaches the contract; hold blocks dispatch'
       order.push('note-links');
       return { preview: true, linked: 0, leftWithoutReason: 0, skipped: 0, items: [], detail: 'preview: linked 0, left without a reason 0, skipped 0' };
     },
+    runMemory: async () => { order.push('memory'); return { state: 'done', detail: '1 proposal(s) for 1 project(s)', done: 1, total: 1 }; },
+    runDream: async () => { order.push('dream'); return { state: 'skipped', detail: 'improve: no recent work', done: null, total: null }; },
     runBackup: async () => {
       order.push('backup');
       const out = join(process.env.TIMON_HOME!, 'backups', 'a.tar.gz');
@@ -187,7 +191,7 @@ test('steps run in order; probe flag reaches the contract; hold blocks dispatch'
   assert.ok(contract.updatedAt);
 
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'run becomes ready');
-  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'note-links', 'backup']);
+  assert.deepEqual(order, ['judge', 'cleanup', 'cli-update', 'note-links', 'memory', 'dream', 'backup']);
   const run = latestWorkdayRun()!;
   assert.equal(run.probe, true);
   assert.deepEqual(run.steps.map((s) => s.id), [...WORKDAY_END_STEPS]);
@@ -775,4 +779,145 @@ test('9: the judge is told to stop at the step time limit', async () => {
 test('9: an unasked judge step names the daily limit and does not claim that nothing waited', () => {
   assert.match(emptyJudgeDetail({ today: 10, cap: 10 }), /^daily limit of model opinions reached/);
   assert.match(emptyJudgeDetail({ today: 3, cap: 10 }), /^nothing to judge/);
+});
+
+// ── memory and dream steps ────────────────────────────────────────────────────────────────
+
+function backupStub(name: string): NonNullable<Deps['runBackup']> {
+  return async () => {
+    const dir = join(process.env.TIMON_HOME!, 'backups');
+    mkdirSync(dir, { recursive: true });
+    const out = join(dir, name);
+    writeFileSync(out, 'x');
+    return { out, bytes: 1 };
+  };
+}
+
+const stateOf = (id: string): string => latestWorkdayRun()!.steps.find((s) => s.id === id)!.state;
+const stepOf = (id: string) => latestWorkdayRun()!.steps.find((s) => s.id === id)!;
+
+test('thinking steps: memory then dream run after note-links and before the backup, with their own limits', () => {
+  assert.deepEqual([...WORKDAY_END_STEPS].slice(-3), ['memory', 'dream', 'backup']);
+  assert.equal(STEP_LIMIT_MS.memory, 20 * 60_000);
+  assert.equal(STEP_LIMIT_MS.dream, 30 * 60_000);
+  assert.equal(RUN_LIMIT_MS, 2 * 60 * 60_000);
+});
+
+test('thinking steps: what the pass says is stored, and a throw fails only that step', async () => {
+  withDeps({
+    runMemory: async () => ({ state: 'done', detail: '3 proposal(s) for 2 project(s)', done: 2, total: 2 }),
+    runDream: async () => { throw new Error('dream boom'); },
+    runBackup: backupStub('think-1.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual([stepOf('memory').state, stepOf('memory').detail, stepOf('memory').done, stepOf('memory').total],
+    ['done', '3 proposal(s) for 2 project(s)', 2, 2]);
+  assert.deepEqual([stateOf('dream'), stepOf('dream').detail], ['failed', 'dream boom']);
+  assert.equal(stateOf('backup'), 'done');
+});
+
+test('thinking steps: the backup runs also when memory and dream hang', async () => {
+  const t0 = clock;
+  const ran: string[] = [];
+  withDeps({
+    // Leaves 50 ms before the time kept for the backup: the two hanging steps are cut by their real timers.
+    runCleanup: async () => { clock = t0 + 100 * 60_000 - 50; return { detail: 'cleaned' }; },
+    runMemory: () => new Promise(() => { ran.push('memory'); }),
+    runDream: () => new Promise(() => { ran.push('dream'); }),
+    runBackup: async () => { ran.push('backup'); return backupStub('think-2.tar.gz')(); },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  // The step limits are real timers (50 ms left), so wait in real time.
+  for (let i = 0; i < 150 && latestWorkdayRun()?.state !== 'ready'; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(latestWorkdayRun()?.state, 'ready', 'ready although both hang');
+  assert.deepEqual(ran, ['memory', 'dream', 'backup']);
+  assert.deepEqual([stateOf('memory'), stepOf('memory').detail], ['timeout', 'time limit reached']);
+  assert.equal(stateOf('dream'), 'timeout');
+  assert.equal(stateOf('backup'), 'done');
+});
+
+test('thinking steps: when time is short only memory and dream are cut, and the backup keeps its time', async () => {
+  const ran: string[] = [];
+  withDeps({
+    runJudge: async () => { clock += 101 * 60_000; return { detail: 'slow', done: 0, total: 0 }; },
+    runCleanup: async () => { ran.push('cleanup'); return { detail: 'ok' }; },
+    runMemory: async () => { ran.push('memory'); return { state: 'done', detail: 'x', done: null, total: null }; },
+    runDream: async () => { ran.push('dream'); return { state: 'done', detail: 'x', done: null, total: null }; },
+    runBackup: async () => { ran.push('backup'); return backupStub('think-3.tar.gz')(); },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual(ran, ['backup']);
+  assert.equal(stateOf('memory'), 'timeout');
+  assert.equal(stepOf('dream').detail, 'left out: the time is kept for the backup');
+  assert.equal(stateOf('backup'), 'done');
+});
+
+test('thinking steps: a cancel or the step time limit tells the pass to stop before its next call', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let seen: { stopped: () => boolean } | null = null;
+  withDeps({
+    runMemory: async (hooks) => {
+      seen = hooks;
+      hooks.onProgress?.(1, 4);
+      await gate;
+      return { state: 'done', detail: 'x', done: null, total: null };
+    },
+  });
+  const started = await startWorkdayEnd({ probe: false });
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  await waitUntil(() => getWorkdayRun(started.run.id)?.steps.find((x) => x.id === 'memory')?.done === 1, 'progress shown');
+  const shown = getWorkdayRun(started.run.id)!.steps.find((x) => x.id === 'memory')!;
+  assert.deepEqual([shown.done, shown.total], [1, 4]);
+  assert.equal(seen!.stopped(), false);
+  clock += 21 * 60_000;
+  assert.equal(seen!.stopped(), true, 'past the 20 minutes of the step');
+  clock -= 21 * 60_000;
+  assert.equal(seen!.stopped(), false);
+  cancelWorkdayEnd();
+  assert.equal(seen!.stopped(), true, 'cancelled');
+  release();
+  await flush();
+});
+
+test('thinking steps: left alone, the real passes report why they asked nothing', async () => {
+  withDeps({ runBackup: backupStub('think-4.tar.gz') });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual([stateOf('memory'), stepOf('memory').detail], ['skipped', 'no new facts']);
+  assert.equal(stateOf('dream'), 'skipped');
+  assert.match(stepOf('dream').detail, /^improve: no recent work/);
+  assert.equal(stepOf('dream').done, null);
+});
+
+test('a run stored before the thinking steps existed still loads and shows its own steps, also after a restart', async () => {
+  const id = `old-${sequence}`;
+  const old = ['missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'backup'].map((sid) => ({
+    id: sid, state: 'done', startedAt: null, endedAt: null, detail: `${sid} ok`, done: null, total: null,
+  }));
+  db.prepare(
+    `INSERT INTO workday_end_runs (id, state, probe, started_at, ended_at, deadline_at, steps_json, report_dismissed)
+     VALUES (?, 'ready', 0, ?, ?, ?, ?, 0)`,
+  ).run(id, new Date(clock).toISOString(), new Date(clock + 60_000).toISOString(), new Date(clock + 7_200_000).toISOString(), JSON.stringify(old));
+  const loaded = getWorkdayRun(id)!;
+  assert.deepEqual(loaded.steps.map((s) => s.id), ['missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'backup']);
+  assert.ok(loaded.steps.every((s) => s.state === 'done'), 'no step that waits for ever');
+  recoverWorkdayEndOnBoot();
+  assert.equal(getWorkdayRun(id)!.state, 'ready');
+  assert.equal(latestWorkdayRun()!.id, id);
+  // An old run that was still running at the restart ends as interrupted and keeps its own steps.
+  const running = `old-running-${sequence}`;
+  db.prepare(
+    `INSERT INTO workday_end_runs (id, state, probe, started_at, ended_at, deadline_at, steps_json, report_dismissed)
+     VALUES (?, 'running', 0, ?, NULL, ?, ?, 0)`,
+  ).run(running, new Date(clock + 1000).toISOString(), new Date(clock + 7_200_000).toISOString(),
+    JSON.stringify(old.map((s, i) => (i < 2 ? s : { ...s, state: i === 2 ? 'running' : 'waiting' }))));
+  recoverWorkdayEndOnBoot();
+  const after = getWorkdayRun(running)!;
+  assert.equal(after.state, 'interrupted');
+  assert.equal(after.steps.length, 6);
+  assert.deepEqual(after.steps.map((s) => s.state), ['done', 'done', 'failed', 'skipped', 'skipped', 'skipped']);
 });

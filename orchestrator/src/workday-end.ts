@@ -7,6 +7,12 @@ import { missionNeedsWorkdayWait } from './agent.js';
 import { backgroundCallStillAllowed } from './background-model-calls.js';
 import { dbApi } from './db.js';
 import { askTheModel, evaluationEnabled } from './evaluation.js';
+import {
+  runEveningDream,
+  runEveningMemory,
+  type EveningHooks,
+  type EveningStepResult,
+} from './evening-thinking.js';
 import { judgeUsage } from './evaluation-judge.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
 import {
@@ -120,6 +126,8 @@ export type WorkdayEndDeps = {
   }) => Promise<{ detail: string; done: number | null; total: number | null }>;
   runCleanup?: () => Promise<{ detail: string; leftovers?: ReturnType<typeof listOwnScratchLeftovers> }>;
   runNoteLinks?: (opts: { deadlineMs: number }) => Promise<NoteLinksReport>;
+  runMemory?: (hooks: EveningHooks) => Promise<EveningStepResult>;
+  runDream?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
   evaluationOn?: () => boolean;
   judgeOn?: () => boolean;
@@ -540,6 +548,39 @@ async function stepNoteLinks(run: WorkdayRun, epoch: number, runDeadline: number
   );
 }
 
+/**
+ * The two thinking steps. Each ends before its next model call once the run is cancelled or its time is
+ * used up; what they say about themselves is the reason in `detail` (see `evening-thinking.ts`).
+ */
+async function stepThinking(
+  run: WorkdayRun,
+  epoch: number,
+  runDeadline: number,
+  id: 'memory' | 'dream',
+): Promise<void> {
+  const runPass = id === 'memory'
+    ? deps().runMemory ?? runEveningMemory
+    : deps().runDream ?? runEveningDream;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS[id], runDeadline, async (deadline) =>
+    runPass({
+      // The time limit stops the work too: the race alone would leave it asking in the background.
+      stopped: () => stopped(run) || nowMs() >= deadline,
+      onProgress: (done, total) => { if (total > 0) patchStepCounts(run, id, epoch, done, total); },
+    }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, id, epoch, 'timeout', 'time limit reached');
+    return;
+  }
+  if (outcome.error) {
+    // A failure never stops shutdown: record it and go on to the backup.
+    finishStep(run, id, epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(run, id, epoch, value.state, value.detail, { done: value.done, total: value.total });
+}
+
 /** Moves the nightly backup past the coming night: the one just made covers it. */
 export function defaultAdvanceBackupNextRun(): void {
   const row = dbApi.getRoutine(BACKUP_ROUTINE_ID);
@@ -640,6 +681,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'cleanup') await stepCleanup(run, epoch, bound);
       else if (id === 'cli-update') await stepCliUpdate(run, epoch, bound);
       else if (id === 'note-links') await stepNoteLinks(run, epoch, bound);
+      else if (id === 'memory' || id === 'dream') await stepThinking(run, epoch, bound, id);
       else if (id === 'backup') await stepBackup(run, epoch, bound);
     }
   } finally {

@@ -4,7 +4,10 @@
  * This package never issues a shutdown command.
  */
 
-export const WORKDAY_END_STEPS = ['missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'backup'] as const;
+/** `memory` and `dream` come after the steps that tidy up and before the backup: if time runs out, only they are cut. */
+export const WORKDAY_END_STEPS = [
+  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'memory', 'dream', 'backup',
+] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
 
 export type WorkdayStepState =
@@ -103,6 +106,8 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   cleanup: 15 * 60_000,
   'cli-update': 15 * 60_000,
   'note-links': 10 * 60_000,
+  memory: 20 * 60_000,
+  dream: 30 * 60_000,
   backup: 20 * 60_000,
 };
 
