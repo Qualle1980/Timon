@@ -245,6 +245,21 @@ function mountVaultGraph(root, data, deps) {
   var SLOT_NAMES = Array.from({ length: 12 }, function (_, i) { return tr("color" + (i + 1)); });
 
   var THEME = {};
+  // Resting link colour by source-note colour: see edgeTintOf. Emptied by readTheme.
+  var edgeTints = Object.create(null);
+  /**
+   * A LINK WEARS ITS SOURCE NOTE'S COLOUR, thinned towards the surface. One grey for every link
+   * made the whole picture grey although every point was coloured. The share of the group
+   * colour is small enough that the points stay the loudest thing on the disc and large enough
+   * to read which wedge a link leaves. Keyed by the colour itself, not by the note: a group
+   * colour change (a folder override, another dimension) needs no invalidation, only a theme
+   * flip does (readTheme), and a refresh costs one lookup per link, not a blend.
+   */
+  function edgeTintOf(noteColor) {
+    var hit = edgeTints[noteColor];
+    if (hit) return hit;
+    return (edgeTints[noteColor] = mixHex(THEME.surface, noteColor, THEME.dark ? 0.5 : 0.42));
+  }
   function readTheme() {
     var surf = css("--surface-1");
     THEME = {
@@ -268,6 +283,8 @@ function mountVaultGraph(root, data, deps) {
     // instead of freezing whichever one was current when it was picked.
     THEME.byKey = Object.create(null);
     THEME.slots.forEach(function (hex, i) { THEME.byKey["g" + (i + 1)] = hex; });
+    // The link tints were blended towards THEME.surface: a theme flip makes them stale.
+    edgeTints = Object.create(null);
   }
   readTheme();
 
@@ -6595,7 +6612,8 @@ function mountVaultGraph(root, data, deps) {
           r.curvature = curvatureFor(graph.getNodeAttributes(x[0]),
                                      graph.getNodeAttributes(x[1]));
         }
-        r.color = THEME.edge;
+        var tint = edgeTintOf(nodeColor(graph.source(id)));
+        r.color = tint;
         var focus = focusSet();
         if (state.query) { r.color = THEME.dim; return r; }
         if (focus) {
@@ -6603,11 +6621,11 @@ function mountVaultGraph(root, data, deps) {
           // rest is most of what makes a hover legible, so it cannot lag behind it.
           var ht = hoverAmount(), base = a.size || 1;
           if (focus[x[0]] && focus[x[1]]) {
-            r.color = mixHex(THEME.edge, THEME.edgeHi, ht);
+            r.color = mixHex(tint, THEME.edgeHi, ht);
             r.size = base + (1.4 - base) * ht;
             r.zIndex = 2;
           } else {
-            r.color = mixHex(THEME.edge, THEME.dim, ht);
+            r.color = mixHex(tint, THEME.dim, ht);
             r.zIndex = 0;
           }
         }
