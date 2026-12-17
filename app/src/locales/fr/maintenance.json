@@ -42,7 +42,7 @@
     "workdayEnd": {
       "button": "Fin de journée",
       "confirmTitle": "Terminer la journée maintenant ?",
-      "confirmBody": "TIMON termine le travail d’arrière-plan dans l’ordre : missions ouvertes, évaluation, nettoyage, mise à jour CLI si configurée, liaison des notes orphelines si cela est activé, puis la sauvegarde nocturne.",
+      "confirmBody": "TIMON termine le travail d’arrière-plan dans l’ordre : missions ouvertes, évaluation, nettoyage, mise à jour CLI si configurée, liaison des notes orphelines si cela est activé, condensation de la mémoire et réflexion sur vos projets si les appels de modèle en arrière-plan sont autorisés, puis la sauvegarde nocturne.",
       "confirmPowerOff": "Quand c’est fini, ce PC s’éteint.",
       "confirmUnsaved": "Les programmes ouverts sont fermés. Le travail non enregistré dans ces programmes est perdu.",
       "probe": "Essai (le PC reste allumé)",
@@ -67,6 +67,8 @@
         "cleanup": "Nettoyage",
         "cliUpdate": "Mise à jour CLI",
         "noteLinks": "Liens de notes",
+        "memory": "Mémoire",
+        "dream": "Réflexion",
         "backup": "Sauvegarde"
       },
       "stepState": {
@@ -85,7 +87,34 @@
         "interrupted": "Exécution interrompue (TIMON a redémarré)",
         "cancelled": "Annulé",
         "keptForBackup": "Ignoré pour laisser du temps à la sauvegarde",
-        "runLimit": "L’exécution a atteint sa limite de temps"
+        "runLimit": "L’exécution a atteint sa limite de temps",
+        "thinkingBusy": "Déjà en cours selon son propre calendrier",
+        "memoryOff": "La synthèse de la mémoire est désactivée",
+        "dreamOff": "La réflexion est désactivée",
+        "memoryNoFacts": "Aucun nouveau fait à condenser",
+        "memoryTooFew": "Trop peu de nouveaux faits à condenser",
+        "memoryNotAllowed": "Non autorisé : les appels de modèle en arrière-plan pour la mémoire ne sont pas activés",
+        "memoryNotAllowedRest": "Retiré entre-temps : les autres projets n’ont pas été interrogés",
+        "memoryAllFailed": "{calls, plural, one {L’appel a échoué} other {Les # appels ont tous échoué}}",
+        "memoryProposals": "{proposals, plural, one {# proposition} other {# propositions}} pour {projects, plural, one {# projet} other {# projets}}",
+        "memoryNothing": "Rien à proposer après {calls, plural, one {# appel} other {# appels}}",
+        "memorySomeFailed": "{failed} sur {calls, plural, one {# appel} other {# appels}} ont échoué",
+        "timeLimitFirst": "La limite de temps était atteinte avant le premier appel",
+        "thinkingTimeLimit": "Arrêté à la limite de temps",
+        "dreamImproveNotAllowed": "Améliorations : non autorisé, les appels de modèle en arrière-plan pour la réflexion ne sont pas activés",
+        "dreamNoRecentWork": "Améliorations : aucun projet n’a été travaillé ces 7 derniers jours",
+        "dreamImproveFailed": "Améliorations : {calls, plural, one {l’appel a échoué} other {les # appels ont tous échoué}}",
+        "dreamImproveProposals": "Améliorations : {proposals, plural, one {# proposition} other {# propositions}} pour {projects, plural, one {# projet} other {# projets}}",
+        "dreamImproveNothing": "Améliorations : rien de nouveau après {calls, plural, one {# appel} other {# appels}}",
+        "dreamImproveSomeFailed": "Améliorations : {failed} sur {calls, plural, one {# appel} other {# appels}} ont échoué",
+        "dreamByRecentWork": "Projets choisis d’après leur travail des 7 derniers jours, aucun score n’est défini",
+        "dreamOpportunityNotAllowed": "Opportunités : non autorisé, les appels de modèle en arrière-plan pour la réflexion ne sont pas activés",
+        "dreamOpportunitySkipped": "Opportunités : ignoré, ni objectifs ni idées pour partir",
+        "dreamOpportunityOff": "Opportunités : désactivé",
+        "dreamOpportunityFailed": "Opportunités : l’appel a échoué",
+        "dreamOpportunityProposals": "Opportunités : {proposals, plural, one {# proposition} other {# propositions}}",
+        "dreamOpportunityNothing": "Opportunités : rien de nouveau",
+        "dreamNothing": "Rien à étudier"
       }
     }
   }

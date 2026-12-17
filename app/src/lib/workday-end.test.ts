@@ -4,7 +4,10 @@
  * `npm test -- src/lib/workday-end.test.ts`
  */
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { lookup, readLocaleDictionary } from '../../scripts/build-locales.mjs';
+import { translate } from './i18n-core';
 import {
   countdownSeconds,
   formatDuration,
@@ -13,6 +16,7 @@ import {
   panelRun,
   reportDay,
   stepReasonKey,
+  stepReasons,
   runDurationMs,
   shouldShowMorningReport,
   stepCountLabel,
@@ -125,4 +129,64 @@ test('stepReasonKey knows the daemon reasons and nothing else', () => {
   assert.equal(key('nothing to judge: no finished job or run waits for an opinion'), 'nothingToJudge');
   assert.equal(key('daily limit of model opinions reached (10 of 10): not asked'), 'judgeLimit');
   assert.equal(key('Exited with code 1: boom'), null);
+});
+
+// What the daemon's two thinking steps say (orchestrator/src/evening-thinking.ts, tested there).
+const THINKING_SENTENCES: ReadonlyArray<readonly ['memory' | 'dream', string]> = [
+  ['memory', 'already running, started by its own timer'],
+  ['memory', 'switched off (TIMON_MEMORY_SYNTH_ENABLED)'],
+  ['memory', 'no new facts'],
+  ['memory', 'too few new facts'],
+  ['memory', 'not allowed (memory_synth is not in TIMON_BACKGROUND_MODEL_CALLS)'],
+  ['memory', 'all 2 call(s) failed'],
+  ['memory', '3 proposal(s) for 2 project(s)'],
+  ['memory', 'nothing to propose after 2 call(s)'],
+  ['memory', '3 proposal(s) for 2 project(s); 1 of 2 call(s) failed; not allowed for the rest (memory_synth was withdrawn); time limit reached'],
+  ['memory', 'time limit reached before the first call'],
+  ['dream', 'switched off (TIMON_DREAM_ENABLED or the Dreams switch)'],
+  ['dream', 'improve: not allowed (dream_improve is not in TIMON_BACKGROUND_MODEL_CALLS); opportunity: not allowed (dream_opportunity is not in TIMON_BACKGROUND_MODEL_CALLS)'],
+  ['dream', 'improve: no recent work; opportunity: skipped, no objectives and no ideas to go on'],
+  ['dream', 'improve: all 2 call(s) failed; opportunity: the call failed'],
+  ['dream', 'improve: 3 proposal(s) for 2 project(s); improve: 1 of 2 call(s) failed; improve: projects chosen by work of the last 7 days; opportunity: 1 proposal(s)'],
+  ['dream', 'improve: nothing new after 2 call(s); opportunity: nothing new'],
+  ['dream', 'opportunity: switched off (TIMON_DREAM_OPP_MAX is 0); time limit reached'],
+  ['dream', 'nothing to think about'],
+  ['dream', 'left out: the time is kept for the backup'],
+  ['memory', 'interrupted by daemon restart'],
+];
+
+test('stepReasons maps every sentence of the memory and dream steps, with its numbers', () => {
+  const reasons = (id: 'memory' | 'dream', detail: string) => stepReasons(step({ id, state: 'done', detail }));
+  assert.deepEqual(reasons('memory', '3 proposal(s) for 2 project(s); 1 of 2 call(s) failed; time limit reached'), [
+    { key: 'memoryProposals', vars: { proposals: 3, projects: 2 } },
+    { key: 'memorySomeFailed', vars: { failed: 1, calls: 2 } },
+    { key: 'thinkingTimeLimit', vars: {} },
+  ]);
+  assert.deepEqual(reasons('dream', 'improve: no recent work; opportunity: skipped, no objectives and no ideas to go on').map((r) => r.key),
+    ['dreamNoRecentWork', 'dreamOpportunitySkipped']);
+  assert.equal(stepReasonKey(step({ id: 'memory', state: 'skipped', detail: 'no new facts' })), 'memoryNoFacts');
+  assert.deepEqual(reasons('dream', 'a sentence nobody knows'), []);
+  for (const [id, detail] of THINKING_SENTENCES) {
+    const known = reasons(id, detail);
+    assert.equal(known.length, detail.split('; ').length, `every sentence of "${detail}" is known`);
+  }
+});
+
+test('every thinking reason and step label reads in de, en and fr with the same numbers', () => {
+  const root = join(process.cwd(), 'src', 'locales');
+  const labels = ['memory', 'dream'] as const;
+  for (const tag of ['en', 'de', 'fr']) {
+    const dictionary = readLocaleDictionary(join(root, tag));
+    const layer = { tag, dictionary };
+    for (const id of labels) assert.ok(lookup(dictionary, `maintenance.workdayEnd.steps.${id}`), `${tag}: step ${id}`);
+    for (const [id, detail] of THINKING_SENTENCES) {
+      for (const reason of stepReasons(step({ id, state: 'done', detail }))) {
+        const key = `maintenance.workdayEnd.reasons.${reason.key}`;
+        assert.equal(typeof lookup(dictionary, key), 'string', `${tag}: ${key}`);
+        const text = translate([layer], key, reason.vars) ?? '';
+        assert.ok(text.length > 0 && !/[{}]/.test(text), `${tag}: ${key} renders: ${text}`);
+        for (const value of Object.values(reason.vars)) assert.match(text, new RegExp(`\\b${value}\\b`), `${tag}: ${key} shows ${value}`);
+      }
+    }
+  }
 });
