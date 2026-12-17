@@ -9,6 +9,7 @@
  */
 import { isDreamEnabled, runDreamPassDetailed, type DreamOutcome, type DreamPhaseResult } from './dreaming.js';
 import { runSynthesisPassDetailed, type SynthesisOutcome } from './memory-synthesize.js';
+import { captureMainChats, type EveningCaptureResult } from './memory-capture.js';
 import { settingBool } from './settings.js';
 
 /** In the evening the calls follow each other closely: the 90 seconds of the night spread a night out. */
@@ -105,9 +106,24 @@ export function describeDreamOutcome(o: DreamOutcome): EveningStepResult {
   return { state, detail: parts.join('; '), ...counter };
 }
 
+/** What the capture of the General's chat says about itself; nothing when no chat had anything new. Pure. */
+export function describeCapture(c: EveningCaptureResult): string[] {
+  if (c.notAllowed) return ['facts: not allowed (fact_capture is not in TIMON_BACKGROUND_MODEL_CALLS)'];
+  const parts: string[] = [];
+  if (c.facts > 0) parts.push(`facts: ${c.facts} new fact(s) from ${c.captured} chat(s)`);
+  else if (c.captured > 0) parts.push(`facts: nothing new in ${c.captured} chat(s)`);
+  if (c.tooFew > 0) parts.push(`facts: too few new messages in ${c.tooFew} chat(s)`);
+  if (c.failed > 0) parts.push(`facts: the call failed for ${c.failed} chat(s)`);
+  return parts;
+}
+
 export async function runEveningMemory(hooks: EveningHooks): Promise<EveningStepResult> {
+  // First the facts of the General's long chat: the synthesis below reads `learnings`.
+  const captureParts = describeCapture(await captureMainChats({ stopped: hooks.stopped }));
+  const withCapture = (r: EveningStepResult): EveningStepResult =>
+    captureParts.length === 0 ? r : { ...r, detail: [...captureParts, r.detail].filter(Boolean).join('; ') };
   if (!settingBool('TIMON_MEMORY_SYNTH_ENABLED')) {
-    return { state: 'skipped', detail: 'switched off (TIMON_MEMORY_SYNTH_ENABLED)', ...noCounter };
+    return withCapture({ state: 'skipped', detail: 'switched off (TIMON_MEMORY_SYNTH_ENABLED)', ...noCounter });
   }
   const outcome = await runSynthesisPassDetailed('background', {
     stopped: hooks.stopped,
@@ -117,7 +133,7 @@ export async function runEveningMemory(hooks: EveningHooks): Promise<EveningStep
       if (total > 0) hooks.onProgress?.(Math.min(p.calls + p.notAllowed, total), total);
     },
   });
-  return describeMemoryOutcome(outcome);
+  return withCapture(describeMemoryOutcome(outcome));
 }
 
 export async function runEveningDream(hooks: EveningHooks): Promise<EveningStepResult> {
