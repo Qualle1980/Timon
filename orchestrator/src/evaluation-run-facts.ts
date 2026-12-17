@@ -381,7 +381,16 @@ function personMessagesOf(events: readonly StoredEvent[]): { count: number; firs
   return { count, first };
 }
 
-function baselineOf(mission: MissionRow, endAt: number): RunFacts['baseline'] {
+/**
+ * The two figures an earlier run contributes to a baseline. They depend on the stored events of
+ * an ended mission only, never on the clock, so one reading serves every later run of the sweep.
+ */
+export type BaselineSample = { msToFirstBuilder: number | null; durationMs: number | null };
+
+/** Samples read so far, by mission id; `null` marks a mission that is no run. One sweep owns one. */
+export type BaselineCache = Map<string, BaselineSample | null>;
+
+function* baselineOf(mission: MissionRow, endAt: number, cache: BaselineCache | undefined): Generator<void, RunFacts['baseline']> {
   const candidates = db.prepare(
     `SELECT id, ended_at FROM missions
       WHERE id <> ? AND owner_user_id IS ? AND ended_at IS NOT NULL AND ended_at < ?
@@ -399,13 +408,22 @@ function baselineOf(mission: MissionRow, endAt: number): RunFacts['baseline'] {
   const totals: number[] = [];
   for (const row of candidates) {
     if (firstBuilders.length >= BASELINE_LIMIT && totals.length >= BASELINE_LIMIT) break;
-    const facts = readRunFacts(row.id, { now: row.ended_at, skipBaseline: true });
-    if (!facts || facts.endedAt === null) continue;
-    if (facts.msToFirstBuilder != null && firstBuilders.length < BASELINE_LIMIT) {
-      firstBuilders.push(facts.msToFirstBuilder);
+    let sample = cache?.get(row.id);
+    if (sample === undefined) {
+      const facts = yield* readRunFactsSteps(row.id, { now: row.ended_at, skipBaseline: true, baselineCache: cache });
+      sample = facts && facts.endedAt !== null
+        ? { msToFirstBuilder: facts.msToFirstBuilder, durationMs: facts.durationMs }
+        : null;
+      cache?.set(row.id, sample);
+      // One mission's events are the unit of work: let the sweep give the event loop a turn.
+      yield;
     }
-    if (facts.durationMs != null && totals.length < BASELINE_LIMIT) {
-      totals.push(facts.durationMs);
+    if (!sample) continue;
+    if (sample.msToFirstBuilder != null && firstBuilders.length < BASELINE_LIMIT) {
+      firstBuilders.push(sample.msToFirstBuilder);
+    }
+    if (sample.durationMs != null && totals.length < BASELINE_LIMIT) {
+      totals.push(sample.durationMs);
     }
   }
   return {
@@ -420,6 +438,8 @@ export type ReadRunFactsOpts = {
   now?: number;
   /** Skip the baseline query (used while building baselines). */
   skipBaseline?: boolean;
+  /** Where a sweep keeps what it read of ended missions, so no mission is read twice for baselines. */
+  baselineCache?: BaselineCache;
 };
 
 /**
@@ -428,9 +448,28 @@ export type ReadRunFactsOpts = {
  * `endedAt` is null while the mission still runs.
  */
 export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): RunFacts | null {
+  return drive(readRunFactsSteps(missionId, opts));
+}
+
+/** Runs a generator to its end without ever giving the event loop a turn. */
+export function drive<T>(steps: Generator<void, T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * `readRunFacts` as steps: it yields between the earlier missions of the baseline, so a sweep can
+ * hand the event loop a turn there. The result is the same however the steps are driven.
+ */
+export function* readRunFactsSteps(missionId: string, opts: ReadRunFactsOpts = {}): Generator<void, RunFacts | null> {
   const mission = dbApi.getMission(missionId);
   if (!mission) return null;
-  if (!mainConversationRow(mission, mainAgentName)) return null;
+  if (!mainConversationRow(mission, mainAgentName)) {
+    if (mission.ended_at !== null) opts.baselineCache?.set(mission.id, null);
+    return null;
+  }
 
   const events = dbApi.scanMissionEvents(missionId, {
     where: `type IN ('system', 'assistant', 'user', 'result', 'context_compacted')`,
@@ -439,7 +478,10 @@ export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): Ru
   }) as StoredEvent[];
 
   const helpers = helpersFromEvents(events, mission.ended_at);
-  if (!helpers.some((h) => h.building)) return null;
+  if (!helpers.some((h) => h.building)) {
+    if (mission.ended_at !== null) opts.baselineCache?.set(mission.id, null);
+    return null;
+  }
 
   const now = opts.now ?? Date.now();
   const endedAt = mission.ended_at;
@@ -467,6 +509,8 @@ export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): Ru
   const minutes = endedAt === null
     ? { minutesIdle: null, minutesOne: null, minutesTwo: null, minutesMany: null }
     : concurrencyMinutes(closedSpans, mission.started_at, workedUntil);
+
+  if (endedAt !== null) opts.baselineCache?.set(mission.id, { msToFirstBuilder, durationMs });
 
   const titleSource = (mission.title?.trim() || people.first || '').trim();
 
@@ -498,8 +542,35 @@ export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): Ru
           medianMsTotal: null,
           samplesTotal: 0,
         }
-      : baselineOf(mission, endedAt),
+      : yield* baselineOf(mission, endedAt, opts.baselineCache),
   };
+}
+
+/**
+ * Ended main-agent missions that ended at or after `sinceMs`, oldest first, before anyone has
+ * looked at what their helpers were. A still-running mission is never listed.
+ */
+export function finishedMainMissions(sinceMs: number): MissionRow[] {
+  const main = mainAgentName();
+  if (!main) return [];
+  return db.prepare(
+    `SELECT * FROM missions
+      WHERE lower(agent_name) = lower(?) AND ended_at IS NOT NULL AND ended_at >= ?
+        AND parent_mission_id IS NULL AND task_id IS NULL AND routine_id IS NULL
+        AND workflow_run_id IS NULL
+        AND (source_channel IS NULL OR source_channel NOT IN ('dispatcher','agent','routine','workflow','wake','librarian','fork','system'))
+      ORDER BY ended_at ASC`,
+  ).all(main, sinceMs) as MissionRow[];
+}
+
+/** True when a building helper ran in the mission (reads its stored events once). */
+export function ranBuildingHelper(m: MissionRow): boolean {
+  const events = dbApi.scanMissionEvents(m.id, {
+    where: `type IN ('system', 'assistant')`,
+    order: 'ASC',
+    columns: 'type, timestamp, payload',
+  }) as StoredEvent[];
+  return helpersFromEvents(events, m.ended_at).some((h) => h.building);
 }
 
 /**
@@ -508,25 +579,5 @@ export function readRunFacts(missionId: string, opts: ReadRunFactsOpts = {}): Ru
  */
 export function listFinishedRuns(sinceMs: number, now: number = Date.now()): string[] {
   void now;
-  const main = mainAgentName();
-  if (!main) return [];
-  const rows = db.prepare(
-    `SELECT * FROM missions
-      WHERE lower(agent_name) = lower(?) AND ended_at IS NOT NULL AND ended_at >= ?
-        AND parent_mission_id IS NULL AND task_id IS NULL AND routine_id IS NULL
-        AND workflow_run_id IS NULL
-        AND (source_channel IS NULL OR source_channel NOT IN ('dispatcher','agent','routine','workflow','wake','librarian','fork','system'))
-      ORDER BY ended_at ASC`,
-  ).all(main, sinceMs) as MissionRow[];
-
-  return rows
-    .filter((m) => {
-      const events = dbApi.scanMissionEvents(m.id, {
-        where: `type IN ('system', 'assistant')`,
-        order: 'ASC',
-        columns: 'type, timestamp, payload',
-      }) as StoredEvent[];
-      return helpersFromEvents(events, m.ended_at).some((h) => h.building);
-    })
-    .map((m) => m.id);
+  return finishedMainMissions(sinceMs).filter(ranBuildingHelper).map((m) => m.id);
 }
