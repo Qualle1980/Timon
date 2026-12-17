@@ -71,6 +71,7 @@
         "summary": "{count, plural, other {남은 항목 #개}}, {size}",
         "folder": "폴더",
         "file": "파일",
+        "sizeUnknown": "크기 미측정",
         "askGeneral": "장군에게 요청",
         "dismiss": "닫기"
       }

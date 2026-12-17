@@ -71,6 +71,7 @@
         "summary": "{count, plural, one {# resto} other {# resti}}, {size}",
         "folder": "cartella",
         "file": "file",
+        "sizeUnknown": "dimensione non misurata",
         "askGeneral": "Chiedi al Generale",
         "dismiss": "Ignora"
       }

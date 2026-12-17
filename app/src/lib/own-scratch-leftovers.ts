@@ -9,6 +9,8 @@ export type LeftoverEntry = {
   name: string;
   kind: 'file' | 'directory';
   bytes: number;
+  /** False when the evening list could not finish measuring; do not treat bytes as a real total. */
+  sizeMeasured?: boolean;
   under: string;
   mtimeMs: number;
   files: number;

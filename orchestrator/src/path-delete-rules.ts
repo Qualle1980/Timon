@@ -279,7 +279,9 @@ function identityOf(path: string): string {
   return `${s.dev}:${s.ino}:${s.birthtimeMs}`;
 }
 
-export type Inspection = { ok: true; snapshot: PathSnapshot } | { ok: false; reason: string };
+export type Inspection =
+  | { ok: true; snapshot: PathSnapshot; sizeMeasured: boolean }
+  | { ok: false; reason: string };
 
 /**
  * Extra checks for a path in the asking General's own work folder, which the pure rules cannot
@@ -307,12 +309,17 @@ function ownScratchRefusal(given: string, real: string, ctx: ProtectionContext, 
 /**
  * Looks at one path the General named: refuses what must never go, and measures what would.
  * `limits` are the tests' way to see the bound without 20 000 files.
+ * `unmeasuredOnTimeout` is for the leftover list only: a count that stops early still returns
+ * the path as offerable with `sizeMeasured: false` (path_delete keeps the default refuse).
  */
 export function inspectPath(
   raw: string,
   ctx: ProtectionContext,
   disk: DiskApi = nodeDisk,
-  limits: { maxEntries: number; maxMs: number } = { maxEntries: COUNT_MAX_ENTRIES, maxMs: COUNT_MAX_MS },
+  limits: { maxEntries: number; maxMs: number; unmeasuredOnTimeout?: boolean } = {
+    maxEntries: COUNT_MAX_ENTRIES,
+    maxMs: COUNT_MAX_MS,
+  },
 ): Inspection {
   const bad = syntaxRefusal(raw, ctx.platform);
   if (bad) return { ok: false, reason: bad };
@@ -367,22 +374,24 @@ export function inspectPath(
       }
     }
   }
-  // A count that stopped early leaves size, longest path, repositories and links unchecked:
-  // never a card for it, on any system.
-  if (tooMany) return { ok: false, reason: `it holds too many files to check safely (more than ${limits.maxEntries} entries, or counting took too long): delete it by hand or in smaller parts` };
+  // A count that stopped early leaves size, longest path, repositories and links unchecked.
+  // path_delete never cards it. The leftover list may still name it with size unmeasured.
+  if (tooMany && !limits.unmeasuredOnTimeout) {
+    return { ok: false, reason: `it holds too many files to check safely (more than ${limits.maxEntries} entries, or counting took too long): delete it by hand or in smaller parts` };
+  }
   const snapshot: PathSnapshot = {
     path: real,
     ...(compareKey(real, ctx.platform) !== compareKey(given, ctx.platform) ? { resolvedFrom: raw } : {}),
     name: api.basename(real),
     kind,
-    files,
-    dirs,
-    bytes,
-    empty: kind === 'directory' && files === 0 && dirs === 0,
+    files: tooMany ? 0 : files,
+    dirs: tooMany ? 0 : dirs,
+    bytes: tooMany ? 0 : bytes,
+    empty: tooMany ? false : (kind === 'directory' && files === 0 && dirs === 0),
     longestPath: longest,
     identity: identityOf(real),
   };
-  return { ok: true, snapshot };
+  return { ok: true, snapshot, sizeMeasured: !tooMany };
 }
 
 /**

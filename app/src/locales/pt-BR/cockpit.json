@@ -71,6 +71,7 @@
         "summary": "{count, plural, one {# sobra} other {# sobras}}, {size}",
         "folder": "pasta",
         "file": "arquivo",
+        "sizeUnknown": "tamanho não medido",
         "askGeneral": "Pedir ao General",
         "dismiss": "Dispensar"
       }

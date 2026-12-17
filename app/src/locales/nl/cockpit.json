@@ -71,6 +71,7 @@
         "summary": "{count, plural, one {# rest} other {# resten}}, {size}",
         "folder": "map",
         "file": "bestand",
+        "sizeUnknown": "grootte niet gemeten",
         "askGeneral": "Vraag de Generaal",
         "dismiss": "Sluiten"
       }

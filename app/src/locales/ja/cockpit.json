@@ -71,6 +71,7 @@
         "summary": "{count, plural, other {残り # 件}}、{size}",
         "folder": "フォルダ",
         "file": "ファイル",
+        "sizeUnknown": "サイズ未測定",
         "askGeneral": "ジェネラルに頼む",
         "dismiss": "閉じる"
       }
