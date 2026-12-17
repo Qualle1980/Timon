@@ -21,8 +21,10 @@ import { WIDGET_SELECT } from '@/components/widget-toolbar';
 import { useActiveAgents } from '@/lib/active-agents';
 import { useBoardScope } from '@/lib/board-project';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
+import { BOARD_FOCUS_SSE_EVENT } from '@/lib/board-project';
 import { onPlansChanged } from '@/lib/plans-realtime';
 import { sharedGet } from '@/lib/shared-read';
+import { sseOn } from '@/lib/sse-stream';
 import { cn } from '@/lib/utils';
 import { pickWorkProject, workProjectsOf, type WorkProjectHit } from '@/lib/work-projects';
 
@@ -98,6 +100,7 @@ type MissionRow = {
   last_event_at?: number | null;
   started_at?: number;
   status?: string;
+  conversation_projects?: readonly string[] | null;
 };
 
 type TaskRow = { agent_name: string; project?: string | null };
@@ -166,14 +169,29 @@ export function useStackProject(): StackProject {
     // plans.changed (Uhrwerk) and a new mission both may add a GitHub project
     // to the stack; without realtime here, listen for the fan-out event.
     const offPlans = onPlansChanged(() => { void reload(); });
-    return offPlans;
+    // A project the General just created links this conversation and focuses
+    // the board: refresh so the chat's Git / Jobs stack shows it at once.
+    const onProjects = () => { void reload(); };
+    if (typeof window !== 'undefined') window.addEventListener('timon:projects-changed', onProjects);
+    const offFocus = sseOn(BOARD_FOCUS_SSE_EVENT, onProjects);
+    return () => {
+      offPlans();
+      offFocus();
+      if (typeof window !== 'undefined') window.removeEventListener('timon:projects-changed', onProjects);
+    };
   }, [reload, activeKey]);
 
   const work = useMemo(() => {
     if (!needsWork || !chat) return [] as WorkProjectHit[];
+    // Prefer the page's mission row (polled with the chat) so a link written
+    // while this page is open appears without waiting for the stack's own fetch.
+    const fromChat = chat.missions.find((m) => m.id === chat.currentMissionId)?.conversation_projects;
+    const fromFetch = missions.find((m) => m.id === chat.currentMissionId)?.conversation_projects;
+    const conversationProjects = fromChat?.length ? fromChat : fromFetch;
     return workProjectsOf({
       agentName: chat.agentId,
       missionId: chat.currentMissionId,
+      conversationProjects,
       delegations: chat.delegations,
       missions,
       active,

@@ -119,3 +119,35 @@ test('a new conversation does not show the projects of an older one', () => {
   });
   assert.deepEqual(hits, []);
 });
+
+test('linked conversation projects show without workers; newest link first', () => {
+  const hits = workProjectsOf({
+    agentName: 'Jarvis',
+    missionId: 'g1',
+    conversationProjects: ['meine-apps', 'older'],
+    delegations: [],
+    missions: [{ id: 'g1', agent_name: 'Jarvis' }],
+    active: [],
+    projectByAgent: agents,
+  });
+  assert.deepEqual(hits.map((h) => h.slug), ['meine-apps', 'older']);
+});
+
+test('worker activity on a linked project outranks a quieter second link', () => {
+  const map = new Map(agents);
+  map.set('shop.coder', 'busy');
+  const hits = workProjectsOf({
+    agentName: 'Jarvis',
+    missionId: 'g1',
+    conversationProjects: ['quiet', 'busy'],
+    delegations: [],
+    missions: [
+      { id: 'g1', agent_name: 'Jarvis' },
+      { id: 'c1', agent_name: 'shop.coder', parent_mission_id: 'g1', last_event_at: 500 },
+    ],
+    active: [],
+    projectByAgent: map,
+  });
+  assert.equal(hits[0]!.slug, 'busy');
+  assert.ok(hits.some((h) => h.slug === 'quiet'));
+});

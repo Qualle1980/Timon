@@ -105,6 +105,12 @@ export type MissionSummary = {
    *  the Archives view and `archived=include` carry `true`. */
   archived?: boolean;
   archived_at?: number | null;
+  /**
+   * Projects this conversation is linked to (`project_conversations`), newest
+   * link first. A project-less agent (the General) still shows these in its
+   * Git / Jobs stack. Absent from an older daemon.
+   */
+  conversation_projects?: readonly string[] | null;
 };
 
 /* ─── An agent's file tree ─── */

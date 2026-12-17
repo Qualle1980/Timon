@@ -8611,10 +8611,11 @@ export const dbApi = {
     return (db.prepare(`SELECT mission_id FROM project_conversations WHERE project = ? ORDER BY linked_at DESC`)
       .all(project) as Array<{ mission_id: string }>).map((r) => r.mission_id);
   },
-  /** Projects a conversation is linked to (`project_conversations`), any order. */
+  /** Projects a conversation is linked to (`project_conversations`), newest link first. */
   projectsOfConversation(missionId: string): string[] {
-    return (db.prepare(`SELECT project FROM project_conversations WHERE mission_id = ?`)
-      .all(missionId) as Array<{ project: string }>).map((r) => r.project);
+    return (db.prepare(
+      `SELECT project FROM project_conversations WHERE mission_id = ? ORDER BY linked_at DESC`,
+    ).all(missionId) as Array<{ project: string }>).map((r) => r.project);
   },
   /** Ids of the missions of `agent` with no task, parent or routine, after `afterId` (ordered), for the one-time backfill. */
   listPlainConversationIdsAfter(agent: string, afterId: string, limit: number): string[] {

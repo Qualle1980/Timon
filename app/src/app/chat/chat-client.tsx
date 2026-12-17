@@ -292,6 +292,7 @@ import { RAIL_FALLBACK_POLL_MS, RAIL_FRAMES, RAIL_REFRESH_DEBOUNCE_MS, railFrame
 import { fetchLatestMission } from '@/lib/latest-mission';
 import { applyMissionTitleChange, parseMissionTitleChange } from '@/lib/mission-title';
 import { nextHeaderScrollState } from '@/lib/header-scroll';
+import { BOARD_FOCUS_SSE_EVENT } from '@/lib/board-project';
 import { projectSlugOf } from '@/lib/project-slug';
 import {
   buildAskAnswers,
@@ -3486,11 +3487,17 @@ export function ChatClient({
     const offs = RAIL_FRAMES.map((kind) => sseOn(kind, (ev) => {
       if (railFrameMatters(kind, String(ev.data), railRowsRef.current)) soon();
     }));
+    // A project created in this chat links the conversation: refresh so the
+    // Git / Jobs stack can show it and its preview without waiting for the poll.
+    offs.push(sseOn(BOARD_FOCUS_SSE_EVENT, soon));
+    const onProjects = () => { soon(); };
+    if (typeof window !== 'undefined') window.addEventListener('timon:projects-changed', onProjects);
     const id = setInterval(refreshMissions, RAIL_FALLBACK_POLL_MS);
     return () => {
       for (const off of offs) off();
       clearInterval(id);
       if (pending !== null) clearTimeout(pending);
+      if (typeof window !== 'undefined') window.removeEventListener('timon:projects-changed', onProjects);
     };
   }, [refreshMissions]);
 

@@ -11,10 +11,8 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { BrandMark } from '@/components/brand-mark';
 import { ChatLink } from '@/components/chat/chat-link';
-import { useChatRail } from '@/components/chat/chat-rails';
 import { taskModelMark } from '@/lib/kanban-card';
 import { backendLabel, useBackendCatalog, type BackendCatalog, type BackendName } from '@/lib/backends';
-import { boardFilter, boardFilterSlug, useBoardScope } from '@/lib/board-project';
 import { chatHref } from '@/lib/chat-island-params';
 import { formatElapsed } from '@/lib/elapsed';
 import { formatTime } from '@/lib/intl';
@@ -42,6 +40,7 @@ import {
   type WorkerJobMission,
 } from '@/lib/worker-jobs';
 import { forgeHref } from './pull-request-page-api';
+import { useStackProject } from './git-stack-project';
 import { aggregatePullAnswers, projectsForPullAggregation } from './pull-requests-aggregate';
 import type { PullRequestList } from './pull-requests-model';
 
@@ -65,11 +64,11 @@ export function WorkerJobsPanel() {
   const [prByMission, setPrByMission] = useState<ReadonlyMap<string, PrWorkingLink>>(() => new Map());
   const [now, setNow] = useState(() => Date.now());
   const catalog = useBackendCatalog();
-  // A board waiting for a new project (`fresh`) lists only the work of agents of no project:
-  // the General's own chat and its helpers. No existing project's job, preview or pull request.
-  const filter = boardFilter(useChatRail()?.slug ?? null, useBoardScope());
-  const slug = boardFilterSlug(filter);
-  const fresh = filter.kind === 'fresh';
+  // Same project the Git stack's Jobs / PR tabs already use (chat, board focus,
+  // or a project-less agent's linked / worker projects). Do not resolve a second way.
+  const stack = useStackProject();
+  const slug = stack.slug;
+  const fresh = stack.fresh;
 
   useEffect(() => {
     let alive = true;
