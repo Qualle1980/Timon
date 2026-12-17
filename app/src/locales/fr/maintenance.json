@@ -71,6 +71,7 @@
         "news": "Nouveautés",
         "memory": "Mémoire",
         "dream": "Réflexion",
+        "adviser": "Conseiller",
         "backup": "Sauvegarde",
         "backupCheck": "Vérification de la sauvegarde"
       },
@@ -137,6 +138,13 @@
         "newsProposals": "{proposals, plural, one {# proposition} other {# propositions}} issues de {releases, plural, one {# nouvelle version} other {# nouvelles versions}}",
         "newsNothing": "Rien qui aide TIMON dans {releases, plural, one {# nouvelle version} other {# nouvelles versions}}",
         "newsPartial": "{repos, plural, one {# dépôt n’a} other {# dépôts n’ont}} pas pu être lu",
+        "adviserOff": "Le conseiller est désactivé",
+        "adviserNoCalls": "Le conseiller est désactivé : aucun appel de modèle par jour n’est autorisé pour l’évaluation",
+        "adviserNotAllowed": "Non autorisé : les appels de modèle en arrière-plan pour l’évaluation ne sont pas activés",
+        "adviserWithdrawn": "Retiré entre-temps : le reste n’a pas été demandé",
+        "adviserNothing": "Rien n’attendait le conseiller",
+        "adviserAllFailed": "{calls, plural, one {L’appel a échoué} other {Les # appels ont échoué}}",
+        "adviserSomeFailed": "{failed} sur {calls, plural, one {# appel} other {# appels}} ont échoué",
         "checkRead": "L’archive a été lue jusqu’au bout",
         "checkQuick": "La copie de la base réussit le contrôle rapide de SQLite",
         "checkCounts": "Les nombres de lignes concordent dans {tables, plural, one {# table} other {# tables}}",
@@ -149,6 +157,33 @@
         "checkNoSpace": "Ignorée : pas assez d’espace libre pour la copie temporaire",
         "checkNoArchive": "Rien à vérifier : la sauvegarde ne s’est pas terminée",
         "checkMissing": "L’archive est absente ou vide"
+      },
+      "adviser": {
+        "summary": {
+          "adopted": "{count, plural, one {# règle adoptée} other {# règles adoptées}}",
+          "dropped": "{count, plural, one {# écartée} other {# écartées}}",
+          "trashed": "{count, plural, one {# reste} other {# restes}} à la corbeille",
+          "left": "{count, plural, one {# reste laissé} other {# restes laissés}} en place",
+          "ideasDropped": "{count, plural, one {# idée écartée} other {# idées écartées}}",
+          "asked": "{count, plural, one {# question} other {# questions}} pour vous",
+          "nothing": "Rien n’a été décidé"
+        },
+        "show": "Afficher {count, plural, one {# décision} other {# décisions}}",
+        "hide": "Masquer le détail",
+        "waiting": "{count, plural, one {# règle attend} other {# règles attendent}} le prochain soir",
+        "kind": {
+          "rule": "Règle",
+          "leftover": "Reste",
+          "idea": "Idée"
+        },
+        "decision": {
+          "adopt": "Adoptée",
+          "drop": "Écartée",
+          "ask": "Question pour vous",
+          "trash": "À la corbeille",
+          "leave": "Laissé",
+          "keep": "Gardée"
+        }
       },
       "unsavedShow": "Afficher le détail de {count, plural, one {# projet} other {# projets}}",
       "unsavedShowUnreadable": "Afficher le détail de {count, plural, one {# projet} other {# projets}}, {unreadable} illisible(s)",

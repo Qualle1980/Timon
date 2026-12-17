@@ -19,6 +19,8 @@ import { t } from '@/lib/i18n';
 import { formatDate, formatTime } from '@/lib/intl';
 import { useMe } from '@/hooks/use-me';
 import {
+  adviserEntries,
+  adviserSummaryParts,
   countdownSeconds,
   formatDuration,
   orderReportSteps,
@@ -55,6 +57,7 @@ const STEP_LABEL: Record<WorkdayStepId, string> = {
   news: 'maintenance.workdayEnd.steps.news',
   memory: 'maintenance.workdayEnd.steps.memory',
   dream: 'maintenance.workdayEnd.steps.dream',
+  adviser: 'maintenance.workdayEnd.steps.adviser',
   backup: 'maintenance.workdayEnd.steps.backup',
   'backup-check': 'maintenance.workdayEnd.steps.backupCheck',
 };
@@ -125,6 +128,59 @@ function UnsavedDetails({ step }: { step: WorkdayStep }): ReactElement | null {
   );
 }
 
+/**
+ * What the adviser decided: one line with the figures, and the decisions with their reasons folded
+ * behind it, as the unsaved projects are. A run stored before the adviser existed has neither.
+ */
+function AdviserDetails({ step }: { step: WorkdayStep }): ReactElement | null {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const parts = adviserSummaryParts(step);
+  const entries = adviserEntries(step);
+  const waiting = step.result?.adviser?.waitingRules ?? 0;
+  if (!step.result?.adviser) return null;
+  return (
+    <div>
+      <div className="text-xs text-foreground/90" data-testid="workday-adviser-summary">
+        {parts.length === 0
+          ? t('maintenance.workdayEnd.adviser.summary.nothing')
+          : parts.map((p) => t(`maintenance.workdayEnd.adviser.summary.${p.key}`, { count: p.count })).join(', ')}
+      </div>
+      {waiting > 0 ? (
+        <div className="text-xs text-muted-foreground">{t('maintenance.workdayEnd.adviser.waiting', { count: waiting })}</div>
+      ) : null}
+      {entries.length > 0 ? (
+        <>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={listId}
+            onClick={() => setOpen((v) => !v)}
+            className="-ml-1 rounded px-1 text-xs text-foreground/80 underline-offset-2 hover:underline"
+            data-testid="workday-adviser-toggle"
+          >
+            {open ? t('maintenance.workdayEnd.adviser.hide') : t('maintenance.workdayEnd.adviser.show', { count: entries.length })}
+          </button>
+          {open ? (
+            <div id={listId}>
+              {entries.map((e, i) => (
+                <div key={i} className="py-0.5 text-xs text-muted-foreground" data-testid="workday-adviser-entry">
+                  <span className="text-foreground/80">
+                    {t(`maintenance.workdayEnd.adviser.kind.${e.kind}`)} · {t(`maintenance.workdayEnd.adviser.decision.${e.decision}`)}
+                  </span>
+                  {': '}
+                  <span className="break-words">{e.label}</span>
+                  {e.reason ? <span className="break-words"> ({e.reason})</span> : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function StepRow({ step }: { step: WorkdayStep }): ReactElement {
   const counts = stepCountLabel(step);
   const reasons = stepReasons(step);
@@ -140,6 +196,7 @@ function StepRow({ step }: { step: WorkdayStep }): ReactElement {
           </div>
         ))}
         {step.id === 'unsaved' ? <UnsavedDetails step={step} /> : null}
+        {step.id === 'adviser' ? <AdviserDetails step={step} /> : null}
       </div>
       <div className="shrink-0 text-right text-sm text-muted-foreground">
         <div>{t(STATE_LABEL[step.state])}</div>

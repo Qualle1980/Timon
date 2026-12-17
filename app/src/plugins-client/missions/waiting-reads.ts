@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import { apiErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { subscribePendingPermissionChanges } from '@/lib/pending-permission-events';
+import { splitByAdviser, type AdviserRead } from '@/lib/adviser-view';
 import type { NeedsYouSource } from '@/lib/needs-you';
 import type { LeftoversNotice, LeftoversPayload } from '@/lib/own-scratch-leftovers';
 import type { ApprovalCard, ApprovalMission } from '@/lib/pending-approvals';
@@ -77,7 +78,10 @@ export function usePendingPermissions(): PendingPermissions {
 }
 
 export type RuleProposals = {
+  /** The proposals that wait on the person: with the evening adviser set up, only those it handed over. */
   rules: WaitingRule[];
+  /** Proposals the adviser looks at tonight: a calm line, never a card. */
+  adviserWaiting: number;
   /** A refused overview (no memory access, module off) is an answer: no rule waits. */
   source: NeedsYouSource;
   /** Accepts or refuses one proposal, says so in a toast, then reads the list again. */
@@ -86,18 +90,24 @@ export type RuleProposals = {
 
 /** The memory rule proposals still pending, kept current. */
 export function useRuleProposals(): RuleProposals {
-  const [rules, setRules] = useState<WaitingRule[]>([]);
+  const [all, setAll] = useState<WaitingRule[]>([]);
+  const [adviser, setAdviser] = useState<AdviserRead>(null);
   const [source, setSource] = useState<NeedsYouSource>('loading');
 
   useEffect(() => {
     let alive = true;
     async function refreshRules() {
       try {
-        const r = await fetch('/api/ui/memory/overview', { cache: 'no-store' });
+        const [r, a] = await Promise.all([
+          fetch('/api/ui/memory/overview', { cache: 'no-store' }),
+          // A failed read of the adviser's view leaves every proposal a card: nothing lies unseen.
+          fetch('/api/ui/memory/adviser', { cache: 'no-store' }).catch(() => null),
+        ]);
         // No memory access (or the module off): no rule row, the permissions still show.
-        if (!r.ok) { if (alive) { setRules([]); setSource('ready'); } return; }
+        if (!r.ok) { if (alive) { setAll([]); setSource('ready'); } return; }
         const j = (await r.json()) as { proposals?: WaitingRule[] };
-        if (alive) { setRules(j.proposals ?? []); setSource('ready'); }
+        const view = a && a.ok ? ((await a.json().catch(() => null)) as AdviserRead) : null;
+        if (alive) { setAll(j.proposals ?? []); setAdviser(view); setSource('ready'); }
       } catch {
         // The list keeps its last state; only a first read that failed says so.
         if (alive) setSource((s) => (s === 'loading' ? 'failed' : s));
@@ -126,20 +136,23 @@ export function useRuleProposals(): RuleProposals {
       else toast.success(action === 'accept' ? acceptedLine(p) : t('memoryPage.rejected'));
     } catch (e) { toast.error((e as Error).message); }
     // Decided or refused, the row shows what is there now.
-    setRules((list) => list.filter((x) => x.id !== p.id));
+    setAll((list) => list.filter((x) => x.id !== p.id));
     try {
       const r = await fetch('/api/ui/memory/overview', { cache: 'no-store' });
-      if (r.ok) setRules(((await r.json()) as { proposals?: WaitingRule[] }).proposals ?? []);
+      if (r.ok) setAll(((await r.json()) as { proposals?: WaitingRule[] }).proposals ?? []);
     } catch { /* the next ping reads it */ }
   }, []);
 
-  return { rules, source, decide };
+  const { shown, waiting } = splitByAdviser(all, adviser);
+  return { rules: shown, adviserWaiting: waiting, source, decide };
 }
 
 export type LeftoversRead = {
   notice: LeftoversNotice | null;
   /** The main agent the person hands the leftovers to. */
   generalAgent: string | null;
+  /** Leftovers the evening adviser still looks at: a calm line, never a card. */
+  adviserWaiting?: number;
   /** A refused read (not the owner) is an answer: no leftover line. */
   source: NeedsYouSource;
   /** Puts the line away; a failure says so in a toast and the line stays. */

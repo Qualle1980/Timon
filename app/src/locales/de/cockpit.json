@@ -130,6 +130,10 @@
         "blocked": "Blockierte Tasks · {count}",
         "leftovers": "Reste · {count}"
       },
+      "adviser": {
+        "rules": "{count, plural, one {# Merkregel sieht} other {# Merkregeln sieht}} sich der Berater heute Abend an",
+        "leftovers": "{count, plural, one {# Rest sieht} other {# Reste sieht}} sich der Berater heute Abend an"
+      },
       "leftovers": {
         "summary": "{count, plural, one {# Rest} other {# Reste}}, {size}",
         "folder": "Ordner",

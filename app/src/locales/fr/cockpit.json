@@ -117,6 +117,10 @@
         "blocked": "Tâches bloquées · {count}",
         "leftovers": "Restes · {count}"
       },
+      "adviser": {
+        "rules": "Le conseiller examine ce soir {count, plural, one {# règle de mémoire} other {# règles de mémoire}}",
+        "leftovers": "Le conseiller examine ce soir {count, plural, one {# reste} other {# restes}}"
+      },
       "leftovers": {
         "summary": "{count, plural, one {# reste} other {# restes}}, {size}",
         "folder": "dossier",
