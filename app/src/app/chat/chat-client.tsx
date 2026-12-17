@@ -3217,12 +3217,6 @@ export function ChatClient({
   const newConversation = useCallback(() => {
     bindEngaged.current = true;
     const agent = hostAgentId || agentId;
-    // Page chat owns the address bar: navigate to a blank conversation so the
-    // key drops the old mission (ChatRoute keys on agent:mission).
-    if (!forcedAgent && !forcedMission && !compact && !inIsland && agent) {
-      openChat(newMissionHref(agent), router);
-      return;
-    }
     cacheShownMission();
     cacheEpoch.current = chatCacheEpoch();
     // A bind still in flight would otherwise land over the blank conversation.
@@ -3263,6 +3257,13 @@ export function ChatClient({
     contextSent.current = false;
     onFreshConversation?.();
     taRef.current?.focus();
+    // Page chat owns the address bar: leaving `?mission=` there would resume the
+    // old conversation on a reload. The view is emptied above all the same: a
+    // conversation that began blank was pinned without telling the router, so
+    // ChatRoute's key (agent:mission) does not change here and nothing remounts.
+    if (!forcedAgent && !forcedMission && !compact && !inIsland && agent) {
+      openChat(newMissionHref(agent), router);
+    }
   }, [resetStream, hostAgentId, agentId, forcedAgent, forcedMission, compact, inIsland, router, onFreshConversation]);
 
   // Typing or attaching after the first paint counts as the person choosing this chat.
