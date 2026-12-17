@@ -42,7 +42,7 @@
     "workdayEnd": {
       "button": "Feierabend",
       "confirmTitle": "Jetzt Feierabend machen?",
-      "confirmBody": "TIMON erledigt die Hintergrundarbeit der Reihe nach: offene Missionen, Bewertung, Aufräumen, ggf. ein CLI-Update, Verknüpfen unverbundener Notizen wenn das eingeschaltet ist, danach die nächtliche Sicherung.",
+      "confirmBody": "TIMON erledigt die Hintergrundarbeit der Reihe nach: offene Missionen, Bewertung, Aufräumen, ggf. ein CLI-Update, Verknüpfen unverbundener Notizen wenn das eingeschaltet ist, Verdichten des Gedächtnisses und Vorausdenken über die Projekte, wenn Hintergrund-Modellaufrufe erlaubt sind, danach die nächtliche Sicherung.",
       "confirmPowerOff": "Wenn das fertig ist, schaltet sich dieser PC aus.",
       "confirmUnsaved": "Offene Programme werden geschlossen. Ungespeicherte Arbeit darin geht verloren.",
       "probe": "Probelauf (PC bleibt an)",
@@ -67,6 +67,8 @@
         "cleanup": "Aufräumen",
         "cliUpdate": "CLI-Update",
         "noteLinks": "Notiz-Links",
+        "memory": "Gedächtnis",
+        "dream": "Vorausdenken",
         "backup": "Sicherung"
       },
       "stepState": {
@@ -85,7 +87,34 @@
         "interrupted": "Lauf unterbrochen (TIMON wurde neu gestartet)",
         "cancelled": "Abgebrochen",
         "keptForBackup": "Ausgelassen, damit die Sicherung Zeit hat",
-        "runLimit": "Zeitgrenze des Laufs erreicht"
+        "runLimit": "Zeitgrenze des Laufs erreicht",
+        "thinkingBusy": "Läuft schon nach eigenem Zeitplan",
+        "memoryOff": "Gedächtnis-Verdichtung ist aus",
+        "dreamOff": "Vorausdenken ist aus",
+        "memoryNoFacts": "Keine neuen Fakten zum Verdichten",
+        "memoryTooFew": "Zu wenige neue Fakten zum Verdichten",
+        "memoryNotAllowed": "Nicht erlaubt: Hintergrund-Modellaufrufe für das Gedächtnis sind nicht freigegeben",
+        "memoryNotAllowedRest": "Zwischenzeitlich entzogen: die übrigen Projekte wurden nicht gefragt",
+        "memoryAllFailed": "{calls, plural, one {Der Aufruf ist fehlgeschlagen} other {Alle # Aufrufe sind fehlgeschlagen}}",
+        "memoryProposals": "{proposals, plural, one {# Vorschlag} other {# Vorschläge}} für {projects, plural, one {# Projekt} other {# Projekte}}",
+        "memoryNothing": "Nichts vorzuschlagen nach {calls, plural, one {# Aufruf} other {# Aufrufen}}",
+        "memorySomeFailed": "{failed} von {calls, plural, one {# Aufruf} other {# Aufrufen}} fehlgeschlagen",
+        "timeLimitFirst": "Die Zeitgrenze war erreicht, bevor der erste Aufruf kam",
+        "thinkingTimeLimit": "An der Zeitgrenze beendet",
+        "dreamImproveNotAllowed": "Verbesserungen: nicht erlaubt, Hintergrund-Modellaufrufe für das Vorausdenken sind nicht freigegeben",
+        "dreamNoRecentWork": "Verbesserungen: an keinem Projekt wurde in den letzten 7 Tagen gearbeitet",
+        "dreamImproveFailed": "Verbesserungen: {calls, plural, one {der Aufruf ist fehlgeschlagen} other {alle # Aufrufe sind fehlgeschlagen}}",
+        "dreamImproveProposals": "Verbesserungen: {proposals, plural, one {# Vorschlag} other {# Vorschläge}} für {projects, plural, one {# Projekt} other {# Projekte}}",
+        "dreamImproveNothing": "Verbesserungen: nichts Neues nach {calls, plural, one {# Aufruf} other {# Aufrufen}}",
+        "dreamImproveSomeFailed": "Verbesserungen: {failed} von {calls, plural, one {# Aufruf} other {# Aufrufen}} fehlgeschlagen",
+        "dreamByRecentWork": "Projekte nach ihrer Arbeit der letzten 7 Tage gewählt, es ist keine Bewertung gesetzt",
+        "dreamOpportunityNotAllowed": "Chancen: nicht erlaubt, Hintergrund-Modellaufrufe für das Vorausdenken sind nicht freigegeben",
+        "dreamOpportunitySkipped": "Chancen: ausgelassen, keine Ziele und keine Ideen als Grundlage",
+        "dreamOpportunityOff": "Chancen: ausgeschaltet",
+        "dreamOpportunityFailed": "Chancen: der Aufruf ist fehlgeschlagen",
+        "dreamOpportunityProposals": "Chancen: {proposals, plural, one {# Vorschlag} other {# Vorschläge}}",
+        "dreamOpportunityNothing": "Chancen: nichts Neues",
+        "dreamNothing": "Nichts zum Vorausdenken"
       }
     }
   }

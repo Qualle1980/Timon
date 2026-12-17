@@ -162,9 +162,10 @@ function parseSteps(raw: string): WorkdayStep[] {
         ...(result ? { result } : {}),
       });
     }
-    return WORKDAY_END_STEPS.map((id) => byId.get(id) ?? {
-      id, state: 'waiting', startedAt: null, endedAt: null, detail: '', done: null, total: null,
-    });
+    // A run stored before a step existed never had it: leave it out, so the old report does not show a step
+    // that "waits" for ever. Only a row with no known step at all is replaced by the full waiting list.
+    if (byId.size === 0) return emptySteps();
+    return WORKDAY_END_STEPS.filter((id) => byId.has(id)).map((id) => byId.get(id)!);
   } catch {
     return emptySteps();
   }

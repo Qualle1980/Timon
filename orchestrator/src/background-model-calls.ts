@@ -11,6 +11,7 @@
  * not background and does not call this gate.
  */
 import { dbApi } from './db.js';
+import type { CatchUpProbes } from './nightly-passes.js';
 import { settingStr } from './settings.js';
 
 /** Stable reason ids accepted by TIMON_BACKGROUND_MODEL_CALLS. */
@@ -58,6 +59,8 @@ export type NightlyJobClock = {
   setInterval?: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearInterval?: (id: ReturnType<typeof setInterval>) => void;
   tickMs?: number;
+  /** What the catch-up reads from the machine (missions, the person's last message); tests replace it. */
+  catchUp?: CatchUpProbes;
 };
 
 /** UTC calendar day key for the counters. */

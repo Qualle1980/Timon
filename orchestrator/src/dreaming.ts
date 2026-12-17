@@ -37,11 +37,19 @@ import { settingBool, settingNum, settingStr } from './settings.js';
 import { oneShotTarget } from './backends/index.js';
 import { isObjectivesPlaceholder } from './global-digest.js';
 import {
+  BackgroundCallWithdrawnError,
   backgroundCallAllowed,
   countedOneShot,
   type ModelCallRequester,
   type NightlyJobClock,
 } from './background-model-calls.js';
+import {
+  catchUpDue,
+  holdNightlyJob,
+  markPassAttempt,
+  markPassSucceeded,
+} from './nightly-passes.js';
+import { recentlyWorkedProjects } from './recent-project-work.js';
 
 // Anti-hang guards (oneShotPrompt is not a tracked mission → no
 // reaper). The opportunity runs a web research loop → longer.
@@ -254,16 +262,71 @@ function withCustom(base: string, phase: 'improve' | 'opportunity'): string {
     `\n\n# THE USER'S CUSTOM DIRECTIVES — they OVERRIDE the general instructions above, BUT you MUST keep the requested JSON output format strictly.\n${blocks.join('\n\n')}`;
 }
 
-async function dreamImprove(runId: string, requestedBy: ModelCallRequester = 'background'): Promise<number> {
-  const objectives = readObjectives();
-  const projects = dbApi.listProjectRows()
-    .filter((r) => (r.status ?? 'active') === 'active' && priority(r) >= settingNum('TIMON_DREAM_MIN_PRIORITY'))
+/** What one phase of a pass did. `skipped` says why no call was made; it is null once a call was. */
+export type DreamPhaseResult = {
+  skipped: null | 'not_allowed' | 'no_recent_work' | 'objectives_missing' | 'disabled';
+  /** How the projects were chosen: by score, or by work done in the last 7 days. */
+  basis: 'priority' | 'recent_work' | null;
+  /** Calls started (answered or failed), failed ones among them. */
+  calls: number;
+  failed: number;
+  proposals: number;
+  /** Projects that got at least one proposal (improve phase only). */
+  projects: number;
+  /** Projects chosen to think about (improve phase only). */
+  planned: number;
+};
+
+export type DreamPassControl = {
+  requestedBy?: ModelCallRequester;
+  /** Asked between two calls: true ends the pass before the next one. */
+  stopped?: () => boolean;
+  /** Pause between two calls; the setting when absent. */
+  spacingMs?: number;
+};
+
+export type DreamOutcome = {
+  /** Another pass of the job was running: nothing was done. */
+  busy: boolean;
+  improve: DreamPhaseResult;
+  opportunity: DreamPhaseResult;
+  /** The pass ended before it was done because `stopped` said so. */
+  stoppedEarly: boolean;
+};
+
+const emptyPhase = (skipped: DreamPhaseResult['skipped'] = null, basis: DreamPhaseResult['basis'] = null): DreamPhaseResult =>
+  ({ skipped, basis, calls: 0, failed: 0, proposals: 0, projects: 0, planned: 0 });
+
+/**
+ * The projects to think about: the ones that reach the minimum priority; when none does (no score was
+ * ever set), the ones worked on in the last 7 days, never more than TIMON_DREAM_IMPROVE_TOP_N.
+ */
+export function chooseImproveProjects(now: number = Date.now()): { projects: ProjectRow[]; basis: 'priority' | 'recent_work' | null } {
+  const top = settingNum('TIMON_DREAM_IMPROVE_TOP_N');
+  const rows = dbApi.listProjectRows().filter((r) => (r.status ?? 'active') === 'active');
+  const scored = rows
+    .filter((r) => priority(r) >= settingNum('TIMON_DREAM_MIN_PRIORITY'))
     .sort((a, b) => priority(b) - priority(a))
-    .slice(0, settingNum('TIMON_DREAM_IMPROVE_TOP_N'));
-  if (!projects.length) { console.log('[dream] improve: no eligible project'); return 0; }
+    .slice(0, top);
+  if (scored.length) return { projects: scored, basis: 'priority' };
+  const bySlug = new Map(rows.map((r) => [r.slug, r]));
+  const recent = recentlyWorkedProjects(now)
+    .map((w) => bySlug.get(w.slug))
+    .filter((r): r is ProjectRow => r !== undefined)
+    .slice(0, top);
+  return recent.length ? { projects: recent, basis: 'recent_work' } : { projects: [], basis: null };
+}
+
+async function dreamImprove(runId: string, control: DreamPassControl): Promise<DreamPhaseResult> {
+  const requestedBy = control.requestedBy ?? 'background';
+  const objectives = readObjectives();
+  const { projects, basis } = chooseImproveProjects();
+  if (!projects.length) { console.log('[dream] improve: no eligible project'); return emptyPhase('no_recent_work'); }
+  const result = { ...emptyPhase(null, basis), planned: projects.length };
+  const spacing = control.spacingMs ?? settingNum('TIMON_DREAM_SPACING_MS');
   const { name, cfg } = baseCfg();
-  let inserted = 0;
-  for (const p of projects) {
+  for (const [i, p] of projects.entries()) {
+    if (control.stopped?.()) break;
     const known = dbApi.recentDreamTitles('improve', settingNum('TIMON_DREAM_DEDUP_DAYS'), p.slug).map(norm);
     const rules = dbApi.listRules({ scope: 'project', project: p.slug }).slice(0, 12).map((r) => `- ${r.text}`).join('\n') || '(none)';
     const pitfalls = dbApi.recentPitfalls(p.slug, 5).map((l) => `- ${l.text}`).join('\n') || '(none)';
@@ -273,49 +336,87 @@ async function dreamImprove(runId: string, requestedBy: ModelCallRequester = 'ba
       `## Vault note\n${readBrainIndex(p.slug)}\n\n## Curated rules\n${rules}\n\n## Recent pitfalls\n${pitfalls}` +
       knownBlock(dbApi.recentDreamTitles('improve', settingNum('TIMON_DREAM_DEDUP_DAYS'), p.slug));
     // Before every call, not once per pass: the setting may be withdrawn meanwhile.
-    if (requestedBy !== 'person' && !backgroundCallAllowed('dream_improve')) break;
+    if (requestedBy !== 'person' && !backgroundCallAllowed('dream_improve')) {
+      if (result.calls === 0) result.skipped = 'not_allowed';
+      break;
+    }
     let out: string;
+    result.calls++;
     try {
       out = await countedOneShot('dream_improve', requestedBy, (beforeLaunch) =>
         oneShotPrompt(name, cfg, userMsg, withCustom(IMPROVE_SYSTEM, 'improve'), undefined, settingNum('TIMON_DREAM_IMPROVE_TIMEOUT_MS'), beforeLaunch));
     }
-    catch (err) { console.warn(`[dream] improve ${p.slug}: ${(err as Error).message}`); await delay(settingNum('TIMON_DREAM_SPACING_MS')); continue; }
+    catch (err) {
+      if (err instanceof BackgroundCallWithdrawnError) {
+        // Withdrawn while the call was set up: nothing started, so it is no call and no failure.
+        result.calls--;
+        if (result.calls === 0) result.skipped = 'not_allowed';
+        break;
+      }
+      result.failed++;
+      console.warn(`[dream] improve ${p.slug}: ${(err as Error).message}`);
+      if (i < projects.length - 1 && !control.stopped?.()) await delay(spacing);
+      continue;
+    }
+    let added = 0;
     for (const c of parseCands(out, settingNum('TIMON_DREAM_IMPROVE_PER_PROJECT'))) {
       if (known.includes(norm(c.title))) continue;
       known.push(norm(c.title));
       dbApi.insertDreamProposal({ kind: 'improve', project: p.slug, title: c.title, body: c.body, rationale: c.rationale, effort: c.effort, conviction: c.conviction, runId });
-      inserted++;
+      added++;
     }
-    console.log(`[dream] improve ${p.slug}: +${inserted}`);
-    await delay(settingNum('TIMON_DREAM_SPACING_MS'));
+    result.proposals += added;
+    if (added > 0) result.projects++;
+    console.log(`[dream] improve ${p.slug}: +${added}`);
+    if (i < projects.length - 1 && !control.stopped?.()) await delay(spacing);
   }
-  return inserted;
+  return result;
 }
 
-async function dreamOpportunity(runId: string, requestedBy: ModelCallRequester = 'background'): Promise<number> {
-  if (settingNum('TIMON_DREAM_OPP_MAX') <= 0) { console.log('[dream] opportunity: disabled (TIMON_DREAM_OPP_MAX=0)'); return 0; }
-  if (requestedBy !== 'person' && !backgroundCallAllowed('dream_opportunity')) return 0;
+/** True when the ideas text holds at least one note (the empty cases are all written in parentheses). */
+function hasIdeas(text: string): boolean {
+  return !text.startsWith('(');
+}
+
+async function dreamOpportunity(runId: string, control: DreamPassControl): Promise<DreamPhaseResult> {
+  const requestedBy = control.requestedBy ?? 'background';
+  if (settingNum('TIMON_DREAM_OPP_MAX') <= 0) { console.log('[dream] opportunity: disabled (TIMON_DREAM_OPP_MAX=0)'); return emptyPhase('disabled'); }
+  // Business ideas are hunted from the objectives and the ideas folder: with neither there is nothing to go on.
+  const objectives = readObjectives();
+  const ideas = readIdeasFolder();
+  if (objectives === '(not filled in)' && !hasIdeas(ideas)) {
+    console.log('[dream] opportunity: no objectives and no ideas, nothing to go on');
+    return emptyPhase('objectives_missing');
+  }
+  if (control.stopped?.()) return emptyPhase();
+  if (requestedBy !== 'person' && !backgroundCallAllowed('dream_opportunity')) return emptyPhase('not_allowed');
   const known = dbApi.recentDreamTitles('opportunity', settingNum('TIMON_DREAM_DEDUP_DAYS')).map(norm);
   const userMsg =
-    `# Your objectives (ultimate goal)\n${readObjectives()}\n\n` +
-    `# Your vault ideas folder (wiki/idees)\n${readIdeasFolder()}` +
+    `# Your objectives (ultimate goal)\n${objectives}\n\n` +
+    `# Your vault ideas folder (wiki/idees)\n${ideas}` +
     knownBlock(dbApi.recentDreamTitles('opportunity', settingNum('TIMON_DREAM_DEDUP_DAYS')));
   const { name, cfg } = baseCfg();
+  const result = emptyPhase();
   let out: string;
+  result.calls = 1;
   try {
     out = await countedOneShot('dream_opportunity', requestedBy, (beforeLaunch) =>
       oneShotPrompt(name, cfg, userMsg, withCustom(OPP_SYSTEM, 'opportunity'), ['WebSearch', 'WebFetch'], settingNum('TIMON_DREAM_OPP_TIMEOUT_MS'), beforeLaunch));
   }
-  catch (err) { console.warn(`[dream] opportunity:${(err as Error).message}`); return 0; }
-  let inserted = 0;
+  catch (err) {
+    if (err instanceof BackgroundCallWithdrawnError) return emptyPhase('not_allowed');
+    console.warn(`[dream] opportunity:${(err as Error).message}`);
+    result.failed = 1;
+    return result;
+  }
   for (const c of parseCands(out, settingNum('TIMON_DREAM_OPP_MAX'))) {
     if (known.includes(norm(c.title))) continue;
     known.push(norm(c.title));
     dbApi.insertDreamProposal({ kind: 'opportunity', project: c.project ?? null, title: c.title, body: c.body, rationale: c.rationale, effort: c.effort, conviction: c.conviction, sources: c.sources, runId });
-    inserted++;
+    result.proposals++;
   }
-  console.log(`[dream] opportunity: +${inserted}`);
-  return inserted;
+  console.log(`[dream] opportunity: +${result.proposals}`);
+  return result;
 }
 
 /** Anchor of the "tracks to review" card; the review routes close it when the queue is empty. */
@@ -326,28 +427,53 @@ export function closeDreamsCardIfDone(): void {
   if (dbApi.countActiveDreams() === 0) resolveAnchor(DREAMS_ANCHOR);
 }
 
+/** A pass did its work: nothing refused it, not every call failed, and nothing cut it short. */
+export function dreamPassSucceeded(o: DreamOutcome): boolean {
+  if (o.busy || o.stoppedEarly) return false;
+  return [o.improve, o.opportunity].every((p) => p.skipped !== 'not_allowed' && !(p.calls > 0 && p.failed === p.calls));
+}
+
+/** One pass with its outcome in detail. A background pass never overlaps another pass of the same job. */
+export async function runDreamPassDetailed(control: DreamPassControl = {}): Promise<DreamOutcome> {
+  const requestedBy = control.requestedBy ?? 'background';
+  const release = requestedBy === 'person' ? () => { /* a person's own request is not queued behind a timer */ } : holdNightlyJob('dream');
+  if (!release) return { busy: true, improve: emptyPhase(), opportunity: emptyPhase(), stoppedEarly: false };
+  try {
+    const runId = randomUUID().slice(0, 8);
+    console.log(`[dream] nightly pass ${runId} (model ${settingStr('TIMON_DREAM_MODEL')})`);
+    const improve = await dreamImprove(runId, control);
+    let opportunity = emptyPhase();
+    let stoppedEarly = control.stopped?.() === true;
+    if (!stoppedEarly) {
+      if (improve.calls > 0) await delay(control.spacingMs ?? settingNum('TIMON_DREAM_SPACING_MS'));
+      if (control.stopped?.()) stoppedEarly = true;
+      else opportunity = await dreamOpportunity(runId, control);
+    }
+    const total = improve.proposals + opportunity.proposals;
+    if (total > 0) {
+      dbApi.createNotification({
+        id: randomUUID(),
+        type: 'action_required',
+        title: `Dreaming: ${total} track(s) to review`,
+        body: `${improve.proposals} improvement(s) + ${opportunity.proposals} opportunity(ies). To approve, reject or snooze.`,
+        anchor: DREAMS_ANCHOR,
+        message: daemonMessage('dreams_to_review', { total, improve: improve.proposals, opportunity: opportunity.proposals }),
+      });
+    }
+    console.log(`[dream] pass ${runId} finished: ${improve.proposals} improve + ${opportunity.proposals} opportunity`);
+    const outcome: DreamOutcome = { busy: false, improve, opportunity, stoppedEarly: stoppedEarly || control.stopped?.() === true };
+    if (dreamPassSucceeded(outcome)) markPassSucceeded('dream');
+    return outcome;
+  } finally {
+    release();
+  }
+}
+
 export async function runDreamPass(
   opts: { requestedBy?: ModelCallRequester } = {},
 ): Promise<{ improve: number; opportunity: number }> {
-  const requestedBy = opts.requestedBy ?? 'background';
-  const runId = randomUUID().slice(0, 8);
-  console.log(`[dream] nightly pass ${runId} (model ${settingStr('TIMON_DREAM_MODEL')})`);
-  const improve = await dreamImprove(runId, requestedBy);
-  await delay(settingNum('TIMON_DREAM_SPACING_MS'));
-  const opportunity = await dreamOpportunity(runId, requestedBy);
-  const total = improve + opportunity;
-  if (total > 0) {
-    dbApi.createNotification({
-      id: randomUUID(),
-      type: 'action_required',
-      title: `Dreaming: ${total} track(s) to review`,
-      body: `${improve} improvement(s) + ${opportunity} opportunity(ies). To approve, reject or snooze.`,
-      anchor: DREAMS_ANCHOR,
-      message: daemonMessage('dreams_to_review', { total, improve, opportunity }),
-    });
-  }
-  console.log(`[dream] pass ${runId} finished: ${improve} improve + ${opportunity} opportunity`);
-  return { improve, opportunity };
+  const o = await runDreamPassDetailed({ requestedBy: opts.requestedBy });
+  return { improve: o.improve.proposals, opportunity: o.opportunity.proposals };
 }
 
 export function startDreamer(deps: NightlyJobClock = {}): () => void {
@@ -362,10 +488,13 @@ export function startDreamer(deps: NightlyJobClock = {}): () => void {
     const day = now.toISOString().slice(0, 10);
     const h = now.getHours();
     if (day === lastRunDay) return;
-    if (h < settingNum('TIMON_DREAM_HOUR') || h >= settingNum('TIMON_DREAM_HOUR') + settingNum('TIMON_DREAM_WINDOW_H')) return;
+    const inWindow = h >= settingNum('TIMON_DREAM_HOUR') && h < settingNum('TIMON_DREAM_HOUR') + settingNum('TIMON_DREAM_WINDOW_H');
     // Runtime toggle (e.g. holidays) — read every night, without restart.
-    if (!isDreamEnabled()) { console.log('[dream] disabled (toggle) — pass skipped'); return; }
+    if (inWindow && !isDreamEnabled()) { console.log('[dream] disabled (toggle) — pass skipped'); return; }
+    // Outside the night window only the catch-up may start a pass (the PC was off at night).
+    if (!inWindow && (!isDreamEnabled() || !catchUpDue('dream', now.getTime(), day, deps.catchUp))) return;
     lastRunDay = day;
+    markPassAttempt('dream', day);
     runDreamPass({ requestedBy: 'background' }).catch((err) => console.error(`[dream] pass failed: ${(err as Error).message}`));
   };
   const timer = setInt(tick, tickMs);

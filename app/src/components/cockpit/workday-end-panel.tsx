@@ -27,7 +27,7 @@ import {
   runDurationMs,
   shouldShowMorningReport,
   stepCountLabel,
-  stepReasonKey,
+  stepReasons,
   type WorkdayEndStatus,
   type WorkdayRun,
   type WorkdayStep,
@@ -42,6 +42,8 @@ const STEP_LABEL: Record<WorkdayStepId, string> = {
   cleanup: 'maintenance.workdayEnd.steps.cleanup',
   'cli-update': 'maintenance.workdayEnd.steps.cliUpdate',
   'note-links': 'maintenance.workdayEnd.steps.noteLinks',
+  memory: 'maintenance.workdayEnd.steps.memory',
+  dream: 'maintenance.workdayEnd.steps.dream',
   backup: 'maintenance.workdayEnd.steps.backup',
 };
 
@@ -66,16 +68,18 @@ async function fetchStatus(): Promise<WorkdayEndStatus | null> {
 
 function StepRow({ step }: { step: WorkdayStep }): ReactElement {
   const counts = stepCountLabel(step);
-  const reason = stepReasonKey(step);
+  const reasons = stepReasons(step);
   // The daemon's own English detail is only a hint on a step that went wrong, never printed in the UI.
   const raw = (step.state === 'failed' || step.state === 'timeout') && step.detail ? step.detail : undefined;
   return (
     <div className="flex items-start justify-between gap-3 py-1.5" data-testid={`workday-step-${step.id}`} title={raw}>
       <div className="min-w-0">
         <div className="text-sm font-medium">{t(STEP_LABEL[step.id])}</div>
-        {reason ? (
-          <div className="text-xs text-muted-foreground">{t(`maintenance.workdayEnd.reasons.${reason}`)}</div>
-        ) : null}
+        {reasons.map((reason) => (
+          <div key={reason.key} className="text-xs text-muted-foreground">
+            {t(`maintenance.workdayEnd.reasons.${reason.key}`, reason.vars)}
+          </div>
+        ))}
       </div>
       <div className="shrink-0 text-right text-sm text-muted-foreground">
         <div>{t(STATE_LABEL[step.state])}</div>

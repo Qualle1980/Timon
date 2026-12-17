@@ -2,7 +2,7 @@
  * Client shapes and pure display logic for the end-of-workday (Feierabend) UI.
  */
 
-export type WorkdayStepId = 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'backup';
+export type WorkdayStepId = 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'memory' | 'dream' | 'backup';
 export type WorkdayStepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'timeout';
 export type WorkdayRunState = 'running' | 'ready' | 'cancelled' | 'interrupted';
 
@@ -132,8 +132,76 @@ const REASONS: ReadonlyArray<[RegExp, string]> = [
   [/2-hour limit/, 'runLimit'],
 ];
 
+/** A known reason: its locale key under `maintenance.workdayEnd.reasons` and the numbers in its sentence. */
+export type StepReason = { key: string; vars: Record<string, number> };
+
+/**
+ * The sentences of the two thinking steps (`orchestrator/src/evening-thinking.ts`). Their detail joins several
+ * with "; ", so each one is mapped on its own. The names after the pattern give the numbers it captures.
+ */
+const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[]]> = [
+  [/^already running, started by its own timer$/, 'thinkingBusy', []],
+  [/^switched off \(TIMON_MEMORY_SYNTH_ENABLED\)$/, 'memoryOff', []],
+  [/^switched off \(TIMON_DREAM_ENABLED/, 'dreamOff', []],
+  [/^no new facts$/, 'memoryNoFacts', []],
+  [/^too few new facts$/, 'memoryTooFew', []],
+  [/^not allowed \(memory_synth/, 'memoryNotAllowed', []],
+  [/^not allowed for the rest \(memory_synth/, 'memoryNotAllowedRest', []],
+  [/^all (\d+) call\(s\) failed$/, 'memoryAllFailed', ['calls']],
+  [/^(\d+) proposal\(s\) for (\d+) project\(s\)$/, 'memoryProposals', ['proposals', 'projects']],
+  [/^nothing to propose after (\d+) call\(s\)$/, 'memoryNothing', ['calls']],
+  [/^(\d+) of (\d+) call\(s\) failed$/, 'memorySomeFailed', ['failed', 'calls']],
+  [/^time limit reached before the first call$/, 'timeLimitFirst', []],
+  [/^time limit reached$/, 'thinkingTimeLimit', []],
+  [/^nothing to think about$/, 'dreamNothing', []],
+  [/^improve: not allowed/, 'dreamImproveNotAllowed', []],
+  [/^improve: no recent work$/, 'dreamNoRecentWork', []],
+  [/^improve: all (\d+) call\(s\) failed$/, 'dreamImproveFailed', ['calls']],
+  [/^improve: (\d+) proposal\(s\) for (\d+) project\(s\)$/, 'dreamImproveProposals', ['proposals', 'projects']],
+  [/^improve: nothing new after (\d+) call\(s\)$/, 'dreamImproveNothing', ['calls']],
+  [/^improve: (\d+) of (\d+) call\(s\) failed$/, 'dreamImproveSomeFailed', ['failed', 'calls']],
+  [/^improve: projects chosen by work of the last 7 days$/, 'dreamByRecentWork', []],
+  [/^opportunity: not allowed/, 'dreamOpportunityNotAllowed', []],
+  [/^opportunity: skipped, no objectives and no ideas to go on$/, 'dreamOpportunitySkipped', []],
+  [/^opportunity: switched off/, 'dreamOpportunityOff', []],
+  [/^opportunity: the call failed$/, 'dreamOpportunityFailed', []],
+  [/^opportunity: (\d+) proposal\(s\)$/, 'dreamOpportunityProposals', ['proposals']],
+  [/^opportunity: nothing new$/, 'dreamOpportunityNothing', []],
+];
+
+function thinkingReason(sentence: string): StepReason | null {
+  for (const [pattern, key, names] of THINKING_REASONS) {
+    const match = pattern.exec(sentence);
+    if (match) return { key, vars: Object.fromEntries(names.map((name, i) => [name, Number(match[i + 1])])) };
+  }
+  return null;
+}
+
+function generalReasonKey(text: string): string | null {
+  for (const [pattern, key] of REASONS) if (pattern.test(text)) return key;
+  return null;
+}
+
+/**
+ * Every known reason a step's detail holds, in order. The thinking steps tell several things in one detail
+ * (joined with "; "), each mapped on its own; a sentence not known is left out, the daemon's wording is only a hint.
+ */
+export function stepReasons(step: WorkdayStep): StepReason[] {
+  if (step.id !== 'memory' && step.id !== 'dream') {
+    const key = generalReasonKey(step.detail);
+    return key ? [{ key, vars: {} }] : [];
+  }
+  const out: StepReason[] = [];
+  for (const sentence of step.detail.split('; ')) {
+    const known = thinkingReason(sentence);
+    if (known) { out.push(known); continue; }
+    const key = generalReasonKey(sentence);
+    if (key) out.push({ key, vars: {} });
+  }
+  return out;
+}
+
 /** Short reason key for a step's detail, or null when the detail is not one we know. */
 export function stepReasonKey(step: WorkdayStep): string | null {
-  for (const [pattern, key] of REASONS) if (pattern.test(step.detail)) return key;
-  return null;
+  return stepReasons(step)[0]?.key ?? null;
 }
