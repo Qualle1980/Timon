@@ -115,6 +115,29 @@ function speakWithBrowser(text: string, lang: string, state: { speaking: boolean
   window.speechSynthesis.speak(utter);
 }
 
+type Prefetched = { text: string; voice: Promise<string | null>; first: Promise<Blob | null> };
+let prefetched: Prefetched | null = null;
+
+/**
+ * Warms the voice for `text` before anyone presses the button: asks for the
+ * voice status and fetches only the first piece, so reading starts almost at
+ * once. Does nothing for blank text and costs no request when the voice layer
+ * is off. The result is kept for one `speakBriefing` call with the same text.
+ */
+export function prefetchBriefingSpeech(text: string): void {
+  if (prefetched?.text === text) return;
+  const first = speechPieces(text)[0];
+  if (!first) { prefetched = null; return; }
+  const voice = geminiVoice();
+  const firstPiece = voice.then((v) => (v ? geminiPiece(v, first, new AbortController().signal) : null)).catch(() => null);
+  prefetched = { text, voice, first: firstPiece };
+}
+
+/** Drops a warmed voice, for example when the card closes. */
+export function clearBriefingSpeechPrefetch(): void {
+  prefetched = null;
+}
+
 /** Speaks `text` and returns a handle that can stop it; `speaking` turns false when it is over. */
 export function speakBriefing(text: string, lang: string = 'de-DE'): SpeechHandle {
   const state = { speaking: true, stopped: false };
@@ -124,11 +147,14 @@ export function speakBriefing(text: string, lang: string = 'de-DE'): SpeechHandl
 
   void (async () => {
     const pieces = speechPieces(text);
-    const voice = pieces.length > 0 ? await geminiVoice() : null;
+    const warm = prefetched?.text === text ? prefetched : null;
+    prefetched = null;
+    const voice = pieces.length > 0 ? await (warm ? warm.voice : geminiVoice()) : null;
     let spoken = 0;
     if (voice) {
       try {
-        let next: Promise<Blob> | null = geminiPiece(voice, pieces[0]!, abort.signal);
+        const warmFirst = warm ? await warm.first : null;
+        let next: Promise<Blob> | null = warmFirst ? Promise.resolve(warmFirst) : geminiPiece(voice, pieces[0]!, abort.signal);
         for (let i = 0; i < pieces.length && !state.stopped; i += 1) {
           const blob: Blob = await next!;
           next = i + 1 < pieces.length ? geminiPiece(voice, pieces[i + 1]!, abort.signal) : null;

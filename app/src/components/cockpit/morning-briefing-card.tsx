@@ -16,8 +16,9 @@ import {
   type ArchiveBriefing,
   type BriefingStructuredItem,
 } from '@/lib/briefing';
-import { briefingSpeechText, sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
-import { speakBriefing, speechSupported, type SpeechHandle } from '@/lib/briefing-speech';
+import { sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
+import { briefingSpokenSummary } from '@/lib/briefing-spoken';
+import { clearBriefingSpeechPrefetch, prefetchBriefingSpeech, speakBriefing, speechSupported, type SpeechHandle } from '@/lib/briefing-speech';
 import { getLocale, t } from '@/lib/i18n';
 
 const BOX_CLASS = 'fixed inset-4 z-40 mx-auto flex max-h-[calc(100dvh-2rem)] max-w-3xl flex-col rounded-2xl border border-primary/60 bg-card p-5 shadow-lg sm:inset-x-auto sm:right-6 sm:top-6 sm:bottom-6';
@@ -111,6 +112,19 @@ export function MorningBriefingCard(): ReactElement | null {
       .filter((s): s is NonNullable<typeof s> => s !== null);
   }, [row]);
 
+  // A short summary, not the whole card: the card itself stays as it is.
+  const spoken = useMemo(
+    () => (row ? briefingSpokenSummary(row.briefing.sections, deleteItems) : ''),
+    [row, deleteItems],
+  );
+
+  // Warm the voice while the card is open so "Read aloud" starts almost at once.
+  useEffect(() => {
+    if (!spoken || !speechSupported()) return undefined;
+    prefetchBriefingSpeech(spoken);
+    return () => { clearBriefingSpeechPrefetch(); };
+  }, [spoken]);
+
   async function markSeen(): Promise<void> {
     if (!row) return;
     setBusy(true);
@@ -185,14 +199,7 @@ export function MorningBriefingCard(): ReactElement | null {
     if (!speechSupported()) return;
     const locale = getLocale();
     const lang = locale.toLowerCase().startsWith('de') ? 'de-DE' : locale;
-    const text = briefingSpeechText(sections.map((s) => ({ key: s.key, lines: s.lines })));
-    const deleteLines = deleteItems.map((item) => sectionLines({
-      key: 'to_delete', ok: true, count: 1, items: [], structuredItems: [item],
-    })[0]!).filter(Boolean);
-    const full = deleteLines.length > 0
-      ? `${text}. ${sectionLabel('to_delete')}. ${deleteLines.map((l) => l.text).join('. ')}`
-      : text;
-    const handle = speakBriefing(full, lang);
+    const handle = speakBriefing(spoken, lang);
     speechRef.current = handle;
     setSpeaking(true);
     const tick = window.setInterval(() => {
