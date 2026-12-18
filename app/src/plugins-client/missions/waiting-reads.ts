@@ -27,7 +27,14 @@ import { acceptedLine, decisionUrl, type MemoryProposal } from '../memory/propos
 const POLL_MS = 60_000;
 
 /** A pending proposal as the memory overview lists it. */
-export type WaitingRule = MemoryProposal & { kind: string; ts: string };
+export type WaitingRule = MemoryProposal & {
+  kind: string;
+  ts: string;
+  /** German rendering of `text`; absent from an older daemon. */
+  textDe?: string | null;
+  /** German reason the adviser left this rule to the person; absent from an older daemon. */
+  adviserReasonDe?: string | null;
+};
 
 export type PendingPermissions = {
   missions: ApprovalMission[];

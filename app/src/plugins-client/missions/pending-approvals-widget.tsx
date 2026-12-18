@@ -124,20 +124,35 @@ export function ApprovalRow({ row, now }: { row: PendingApprovalRow; now: number
 
 export function RuleProposalRow({ p, now, onDecide }: { p: WaitingRule & { since: number }; now: number; onDecide: (action: 'accept' | 'reject') => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
   const run = (action: 'accept' | 'reject') => async () => {
     setBusy(true);
     try { await onDecide(action); } finally { setBusy(false); }
   };
+  const text = p.textDe || p.text;
+  const reason = p.adviserReasonDe || null;
   return (
     <li className="rounded-xl border border-border/60 bg-card/70 px-3 py-2" data-rule-proposal={p.id}>
-      <div className="flex items-center gap-2">
-        <span className="size-1.5 flex-none rounded-full bg-[hsl(var(--warning))]" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{t('cockpit.pendingApprovals.rule', { audience: proposalAudience(p) })}</span>
-        <span className="flex-none text-[10.5px] tabular-nums text-muted-foreground" title={t('cockpit.pendingApprovals.waitingFor')}>
-          {formatElapsed(now - p.since)}
+      <button
+        type="button"
+        className="block w-full cursor-pointer text-left"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        <span className="flex items-center gap-2">
+          <span className="size-1.5 flex-none rounded-full bg-[hsl(var(--warning))]" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{t('cockpit.pendingApprovals.rule', { audience: proposalAudience(p) })}</span>
+          <span className="flex-none text-[10.5px] tabular-nums text-muted-foreground" title={t('cockpit.pendingApprovals.waitingFor')}>
+            {formatElapsed(now - p.since)}
+          </span>
         </span>
-      </div>
-      <p className="mt-0.5 line-clamp-3 text-[11px] text-muted-foreground" title={p.text}>{p.text}</p>
+        <span className={cn('mt-0.5 block whitespace-pre-wrap text-[11px] text-muted-foreground', !open && 'line-clamp-3')}>{text}</span>
+        {reason && (
+          <span className={cn('mt-0.5 block text-[10.5px] text-muted-foreground', !open && 'line-clamp-2')}>
+            {t('cockpit.pendingApprovals.why', { reason })}
+          </span>
+        )}
+      </button>
       {p.stale && <p className="mt-0.5 text-[10.5px] text-destructive">{t('memoryPage.proposalStale')}</p>}
       <div className="mt-1.5 flex gap-1.5">
         <Button size="sm" variant="outline" className="h-6 px-2 text-[10.5px]" disabled={busy || p.stale} onClick={run('accept')}>
