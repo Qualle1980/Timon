@@ -421,12 +421,16 @@ async function dreamOpportunity(runId: string, control: DreamPassControl): Promi
   return result;
 }
 
-/** Anchor of the "tracks to review" card; the review routes close it when the queue is empty. */
+/** Anchor of the "ideas on the Dreams page" note; the review routes close it when the queue is empty. */
 export const DREAMS_ANCHOR = '/dreams';
 
 /** The card has nothing left to ask once no track is waiting for a decision. */
 export function closeDreamsCardIfDone(): void {
-  if (dbApi.countActiveDreams() === 0) resolveAnchor(DREAMS_ANCHOR);
+  if (dbApi.countActiveDreams() === 0) {
+    resolveAnchor(DREAMS_ANCHOR);
+    // The calm note a pass leaves (and the action card older passes left) is done with as well.
+    resolveAnchor(DREAMS_ANCHOR, 'report');
+  }
 }
 
 /** A pass did its work: nothing refused it, not every call failed, and nothing cut it short. */
@@ -455,9 +459,11 @@ export async function runDreamPassDetailed(control: DreamPassControl = {}): Prom
     if (total > 0) {
       dbApi.createNotification({
         id: randomUUID(),
-        type: 'action_required',
-        title: `Dreaming: ${total} track(s) to review`,
-        body: `${improve.proposals} improvement(s) + ${opportunity.proposals} opportunity(ies). To approve, reject or snooze.`,
+        // A calm note, not a "needs you" card: whether an idea is adopted or built stays the owner's
+        // decision, taken on the Dreams page when there is time (the evening adviser never adopts one).
+        type: 'report',
+        title: `Dreaming: ${total} idea(s) on the Dreams page`,
+        body: `${improve.proposals} improvement(s) + ${opportunity.proposals} opportunity(ies). Nothing is urgent.`,
         anchor: DREAMS_ANCHOR,
         message: daemonMessage('dreams_to_review', { total, improve: improve.proposals, opportunity: opportunity.proposals }),
       });
