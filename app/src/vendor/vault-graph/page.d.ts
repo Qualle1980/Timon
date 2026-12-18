@@ -41,6 +41,9 @@ export interface VaultGraphApi {
   renderer?: { refresh: () => void; kill: () => void };
   placeLogo?: () => void;
   heatBuild?: () => void;
+  /** Rebuilds group colours, legend, logo and heatmap from the current theme and the given folder -> slot map. */
+  setFolderColors?: (map: Record<string, string>) => Record<string, string>;
+  readonly folderColors?: Record<string, string>;
 }
 
 export interface VaultGraphHandle {
