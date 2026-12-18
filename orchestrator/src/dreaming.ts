@@ -424,6 +424,26 @@ async function dreamOpportunity(runId: string, control: DreamPassControl): Promi
 /** Anchor of the "ideas on the Dreams page" note; the review routes close it when the queue is empty. */
 export const DREAMS_ANCHOR = '/dreams';
 
+/**
+ * Leaves the calm "ideas on the Dreams page" note of a finished pass. Older ones of the same kind
+ * are closed first, the "needs you" cards earlier versions raised included: the bell shows the
+ * newest only, not one entry per night (live 2026-12-18: an old action card and a new report side by side).
+ */
+export function postDreamsNote(total: number, improve: number, opportunity: number): void {
+  resolveAnchor(DREAMS_ANCHOR);
+  resolveAnchor(DREAMS_ANCHOR, 'report');
+  dbApi.createNotification({
+    id: randomUUID(),
+    // A calm note, not a "needs you" card: whether an idea is adopted or built stays the owner's
+    // decision, taken on the Dreams page when there is time (the evening adviser never adopts one).
+    type: 'report',
+    title: `Dreaming: ${total} idea(s) on the Dreams page`,
+    body: `${improve} improvement(s) + ${opportunity} opportunity(ies). Nothing is urgent.`,
+    anchor: DREAMS_ANCHOR,
+    message: daemonMessage('dreams_to_review', { total, improve, opportunity }),
+  });
+}
+
 /** The card has nothing left to ask once no track is waiting for a decision. */
 export function closeDreamsCardIfDone(): void {
   if (dbApi.countActiveDreams() === 0) {
@@ -456,18 +476,7 @@ export async function runDreamPassDetailed(control: DreamPassControl = {}): Prom
       else opportunity = await dreamOpportunity(runId, control);
     }
     const total = improve.proposals + opportunity.proposals;
-    if (total > 0) {
-      dbApi.createNotification({
-        id: randomUUID(),
-        // A calm note, not a "needs you" card: whether an idea is adopted or built stays the owner's
-        // decision, taken on the Dreams page when there is time (the evening adviser never adopts one).
-        type: 'report',
-        title: `Dreaming: ${total} idea(s) on the Dreams page`,
-        body: `${improve.proposals} improvement(s) + ${opportunity.proposals} opportunity(ies). Nothing is urgent.`,
-        anchor: DREAMS_ANCHOR,
-        message: daemonMessage('dreams_to_review', { total, improve: improve.proposals, opportunity: opportunity.proposals }),
-      });
-    }
+    if (total > 0) postDreamsNote(total, improve.proposals, opportunity.proposals);
     console.log(`[dream] pass ${runId} finished: ${improve.proposals} improve + ${opportunity.proposals} opportunity`);
     const outcome: DreamOutcome = { busy: false, improve, opportunity, stoppedEarly: stoppedEarly || control.stopped?.() === true };
     if (dreamPassSucceeded(outcome)) markPassSucceeded('dream');
