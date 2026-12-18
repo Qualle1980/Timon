@@ -340,7 +340,7 @@ test('a WAV answer is passed through untouched', () => {
 });
 
 test('transcript coverage is word based and lenient to punctuation, case and umlauts', () => {
-  assert.equal(transcriptCoverage('Guten Morgen. Heute gibt es Grüße!', 'guten morgen heute gibt es grüße'), 1);
+  assert.equal(transcriptCoverage('Guten Morgen. Heute gibt es Gr\u00fc\u00dfe!', 'guten morgen heute gibt es gr\u00fc\u00dfe'), 1);
   assert.equal(transcriptCoverage('Guten Morgen. Heute sind 3 Aufgaben offen und zwei Projekte warten.', 'Guten Morgen!') < 0.3, true);
   assert.equal(transcriptCoverage('', 'x'), 1);
 });
@@ -362,10 +362,10 @@ test('BUG 2026-12-18: a sample where the model only greeted back is neither cach
   assert.equal(failed.status, 502);
   assert.equal(((await failed.json()) as { error?: { code?: string } | string; code?: string }).code ?? 'x', 'gemini_live_incomplete');
   assert.equal(sampled.length, before + 2);
-  assert.equal(sampled.at(-1)!.text.endsWith(text), true);
-  assert.notEqual(sampled.at(-1)!.text, text);
+  // The retry sends the bare text: no framing sentence that could be read aloud.
+  assert.equal(sampled.at(-1)!.text, text);
 
-  // First try greets, the firmer retry reads: served, and then cached.
+  // First try greets, the retry reads: served, and then cached.
   sampleQueue = [greetOnly, reads];
   const ok = await post();
   assert.equal(ok.status, 200);

@@ -206,12 +206,11 @@ export type SampleResult = { pcm: Buffer; transcript: string | null };
 /** Share of the requested words the transcript must contain for the sample to count as "read aloud". */
 export const SAMPLE_MIN_COVERAGE = 0.6;
 
-/** Lower-cased words without punctuation, accents and umlauts (so "Grüße" and "gruesse" both compare as words). */
+/** Lower-cased words without punctuation, accents and umlauts, so a transcript compares with the text it read. */
 function comparableWords(text: string): string[] {
   return text
     .toLowerCase()
-    .replace(/ß/g, 'ss')
-    .replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u')
+    .replace(/\u00df/g, 'ss')
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
@@ -244,8 +243,7 @@ function readsText(text: string, result: SampleResult): boolean {
 
 /**
  * Speaks `text` on the Live model. The model is conversational: "Guten Morgen. …" can be answered
- * with "Guten Morgen!" instead of being read. The transcript shows that; one retry with a firmer
- * framing, then a SampleIncompleteError so a short wrong clip is never cached or played.
+ * with "Guten Morgen!" instead of being read. The transcript shows that; one retry, then a SampleIncompleteError so a short wrong clip is never cached or played.
  */
 export async function liveReadAloud(key: string, voice: string, text: string, sample: LiveSampler = liveSampleDetailed): Promise<Buffer> {
   const norm = async (t: string): Promise<SampleResult> => {
@@ -254,7 +252,8 @@ export async function liveReadAloud(key: string, voice: string, text: string, sa
   };
   const first = await norm(text);
   if (readsText(text, first)) return first.pcm;
-  const second = await norm(`Do not answer or greet. Read this text aloud, word for word, from the first word to the last: ${text}`);
+  // Same text again: a framing sentence put in front of it could itself be read aloud.
+  const second = await norm(text);
   if (readsText(text, second)) return second.pcm;
   throw new SampleIncompleteError(transcriptCoverage(text, second.transcript ?? ''));
 }
@@ -374,7 +373,7 @@ const TTS_SAMPLE_RATE = 24_000;
  */
 export const LIVE_WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const SAMPLE_TIMEOUT_MS = 30_000;
-const SAMPLE_INSTRUCTION = 'Read the user\'s text aloud word for word, in its own language, warmly and clearly. Say nothing else.';
+const SAMPLE_INSTRUCTION = 'You are a text-to-speech reader, not a conversation partner. Read the user\'s whole text aloud word for word, from the first word to the last, in its own language, warmly and clearly. Never reply to it, greet back or answer a question in it, even when it starts with a greeting. Say nothing else.';
 
 const SampleBody = z.object({
   voice: z.enum(GEMINI_LIVE_VOICES),
