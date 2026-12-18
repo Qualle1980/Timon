@@ -1,68 +1,67 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SPEECH_PIECE_MAX, speechPieces } from './briefing-speech';
 
-test('speechPieces keeps every piece within the daemon limit and loses no word', () => {
-  const sentence = 'The backup was written and checked to its end.';
-  const text = Array.from({ length: 20 }, (_, i) => `${i}. ${sentence}`).join(' ');
-  const pieces = speechPieces(text);
-  assert.ok(pieces.length > 1);
-  for (const p of pieces) assert.ok(p.length <= SPEECH_PIECE_MAX, p);
-  assert.equal(pieces.join(' '), text);
-});
+type FakeUtterance = { text: string; lang: string; onend: (() => void) | null; onerror: (() => void) | null };
 
-test('speechPieces cuts at sentence ends when it can', () => {
-  const pieces = speechPieces('First sentence. Second one!', 20);
-  assert.deepEqual(pieces, ['First sentence.', 'Second one!']);
-});
-
-test('speechPieces splits a long sentence between words and a long word hard', () => {
-  const long = 'word '.repeat(60).trim();
-  for (const p of speechPieces(long, 50)) assert.ok(p.length <= 50);
-  const hard = speechPieces('x'.repeat(120), 50);
-  assert.deepEqual(hard.map((p) => p.length), [50, 50, 20]);
-});
-
-test('speechPieces gives nothing for blank text', () => {
-  assert.deepEqual(speechPieces('   \n '), []);
-});
-
-test('a piece that fails half way is read on by the browser speech, not dropped', async () => {
-  const { speakBriefing } = await import('./briefing-speech');
+/** A fake browser speech: records what is spoken and cancelled. */
+function fakeSpeech() {
+  const spoken: FakeUtterance[] = [];
+  let cancels = 0;
   const g = globalThis as Record<string, unknown>;
-  const saved = { fetch: g.fetch, window: g.window, Audio: g.Audio, Utter: g.SpeechSynthesisUtterance };
-  const spoken: string[] = [];
-  let voiceCalls = 0;
-  g.fetch = async (url: string) => {
-    if (String(url).includes('status')) return new Response(JSON.stringify({ enabled: true, hasKey: true, voice: 'Kore' }));
-    voiceCalls += 1;
-    // The first piece is fine; the second one is refused.
-    return voiceCalls === 1 ? new Response(new Blob(['wav'])) : new Response('{}', { status: 502 });
+  const saved = { window: g.window, Utter: g.SpeechSynthesisUtterance };
+  g.window = { speechSynthesis: { cancel: () => { cancels += 1; }, speak: (u: FakeUtterance) => { spoken.push(u); } } };
+  g.SpeechSynthesisUtterance = class { lang = ''; onend = null; onerror = null; constructor(public text: string) {} };
+  return {
+    spoken,
+    cancels: () => cancels,
+    restore: () => { Object.assign(g, { window: saved.window, SpeechSynthesisUtterance: saved.Utter }); },
   };
-  g.window = { speechSynthesis: { cancel() {}, getVoices: () => [], speak: (u: { text: string }) => { spoken.push(u.text); } } };
-  g.SpeechSynthesisUtterance = class { lang = ''; voice = null; onend: unknown; onerror: unknown; constructor(public text: string) {} };
-  g.Audio = class {
-    listeners: Record<string, () => void> = {};
-    addEventListener(name: string, fn: () => void) { this.listeners[name] = fn; }
-    pause() {}
-    play() { queueMicrotask(() => this.listeners.ended?.()); return Promise.resolve(); }
-  };
-  const url = URL as unknown as { createObjectURL: (b: Blob) => string; revokeObjectURL: (u: string) => void };
-  const savedUrl = { c: url.createObjectURL, r: url.revokeObjectURL };
-  url.createObjectURL = () => 'blob:x';
-  url.revokeObjectURL = () => undefined;
+}
+
+test('BUG 2026-12-18: the whole briefing goes to the voice in one utterance, greeting and all', async () => {
+  const { speakBriefing } = await import('./briefing-speech');
+  const fake = fakeSpeech();
   try {
-    const text = `Guten Morgen. ${'Erster Teil mit Worten. '.repeat(7).trim()} Zweiter Teil ${'wird vom Browser gelesen. '.repeat(3).trim()}`;
+    const text = 'Guten Morgen, Boss.  Gestern Abend ist alles erledigt.\nEs gibt 5 Neuigkeiten. Sonst ist nichts offen.';
     const handle = speakBriefing(text, 'de-DE');
-    for (let i = 0; i < 100 && spoken.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
-    assert.equal(voiceCalls >= 2, true, 'a second piece was asked for');
-    assert.equal(spoken.length, 1);
-    assert.match(spoken[0]!, /Zweiter Teil/);
-    assert.doesNotMatch(spoken[0]!, /^Guten Morgen/);
-    handle.stop();
+    assert.equal(fake.spoken.length, 1);
+    assert.equal(fake.spoken[0]!.text, 'Guten Morgen, Boss. Gestern Abend ist alles erledigt. Es gibt 5 Neuigkeiten. Sonst ist nichts offen.');
+    assert.equal(fake.spoken[0]!.lang, 'de-DE');
+    assert.equal(handle.speaking, true);
+    // The end of the utterance, not the end of the first sentence, ends the reading.
+    fake.spoken[0]!.onend?.();
+    assert.equal(handle.speaking, false);
   } finally {
-    Object.assign(g, { fetch: saved.fetch, window: saved.window, Audio: saved.Audio, SpeechSynthesisUtterance: saved.Utter });
-    url.createObjectURL = savedUrl.c;
-    url.revokeObjectURL = savedUrl.r;
+    fake.restore();
+  }
+});
+
+test('stop cancels the reading; a stale handle does not cancel a newer one', async () => {
+  const { speakBriefing } = await import('./briefing-speech');
+  const fake = fakeSpeech();
+  try {
+    const first = speakBriefing('Erster Text.');
+    const second = speakBriefing('Zweiter Text.');
+    const before = fake.cancels();
+    first.stop();
+    assert.equal(fake.cancels(), before, 'the old handle leaves the new reading alone');
+    assert.equal(second.speaking, true);
+    second.stop();
+    assert.equal(fake.cancels(), before + 1);
+    assert.equal(second.speaking, false);
+  } finally {
+    fake.restore();
+  }
+});
+
+test('blank text speaks nothing', async () => {
+  const { speakBriefing } = await import('./briefing-speech');
+  const fake = fakeSpeech();
+  try {
+    const handle = speakBriefing('  \n ');
+    assert.equal(fake.spoken.length, 0);
+    assert.equal(handle.speaking, false);
+  } finally {
+    fake.restore();
   }
 });
