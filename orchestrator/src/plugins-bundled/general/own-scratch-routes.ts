@@ -1,15 +1,21 @@
 /**
  * Own-scratch leftovers: the General lists what it may offer on a path_delete card;
- * the signed-in owner reads the evening notice for Needs you and may dismiss it.
+ * the signed-in owner reads the evening notice for Needs you and may dismiss it,
+ * or move listed leftovers to the Recycle Bin from the morning briefing.
  *
  * Auth:
  * - GET /api/general/own-scratch — General mission token only (same gate as path_delete).
  * - GET/POST /api/own-scratch-leftovers — signed-in superadmin session only; anonymous and
  *   other agents get nothing.
+ * - POST /api/own-scratch-leftovers/trash — same person gate; moves chosen leftover paths
+ *   with the existing Recycle Bin path (`carryOut` / `host/recycle-bin.ts`).
  */
 import type { Router } from 'express';
+import { z } from 'zod';
+import { existsSync } from 'node:fs';
 import { apiError } from '../../api-error.js';
 import { adviserConfigured, leftoverAdviserView } from '../../evening-adviser.js';
+import { carryOut, defaultDeps as defaultPathDeps } from '../../general-path-delete.js';
 import { isGeneralConversation } from '../../general-conversation.js';
 import { mainAgentName } from '../../main-agent.js';
 import { leftoversDetail, listOwnScratchLeftovers } from '../../own-scratch-list.js';
@@ -17,6 +23,7 @@ import {
   dismissLeftoversNotice,
   readLeftoversNotice,
 } from '../../own-scratch-leftovers-store.js';
+import { inspectPath } from '../../path-delete-rules.js';
 import { tokenMission } from '../../delegation-guard.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import {
@@ -27,7 +34,10 @@ import {
   requireAuth,
 } from '../../users/identity.js';
 import { isNonSameOriginMutation } from '../http/auth.js';
-import { existsSync } from 'node:fs';
+
+const TrashBodySchema = z.strictObject({
+  paths: z.array(z.string().min(1).max(4000)).min(1).max(40),
+});
 
 function rejectUnlessGeneralMission(req: Parameters<typeof requireAuth>[0], res: Parameters<typeof requireAuth>[1]): { agent: string; missionId: string } | null {
   const auth = requireAuth(req, res);
@@ -148,5 +158,71 @@ export function registerOwnScratchRoutes(app: Router): void {
     }
     auditRequest(req, 'own_scratch.dismiss', 'current');
     res.json({ dismissed: true });
+  });
+
+  /**
+   * Morning briefing "OK" / per-item trash: move listed leftover paths to the
+   * Recycle Bin with the same rules as the evening adviser (`carryOut`).
+   */
+  app.post('/api/own-scratch-leftovers/trash', async (req, res) => {
+    if (rejectUnlessSessionSuperadmin(req, res)) return;
+    if (isNonSameOriginMutation(req)) {
+      res.status(403).json(apiError('cross_site_refused', 'cross-site request refused'));
+      return;
+    }
+    const body = TrashBodySchema.safeParse(req.body ?? {});
+    if (!body.success) {
+      res.status(400).json(apiError('leftovers_trash_invalid', 'the body takes "paths" (1 to 40 absolute paths)'));
+      return;
+    }
+    const notice = readLeftoversNotice();
+    const allowed = new Set((notice?.entries ?? []).filter((e) => existsSync(e.path)).map((e) => e.path));
+    // Also accept live leftovers the notice has not yet listed (forced briefing, etc.).
+    try {
+      const live = listOwnScratchLeftovers({});
+      for (const e of live.forgotten) if (existsSync(e.path)) allowed.add(e.path);
+    } catch { /* live list is optional; the notice paths still apply */ }
+
+    const wanted = body.data.paths.filter((p) => allowed.has(p));
+    if (wanted.length === 0) {
+      res.status(400).json(apiError('leftovers_trash_none', 'none of the paths are known leftovers still on disk'));
+      return;
+    }
+
+    const workDir = notice?.workDir
+      ?? (() => { try { return listOwnScratchLeftovers({}).workDir; } catch { return null; } })();
+    if (!workDir) {
+      res.status(400).json(apiError('leftovers_trash_no_workdir', 'the General\'s work folder is unknown'));
+      return;
+    }
+
+    const pathDeps = defaultPathDeps();
+    const asking = { ownWorkDir: workDir };
+    const ctx = pathDeps.context(asking);
+    const snapshots = [];
+    const refused: { path: string; reason: string }[] = [];
+    for (const path of wanted) {
+      const seen = inspectPath(path, ctx, pathDeps.disk);
+      if (!seen.ok || !seen.sizeMeasured) {
+        refused.push({ path, reason: !seen.ok ? seen.reason : 'it could not be measured safely' });
+        continue;
+      }
+      snapshots.push(seen.snapshot);
+    }
+    try {
+      const outcome = snapshots.length === 0
+        ? { results: [] as Awaited<ReturnType<typeof carryOut>>['results'] }
+        : await carryOut(snapshots, pathDeps, asking);
+      auditRequest(req, 'own_scratch.trash', `${outcome.results.filter((r) => r.outcome === 'trashed').length}/${wanted.length}`);
+      res.json({
+        results: [
+          ...outcome.results,
+          ...refused.map((r) => ({ path: r.path, outcome: 'refused' as const, detail: r.reason })),
+        ],
+      });
+    } catch (err) {
+      console.error(`[own-scratch] trash failed: ${(err as Error).message}`);
+      if (!res.headersSent) res.status(500).json(apiError('leftovers_trash_failed', 'the leftovers could not be moved to the Recycle Bin'));
+    }
   });
 }

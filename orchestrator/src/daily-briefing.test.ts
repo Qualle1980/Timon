@@ -16,6 +16,7 @@ const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const {
   BRIEFING_LATEST_KEY, briefingDue, briefingSummary, briefingWatchList, collectBriefing, latestBriefing, localDay, runDailyBriefing,
 } = await import('./daily-briefing.js');
+const { getBriefingArchiveByDay, listBriefingArchive, markBriefingSeen, unseenBriefingForDay } = await import('./briefings-store.js');
 const { recentVaultNotes } = await import('./vault-map.js');
 const { registerBriefingRoutes } = await import('./plugins-bundled/general/briefing-routes.js');
 
@@ -158,6 +159,35 @@ test('only a signed-in person reads the briefing; anonymous and token requests a
   assert.equal(ok.status, 200);
   assert.equal(ok.body.enabled, false);
   assert.equal((ok.body.briefing as { day: string }).day, localDay(at(6)));
+});
+
+test('a run writes the archive and archive routes mark seen without deleting', async () => {
+  reset();
+  const made = await runDailyBriefing(at(9), { sources: sources() });
+  assert.ok(made);
+  const archived = getBriefingArchiveByDay(made.day);
+  assert.ok(archived);
+  assert.equal(archived.createdAt, made.createdAt);
+  assert.ok(unseenBriefingForDay(made.day));
+
+  const list = await call({ kind: 'session' }, 'GET', '/api/briefing/archive');
+  assert.equal(list.status, 200);
+  assert.ok(Array.isArray(list.body.items));
+  assert.ok((list.body.items as { day: string }[]).some((i) => i.day === made.day));
+
+  const one = await call({ kind: 'session' }, 'GET', `/api/briefing/archive/${archived.id}`);
+  assert.equal(one.status, 200);
+  assert.equal((one.body.briefing as { day: string }).day, made.day);
+  assert.ok(unseenBriefingForDay(made.day));
+
+  const seen = await call({ kind: 'session' }, 'POST', `/api/briefing/archive/${archived.id}/seen`);
+  assert.equal(seen.status, 200);
+  assert.equal(unseenBriefingForDay(made.day), null);
+  assert.equal(listBriefingArchive({ includeRemoved: true }).some((i) => i.id === archived.id), true);
+
+  markBriefingSeen(archived.id);
+  const refused = await call(null, 'GET', '/api/briefing/archive');
+  assert.equal(refused.status, 403);
 });
 
 test('the releases section is left out while nothing is watched, and says not available when GitHub fails', async () => {

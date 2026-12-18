@@ -1,0 +1,106 @@
+/**
+ * Evening summary for the morning briefing: works with and without the
+ * optional adviser entry lists another worker may add.
+ */
+import './test-home.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { collectWorkdayBriefing, toDeletePairs } from './briefing-workday.js';
+import { createWorkdayRun, saveWorkdayRun } from './workday-end-store.js';
+
+test('toDeletePairs prefers askedEntries, else ask/left leftover notes', () => {
+  const fromList = toDeletePairs({
+    askedEntries: [{ path: 'D:\\a\\tmp\\x', name: 'x', bytes: 10, reasonDe: 'altes Testzeug' }],
+    entries: [{ kind: 'leftover', decision: 'ask', label: 'ignored', reason: 'old' }],
+  });
+  assert.equal(fromList.length, 1);
+  assert.equal(fromList[0]!.structured.type, 'workday_to_delete');
+  assert.equal(fromList[0]!.structured.name, 'x');
+  assert.match(fromList[0]!.text, /altes Testzeug/);
+
+  const fromNotes = toDeletePairs({
+    entries: [
+      { kind: 'leftover', decision: 'ask', label: 'edit1.mjs', reason: 'maybe keep', labelDe: 'edit1.mjs', reasonDe: 'vielleicht behalten' },
+      { kind: 'leftover', decision: 'trash', label: 'gone', reason: 'trash' },
+      { kind: 'rule', decision: 'ask', label: 'rule', reason: 'delicate' },
+    ],
+  });
+  assert.equal(fromNotes.length, 1);
+  assert.equal(fromNotes[0]!.structured.type, 'workday_to_delete');
+  assert.match(fromNotes[0]!.text, /vielleicht behalten/);
+});
+
+test('toDeletePairs reads the adviser\'s askedEntries notes: label as name, rule questions left out', () => {
+  const pairs = toDeletePairs({
+    askedEntries: [
+      { kind: 'leftover', decision: 'ask', label: 'Rechnungen.pdf', reason: 'may be the owner\'s', reasonDe: 'Könnte dein Dokument sein.' },
+      { kind: 'rule', decision: 'ask', label: 'Ask before every deletion', reason: 'delicate', proposalId: 7 },
+    ],
+  });
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0]!.structured.type, 'workday_to_delete');
+  assert.equal(pairs[0]!.structured.name, 'Rechnungen.pdf');
+  assert.match(pairs[0]!.text, /Könnte dein Dokument sein/);
+});
+
+test('collectWorkdayBriefing builds workday and to_delete from a finished run', () => {
+  const run = createWorkdayRun({ probe: true, startedAt: new Date('2026-12-17T18:00:00').toISOString(), deadlineAt: new Date('2026-12-17T20:00:00').toISOString() });
+  const step = (id: string, state: string, detail: string, result?: object) => {
+    const s = run.steps.find((x) => x.id === id)!;
+    s.state = state as typeof s.state;
+    s.detail = detail;
+    s.startedAt = run.startedAt;
+    s.endedAt = '2026-12-17T18:30:00.000Z';
+    if (result) s.result = result as typeof s.result;
+  };
+  step('missions', 'done', '2 stopped');
+  step('unsaved', 'done', '1 project', {
+    unsaved: {
+      checked: 1, clean: 0, unreadable: 0, noRemote: 0,
+      projects: [{ slug: 'demo', state: 'unsaved', uncommitted: 3, unpushed: 1, noRemote: false }],
+    },
+  });
+  step('news', 'done', '1 proposal', {
+    news: {
+      repos: 1, releases: 1,
+      proposals: [{ repo: 'ai-timon/timon', tag: 'v1', title: 'Faster boot', why: 'helps cold start', effort: 'small', url: 'https://github.com/ai-timon/timon/releases/tag/v1' }],
+    },
+  });
+  step('adviser', 'done', 'leftovers decided', {
+    adviser: {
+      rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
+      leftovers: { trashed: 1, left: 0, asked: 1, unchecked: 0 },
+      ideas: { dropped: 0, kept: 0 },
+      asked: 1,
+      waitingRules: 0,
+      entries: [
+        { kind: 'leftover', decision: 'trash', label: 'old.tmp', reason: 'scratch leftover' },
+        { kind: 'leftover', decision: 'ask', label: 'keep-me', reason: 'looks like an export', reasonDe: 'sieht aus wie ein Export' },
+      ],
+      trashedEntries: [{ path: 'D:\\w\\cache\\tmp\\old.tmp', name: 'old.tmp', bytes: 4 }],
+      askedEntries: [{ path: 'D:\\w\\cache\\tmp\\keep-me', name: 'keep-me', bytes: 8, reasonDe: 'sieht aus wie ein Export' }],
+    },
+  });
+  step('backup', 'done', 'archive written');
+  step('backup-check', 'done', 'quick_check ok');
+  run.state = 'ready';
+  run.endedAt = '2026-12-17T18:40:00.000Z';
+  saveWorkdayRun(run);
+
+  const { workday, toDelete } = collectWorkdayBriefing(Date.parse('2026-12-17T00:00:00Z'));
+  assert.ok(workday);
+  assert.ok(workday.structuredItems.some((i) => i.type === 'workday_trashed' && i.name === 'old.tmp' && i.important));
+  assert.ok(workday.structuredItems.some((i) => i.type === 'workday_unsaved' && i.slug === 'demo' && i.important));
+  assert.ok(workday.structuredItems.some((i) => i.type === 'workday_news' && i.title === 'Faster boot'));
+  assert.ok(workday.structuredItems.some((i) => i.type === 'workday_backup' && i.detail.includes('archive')));
+  assert.ok(toDelete);
+  assert.equal(toDelete.count, 1);
+  assert.equal(toDelete.structuredItems[0]?.type, 'workday_to_delete');
+  assert.equal(toDelete.structuredItems[0]?.important, true);
+});
+
+test('collectWorkdayBriefing returns null when there is no finished run in range', () => {
+  const { workday, toDelete } = collectWorkdayBriefing(Date.now() + 86_400_000);
+  assert.equal(workday, null);
+  assert.equal(toDelete, null);
+});
