@@ -676,6 +676,7 @@
     "gemini_live_bad_key": "Google refused the key of Gemini Live.",
     "gemini_live_rate_limited": "Google is limiting requests: try again in a moment.",
     "gemini_live_refused": "Google refused the voice token (HTTP {status}).",
+    "gemini_live_incomplete": "The voice did not read the whole text aloud.",
     "gemini_live_no_token": "Google returned no voice token.",
     "gemini_live_sample_invalid": "The voice sample needs one of the listed voices and a short sentence.",
     "gemini_live_no_audio": "Google returned no audio for the voice sample.",

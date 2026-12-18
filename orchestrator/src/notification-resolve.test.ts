@@ -103,6 +103,24 @@ test('the dreams note is a calm report, not a needs-you card, and closes with th
   assert.equal(active(note.id), false);
 });
 
+test('BUG 2026-12-18: a new dreams note replaces the older ones, an old needs-you card included', async () => {
+  const { postDreamsNote, DREAMS_ANCHOR } = await import('./dreaming.js');
+  const old = createNotification({ type: 'action_required', title: 'Dreaming: 7 tracks', anchor: DREAMS_ANCHOR })!;
+  const olderReport = createNotification({ type: 'report', title: 'Dreaming: 3 idea(s) on the Dreams page', anchor: DREAMS_ANCHOR })!;
+  const other = createNotification({ type: 'action_required', title: 'Something else', anchor: '/elsewhere' })!;
+  postDreamsNote(7, 4, 3);
+  assert.equal(active(old.id), false, 'the old needs-you card is closed');
+  assert.equal(active(olderReport.id), false, 'the older report is closed');
+  assert.equal(active(other.id), true, 'other anchors are untouched');
+  const open = dbApi.listActiveNotificationsByAnchorPrefix(DREAMS_ANCHOR, 'report');
+  assert.equal(open.length, 1);
+  assert.match(open[0]!.title, /7 idea/);
+  postDreamsNote(2, 1, 1);
+  const again = dbApi.listActiveNotificationsByAnchorPrefix(DREAMS_ANCHOR, 'report');
+  assert.equal(again.length, 1, 'only the newest shows');
+  assert.match(again[0]!.title, /2 idea/);
+});
+
 test('an agent card closes on the human reply in its mission, never on an agent message', async () => {
   const { bus } = await import('./bus.js');
   const { startNotificationResolver } = await import('./notifications.js');

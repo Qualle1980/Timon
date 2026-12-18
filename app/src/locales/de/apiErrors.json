@@ -674,6 +674,7 @@
     "gemini_live_bad_key": "Google hat den Schlüssel von Gemini Live abgelehnt.",
     "gemini_live_rate_limited": "Google begrenzt gerade die Anfragen: Versuche es gleich erneut.",
     "gemini_live_refused": "Google hat das Sprach-Token abgelehnt (HTTP {status}).",
+    "gemini_live_incomplete": "Die Stimme hat den Text nicht ganz vorgelesen.",
     "gemini_live_no_token": "Google hat kein Sprach-Token zurückgegeben.",
     "gemini_live_sample_invalid": "Die Hörprobe braucht eine der angebotenen Stimmen und einen kurzen Satz.",
     "gemini_live_no_audio": "Google hat für die Hörprobe kein Audio geliefert.",

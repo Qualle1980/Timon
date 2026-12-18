@@ -165,8 +165,12 @@ export function speakBriefing(text: string, lang: string = 'de-DE'): SpeechHandl
           spoken += 1;
         }
       } catch {
-        // Nothing spoken yet: the browser's speech reads it instead. Mid-way: stop quietly.
-        if (spoken === 0 && !state.stopped) { speakWithBrowser(text, lang, state); return; }
+        // A piece failed (Gemini refused, did not read the whole piece, or playback broke): the browser's
+        // speech reads everything not yet spoken, so the reading never stops silently half way.
+        if (!state.stopped) {
+          const rest = pieces.slice(spoken).join(' ');
+          if (rest) { speakWithBrowser(rest, lang, state); return; }
+        }
       }
       state.speaking = false;
       return;

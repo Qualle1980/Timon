@@ -12,6 +12,7 @@ import type {
   VaultGraphHandle,
 } from '@/vendor/vault-graph/page';
 import '@/vendor/vault-graph/page.css';
+import { repaintGraph, waitForGraphStyles } from './brain-disc-paint';
 import { responseErrorMessage } from '@/lib/api-error';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { getLocale, t } from '@/lib/i18n';
@@ -63,18 +64,6 @@ function applyTheme(root: HTMLElement, theme: string | undefined): void {
     if (channels?.length === 3) root.style.setProperty(local, '#' + channels.map((n) => Math.round(Number(n)).toString(16).padStart(2, '0')).join(''));
   }
   probe.remove();
-}
-
-function repaint(api: VaultGraphApi | null): void {
-  if (!api) return;
-  try {
-    api.readTheme();
-    api.renderer?.refresh();
-    api.placeLogo?.();
-    api.heatBuild?.();
-  } catch {
-    /* mount not ready yet */
-  }
 }
 
 // `handle.destroy()`, not `api.renderer.kill()`: killing the renderer left every rAF
@@ -183,6 +172,9 @@ export default function BrainDisc() {
     applyTheme(page, themeRef.current);
     host.appendChild(page);
     pageRef.current = page;
+    // First visit after a start or an update: the stylesheet may not be applied yet.
+    await waitForGraphStyles(page);
+    if (gen !== generation.current) return;
 
     const g = graphology.default as { Graph?: unknown } & object;
     const s = sigmaNs.default as { Sigma?: unknown; rendering?: Record<string, unknown> };
@@ -213,7 +205,7 @@ export default function BrainDisc() {
     handleRef.current = handle;
     cancelReadyRef.current = waitReady(handle, (api) => {
       applyTheme(page, themeRef.current);
-      repaint(api);
+      repaintGraph(api);
     });
   }, []);
 
@@ -272,7 +264,7 @@ export default function BrainDisc() {
       const page = pageRef.current;
       if (!page) return;
       applyTheme(page, resolvedTheme);
-      repaint(handleRef.current?.api ?? null);
+      repaintGraph(handleRef.current?.api ?? null);
     };
     sync();
     window.addEventListener('timon:theme-painted', sync);
