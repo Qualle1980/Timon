@@ -17,7 +17,12 @@ export type BriefingSpeech = {
   stop: () => void;
 };
 
-export function useBriefingSpeech(spoken: string): BriefingSpeech {
+/**
+ * `prefetch` warms the voice while the text is on screen. Only the morning card does: it is shown
+ * once a day to be read aloud. The archive and the always-mounted cockpit widget fetch the voice on
+ * the click, so a visit to the cockpit never spends a voice call nobody asked for.
+ */
+export function useBriefingSpeech(spoken: string, { prefetch = false }: { prefetch?: boolean } = {}): BriefingSpeech {
   const [speaking, setSpeaking] = useState(false);
   const handleRef = useRef<SpeechHandle | null>(null);
   const tickRef = useRef<number | null>(null);
@@ -33,10 +38,10 @@ export function useBriefingSpeech(spoken: string): BriefingSpeech {
   useEffect(() => stop, [spoken, stop]);
 
   useEffect(() => {
-    if (!spoken || !speechSupported()) return undefined;
+    if (!prefetch || !spoken || !speechSupported()) return undefined;
     prefetchBriefingSpeech(spoken);
     return () => { clearBriefingSpeechPrefetch(); };
-  }, [spoken]);
+  }, [spoken, prefetch]);
 
   const toggle = useCallback(() => {
     if (handleRef.current) { stop(); return; }

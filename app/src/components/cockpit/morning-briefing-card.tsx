@@ -115,7 +115,7 @@ export function MorningBriefingCard(): ReactElement | null {
     [row, deleteItems],
   );
 
-  const speech = useBriefingSpeech(spoken);
+  const speech = useBriefingSpeech(spoken, { prefetch: true });
 
   async function markSeen(): Promise<void> {
     if (!row) return;
