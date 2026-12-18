@@ -96,6 +96,13 @@ test('the dreams card closes only when no track is left to review', async () => 
   assert.equal(active(card.id), false);
 });
 
+test('the dreams note is a calm report, not a needs-you card, and closes with the queue', async () => {
+  const { closeDreamsCardIfDone, DREAMS_ANCHOR } = await import('./dreaming.js');
+  const note = createNotification({ type: 'report', title: 'Dreaming: 1 idea(s) on the Dreams page', anchor: DREAMS_ANCHOR })!;
+  closeDreamsCardIfDone();
+  assert.equal(active(note.id), false);
+});
+
 test('an agent card closes on the human reply in its mission, never on an agent message', async () => {
   const { bus } = await import('./bus.js');
   const { startNotificationResolver } = await import('./notifications.js');

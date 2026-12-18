@@ -276,8 +276,8 @@
       "body": "{error}"
     },
     "dreams_to_review": {
-      "title": "Dreaming: {total, plural, one {# track} other {# tracks}} to review",
-      "body": "{improve, plural, one {# improvement} other {# improvements}} + {opportunity, plural, one {# opportunity} other {# opportunities}}. To approve, reject or snooze."
+      "title": "Dreaming: {total, plural, one {# idea} other {# ideas}} on the Dreams page",
+      "body": "{improve, plural, one {# improvement} other {# improvements}} + {opportunity, plural, one {# opportunity} other {# opportunities}}. Nothing is urgent."
     },
     "workflow_script_not_run": {
       "title": "Script not run: {name}"

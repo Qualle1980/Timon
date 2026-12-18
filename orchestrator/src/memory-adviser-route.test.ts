@@ -93,7 +93,8 @@ test('the list says which proposals wait for the adviser or were handed to the p
   const byAgent = dbApi.insertProposal({ scope: 'agent', agent: 'adv.coder', kind: 'pitfall', text: 'An agent proposed this.', source: 'mission' });
   await A.runEveningAdviser({ stopped: () => false }, {
     agent: () => 'coder', model: () => 'test-model',
-    askModel: async (ask) => JSON.stringify({ decisions: [...ask.message.matchAll(/^- \[([^\]]+)\]/gm)].map((m) => ({ id: m[1], decision: 'adopt', reason: 'right' })) }),
+    // The changed wording is judged delicate by the model: a change is decided like a new rule.
+    askModel: async (ask) => JSON.stringify({ decisions: [...ask.message.matchAll(/^- \[([^\]]+)\](.*)$/gm)].map((m) => ({ id: m[1], decision: m[2]!.includes('changed wording') ? 'ask' : 'adopt', reason: 'right' })) }),
     listLeftovers: () => ({ workDir: null, listedAt: 0, entries: [], forgotten: [], forgottenCount: 0, forgottenBytes: 0, recentCount: 0, truncated: false, undecidedCount: 0 }),
   });
   const r = await call('GET', '/api/memory/adviser', person);

@@ -245,6 +245,7 @@
         "detailTitle": "Briefing of {day}",
         "removedBadge": "removed from list",
         "unseenBadge": "unread",
+        "summaryEmpty": "Nothing to report",
         "close": "Close"
       }
     },

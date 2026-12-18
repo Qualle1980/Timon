@@ -8,6 +8,7 @@
  * person is the live "Needs you" inbox's, not the briefing's.
  */
 
+import { BriefingSpeakButton } from '@/components/cockpit/briefing-speak-button';
 import { useChatRail } from '@/components/chat/chat-rails';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
@@ -205,7 +206,7 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
     <Tile
       title={t('cockpit.briefing.title')}
       subtitle={briefing?.day ?? null}
-      actions={<span className="flex items-center gap-1">{refreshButton}{handle}</span>}
+      actions={<span className="flex items-center gap-1">{briefing ? <BriefingSpeakButton briefing={briefing} className="pointer-events-auto h-6 px-2 text-[11px]" /> : null}{refreshButton}{handle}</span>}
       className={className}
       bodyClassName="p-3"
     >

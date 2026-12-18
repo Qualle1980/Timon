@@ -274,8 +274,8 @@
       "body": "{error}"
     },
     "dreams_to_review": {
-      "title": "Träumen: {total, plural, one {# Spur} other {# Spuren}} zu prüfen",
-      "body": "{improve, plural, one {# Verbesserung} other {# Verbesserungen}} + {opportunity, plural, one {# Gelegenheit} other {# Gelegenheiten}}. Zum Bestätigen, Ablehnen oder Zurückstellen."
+      "title": "Träumen: {total, plural, one {# Idee} other {# Ideen}} auf der Träume-Seite",
+      "body": "{improve, plural, one {# Verbesserung} other {# Verbesserungen}} + {opportunity, plural, one {# Gelegenheit} other {# Gelegenheiten}}. Nichts davon eilt."
     },
     "workflow_script_not_run": {
       "title": "Skript nicht ausgeführt: {name}"

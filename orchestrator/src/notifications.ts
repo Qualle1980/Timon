@@ -192,12 +192,12 @@ function publishChanged(ownerUserId?: string | null): void {
  * dealt with (a dream queue emptied, a plugin approved): the dismiss, the
  * system notification on the devices, and the signal to the centres.
  */
-export function resolveAnchor(anchor: string): number {
-  const dismissed = dbApi.dismissNotificationsByAnchor(anchor, 'action_required');
+export function resolveAnchor(anchor: string, type: NotificationType = 'action_required'): number {
+  const dismissed = dbApi.dismissNotificationsByAnchor(anchor, type);
   if (dismissed > 0) {
     closePushForAnchor(anchor);
     publishChanged();
-    console.log(`[notifications] ${dismissed} action_required auto-dismissed (${anchor} handled)`);
+    console.log(`[notifications] ${dismissed} ${type} auto-dismissed (${anchor} handled)`);
   }
   return dismissed;
 }

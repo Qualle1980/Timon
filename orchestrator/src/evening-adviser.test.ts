@@ -115,19 +115,33 @@ test('a rule the person took back is not adopted again, however often it is prop
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM memory_rules`).get() as { n: number }).n, 0, 'no rule came back');
 });
 
-test('what changes, replaces or lowers a rule is always the person\'s, whatever the model says', async () => {
+test('a change of an existing rule is decided like a new one: adopted when safe, asked only when delicate', async () => {
   const target = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'Old wording of a rule.', source: 'manual', trust: 'person' });
+  const other = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'Another old rule.', source: 'manual', trust: 'person' });
   const merge = propose('A refined wording of a rule.', { action: 'merge', targetRuleId: target });
-  const supersede = propose('A replacement of a rule.', { action: 'supersede', targetRuleId: target });
-  const { asked, result } = await evening(() => 'adopt');
-  assert.equal(asked.length, 1, 'the same batch translates existing rule changes');
-  assert.equal(statusOf(merge), 'pending');
+  const supersede = propose('A replacement of a rule that stays careful.', { action: 'supersede', targetRuleId: other });
+  const { result } = await evening((id) => id === `p${merge}`
+    ? { decision: 'adopt', reason: 'clearer, same effect' }
+    : { decision: 'ask', reason: 'weakens a review', reason_de: 'Schw\u00e4cht eine Pr\u00fcfung.' });
+  assert.equal(statusOf(merge), 'accepted');
+  assert.equal(dbApi.getRule(target)!.text, 'A refined wording of a rule.');
   assert.equal(statusOf(supersede), 'pending');
-  assert.equal(result.result!.rules.asked, 2);
-  assert.equal(result.result!.asked, 2);
-  assert.equal(dbApi.getRule(target)!.text, 'Old wording of a rule.');
-  const p = dbApi.getProposal(merge)!;
-  assert.equal(A.proposalAdviserView(p, now()), 'ask', 'a card for the person');
+  assert.equal(result.result!.rules.adopted, 1);
+  assert.equal(result.result!.rules.asked, 1);
+  assert.equal(A.proposalAdviserView(dbApi.getProposal(supersede)!, now()), 'ask', 'a card for the person');
+});
+
+test('an old forced "ask" is looked at once more, and no longer shows as a card meanwhile', async () => {
+  const target = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'Poll CI without a limit.', source: 'manual', trust: 'person' });
+  const id = propose('Wait for CI at most three minutes.', { action: 'merge', targetRuleId: target });
+  db.prepare(`UPDATE memory_proposals SET text_de = 'x' WHERE id = ?`).run(id);
+  db.prepare(`INSERT INTO adviser_decisions (day, kind, subject, decision, reason, reason_de, model, at) VALUES (?, 'rule', ?, 'ask', ?, ?, 'old', ?)`)
+    .run(new Date(now()).toISOString().slice(0, 10), String(id), 'it changes, replaces or lowers a rule that exists', 'Alt.', now());
+  assert.equal(A.proposalAdviserView(dbApi.getProposal(id)!, now()), 'waiting', 'not a card while the next look is due');
+  assert.equal(A.proposalAdviserReasonDe(id), null);
+  const { asked } = await evening(() => ({ decision: 'adopt', reason: 'safe' }));
+  assert.equal(asked.length, 1, 'the model looks at it again');
+  assert.equal(statusOf(id), 'accepted');
 });
 
 test('an answer that names a proposal the model was not shown changes nothing', async () => {

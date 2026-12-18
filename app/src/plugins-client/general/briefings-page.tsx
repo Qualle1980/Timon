@@ -6,13 +6,14 @@
  */
 import Link from 'next/link';
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { BriefingSpeakButton } from '@/components/cockpit/briefing-speak-button';
 import { Button } from '@/components/ui/button';
 import {
   MORNING_SECTION_KEYS,
   type ArchiveBriefing,
   type ArchiveListItem,
 } from '@/lib/briefing';
-import { sectionLabel, sectionLines } from '@/lib/briefing-lines';
+import { archiveSummaryText, sectionLabel, sectionLines } from '@/lib/briefing-lines';
 import { t } from '@/lib/i18n';
 import { formatDate, formatTime } from '@/lib/intl';
 
@@ -28,6 +29,7 @@ function BriefingDetail({ row }: { row: ArchiveBriefing }): ReactElement {
         {row.removedFromListAt != null ? (
           <span className="text-xs text-muted-foreground">{t('cockpit.briefing.archive.removedBadge')}</span>
         ) : null}
+        <BriefingSpeakButton briefing={row.briefing} className="ml-auto" />
       </div>
       {MORNING_SECTION_KEYS.map((key) => {
         const section = byKey.get(key);
@@ -137,7 +139,7 @@ export function BriefingsPage(): ReactElement {
                     <span className="text-xs font-semibold text-primary">{t('cockpit.briefing.archive.unseenBadge')}</span>
                   ) : null}
                 </span>
-                <span className="text-xs text-muted-foreground">{item.summary}</span>
+                <span className="text-xs text-muted-foreground">{archiveSummaryText(item.summary)}</span>
               </button>
             </li>
           ))}

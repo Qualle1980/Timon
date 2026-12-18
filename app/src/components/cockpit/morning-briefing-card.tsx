@@ -7,7 +7,7 @@
  * leftovers to the Recycle Bin through /api/ui/own-scratch-leftovers/trash.
  */
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   MORNING_SECTION_KEYS,
@@ -18,8 +18,8 @@ import {
 } from '@/lib/briefing';
 import { sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
 import { briefingSpokenSummary } from '@/lib/briefing-spoken';
-import { clearBriefingSpeechPrefetch, prefetchBriefingSpeech, speakBriefing, speechSupported, type SpeechHandle } from '@/lib/briefing-speech';
-import { getLocale, t } from '@/lib/i18n';
+import { t } from '@/lib/i18n';
+import { useBriefingSpeech } from '@/lib/use-briefing-speech';
 
 const BOX_CLASS = 'fixed inset-4 z-40 mx-auto flex max-h-[calc(100dvh-2rem)] max-w-3xl flex-col rounded-2xl border border-primary/60 bg-card p-5 shadow-lg sm:inset-x-auto sm:right-6 sm:top-6 sm:bottom-6';
 
@@ -72,9 +72,7 @@ function LineView({ line }: { line: BriefingLine }): ReactElement {
 export function MorningBriefingCard(): ReactElement | null {
   const [row, setRow] = useState<ArchiveBriefing | null>(null);
   const [busy, setBusy] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
   const [trashError, setTrashError] = useState<string | null>(null);
-  const speechRef = useRef<SpeechHandle | null>(null);
   const deleteItems = useMemo(() => (row ? toDeleteItems(row.briefing) : []), [row]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
@@ -96,7 +94,6 @@ export function MorningBriefingCard(): ReactElement | null {
 
   useEffect(() => {
     void load();
-    return () => { speechRef.current?.stop(); };
   }, [load]);
 
   const sections = useMemo(() => {
@@ -118,18 +115,12 @@ export function MorningBriefingCard(): ReactElement | null {
     [row, deleteItems],
   );
 
-  // Warm the voice while the card is open so "Read aloud" starts almost at once.
-  useEffect(() => {
-    if (!spoken || !speechSupported()) return undefined;
-    prefetchBriefingSpeech(spoken);
-    return () => { clearBriefingSpeechPrefetch(); };
-  }, [spoken]);
+  const speech = useBriefingSpeech(spoken, { prefetch: true });
 
   async function markSeen(): Promise<void> {
     if (!row) return;
     setBusy(true);
-    speechRef.current?.stop();
-    setSpeaking(false);
+    speech.stop();
     try {
       await fetch(`/api/ui/briefing/archive/${encodeURIComponent(row.id)}/seen`, {
         method: 'POST',
@@ -145,8 +136,7 @@ export function MorningBriefingCard(): ReactElement | null {
   async function removeFromList(): Promise<void> {
     if (!row) return;
     setBusy(true);
-    speechRef.current?.stop();
-    setSpeaking(false);
+    speech.stop();
     try {
       await fetch(`/api/ui/briefing/archive/${encodeURIComponent(row.id)}/remove`, {
         method: 'POST',
@@ -188,26 +178,6 @@ export function MorningBriefingCard(): ReactElement | null {
     } finally {
       setBusy(false);
     }
-  }
-
-  function toggleSpeak(): void {
-    if (speaking) {
-      speechRef.current?.stop();
-      setSpeaking(false);
-      return;
-    }
-    if (!speechSupported()) return;
-    const locale = getLocale();
-    const lang = locale.toLowerCase().startsWith('de') ? 'de-DE' : locale;
-    const handle = speakBriefing(spoken, lang);
-    speechRef.current = handle;
-    setSpeaking(true);
-    const tick = window.setInterval(() => {
-      if (!handle.speaking) {
-        window.clearInterval(tick);
-        setSpeaking(false);
-      }
-    }, 400);
   }
 
   if (!row) return null;
@@ -279,9 +249,9 @@ export function MorningBriefingCard(): ReactElement | null {
       </div>
 
       <div className="mt-4 flex shrink-0 flex-wrap gap-2">
-        {speechSupported() ? (
-          <Button type="button" variant="secondary" size="sm" onClick={toggleSpeak} data-testid="briefing-speak">
-            {speaking ? t('cockpit.briefing.morning.speakStop') : t('cockpit.briefing.morning.speak')}
+        {speech.supported ? (
+          <Button type="button" variant="secondary" size="sm" onClick={speech.toggle} data-testid="briefing-speak">
+            {speech.speaking ? t('cockpit.briefing.morning.speakStop') : t('cockpit.briefing.morning.speak')}
           </Button>
         ) : null}
         <Button type="button" size="sm" disabled={busy} onClick={() => { void markSeen(); }} data-testid="briefing-seen">
