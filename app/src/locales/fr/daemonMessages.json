@@ -274,8 +274,8 @@
       "body": "{error}"
     },
     "dreams_to_review": {
-      "title": "Rêverie : {total, plural, one {# piste} other {# pistes}} à examiner",
-      "body": "{improve, plural, one {# amélioration} other {# améliorations}} + {opportunity, plural, one {# opportunité} other {# opportunités}}. À approuver, rejeter ou reporter."
+      "title": "Rêverie : {total, plural, one {# idée} other {# idées}} sur la page Rêves",
+      "body": "{improve, plural, one {# amélioration} other {# améliorations}} + {opportunity, plural, one {# opportunité} other {# opportunités}}. Rien n’est urgent."
     },
     "workflow_script_not_run": {
       "title": "Script non exécuté : {name}"

@@ -143,6 +143,19 @@ export function sectionLabel(key: string): string {
   }
 }
 
+/**
+ * The archive list's one-line summary (`approvals:10 · continue:2`, written in English keys by the
+ * daemon) with the section names the person reads everywhere else.
+ */
+export function archiveSummaryText(summary: string): string {
+  const parts = summary.split(' · ').map((part) => {
+    const m = /^([a-z_]+):(\d+)$/.exec(part);
+    return m ? `${sectionLabel(m[1]!)} ${m[2]}` : null;
+  });
+  if (parts.length === 0 || parts.some((p) => p === null)) return summary === 'empty' ? t('cockpit.briefing.archive.summaryEmpty') : summary;
+  return parts.join(' · ');
+}
+
 /** Plain text for speechSynthesis: section titles and lines. */
 export function briefingSpeechText(sections: { key: string; lines: BriefingLine[] }[]): string {
   return sections

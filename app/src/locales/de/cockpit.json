@@ -250,6 +250,7 @@
         "detailTitle": "Briefing vom {day}",
         "removedBadge": "aus der Liste entfernt",
         "unseenBadge": "ungelesen",
+        "summaryEmpty": "Nichts zu berichten",
         "close": "Schließen"
       }
     },
