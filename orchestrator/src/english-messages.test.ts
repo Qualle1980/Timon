@@ -100,6 +100,19 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment: 'Einschätzung',
     why: "the General's German estimate line label that the Jobs forecast must recognise in a worker brief",
   },
+  ...[
+    'Der Vorschlag \u00e4ndert, ersetzt oder lockert eine bestehende Regel.',
+    'Der Text enth\u00e4lt ein Geheimnis.',
+    'Sie haben diese Regel bereits zur\u00fcckgenommen.',
+    'Die Annahme k\u00f6nnte eine Regel, Pr\u00fcfung oder Genehmigung umgehen.',
+    'Seit mehr als einem Tag unver\u00e4ndert und keinem registrierten Arbeitsprojekt zugeordnet.',
+    'Der Eintrag k\u00f6nnte ein pers\u00f6nliches Dokument oder ein Export sein.',
+    'Der alte tempor\u00e4re Eintrag wurde in den Papierkorb verschoben.',
+  ].map((fragment) => ({
+    file: 'evening-adviser.ts',
+    fragment,
+    why: 'German reasons shown alongside the English reasons in the evening report and approval cards',
+  })),
   ...['ä', 'ö', 'ü', 'für', 'über'].map((fragment) => ({
     file: 'vault-note-meta.ts',
     fragment,

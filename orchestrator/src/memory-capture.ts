@@ -194,6 +194,7 @@ async function captureLocked(
   if (chat) {
     const part = await readNewPart(missionId, captureMark(missionId));
     // Under the minimum the mark stays: the next trigger reads this part again with what came after.
+    if (part.people === 0) return 'nothing_new';
     if (part.people < MIN_USER_TURNS) return 'too_few';
     transcript = part.transcript;
     upto = part.upto;

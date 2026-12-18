@@ -75,13 +75,25 @@ export type NewsResult = {
 export const NEWS_PROPOSALS_MAX = 5;
 
 /** What the evening adviser decided: counts per kind and the decisions with their reasons (`evening-adviser.ts`). */
+export type AdviserStepEntry = {
+  kind: 'rule' | 'leftover' | 'idea';
+  decision: string;
+  label: string;
+  reason: string;
+  labelDe?: string | undefined;
+  reasonDe?: string | undefined;
+  proposalId?: number;
+};
+
 export type AdviserStepSummary = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
   leftovers: { trashed: number; left: number; asked: number; unchecked: number };
   ideas: { dropped: number; kept: number };
   asked: number;
   waitingRules: number;
-  entries: ReadonlyArray<{ kind: 'rule' | 'leftover' | 'idea'; decision: string; label: string; reason: string }>;
+  entries: ReadonlyArray<AdviserStepEntry>;
+  askedEntries?: ReadonlyArray<AdviserStepEntry>;
+  trashedEntries?: ReadonlyArray<{ path: string; name: string; bytes: number }>;
 };
 
 export const ADVISER_ENTRIES_MAX = 60;
