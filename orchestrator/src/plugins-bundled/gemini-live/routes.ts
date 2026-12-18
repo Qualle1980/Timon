@@ -198,14 +198,73 @@ function isKeyRefusal(statusCode: number, body: GoogleError): boolean {
 
 export type LiveFetch = (url: string, init: RequestInit) => Promise<globalThis.Response>;
 /** Speaks `text` with `voice` on the Live model; resolves with 24 kHz 16-bit mono PCM. */
-export type LiveSampler = (key: string, voice: string, text: string) => Promise<Buffer>;
+export type LiveSampler = (key: string, voice: string, text: string) => Promise<Buffer | SampleResult>;
+
+/** What a Live sample session produced: the audio and what the model says it spoke (null: no transcription came). */
+export type SampleResult = { pcm: Buffer; transcript: string | null };
+
+/** Share of the requested words the transcript must contain for the sample to count as "read aloud". */
+export const SAMPLE_MIN_COVERAGE = 0.6;
+
+/** Lower-cased words without punctuation, accents and umlauts (so "Grüße" and "gruesse" both compare as words). */
+function comparableWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/ß/g, 'ss')
+    .replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** How much of `requested` the `transcript` covers, 0..1, by words and lenient to punctuation, case and umlauts. */
+export function transcriptCoverage(requested: string, transcript: string): number {
+  const wanted = comparableWords(requested);
+  if (wanted.length === 0) return 1;
+  const heard = new Map<string, number>();
+  for (const w of comparableWords(transcript)) heard.set(w, (heard.get(w) ?? 0) + 1);
+  let hit = 0;
+  for (const w of wanted) {
+    const n = heard.get(w) ?? 0;
+    if (n > 0) { hit += 1; heard.set(w, n - 1); }
+  }
+  return hit / wanted.length;
+}
+
+/** The sample did not read the requested text (the model answered instead of reading it). */
+export class SampleIncompleteError extends Error {
+  constructor(readonly coverage: number) { super(`voice sample covers only ${Math.round(coverage * 100)}% of the text`); }
+}
+
+/** Whether a sample's transcript shows it read the text; no transcript means nothing to judge by. */
+function readsText(text: string, result: SampleResult): boolean {
+  if (result.transcript === null) return true;
+  return transcriptCoverage(text, result.transcript) >= SAMPLE_MIN_COVERAGE;
+}
+
+/**
+ * Speaks `text` on the Live model. The model is conversational: "Guten Morgen. …" can be answered
+ * with "Guten Morgen!" instead of being read. The transcript shows that; one retry with a firmer
+ * framing, then a SampleIncompleteError so a short wrong clip is never cached or played.
+ */
+export async function liveReadAloud(key: string, voice: string, text: string, sample: LiveSampler = liveSampleDetailed): Promise<Buffer> {
+  const norm = async (t: string): Promise<SampleResult> => {
+    const r = await sample(key, voice, t);
+    return Buffer.isBuffer(r) ? { pcm: r, transcript: null } : r;
+  };
+  const first = await norm(text);
+  if (readsText(text, first)) return first.pcm;
+  const second = await norm(`Do not answer or greet. Read this text aloud, word for word, from the first word to the last: ${text}`);
+  if (readsText(text, second)) return second.pcm;
+  throw new SampleIncompleteError(transcriptCoverage(text, second.transcript ?? ''));
+}
 
 export function registerRoutes(
   router: Router,
   deps: { fetch?: LiveFetch; now?: () => number; sample?: LiveSampler } = {},
 ): void {
   const doFetch: LiveFetch = deps.fetch ?? ((url, init) => fetch(url, init));
-  const speakSample: LiveSampler = deps.sample ?? ((key, voice, text) => liveSample(key, voice, text));
+  const speakSample: LiveSampler = deps.sample ?? ((key, voice, text) => liveSampleDetailed(key, voice, text));
   const now = deps.now ?? Date.now;
 
   router.get('/api/gemini-live/status', (req: Request, res: Response) => {
@@ -282,8 +341,13 @@ export function registerRoutes(
     if (!wav) {
       let pcm: Buffer;
       try {
-        pcm = await speakSample(key, parsed.data.voice, parsed.data.text);
+        pcm = await liveReadAloud(key, parsed.data.voice, parsed.data.text, speakSample);
       } catch (error) {
+        if (error instanceof SampleIncompleteError) {
+          console.warn(`[gemini-live] voice sample read only ${Math.round(error.coverage * 100)}% of the text`);
+          res.status(502).json(apiError('gemini_live_incomplete', 'Google did not read the whole text aloud'));
+          return;
+        }
         // The close code only: a close reason may echo request details.
         const code = error instanceof LiveSampleError ? error.closeCode : null;
         console.warn(`[gemini-live] voice sample failed${code === null ? '' : `: close ${code}`}`);
@@ -326,6 +390,8 @@ export function sampleSetup(voice: string): object {
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
     },
     systemInstruction: { parts: [{ text: SAMPLE_INSTRUCTION }] },
+    // The transcript shows whether the model read the text or answered it.
+    outputAudioTranscription: {},
   };
 }
 
@@ -338,12 +404,22 @@ export class LiveSampleError extends Error {
 
 type LiveFrame = {
   setupComplete?: unknown;
-  serverContent?: { modelTurn?: { parts?: Array<{ inlineData?: { data?: unknown } }> }; turnComplete?: unknown };
+  serverContent?: {
+    modelTurn?: { parts?: Array<{ inlineData?: { data?: unknown } }> };
+    outputTranscription?: { text?: unknown };
+    turnComplete?: unknown;
+  };
 };
 
 /** One short Live session: setup, the sentence, the audio until the turn is complete. */
-export function liveSample(key: string, voice: string, text: string, url: string = LIVE_WS_URL): Promise<Buffer> {
+export async function liveSample(key: string, voice: string, text: string, url: string = LIVE_WS_URL): Promise<Buffer> {
+  return (await liveSampleDetailed(key, voice, text, url)).pcm;
+}
+
+/** As `liveSample`, with the transcript of what the model spoke. */
+export function liveSampleDetailed(key: string, voice: string, text: string, url: string = LIVE_WS_URL): Promise<SampleResult> {
   return new Promise((resolve, reject) => {
+    let transcript: string | null = null;
     const ws = new WebSocket(url, { headers: { 'x-goog-api-key': key } });
     const chunks: Buffer[] = [];
     let settled = false;
@@ -352,7 +428,7 @@ export function liveSample(key: string, voice: string, text: string, url: string
       settled = true;
       clearTimeout(timer);
       ws.close();
-      if (error) reject(error); else resolve(Buffer.concat(chunks));
+      if (error) reject(error); else resolve({ pcm: Buffer.concat(chunks), transcript });
     };
     const timer = setTimeout(() => { finish(new LiveSampleError(null)); ws.terminate(); }, SAMPLE_TIMEOUT_MS);
     ws.on('open', () => { ws.send(JSON.stringify({ setup: sampleSetup(voice) })); });
@@ -364,6 +440,8 @@ export function liveSample(key: string, voice: string, text: string, url: string
         const audio = part?.inlineData?.data;
         if (typeof audio === 'string' && audio) chunks.push(Buffer.from(audio, 'base64'));
       }
+      const said = frame.serverContent?.outputTranscription?.text;
+      if (typeof said === 'string') transcript = (transcript ?? '') + said;
       if (frame.serverContent?.turnComplete === true) finish(null);
     });
     ws.on('close', (code: number) => finish(new LiveSampleError(code)));

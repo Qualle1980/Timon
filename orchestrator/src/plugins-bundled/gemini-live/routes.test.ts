@@ -23,7 +23,7 @@ const { registerRoutes: registerUserRoutes } = await import('../users/routes.js'
 const { registerRoutes: registerSecretRoutes } = await import('../secrets-vault/routes.js');
 const {
   registerRoutes, GEMINI_LIVE_SECRET, GEMINI_LIVE_SETTING, GEMINI_LIVE_MODEL, DELEGATE_TOOL, buildSetup,
-  GEMINI_LIVE_VOICES, geminiLiveVoice, asWav, liveSample, sampleSetup, LiveSampleError,
+  GEMINI_LIVE_VOICES, geminiLiveVoice, transcriptCoverage, asWav, liveSample, sampleSetup, LiveSampleError,
 } = await import('./routes.js');
 const { WebSocketServer } = await import('ws');
 const { setSetting } = await import('../../settings.js');
@@ -39,6 +39,8 @@ let upstream: { status: number; body: unknown } = { status: 200, body: {} };
 /** What the fake Live sampler was asked to speak, and the PCM it answers with. */
 const sampled: Array<{ key: string; voice: string; text: string }> = [];
 let samplePcm = Buffer.alloc(0);
+/** When set, the fake sampler answers with these (in order) instead of `samplePcm`. */
+let sampleQueue: Array<{ pcm: Buffer; transcript: string | null }> = [];
 
 // Every console line the routes write is kept, to prove the key is never in one.
 const logged: string[] = [];
@@ -60,7 +62,7 @@ registerRoutes(app, {
   },
   sample: async (key, voice, text) => {
     sampled.push({ key, voice, text });
-    return samplePcm;
+    return sampleQueue.shift() ?? samplePcm;
   },
 });
 
@@ -335,4 +337,62 @@ test('a Live sample session closed before it spoke fails with its close code', a
 test('a WAV answer is passed through untouched', () => {
   const wav = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.alloc(40)]);
   assert.equal(asWav(wav), wav);
+});
+
+test('transcript coverage is word based and lenient to punctuation, case and umlauts', () => {
+  assert.equal(transcriptCoverage('Guten Morgen. Heute gibt es Grüße!', 'guten morgen heute gibt es grüße'), 1);
+  assert.equal(transcriptCoverage('Guten Morgen. Heute sind 3 Aufgaben offen und zwei Projekte warten.', 'Guten Morgen!') < 0.3, true);
+  assert.equal(transcriptCoverage('', 'x'), 1);
+});
+
+test('BUG 2026-12-18: a sample where the model only greeted back is neither cached nor played; a retry that reads is served', async () => {
+  const text = 'Guten Morgen. Heute sind drei Aufgaben offen und zwei Projekte warten auf dich.';
+  const greetOnly = { pcm: Buffer.from([9, 0]), transcript: 'Guten Morgen!' };
+  const reads = { pcm: Buffer.from([1, 0, 2, 0]), transcript: text };
+  const post = () => fetch(`${base}/api/gemini-live/voice-sample`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: `${SESSION_COOKIE}=${encodeURIComponent(admin)}` },
+    body: JSON.stringify({ voice: 'Puck', text }),
+  });
+
+  // Both tries greet only: a distinct 502, nothing cached.
+  const before = sampled.length;
+  sampleQueue = [greetOnly, greetOnly];
+  const failed = await post();
+  assert.equal(failed.status, 502);
+  assert.equal(((await failed.json()) as { error?: { code?: string } | string; code?: string }).code ?? 'x', 'gemini_live_incomplete');
+  assert.equal(sampled.length, before + 2);
+  assert.equal(sampled.at(-1)!.text.endsWith(text), true);
+  assert.notEqual(sampled.at(-1)!.text, text);
+
+  // First try greets, the firmer retry reads: served, and then cached.
+  sampleQueue = [greetOnly, reads];
+  const ok = await post();
+  assert.equal(ok.status, 200);
+  assert.deepEqual(Buffer.from(await ok.arrayBuffer()).subarray(44), reads.pcm);
+  const calls = sampled.length;
+  assert.equal((await post()).status, 200);
+  assert.equal(sampled.length, calls);
+  sampleQueue = [];
+});
+
+test('the sample session asks for the output transcription and collects it', async () => {
+  assert.deepEqual((sampleSetup('Kore') as { outputAudioTranscription?: unknown }).outputAudioTranscription, {});
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(wss, 'listening');
+  wss.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const frame = JSON.parse(String(raw)) as { setup?: unknown };
+      if (frame.setup) { ws.send(JSON.stringify({ setupComplete: {} })); return; }
+      ws.send(JSON.stringify({ serverContent: { outputTranscription: { text: 'Guten ' } } }));
+      ws.send(JSON.stringify({ serverContent: { outputTranscription: { text: 'Morgen!' }, turnComplete: true } }));
+    });
+  });
+  try {
+    const { liveSampleDetailed } = await import('./routes.js');
+    const r = await liveSampleDetailed(KEY, 'Kore', 'Guten Morgen. Mehr Text.', `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`);
+    assert.equal(r.transcript, 'Guten Morgen!');
+  } finally {
+    wss.close();
+  }
 });
