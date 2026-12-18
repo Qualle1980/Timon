@@ -33,14 +33,14 @@ test('toDeletePairs prefers askedEntries, else ask/left leftover notes', () => {
 test('toDeletePairs reads the adviser\'s askedEntries notes: label as name, rule questions left out', () => {
   const pairs = toDeletePairs({
     askedEntries: [
-      { kind: 'leftover', decision: 'ask', label: 'Rechnungen.pdf', reason: 'may be the owner\'s', reasonDe: 'Könnte dein Dokument sein.' },
+      { kind: 'leftover', decision: 'ask', label: 'Rechnungen.pdf', reason: 'may be the owner\'s', reasonDe: 'Maybe your own document.' },
       { kind: 'rule', decision: 'ask', label: 'Ask before every deletion', reason: 'delicate', proposalId: 7 },
     ],
   });
   assert.equal(pairs.length, 1);
   assert.equal(pairs[0]!.structured.type, 'workday_to_delete');
   assert.equal(pairs[0]!.structured.name, 'Rechnungen.pdf');
-  assert.match(pairs[0]!.text, /Könnte dein Dokument sein/);
+  assert.match(pairs[0]!.text, /Maybe your own document/);
 });
 
 test('collectWorkdayBriefing builds workday and to_delete from a finished run', () => {

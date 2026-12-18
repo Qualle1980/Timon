@@ -158,7 +158,7 @@ export function causeOf(status: number, errorCode: string | null, errorText: str
  * project's slug, a mission id) never leaves.
  */
 export const PAGE_SECTIONS = [
-  'home', 'activate', 'activity', 'agents', 'agents-grid', 'apps', 'bots', 'brain', 'capabilities', 'chat', 'confirm-email',
+  'home', 'activate', 'activity', 'agents', 'agents-grid', 'apps', 'bots', 'brain', 'briefings', 'capabilities', 'chat', 'confirm-email',
   'dashboard', 'dreams', 'edit', 'events', 'general', 'groups', 'invite', 'islands', 'kanban', 'license', 'login', 'mcp',
   'memory', 'messages', 'missions', 'multichat', 'notifications', 'onboarding', 'pipelines', 'plugins', 'profile', 'projects',
   'remote', 'roles', 'secrets', 'settings', 'setup', 'skills', 'terminal', 'trace', 'users', 'workflows', 'plugin',
