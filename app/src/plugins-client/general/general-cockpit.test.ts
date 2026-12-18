@@ -8,8 +8,8 @@ const dir = join(process.cwd(), 'src', 'plugins-client');
 
 test('/general has no menu entry and forwards to the cockpit, the former P13 page stays behind ?p13=1', () => {
   const plugin = readFileSync(join(dir, 'general.tsx'), 'utf8');
-  assert.doesNotMatch(plugin, /registerNavItem/, 'the General talks on the cockpit, no menu entry of its own');
-  assert.doesNotMatch(plugin, /nav\.general/);
+  assert.doesNotMatch(plugin, /nav\.general/, 'the General talks on the cockpit, no menu entry of its own');
+  assert.match(plugin, /registerNavItem[\s\S]*href: '\/briefings'/, 'the briefing archive has a menu entry');
   assert.match(plugin, /import\('\.\/general\/general-cockpit'\)/, 'the route loads its redirect on demand');
   assert.match(plugin, /registerPage\(ctx, \{ route: '\/general', Component: GeneralRedirect \}\)/, 'old links still land');
   assert.doesNotMatch(plugin, /general-page/, 'the P13 page is reached through the redirect only');

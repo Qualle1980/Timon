@@ -2,7 +2,8 @@
 
 /**
  * End-of-workday (Feierabend) surface: header button, confirm dialog with
- * probe checkbox, calm progress panel, countdown, and morning report card.
+ * probe checkbox, calm progress panel and countdown. The morning report card
+ * is replaced by the morning briefing overlay (`morning-briefing-card.tsx`).
  */
 import { useCallback, useEffect, useId, useState, type ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
@@ -16,23 +17,18 @@ import {
 } from '@/components/ui/dialog';
 import { responseErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
-import { formatDate, formatTime } from '@/lib/intl';
 import { useMe } from '@/hooks/use-me';
 import {
   adviserEntries,
   adviserSummaryParts,
   countdownSeconds,
-  formatDuration,
-  orderReportSteps,
   panelRun,
-  reportDay,
-  runDurationMs,
-  shouldShowMorningReport,
+  STATE_LABEL,
+  STEP_LABEL,
   stepCountLabel,
   stepReasons,
   unsavedSummary,
   type WorkdayEndStatus,
-  type WorkdayRun,
   type WorkdayStep,
   type WorkdayStepId,
 } from '@/lib/workday-end';
@@ -46,30 +42,6 @@ const POLL_MS = 2_000;
 const BOX_CLASS = 'fixed inset-x-4 bottom-4 mx-auto flex max-h-[calc(100dvh-5rem)] max-w-lg flex-col rounded-2xl border border-primary/60 bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4';
 const LIST_CLASS = 'min-h-0 flex-1 overflow-y-auto';
 const HEAD_CLASS = 'mb-2 flex shrink-0 items-center justify-between gap-3';
-
-const STEP_LABEL: Record<WorkdayStepId, string> = {
-  missions: 'maintenance.workdayEnd.steps.missions',
-  judge: 'maintenance.workdayEnd.steps.judge',
-  cleanup: 'maintenance.workdayEnd.steps.cleanup',
-  'cli-update': 'maintenance.workdayEnd.steps.cliUpdate',
-  'note-links': 'maintenance.workdayEnd.steps.noteLinks',
-  unsaved: 'maintenance.workdayEnd.steps.unsaved',
-  news: 'maintenance.workdayEnd.steps.news',
-  memory: 'maintenance.workdayEnd.steps.memory',
-  dream: 'maintenance.workdayEnd.steps.dream',
-  adviser: 'maintenance.workdayEnd.steps.adviser',
-  backup: 'maintenance.workdayEnd.steps.backup',
-  'backup-check': 'maintenance.workdayEnd.steps.backupCheck',
-};
-
-const STATE_LABEL: Record<WorkdayStep['state'], string> = {
-  waiting: 'maintenance.workdayEnd.stepState.waiting',
-  running: 'maintenance.workdayEnd.stepState.running',
-  done: 'maintenance.workdayEnd.stepState.done',
-  failed: 'maintenance.workdayEnd.stepState.failed',
-  skipped: 'maintenance.workdayEnd.stepState.skipped',
-  timeout: 'maintenance.workdayEnd.stepState.timeout',
-};
 
 async function fetchStatus(): Promise<WorkdayEndStatus | null> {
   try {
@@ -232,7 +204,7 @@ export function WorkdayEndControls(): ReactElement | null {
   useEffect(() => {
     if (!status?.configured) return;
     const active = panelRun(status) !== null;
-    if (!active && !shouldShowMorningReport(status.last)) return;
+    if (!active) return;
     const timer = setInterval(() => {
       setNow(Date.now());
       void refresh();
@@ -249,7 +221,6 @@ export function WorkdayEndControls(): ReactElement | null {
   const guard = status.guard;
   const inCountdown = active && guard?.state === 'countdown' && guard.runId === current?.id;
   const seconds = inCountdown ? countdownSeconds(guard?.shutdownAt, now) : null;
-  const showReport = !active && shouldShowMorningReport(status.last, now);
 
   async function start(): Promise<void> {
     setBusy(true);
@@ -286,15 +257,6 @@ export function WorkdayEndControls(): ReactElement | null {
     } finally {
       setBusy(false);
     }
-  }
-
-  async function dismiss(run: WorkdayRun): Promise<void> {
-    await fetch('/api/ui/workday-end/dismiss-report', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ runId: run.id }),
-    });
-    await refresh();
   }
 
   return (
@@ -382,54 +344,6 @@ export function WorkdayEndControls(): ReactElement | null {
           </div>
         </div>
       ) : null}
-
-      {showReport && status.last ? (
-        <MorningReport run={status.last} now={now} onDismiss={() => { void dismiss(status.last!); }} />
-      ) : null}
-    </div>
-  );
-}
-
-/** "End of day today at 17:21": two runs on one day tell themselves apart by their time. */
-function reportTitle(run: WorkdayRun, now: number): string {
-  const time = formatTime(run.startedAt);
-  const day = reportDay(run, now);
-  if (day === 'today') return t('maintenance.workdayEnd.reportToday', { time });
-  if (day === 'yesterday') return t('maintenance.workdayEnd.reportYesterday', { time });
-  return t('maintenance.workdayEnd.reportOn', { date: formatDate(run.startedAt), time });
-}
-
-function MorningReport({ run, now, onDismiss }: { run: WorkdayRun; now: number; onDismiss: () => void }): ReactElement {
-  const steps = orderReportSteps(run.steps);
-  const duration = runDurationMs(run);
-  const formatted = duration != null ? formatDuration(duration) : null;
-  return (
-    <div
-      className={`${BOX_CLASS} z-30`}
-      data-testid="workday-end-report"
-      role="status"
-    >
-      <div className={HEAD_CLASS}>
-        <h2 className="text-base font-medium">{reportTitle(run, now)}</h2>
-        <Button type="button" variant="ghost" size="sm" onClick={onDismiss} data-testid="workday-end-dismiss">
-          {t('maintenance.workdayEnd.dismiss')}
-        </Button>
-      </div>
-      <div className={LIST_CLASS} data-testid="workday-end-scroll">
-      {formatted ? (
-        <p className="mb-2 text-sm text-muted-foreground">
-          {t('maintenance.workdayEnd.duration', { minutes: formatted.minutes, seconds: formatted.seconds })}
-        </p>
-      ) : null}
-      <div>
-        {steps.map((step) => (
-          <StepRow key={step.id} step={step} />
-        ))}
-      </div>
-      {run.probe ? (
-        <p className="mt-2 text-xs text-muted-foreground">{t('maintenance.workdayEnd.reportTrial')}</p>
-      ) : null}
-      </div>
     </div>
   );
 }

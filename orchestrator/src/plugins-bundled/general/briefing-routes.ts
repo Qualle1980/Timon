@@ -3,19 +3,43 @@
  * device) reads or remakes it: it lists the person's projects, missions and vault notes, so a
  * mission, plugin or daemon token is refused like an anonymous request.
  *
- * GET  /api/briefing      the latest briefing and whether the daily one is switched on.
- * POST /api/briefing/run  make one now, even when today's exists (the cockpit's "refresh").
+ * GET  /api/briefing              the latest briefing and whether the daily one is switched on
+ * POST /api/briefing/run         make one now, even when today's exists (the cockpit's "refresh")
+ * GET  /api/briefing/archive     list archived briefings (newest first)
+ * GET  /api/briefing/archive/:id one archived briefing
+ * POST /api/briefing/archive/:id/seen     mark seen (morning card stays away that day)
+ * POST /api/briefing/archive/:id/remove   soft-remove from the live list (row kept)
+ * GET  /api/briefing/unseen      today's archive row when it is still unseen
  */
 import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
-import { latestBriefing, runDailyBriefing } from '../../daily-briefing.js';
+import {
+  getBriefingArchiveById,
+  listBriefingArchive,
+  markBriefingSeen,
+  removeBriefingFromList,
+  unseenBriefingForDay,
+} from '../../briefings-store.js';
+import { latestBriefing, localDay, runDailyBriefing } from '../../daily-briefing.js';
 import { settingBool } from '../../settings.js';
 import { isPersonAuth } from '../../users/identity.js';
+import { isNonSameOriginMutation } from '../http/auth.js';
 
 function personOnly(req: Request, res: Response): boolean {
   if (isPersonAuth(req.auth) && req.auth.user) return true;
   res.status(403).json(apiError('briefing_not_person', 'only the signed-in person may read the briefing'));
   return false;
+}
+
+function archivePayload(row: NonNullable<ReturnType<typeof getBriefingArchiveById>>) {
+  return {
+    id: row.id,
+    day: row.day,
+    createdAt: row.createdAt,
+    seenAt: row.seenAt,
+    removedFromListAt: row.removedFromListAt,
+    briefing: row.data,
+  };
 }
 
 export function registerBriefingRoutes(app: Router): void {
@@ -33,5 +57,60 @@ export function registerBriefingRoutes(app: Router): void {
       console.error(`[briefing] run failed: ${(err as Error).message}`);
       res.status(500).json(apiError('briefing_failed', 'the briefing could not be made'));
     }
+  });
+
+  app.get('/api/briefing/unseen', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const row = unseenBriefingForDay(localDay(Date.now()));
+    res.json({
+      enabled: settingBool('TIMON_BRIEFING'),
+      briefing: row ? archivePayload(row) : null,
+    });
+  });
+
+  app.get('/api/briefing/archive', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const includeRemoved = req.query.includeRemoved === '1' || req.query.includeRemoved === 'true';
+    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : NaN;
+    const limit = Number.isFinite(limitRaw) ? limitRaw : undefined;
+    res.json({ items: listBriefingArchive({ includeRemoved, limit }) });
+  });
+
+  app.get('/api/briefing/archive/:id', (req, res) => {
+    if (!personOnly(req, res)) return;
+    const row = getBriefingArchiveById(String(req.params.id));
+    if (!row) {
+      res.status(404).json(apiError('briefing_not_found', 'no briefing with that id'));
+      return;
+    }
+    res.json(archivePayload(row));
+  });
+
+  app.post('/api/briefing/archive/:id/seen', (req, res) => {
+    if (!personOnly(req, res)) return;
+    if (isNonSameOriginMutation(req)) {
+      res.status(403).json(apiError('cross_site_refused', 'cross-site request refused'));
+      return;
+    }
+    const row = markBriefingSeen(String(req.params.id));
+    if (!row) {
+      res.status(404).json(apiError('briefing_not_found', 'no briefing with that id'));
+      return;
+    }
+    res.json(archivePayload(row));
+  });
+
+  app.post('/api/briefing/archive/:id/remove', (req, res) => {
+    if (!personOnly(req, res)) return;
+    if (isNonSameOriginMutation(req)) {
+      res.status(403).json(apiError('cross_site_refused', 'cross-site request refused'));
+      return;
+    }
+    const row = removeBriefingFromList(String(req.params.id));
+    if (!row) {
+      res.status(404).json(apiError('briefing_not_found', 'no briefing with that id'));
+      return;
+    }
+    res.json(archivePayload(row));
   });
 }

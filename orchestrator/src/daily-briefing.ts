@@ -12,6 +12,8 @@
  *
  * Off by default (`TIMON_BRIEFING`): a person switches it on.
  */
+import { upsertBriefingArchive } from './briefings-store.js';
+import { collectWorkdayBriefing, type WorkdayStructuredItem } from './briefing-workday.js';
 import { daemonMessage } from './daemon-message.js';
 import { db, dbApi } from './db.js';
 import { gitLog } from './git.js';
@@ -41,7 +43,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'continue' | 'unsaved' | 'news';
+type LaterSectionKey = 'continue' | 'unsaved' | 'news' | 'workday' | 'to_delete';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -63,8 +65,9 @@ export type BriefingStructuredItem =
   | { type: 'continue_project'; slug: string; finished: number; open: number; next?: string }
   /** `unpushed` absent: the repository has no remote. `unreadable`: it could not be read. */
   /** What the evening's review of release notes found worth looking at; `url` is the release page. */
-  | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string }
-  | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean };
+  | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string; important?: boolean }
+  | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
+  | WorkdayStructuredItem;
 
 export type BriefingSection = {
   key: BriefingSectionKey;
@@ -305,6 +308,7 @@ export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | nul
 
 const ORDER: BriefingSectionKey[] = [
   'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'vault',
+  // `workday` and `to_delete` are filled after the other sources from the last end-of-day run.
 ];
 
 /** `TIMON_BRIEFING_WATCH`: the repositories whose new releases the briefing lists. */
@@ -323,7 +327,21 @@ export async function collectBriefing(since: number, now: number, sources: Brief
       return { key, ok: false, count: 0, items: [], error: (err as Error).message || 'unreadable' };
     }
   }));
-  return { day: localDay(now), createdAt: now, since, sections: read.filter((s): s is BriefingSection => s !== null) };
+  const sections = read.filter((s): s is BriefingSection => s !== null);
+  try {
+    const evening = collectWorkdayBriefing(since);
+    if (evening.workday) sections.push({ key: 'workday', ok: true, ...evening.workday });
+    if (evening.toDelete) sections.push({ key: 'to_delete', ok: true, ...evening.toDelete });
+  } catch (err) {
+    sections.push({
+      key: 'workday',
+      ok: false,
+      count: 0,
+      items: [],
+      error: (err as Error).message || 'unreadable',
+    });
+  }
+  return { day: localDay(now), createdAt: now, since, sections };
 }
 
 export function latestBriefing(): Briefing | null {
@@ -341,6 +359,7 @@ const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
   continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes',
+  workday: 'end of day', to_delete: 'should be deleted',
 };
 
 /**
@@ -390,6 +409,8 @@ export async function runDailyBriefing(
     const written = db.transaction(() => {
       if (!opts.force && latestBriefing()?.day === day) return false;
       dbApi.setSetting(BRIEFING_LATEST_KEY, JSON.stringify(briefing));
+      // Same-day refresh updates the archive row; the widget still reads `briefing.latest`.
+      upsertBriefingArchive(briefing);
       return true;
     }).immediate();
     if (!written) return null;

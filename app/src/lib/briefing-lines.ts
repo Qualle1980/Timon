@@ -1,0 +1,151 @@
+/**
+ * Translate one structured briefing line for the morning card and archive.
+ */
+import { t } from '@/lib/i18n';
+import { missionStatusLabel } from '@/lib/mission-status-label';
+import type { BriefingSection, BriefingStructuredItem } from '@/lib/briefing';
+import { STATE_LABEL, STEP_LABEL, type WorkdayStep, type WorkdayStepId } from '@/lib/workday-end';
+
+export type BriefingLine = {
+  text: string;
+  important: boolean;
+  href?: string;
+  item?: BriefingStructuredItem;
+};
+
+function effortLabel(effort: string): string {
+  if (effort === 'small' || effort === 'medium' || effort === 'large') {
+    return t(`cockpit.briefing.effort.${effort}`);
+  }
+  return effort;
+}
+
+export function structuredLine(item: BriefingStructuredItem): BriefingLine {
+  const important = item.important === true;
+  switch (item.type) {
+    case 'mission_status':
+      return { text: t('cockpit.briefing.line.missionStatus', { count: item.count, status: missionStatusLabel(item.status) }), important, item };
+    case 'mission_ended':
+      return { text: t('cockpit.briefing.line.missionEnded', { status: missionStatusLabel(item.status), name: item.name }), important, item };
+    case 'project_activity':
+      return { text: t('cockpit.briefing.line.projectActivity', { slug: item.slug, commits: item.commits, subject: item.subject }), important, item };
+    case 'approval':
+      return { text: t('cockpit.briefing.line.approval', { name: item.name }), important, item };
+    case 'blocked_task':
+      return {
+        text: item.reason
+          ? t('cockpit.briefing.line.blockedTask', { title: item.title, reason: item.reason })
+          : t('cockpit.briefing.line.blockedTaskNoReason', { title: item.title }),
+        important,
+        item,
+      };
+    case 'upstream_release':
+      return { text: t('cockpit.briefing.line.upstreamRelease', { repo: item.repo, tag: item.tag, date: item.date }), important, item };
+    case 'vault_note':
+      return { text: t('cockpit.briefing.line.vaultNote', { title: item.title, path: item.path }), important, item };
+    case 'continue_project':
+      return {
+        text: item.next
+          ? t('cockpit.briefing.line.continueNext', { slug: item.slug, finished: item.finished, open: item.open, next: item.next })
+          : t('cockpit.briefing.line.continueNoNext', { slug: item.slug, finished: item.finished, open: item.open }),
+        important,
+        item,
+      };
+    case 'unsaved_project':
+    case 'workday_unsaved':
+      if (item.unreadable) return { text: t('cockpit.briefing.line.unsavedUnreadable', { slug: item.slug }), important: true, item };
+      return {
+        text: item.noRemote
+          ? t('cockpit.briefing.line.unsavedNoRemote', { slug: item.slug, files: item.uncommitted })
+          : t('cockpit.briefing.line.unsavedWork', { slug: item.slug, files: item.uncommitted, commits: item.unpushed ?? 0 }),
+        important: true,
+        item,
+      };
+    case 'news_proposal':
+    case 'workday_news':
+      return {
+        text: t('cockpit.briefing.line.newsProposal', {
+          title: item.title, repo: item.repo, tag: item.tag, effort: effortLabel(item.effort), why: item.why,
+        }),
+        important: true,
+        item,
+      };
+    case 'workday_step': {
+      // The daemon's detail is English; the briefing names the step and its state in the
+      // interface language and keeps the detail only where something went wrong.
+      const stepKey = STEP_LABEL[item.id as WorkdayStepId];
+      const stateKey = STATE_LABEL[item.state as WorkdayStep['state']];
+      const step = stepKey ? t(stepKey) : item.id;
+      const state = stateKey ? t(stateKey) : item.state;
+      const failed = item.state === 'failed' || item.state === 'timeout';
+      return {
+        text: failed
+          ? t('cockpit.briefing.line.workdayStepFailed', { step, state, detail: item.detail })
+          : t('cockpit.briefing.line.workdayStepState', { step, state }),
+        important,
+        item,
+      };
+    }
+    case 'workday_trashed': {
+      const reason = item.reasonDe || item.reason;
+      return {
+        text: reason
+          ? t('cockpit.briefing.line.workdayTrashedReason', { name: item.name, reason })
+          : t('cockpit.briefing.line.workdayTrashed', { name: item.name }),
+        important: true,
+        item,
+      };
+    }
+    case 'workday_dream':
+      return {
+        text: t('cockpit.briefing.line.workdayDream', { title: item.title, kind: item.kind }),
+        important: true,
+        href: item.href || '/dreams',
+        item,
+      };
+    case 'workday_backup':
+      return { text: t('cockpit.briefing.line.workdayBackup', { detail: item.detail, state: item.state }), important, item };
+    case 'workday_to_delete': {
+      const name = item.labelDe || item.name;
+      const deleteReason = item.reasonDe || item.reason;
+      return {
+        text: deleteReason
+          ? t('cockpit.briefing.line.toDeleteReason', { name, reason: deleteReason })
+          : t('cockpit.briefing.line.toDelete', { name }),
+        important: true,
+        item,
+      };
+    }
+  }
+}
+
+export function sectionLines(section: BriefingSection): BriefingLine[] {
+  if (section.structuredItems && section.structuredItems.length > 0) {
+    return section.structuredItems.map(structuredLine);
+  }
+  return section.items.map((text) => ({ text, important: false }));
+}
+
+export function sectionLabel(key: string): string {
+  switch (key) {
+    case 'approvals': return t('cockpit.briefing.section.approvals');
+    case 'blocked': return t('cockpit.briefing.section.blocked');
+    case 'missions': return t('cockpit.briefing.section.missions');
+    case 'projects': return t('cockpit.briefing.section.projects');
+    case 'upstream': return t('cockpit.briefing.section.upstream');
+    case 'vault': return t('cockpit.briefing.section.vault');
+    case 'continue': return t('cockpit.briefing.section.continue');
+    case 'unsaved': return t('cockpit.briefing.section.unsaved');
+    case 'news': return t('cockpit.briefing.section.news');
+    case 'workday': return t('cockpit.briefing.section.workday');
+    case 'to_delete': return t('cockpit.briefing.section.toDelete');
+    default: return key;
+  }
+}
+
+/** Plain text for speechSynthesis: section titles and lines. */
+export function briefingSpeechText(sections: { key: string; lines: BriefingLine[] }[]): string {
+  return sections
+    .map((s) => `${sectionLabel(s.key)}. ${s.lines.map((l) => l.text).join('. ')}`)
+    .join('. ');
+}

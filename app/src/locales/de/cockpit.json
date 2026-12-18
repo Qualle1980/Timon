@@ -170,7 +170,9 @@
         "vault": "Neue Vault-Notizen",
         "continue": "Weitermachen",
         "unsaved": "Noch nicht gesichert",
-        "news": "Nützliche Neuerungen"
+        "news": "Nützliche Neuerungen",
+        "workday": "Feierabend",
+        "toDelete": "Sollte gelöscht werden"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -186,7 +188,16 @@
         "unsavedWork": "{slug}: {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert, {commits, plural, one {# Commit} other {# Commits}} noch nicht hochgeladen",
         "unsavedNoRemote": "{slug}: liegt nur auf diesem PC, {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert",
         "unsavedUnreadable": "{slug}: konnte nicht gelesen werden",
-        "newsProposal": "{title} ({repo} {tag}, Aufwand {effort}): {why}"
+        "newsProposal": "{title} ({repo} {tag}, Aufwand {effort}): {why}",
+        "workdayStep": "{id}: {detail}",
+      "workdayStepState": "{step}: {state}",
+      "workdayStepFailed": "{step}: {state} ({detail})",
+        "workdayTrashed": "In den Papierkorb: {name}",
+        "workdayTrashedReason": "In den Papierkorb: {name} ({reason})",
+        "workdayDream": "Traum: {title} ({kind})",
+        "workdayBackup": "Sicherung ({state}): {detail}",
+        "toDelete": "{name}",
+        "toDeleteReason": "{name}: {reason}"
       },
       "effort": {
         "small": "klein",
@@ -198,6 +209,30 @@
         "copy": "Für den General kopieren",
         "copied": "Kopiert",
         "copyText": "Bitte sieh dir diesen Vorschlag aus den Release-Notizen von {repo} {tag} an: {title}. {why} Quelle: {url}"
+      },
+      "morning": {
+        "title": "Morgen-Briefing",
+        "day": "{day}",
+        "archiveLink": "Alle Briefings",
+        "speak": "Vorlesen",
+        "speakStop": "Stopp",
+        "seen": "Gelesen",
+        "remove": "Aus der Liste entfernen",
+        "trashOk": "OK — in den Papierkorb",
+        "trashNoPath": "Diese Einträge haben noch keinen Pfad; öffne „Braucht dich“ oder warte auf den nächsten Feierabend-Lauf.",
+        "trashFailed": "Die Reste konnten nicht in den Papierkorb verschoben werden."
+      },
+      "archive": {
+        "title": "Briefings",
+        "lead": "Jedes Morgen-Briefing mit Datum. Entfernte bleiben erreichbar, wenn du sie anzeigst.",
+        "showRemoved": "Auch entfernte zeigen",
+        "loading": "Briefings werden geladen…",
+        "empty": "Noch kein Briefing gespeichert.",
+        "unreadable": "Das Briefing-Archiv konnte nicht gelesen werden.",
+        "detailTitle": "Briefing vom {day}",
+        "removedBadge": "aus der Liste entfernt",
+        "unseenBadge": "ungelesen",
+        "close": "Schließen"
       }
     },
     "lessons": {
