@@ -16,7 +16,7 @@ import {
   type ArchiveBriefing,
   type BriefingStructuredItem,
 } from '@/lib/briefing';
-import { sectionLines, type BriefingLine } from '@/lib/briefing-lines';
+import { sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
 import { briefingSpokenSummary } from '@/lib/briefing-spoken';
 import { clearBriefingSpeechPrefetch, prefetchBriefingSpeech, speakBriefing, speechSupported, type SpeechHandle } from '@/lib/briefing-speech';
 import { getLocale, t } from '@/lib/i18n';
