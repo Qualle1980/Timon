@@ -308,3 +308,28 @@ export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
 export function adviserEntries(step: WorkdayStep): AdviserEntry[] {
   return step.result?.adviser?.entries ?? [];
 }
+
+/** Translation keys of the step names and states (the end-of-day box and the morning briefing). */
+export const STEP_LABEL: Record<WorkdayStepId, string> = {
+  missions: 'maintenance.workdayEnd.steps.missions',
+  judge: 'maintenance.workdayEnd.steps.judge',
+  cleanup: 'maintenance.workdayEnd.steps.cleanup',
+  'cli-update': 'maintenance.workdayEnd.steps.cliUpdate',
+  'note-links': 'maintenance.workdayEnd.steps.noteLinks',
+  unsaved: 'maintenance.workdayEnd.steps.unsaved',
+  news: 'maintenance.workdayEnd.steps.news',
+  memory: 'maintenance.workdayEnd.steps.memory',
+  dream: 'maintenance.workdayEnd.steps.dream',
+  adviser: 'maintenance.workdayEnd.steps.adviser',
+  backup: 'maintenance.workdayEnd.steps.backup',
+  'backup-check': 'maintenance.workdayEnd.steps.backupCheck',
+};
+
+export const STATE_LABEL: Record<WorkdayStep['state'], string> = {
+  waiting: 'maintenance.workdayEnd.stepState.waiting',
+  running: 'maintenance.workdayEnd.stepState.running',
+  done: 'maintenance.workdayEnd.stepState.done',
+  failed: 'maintenance.workdayEnd.stepState.failed',
+  skipped: 'maintenance.workdayEnd.stepState.skipped',
+  timeout: 'maintenance.workdayEnd.stepState.timeout',
+};

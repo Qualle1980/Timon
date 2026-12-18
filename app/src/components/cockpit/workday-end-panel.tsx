@@ -23,6 +23,8 @@ import {
   adviserSummaryParts,
   countdownSeconds,
   panelRun,
+  STATE_LABEL,
+  STEP_LABEL,
   stepCountLabel,
   stepReasons,
   unsavedSummary,
@@ -40,30 +42,6 @@ const POLL_MS = 2_000;
 const BOX_CLASS = 'fixed inset-x-4 bottom-4 mx-auto flex max-h-[calc(100dvh-5rem)] max-w-lg flex-col rounded-2xl border border-primary/60 bg-card p-4 shadow-lg sm:inset-x-auto sm:right-4';
 const LIST_CLASS = 'min-h-0 flex-1 overflow-y-auto';
 const HEAD_CLASS = 'mb-2 flex shrink-0 items-center justify-between gap-3';
-
-const STEP_LABEL: Record<WorkdayStepId, string> = {
-  missions: 'maintenance.workdayEnd.steps.missions',
-  judge: 'maintenance.workdayEnd.steps.judge',
-  cleanup: 'maintenance.workdayEnd.steps.cleanup',
-  'cli-update': 'maintenance.workdayEnd.steps.cliUpdate',
-  'note-links': 'maintenance.workdayEnd.steps.noteLinks',
-  unsaved: 'maintenance.workdayEnd.steps.unsaved',
-  news: 'maintenance.workdayEnd.steps.news',
-  memory: 'maintenance.workdayEnd.steps.memory',
-  dream: 'maintenance.workdayEnd.steps.dream',
-  adviser: 'maintenance.workdayEnd.steps.adviser',
-  backup: 'maintenance.workdayEnd.steps.backup',
-  'backup-check': 'maintenance.workdayEnd.steps.backupCheck',
-};
-
-const STATE_LABEL: Record<WorkdayStep['state'], string> = {
-  waiting: 'maintenance.workdayEnd.stepState.waiting',
-  running: 'maintenance.workdayEnd.stepState.running',
-  done: 'maintenance.workdayEnd.stepState.done',
-  failed: 'maintenance.workdayEnd.stepState.failed',
-  skipped: 'maintenance.workdayEnd.stepState.skipped',
-  timeout: 'maintenance.workdayEnd.stepState.timeout',
-};
 
 async function fetchStatus(): Promise<WorkdayEndStatus | null> {
   try {

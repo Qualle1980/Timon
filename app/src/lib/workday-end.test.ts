@@ -22,6 +22,7 @@ import {
   stepReasons,
   runDurationMs,
   shouldShowMorningReport,
+  STEP_LABEL,
   stepCountLabel,
   unsavedSummary,
   type WorkdayRun,
@@ -334,7 +335,8 @@ test('the adviser step folds to one line of figures, shows only what is not zero
 
 test('the step list of the panel names the adviser', () => {
   const source = readFileSync(join(process.cwd(), 'src', 'components', 'cockpit', 'workday-end-panel.tsx'), 'utf8');
-  assert.match(source, /adviser: 'maintenance\.workdayEnd\.steps\.adviser'/);
+  assert.equal(STEP_LABEL.adviser, 'maintenance.workdayEnd.steps.adviser');
+  assert.match(source, /STEP_LABEL\[step\.id\]/);
   assert.match(source, /workday-adviser-toggle/);
   assert.match(source, /aria-expanded=\{open\}/);
 });
