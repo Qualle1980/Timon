@@ -184,6 +184,8 @@
         "unsavedUnreadable": "{slug}: could not be read",
         "newsProposal": "{title} ({repo} {tag}, effort {effort}): {why}",
         "workdayStep": "{id}: {detail}",
+      "workdayStepState": "{step}: {state}",
+      "workdayStepFailed": "{step}: {state} ({detail})",
         "workdayTrashed": "Moved to the Recycle Bin: {name}",
         "workdayTrashedReason": "Moved to the Recycle Bin: {name} ({reason})",
         "workdayDream": "Dream: {title} ({kind})",

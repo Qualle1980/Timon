@@ -4,6 +4,7 @@
 import { t } from '@/lib/i18n';
 import { missionStatusLabel } from '@/lib/mission-status-label';
 import type { BriefingSection, BriefingStructuredItem } from '@/lib/briefing';
+import { STATE_LABEL, STEP_LABEL, type WorkdayStep, type WorkdayStepId } from '@/lib/workday-end';
 
 export type BriefingLine = {
   text: string;
@@ -69,8 +70,22 @@ export function structuredLine(item: BriefingStructuredItem): BriefingLine {
         important: true,
         item,
       };
-    case 'workday_step':
-      return { text: t('cockpit.briefing.line.workdayStep', { id: item.id, detail: item.detail }), important, item };
+    case 'workday_step': {
+      // The daemon's detail is English; the briefing names the step and its state in the
+      // interface language and keeps the detail only where something went wrong.
+      const stepKey = STEP_LABEL[item.id as WorkdayStepId];
+      const stateKey = STATE_LABEL[item.state as WorkdayStep['state']];
+      const step = stepKey ? t(stepKey) : item.id;
+      const state = stateKey ? t(stateKey) : item.state;
+      const failed = item.state === 'failed' || item.state === 'timeout';
+      return {
+        text: failed
+          ? t('cockpit.briefing.line.workdayStepFailed', { step, state, detail: item.detail })
+          : t('cockpit.briefing.line.workdayStepState', { step, state }),
+        important,
+        item,
+      };
+    }
     case 'workday_trashed': {
       const reason = item.reasonDe || item.reason;
       return {
