@@ -137,6 +137,15 @@ test('daemon wake-ups and tool results are not messages: two real ones plus nois
   assert.equal(captureMark(id), 0, 'the mark stays when the part is too small');
 });
 
+test('automation-only activity does not count as a chat with too few human turns', async () => {
+  const id = chat();
+  wakeUp(id);
+  toolResult(id);
+  const result = await captureMainChats({ stopped: stop });
+  assert.equal(result.tooFew, 0);
+  assert.equal(launches, 0);
+});
+
 test('three messages are captured, the facts carry the one linked project, the mark moves', async () => {
   dbApi.upsertProject('shop', { kind: 'product', status: 'active', speech: 'x' });
   const id = chat();

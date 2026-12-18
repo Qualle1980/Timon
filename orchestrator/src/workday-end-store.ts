@@ -196,25 +196,39 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
   const rules = part(A.rules);
   const leftovers = part(A.leftovers);
   const ideas = part(A.ideas);
-  const entries: NonNullable<WorkdayStepResult['adviser']>['entries'][number][] = [];
-  for (const item of (Array.isArray(A.entries) ? A.entries : []).slice(0, ADVISER_ENTRIES_MAX)) {
-    if (!item || typeof item !== 'object') continue;
-    const e = item as Record<string, unknown>;
-    if (typeof e.kind !== 'string' || !ADVISER_KINDS.has(e.kind) || typeof e.decision !== 'string') continue;
-    entries.push({
-      kind: e.kind as 'rule' | 'leftover' | 'idea',
-      decision: e.decision.slice(0, 20),
-      label: typeof e.label === 'string' ? e.label.slice(0, 200) : '',
-      reason: typeof e.reason === 'string' ? e.reason.slice(0, 200) : '',
-    });
-  }
+  const parseEntries = (items: unknown, limit: number) => {
+    const entries: NonNullable<WorkdayStepResult['adviser']>['entries'][number][] = [];
+    for (const item of (Array.isArray(items) ? items : []).slice(0, limit)) {
+      if (!item || typeof item !== 'object') continue;
+      const e = item as Record<string, unknown>;
+      if (typeof e.kind !== 'string' || !ADVISER_KINDS.has(e.kind) || typeof e.decision !== 'string') continue;
+      entries.push({
+        kind: e.kind as 'rule' | 'leftover' | 'idea',
+        decision: e.decision.slice(0, 20),
+        label: typeof e.label === 'string' ? e.label.slice(0, 200) : '',
+        reason: typeof e.reason === 'string' ? e.reason.slice(0, 200) : '',
+        ...(typeof e.labelDe === 'string' ? { labelDe: e.labelDe.slice(0, 1600) } : {}),
+        ...(typeof e.reasonDe === 'string' ? { reasonDe: e.reasonDe.slice(0, 200) } : {}),
+        ...(typeof e.proposalId === 'number' ? { proposalId: e.proposalId } : {}),
+      });
+    }
+    return entries;
+  };
   return {
     rules: { adopted: count(rules.adopted), dropped: count(rules.dropped), asked: count(rules.asked), waiting: count(rules.waiting) },
     leftovers: { trashed: count(leftovers.trashed), left: count(leftovers.left), asked: count(leftovers.asked), unchecked: count(leftovers.unchecked) },
     ideas: { dropped: count(ideas.dropped), kept: count(ideas.kept) },
     asked: count(A.asked),
     waitingRules: count(A.waitingRules),
-    entries,
+    entries: parseEntries(A.entries, ADVISER_ENTRIES_MAX),
+    ...(Array.isArray(A.askedEntries) ? { askedEntries: parseEntries(A.askedEntries, A.askedEntries.length) } : {}),
+    ...(Array.isArray(A.trashedEntries) ? {
+      trashedEntries: A.trashedEntries.flatMap((item: unknown) => {
+        const e = part(item);
+        return typeof e.path === 'string' && typeof e.name === 'string'
+          ? [{ path: e.path, name: e.name, bytes: count(e.bytes) }] : [];
+      }),
+    } : {}),
   };
 }
 

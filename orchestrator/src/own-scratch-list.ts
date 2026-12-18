@@ -30,7 +30,7 @@ import {
 /** Younger than this is "recent", not forgotten. */
 export const RECENT_MAX_MS = 24 * 60 * 60_000;
 /** Cap on how many offerable entries one list returns. */
-export const LIST_MAX_ENTRIES = 100;
+export const LIST_MAX_ENTRIES = 600;
 /**
  * Whole-list inspect budget. Same 8 s as before: each candidate gets a fair slice of this window
  * so the evening step stays in the same order of magnitude of stall; a hard stop at 2× still
@@ -59,6 +59,8 @@ export type OwnScratchEntry = {
   age: LeftoverAge;
   /** Parent scratch name: cache | tmp | scratch, or `cache/tmp` for children of that container. */
   under: string;
+  /** A short sample of direct child names. */
+  sampleNames?: string[];
 };
 
 export type OwnScratchListResult = {
@@ -159,7 +161,7 @@ function toEntry(
   };
 }
 
-type Candidate = { full: string; under: string; mtimeMs: number };
+type Candidate = { full: string; under: string; mtimeMs: number; directory: boolean };
 
 /**
  * Direct children of the General's scratch folders that `path_delete` would accept.
@@ -167,12 +169,12 @@ type Candidate = { full: string; under: string; mtimeMs: number };
  * File contents are never read.
  */
 export function listOwnScratchLeftovers(
-  opts: { missionId?: string; workDir?: string | null } = {},
+  opts: { missionId?: string; workDir?: string | null; maxEntries?: number; sampleNames?: boolean } = {},
   injected: Partial<OwnScratchListDeps> = {},
 ): OwnScratchListResult {
   const deps: OwnScratchListDeps = { ...defaultDeps(), ...testDeps, ...injected };
   const limits = {
-    maxEntries: LIST_MAX_ENTRIES,
+    maxEntries: opts.maxEntries ?? LIST_MAX_ENTRIES,
     maxMs: LIST_MAX_MS,
     recentMaxMs: RECENT_MAX_MS,
     inspectMaxEntries: COUNT_MAX_ENTRIES,
@@ -212,13 +214,10 @@ export function listOwnScratchLeftovers(
     const key = compareKey(full, ctx.platform);
     if (seen.has(key)) return;
     seen.add(key);
-    let mtimeMs = 0;
     try {
-      mtimeMs = deps.disk.lstat(full).mtimeMs;
-    } catch {
-      return;
-    }
-    candidates.push({ full, under, mtimeMs });
+      const stat = deps.disk.lstat(full);
+      candidates.push({ full, under, mtimeMs: stat.mtimeMs, directory: stat.isDirectory() });
+    } catch { /* the entry disappeared while listing */ }
   };
 
   // Phase 1: name every candidate (cheap readdir + mtime). Always finish naming so a slow
@@ -249,6 +248,11 @@ export function listOwnScratchLeftovers(
     }
   }
 
+  // Inspect forgotten entries first, with cheap files ahead of directory walks.
+  candidates.sort((a, b) => Number(ageOf(a.mtimeMs, now, limits.recentMaxMs) === 'recent')
+    - Number(ageOf(b.mtimeMs, now, limits.recentMaxMs) === 'recent')
+    || Number(a.directory) - Number(b.directory));
+
   // Phase 2: each candidate gets an equal share of the time still left, so one slow folder cannot
   // spend the whole evening cap, and what quick ones leave over goes to those after them.
   // A hard ceiling (2× the list budget) still stops runaway overshoot from a single syscall.
@@ -277,14 +281,18 @@ export function listOwnScratchLeftovers(
       // Protection refused (runtime, link, repo, ...) — not offered, not undecided.
       continue;
     }
-    entries.push(toEntry(
+    const entry = toEntry(
       inspected.snapshot,
       cand.mtimeMs,
       cand.under,
       now,
       limits.recentMaxMs,
       inspected.sizeMeasured,
-    ));
+    );
+    if (opts.sampleNames && entry.kind === 'directory') {
+      try { entry.sampleNames = deps.disk.readdir(entry.path).slice(0, 4); } catch { /* the folder may have gone */ }
+    }
+    entries.push(entry);
   }
 
   const forgotten = entries.filter((e) => e.age === 'forgotten');

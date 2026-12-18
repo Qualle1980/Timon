@@ -219,19 +219,20 @@ export function auditDeletion(action: string, target: string): void {
 }
 
 /** Carries out what the card showed, after the person's yes. Every path is looked at again first. */
-export async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps, asking: ProtectionAsking): Promise<{ results: PathResult[]; changed: string[] }> {
+export async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps, asking: ProtectionAsking, stopped?: () => boolean): Promise<{ results: PathResult[]; changed: string[] }> {
   const results: PathResult[] = [];
   const changed: string[] = [];
   const ready: PathSnapshot[] = [];
   const ctx = deps.context(asking);
   for (const before of snapshots) {
+    if (stopped?.()) return { results, changed };
     const now = inspectPath(before.path, ctx, deps.disk);
     if (!now.ok) { results.push({ path: before.path, outcome: 'refused', detail: now.reason }); continue; }
     const diff = changedSince(before, now.snapshot);
     if (diff) { results.push({ path: before.path, outcome: 'changed', detail: diff }); changed.push(before.path); continue; }
     ready.push(now.snapshot);
   }
-  if (ready.length > 0) {
+  if (ready.length > 0 && !stopped?.()) {
     const items = ready.map(toTrashItem);
     let outcomes: TrashOutcome[];
     try { outcomes = await deps.trash(items); } catch (err) {

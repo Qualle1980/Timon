@@ -1773,6 +1773,7 @@ for (const [name, type] of [
 ] as const) {
   if (!proposalCols.has(name)) db.exec(`ALTER TABLE memory_proposals ADD COLUMN ${name} ${type}`);
 }
+if (!proposalCols.has('text_de')) db.exec('ALTER TABLE memory_proposals ADD COLUMN text_de TEXT');
 if (!ruleCols.includes('actor')) db.exec(`ALTER TABLE memory_rules ADD COLUMN actor TEXT`);
 if (!ruleCols.includes('mission_id')) db.exec(`ALTER TABLE memory_rules ADD COLUMN mission_id TEXT`);
 if (!ruleCols.includes('commit_sha')) db.exec(`ALTER TABLE memory_rules ADD COLUMN commit_sha TEXT`);
@@ -5274,6 +5275,7 @@ export type MemoryProposalRow = {
   agent: string | null;
   kind: string;
   text: string;
+  text_de?: string | null;
   rationale: string | null;
   cluster_size: number;
   source: string;

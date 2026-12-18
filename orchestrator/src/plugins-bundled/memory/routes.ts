@@ -10,7 +10,7 @@ import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, loadConfig, projectFromCwd, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
 import { dbApi } from '../../db.js';
-import { adviserConfigured, lastAdviserRunAt, listAdoptedByAdviser, proposalAdviserView } from '../../evening-adviser.js';
+import { adviserConfigured, lastAdviserRunAt, listAdoptedByAdviser, proposalAdviserReasonDe, proposalAdviserView } from '../../evening-adviser.js';
 import { delegatingAgent, delegationRefusal, tokenMission } from '../../delegation-guard.js';
 import {
   forbidden,
@@ -298,7 +298,17 @@ export function registerRoutes(app: Router): void {
     // Who may accept a proposal may see it; the list is the viewer's own.
     if (!isMissionAuth(req.auth) && rejectUnlessAny(req, res, [...AGENT_READ, 'memory:write'])) return;
     try {
-      res.json(memoryOverview(viewerFromRequest(req), missionScope(req)));
+      const viewer = viewerFromRequest(req);
+      const overview = memoryOverview(viewer, missionScope(req));
+      const proposals = scopedDb(viewer);
+      res.json({
+        ...overview,
+        proposals: overview.proposals.map((p) => ({
+          ...p,
+          textDe: proposals.getProposal(p.id)?.text_de ?? null,
+          adviserReasonDe: proposalAdviserReasonDe(p.id),
+        })),
+      });
     } catch (err) {
       res.status(500).json(apiError('memory_read_failed', (err as Error).message, { detail: (err as Error).message }));
     }
