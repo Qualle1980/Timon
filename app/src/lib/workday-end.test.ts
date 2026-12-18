@@ -256,19 +256,30 @@ test('the unsaved step folds to a count; an unreadable project stays in it and i
   ])), { total: 3, unreadable: 2 });
 });
 
-test('the Feierabend box and the morning report stay inside the window; only the step list scrolls', () => {
+test('the Feierabend box stays inside the window; only the step list scrolls', () => {
   const source = readFileSync(join(process.cwd(), 'src', 'components', 'cockpit', 'workday-end-panel.tsx'), 'utf8');
-  // Both boxes share one frame with a height bound to the window and a column layout.
+  // The running panel keeps a height bound to the window and a column layout.
   assert.match(source, /BOX_CLASS = '[^']*max-h-\[calc\(100dvh-[\d.]+rem\)\][^']*flex-col/);
-  assert.equal((source.match(/\$\{BOX_CLASS\}/g) ?? []).length, 2);
-  // The title row never shrinks away; the list is the one scrolling part, in both boxes.
+  assert.equal((source.match(/\$\{BOX_CLASS\}/g) ?? []).length, 1);
+  // The title row never shrinks away; the list is the one scrolling part.
   assert.match(source, /HEAD_CLASS = '[^']*shrink-0/);
   assert.match(source, /LIST_CLASS = 'min-h-0[^']*overflow-y-auto/);
-  assert.equal((source.match(/className=\{HEAD_CLASS\}/g) ?? []).length, 2);
-  assert.equal((source.match(/className=\{LIST_CLASS\}/g) ?? []).length, 2);
+  assert.equal((source.match(/className=\{HEAD_CLASS\}/g) ?? []).length, 1);
+  assert.equal((source.match(/className=\{LIST_CLASS\}/g) ?? []).length, 1);
+  // The morning report card lives in morning-briefing-card.tsx now.
+  assert.doesNotMatch(source, /MorningReport|workday-end-report/);
   // The folded details are a real button with its state, and the open state lives in the row.
   assert.match(source, /aria-expanded=\{open\}/);
   assert.match(source, /const \[open, setOpen\] = useState\(false\)/);
+});
+
+test('the morning briefing card is a bounded overlay with speak and seen actions', () => {
+  const source = readFileSync(join(process.cwd(), 'src', 'components', 'cockpit', 'morning-briefing-card.tsx'), 'utf8');
+  assert.match(source, /max-h-\[calc\(100dvh-2rem\)\]/);
+  assert.match(source, /data-testid="morning-briefing-card"/);
+  assert.match(source, /briefing-speak|speakBriefing/);
+  assert.match(source, /\/api\/ui\/briefing\/archive\/.*\/seen/);
+  assert.match(source, /own-scratch-leftovers\/trash/);
 });
 
 test('the folded-details texts read in en, de and fr with the numbers', () => {

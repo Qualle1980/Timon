@@ -1,6 +1,8 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import { Newspaper } from 'lucide-react';
+import { registerNavItem, NAV_SECONDARY_ORDER } from './nav';
 import { registerPage } from './page';
 import { registerWidget } from './widget';
 import { widgetPicto } from './widget-pictos';
@@ -9,6 +11,7 @@ import type { BundledClientPlugin } from './types';
 
 // Loaded on demand (docs/BUNDLE-SIZE.md): statically imported, every page of the app paid for it.
 const BriefingWidget = dynamic(() => import('./general/briefing-widget').then((m) => m.BriefingWidget), { ssr: false });
+const BriefingsPage = dynamic(() => import('./general/briefings-page').then((m) => m.BriefingsPage), { ssr: false });
 const LessonsWidget = dynamic(() => import('./general/lessons-widget').then((m) => m.LessonsWidget), { ssr: false });
 const EvaluationWidget = dynamic(() => import('./general/evaluation-widget').then((m) => m.EvaluationWidget), { ssr: false });
 const RankingWidget = dynamic(() => import('./general/ranking-widget').then((m) => m.RankingWidget), { ssr: false });
@@ -24,6 +27,13 @@ export const generalClient: BundledClientPlugin = {
   module: '@timon/general',
   apply(ctx) {
     registerPage(ctx, { route: '/general', Component: GeneralRedirect });
+    registerPage(ctx, { route: '/briefings', Component: BriefingsPage });
+    registerNavItem(ctx, {
+      href: '/briefings',
+      labelKey: 'nav.briefings',
+      icon: Newspaper,
+      order: NAV_SECONDARY_ORDER + 40,
+    });
     // The day's briefing (daemon `daily-briefing.ts`): waiting in the palette, the person places it.
     registerWidget(ctx, {
       key: 'briefing',

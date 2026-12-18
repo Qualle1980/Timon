@@ -164,7 +164,9 @@
         "vault": "New vault notes",
         "continue": "Continue",
         "unsaved": "Not saved yet",
-        "news": "Proposals from release notes"
+        "news": "Proposals from release notes",
+        "workday": "End of day",
+        "toDelete": "Should be deleted"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -180,7 +182,14 @@
         "unsavedWork": "{slug}: {files, plural, one {# file} other {# files}} not committed, {commits, plural, one {# commit} other {# commits}} not on the remote",
         "unsavedNoRemote": "{slug}: {files, plural, one {# file} other {# files}} not committed, no remote",
         "unsavedUnreadable": "{slug}: could not be read",
-        "newsProposal": "{title} ({repo} {tag}, effort {effort}): {why}"
+        "newsProposal": "{title} ({repo} {tag}, effort {effort}): {why}",
+        "workdayStep": "{id}: {detail}",
+        "workdayTrashed": "Moved to the Recycle Bin: {name}",
+        "workdayTrashedReason": "Moved to the Recycle Bin: {name} ({reason})",
+        "workdayDream": "Dream: {title} ({kind})",
+        "workdayBackup": "Backup ({state}): {detail}",
+        "toDelete": "{name}",
+        "toDeleteReason": "{name}: {reason}"
       },
       "effort": {
         "small": "small",
@@ -192,6 +201,30 @@
         "copy": "Copy for the General",
         "copied": "Copied",
         "copyText": "Please look at this proposal from the release notes of {repo} {tag}: {title}. {why} Source: {url}"
+      },
+      "morning": {
+        "title": "Morning briefing",
+        "day": "{day}",
+        "archiveLink": "All briefings",
+        "speak": "Read aloud",
+        "speakStop": "Stop",
+        "seen": "Read",
+        "remove": "Remove from list",
+        "trashOk": "OK — move to Recycle Bin",
+        "trashNoPath": "These items have no path yet; open Needs you or wait for the next end-of-day run.",
+        "trashFailed": "Could not move the leftovers to the Recycle Bin."
+      },
+      "archive": {
+        "title": "Briefings",
+        "lead": "Every morning briefing, with its date. Removed ones stay here when you ask to see them.",
+        "showRemoved": "Show removed too",
+        "loading": "Loading briefings…",
+        "empty": "No briefing stored yet.",
+        "unreadable": "The briefing archive could not be read.",
+        "detailTitle": "Briefing of {day}",
+        "removedBadge": "removed from list",
+        "unseenBadge": "unread",
+        "close": "Close"
       }
     },
     "lessons": {

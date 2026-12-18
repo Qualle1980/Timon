@@ -25,4 +25,5 @@ test('the header shows the picker, then the activity line, and returns to the la
   assert.match(header, /const fresh = boardIsNew\(params\)/);
   assert.match(header, /useRestoreBoardFocus\(focus, true, fresh\)/);
   assert.match(header, /<WorkdayEndControls \/>/);
+  assert.match(header, /<MorningBriefingCard \/>/);
 });
