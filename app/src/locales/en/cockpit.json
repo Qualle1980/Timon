@@ -111,6 +111,7 @@
       "unknownTool": "Permission",
       "toolMore": "{tool} and {count, plural, one {# more card} other {# more cards}}",
       "rule": "Memory rule · {audience}",
+      "why": "Why you are asked: {reason}",
       "accept": "Accept",
       "refuse": "Refuse"
     },

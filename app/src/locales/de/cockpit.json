@@ -116,6 +116,7 @@
       "unknownTool": "Freigabe",
       "toolMore": "{tool} und {count, plural, one {# weitere Karte} other {# weitere Karten}}",
       "rule": "Merkregel · {audience}",
+      "why": "Warum du gefragt wirst: {reason}",
       "accept": "Annehmen",
       "refuse": "Ablehnen"
     },

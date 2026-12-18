@@ -18,19 +18,22 @@ const DreamsClient = dynamic(() => import('./dreams/dreams-page').then((m) => m.
 export const dreamsClient: BundledClientPlugin = {
   module: '@timon/dreams',
   apply(ctx) {
-    // Withdrawn from the beta on 12/09/2026, like `@timon/company` and through
-    // the same lever: the surfaces are held back as long as the `ui` option is
-    // not explicitly true. The module keeps its data and its routes; the
-    // nightly pass is cut on the same key on the daemon side (otherwise we
-    // would burn credits every night for proposals nobody can read any more).
-    if (ctx.options.ui !== true) return;
+    // The page and its menu entry are always there: the end-of-workday run
+    // dreams too (`evening-thinking.ts`), whatever the `ui` option says, and
+    // its proposals were unreachable while the page was held back. The page
+    // only reads; a pass starts only on its own button.
     registerNavItem(ctx, { href: '/dreams', labelKey: 'nav.dreams', icon: Sparkles, order: 100, zone: 'nav.dreams' });
+    registerPage(ctx, { route: '/dreams', Component: DreamsClient });
+    // Withdrawn from the beta on 12/09/2026, like `@timon/company` and through
+    // the same lever: the cockpit tile stays held back as long as the `ui`
+    // option is not explicitly true, and the daemon's nightly pass is cut on
+    // the same key (no credits burnt every night without being asked).
+    if (ctx.options.ui !== true) return;
     registerWidget(ctx, {
       key: 'dreams',
       zone: 'cockpit.dreams',
       widget: { title: t('widgetCatalog.dreams.title'), icon: widgetPicto('dreams'), description: t('widgetCatalog.dreams.description'), height: 220, minHeight: 120, frame: 'none' },
       Component: CockpitDreamsTile,
     });
-    registerPage(ctx, { route: '/dreams', Component: DreamsClient });
   },
 };
