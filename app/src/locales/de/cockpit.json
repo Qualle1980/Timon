@@ -210,6 +210,24 @@
         "copied": "Kopiert",
         "copyText": "Bitte sieh dir diesen Vorschlag aus den Release-Notizen von {repo} {tag} an: {title}. {why} Quelle: {url}"
       },
+      "spoken": {
+        "greeting": "Guten Morgen, Boss.",
+        "eveningDone": "Gestern Abend ist alles erledigt.",
+        "eveningFailed": "Gestern Abend ist nicht alles gelaufen: {steps}.",
+        "someSteps": "einzelne Schritte",
+        "trashed": "{count, plural, one {# Rest ist} other {# Reste sind}} im Papierkorb.",
+        "open": "Offen: {items}.",
+        "unsavedProject": "{project} hat {count, plural, one {# ungesicherte Änderung} other {# ungesicherte Änderungen}}",
+        "unsavedSomeProject": "ein Projekt hat {count, plural, one {# ungesicherte Änderung} other {# ungesicherte Änderungen}}",
+        "unsavedMore": "{count, plural, one {# weiteres Projekt hat} other {# weitere Projekte haben}} ungesicherte Arbeit",
+        "blocked": "{count, plural, one {# Aufgabe ist blockiert} other {# Aufgaben sind blockiert}}",
+        "approvals": "{count, plural, one {# Freigabe wartet} other {# Freigaben warten}} auf dich",
+        "toDelete": "{count, plural, one {# Sache wartet} other {# Sachen warten}} aufs Löschen, steht auf der Karte.",
+        "news": "{count, plural, one {Es gibt # Neuigkeit.} other {Es gibt # Neuigkeiten.}}",
+        "dreams": "{count, plural, one {# neue Idee} other {# neue Ideen}} von heute Nacht.",
+        "backupFailed": "Achtung: die Sicherung ist fehlgeschlagen.",
+        "nothingOpen": "Sonst ist nichts offen."
+      },
       "morning": {
         "title": "Morgen-Briefing",
         "day": "{day}",

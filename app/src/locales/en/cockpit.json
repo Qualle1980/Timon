@@ -205,6 +205,24 @@
         "copied": "Copied",
         "copyText": "Please look at this proposal from the release notes of {repo} {tag}: {title}. {why} Source: {url}"
       },
+      "spoken": {
+        "greeting": "Good morning, boss.",
+        "eveningDone": "Last evening everything is done.",
+        "eveningFailed": "Last evening not everything ran: {steps}.",
+        "someSteps": "some steps",
+        "trashed": "{count, plural, one {# leftover is} other {# leftovers are}} in the Recycle Bin.",
+        "open": "Open: {items}.",
+        "unsavedProject": "{project} has {count, plural, one {# unsaved change} other {# unsaved changes}}",
+        "unsavedSomeProject": "one project has {count, plural, one {# unsaved change} other {# unsaved changes}}",
+        "unsavedMore": "{count, plural, one {# more project has} other {# more projects have}} unsaved work",
+        "blocked": "{count, plural, one {# task is blocked} other {# tasks are blocked}}",
+        "approvals": "{count, plural, one {# approval is} other {# approvals are}} waiting for you",
+        "toDelete": "{count, plural, one {# item waits} other {# items wait}} to be deleted, see the card.",
+        "news": "{count, plural, one {There is # piece of news.} other {There are # pieces of news.}}",
+        "dreams": "{count, plural, one {# new idea} other {# new ideas}} from last night.",
+        "backupFailed": "Careful: the backup failed.",
+        "nothingOpen": "Nothing else is open."
+      },
       "morning": {
         "title": "Morning briefing",
         "day": "{day}",
