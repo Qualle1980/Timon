@@ -101,7 +101,6 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     why: "the General's German estimate line label that the Jobs forecast must recognise in a worker brief",
   },
   ...[
-    'Der Vorschlag \u00e4ndert, ersetzt oder lockert eine bestehende Regel.',
     'Der Text enth\u00e4lt ein Geheimnis.',
     'Sie haben diese Regel bereits zur\u00fcckgenommen.',
     'Die Annahme k\u00f6nnte eine Regel, Pr\u00fcfung oder Genehmigung umgehen.',
