@@ -21,6 +21,7 @@ import { auditRequest } from '../../users/audit-actor.js';
 import { requireAuth } from '../../users/identity.js';
 import { speechCaller } from '../gemini-live/speech-files-routes.js';
 import { dotMailConfig } from './dot-mail-config.js';
+import { createDefaultFlowMusic } from './flow-music-defaults.js';
 import { createStudio, type Studio, type StudioDeps } from './studio-jobs.js';
 
 export const STUDIO_DIR_SETTING = 'STUDIO_DIR';
@@ -39,6 +40,7 @@ export function defaultStudioDeps(): StudioDeps {
     workdayHeld: () => isWorkdayEndDispatchHeld(),
     setUploading: setStudioUploadRunning,
     log: (text) => console.warn(`[studio] ${text}`),
+    songs: createDefaultFlowMusic(() => settingStr(STUDIO_DIR_SETTING)),
   };
 }
 
@@ -57,6 +59,9 @@ export function sharedStudio(): Studio {
   return shared;
 }
 
+/** Every minute: one look at the open song, if there is one (nothing otherwise). */
+export const SONG_ROUND_MS = 60_000;
+
 /** Every five minutes while a picture order is open (the round itself starts nothing otherwise). */
 export const MAIL_ROUND_MS = 5 * 60_000;
 
@@ -66,7 +71,7 @@ export function resumeEveryMs(): number {
 }
 
 const Body = z.strictObject({
-  action: z.enum(['check', 'submit', 'status', 'list', 'resume', 'request_pictures']),
+  action: z.enum(['check', 'submit', 'status', 'list', 'resume', 'request_pictures', 'song', 'song_status']),
   ref: z.string().trim().min(1).max(4000).optional(),
 });
 
@@ -79,12 +84,16 @@ export function registerStudioRoutes(router: Router, studio: () => Studio = shar
     }
     const parsed = Body.safeParse(req.body ?? {});
     if (!parsed.success) {
-      res.status(400).json(apiError('studio_invalid', 'an action (check, submit, status, list, resume, request_pictures) and at most one ref: a job name or the path of a drehbuch.json inside the studio folder'));
+      res.status(400).json(apiError('studio_invalid', 'an action (check, submit, status, list, resume, request_pictures, song, song_status) and at most one ref: a job name, the path of a drehbuch.json, or for song the path of a lied-auftrag.json inside the studio folder'));
       return;
     }
     const { action, ref } = parsed.data;
     if ((action === 'check' || action === 'submit' || action === 'request_pictures') && !ref) {
       res.status(400).json(apiError('studio_invalid', action === 'request_pictures' ? 'request_pictures needs a ref: the name of a job that waits for start pictures' : `${action} needs a ref: the path of a drehbuch.json inside the studio folder, or a known job name`));
+      return;
+    }
+    if (action === 'song' && !ref) {
+      res.status(400).json(apiError('studio_invalid', 'song needs a ref: the path of a lied-auftrag.json inside the studio folder'));
       return;
     }
     const reply = await studio().handle(action, ref);

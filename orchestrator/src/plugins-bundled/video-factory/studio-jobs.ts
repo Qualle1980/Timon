@@ -13,6 +13,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { FlowMusic } from './flow-music.js';
 import { JOB_NAME, resolveStudioDir, resolveStudioRef, runStudio, type StudioDir, type StudioRun } from './studio-process.js';
 
 export type JobPhase = 'submitting' | 'open' | 'done' | 'failed';
@@ -77,6 +78,8 @@ export type StudioDeps = {
   /** Tells the end-of-workday run that an upload runs. */
   setUploading: (busy: boolean) => void;
   log: (text: string) => void;
+  /** The song driver (Google Flow Music); without it the song actions answer "not set up". */
+  songs?: FlowMusic;
 };
 
 const SHORT_MS = 5 * 60_000;
@@ -564,15 +567,20 @@ export function createStudio(deps: StudioDeps) {
       case 'list': return await list();
       case 'resume': return await resume(ref);
       case 'request_pictures': return await requestPictures(ref);
+      case 'song':
+      case 'song_status':
+        return deps.songs ? await deps.songs.handle(action, ref) : { status: 'not_set_up', reason: 'the song driver is not available' };
       default: return { status: 'refused', reason: 'unknown action' };
     }
   }
 
   return {
     handle, tick, flush, load, pollMail, dotPending,
+    /** One look at the open song (Flow Music); starts no browser call without one. */
+    songTick: async (): Promise<void> => { await deps.songs?.tick(); },
     openCount: () => openJobs().length,
     uploading: () => busy?.kind === 'advance',
-    dispose: () => { disposed = true; },
+    dispose: () => { disposed = true; deps.songs?.dispose(); },
     /** Tests only. */
     _busy: () => busy,
   };

@@ -28,7 +28,7 @@ import {
 const sessionModeSchema = z.object({ mode: z.enum(SERVICE_SESSION_MODES) }).strict();
 
 /** Settings that name the program the studio runs and where its mail goes: only a signed-in person writes them. */
-const STUDIO_PERSON_ONLY_KEYS: ReadonlySet<string> = new Set(['STUDIO_DIR', 'STUDIO_NODE', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO']);
+const STUDIO_PERSON_ONLY_KEYS: ReadonlySet<string> = new Set(['STUDIO_DIR', 'STUDIO_LIBRARY_DIR', 'STUDIO_NODE', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO', 'FLOW_MUSIC_ENABLED', 'FLOW_MUSIC_VOICE', 'FLOW_MUSIC_MAX_PER_DAY']);
 
 const memoryPresetSchema = z.object({ ramGb: z.union([z.literal(8), z.literal(16), z.literal(32), z.literal(64)]) }).strict();
 

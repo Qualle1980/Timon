@@ -89,12 +89,13 @@ export const tools = [
     description:
       'General only. Runs the video studio (music videos and shorts, rendered on Kaggle). check: test a screenplay; submit: start a job, returns at once, you are woken when it is done or needs the person; '
       + 'status / list / resume; request_pictures: for a job that waits for start pictures and has a picture order, mail the order to the Dot (only when the person switched DOT_MAIL_ENABLED on), the replies are collected by themselves and you are woken once. '
+      + 'song: order ONE song from Google Flow Music (only when the person switched FLOW_MUSIC_ENABLED on); ref = path of a lied-auftrag.json inside the studio folder with name, titel, text (lyrics), stil and optional sekunden; a fixed program drives the browser profile "Flow Music" with the saved vocal, saves <studio>/lieder/<name>/lied/<name>.wav and you are woken once. song_status: state of the songs (ref = song name, optional). The person must listen before anything is published. '
       + 'ref = job name, or path of a drehbuch.json inside the studio folder. Never publishes.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['check', 'submit', 'status', 'list', 'resume', 'request_pictures'] },
-        ref: { type: 'string', maxLength: 4000, description: 'Job name or path of the drehbuch.json (check, submit); job name (status, resume, request_pictures).' },
+        action: { type: 'string', enum: ['check', 'submit', 'status', 'list', 'resume', 'request_pictures', 'song', 'song_status'] },
+        ref: { type: 'string', maxLength: 4000, description: 'Job name or path of the drehbuch.json (check, submit); job name (status, resume, request_pictures); path of the lied-auftrag.json (song); song name (song_status).' },
       },
       required: ['action'],
       additionalProperties: false,
