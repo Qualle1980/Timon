@@ -17,7 +17,7 @@ export function BriefingSpeakButton({ briefing, className }: { briefing: Briefin
   if (!speech.supported) return null;
   return (
     <Button type="button" variant="secondary" size="sm" className={className} onClick={speech.toggle} data-testid="briefing-speak">
-      {speech.speaking ? t('cockpit.briefing.morning.speakStop') : t('cockpit.briefing.morning.speak')}
+      {speech.loading ? t('chatPage.readAloudLoading') : speech.speaking ? t('cockpit.briefing.morning.speakStop') : t('cockpit.briefing.morning.speak')}
     </Button>
   );
 }
