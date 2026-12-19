@@ -747,6 +747,22 @@
       "label": "Adresse des Dot",
       "description": "Die eine Adresse, die die Bilder-Aufträge bekommt; sie muss auf @dotmail.com enden. Nur eine angemeldete Person kann sie ändern."
     },
+    "STUDIO_LIBRARY_DIR": {
+      "label": "Studio: Ablage-Ordner für fertige Ergebnisse",
+      "description": "Leer = aus. Ein Ordner von dir (er muss existieren): jedes fertige Lied wird zusätzlich nach Musik/<Name>.wav darin kopiert, nie über eine vorhandene Datei. Das Original bleibt im Studio-Ordner. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "FLOW_MUSIC_ENABLED": {
+      "label": "Lieder mit Google Flow Music machen",
+      "description": "Der General darf ein Lied nach dem anderen bestellen (studio_job song). Ein festes Programm bedient flowmusic.app im Browserprofil „Flow Music“ (dort einmal anmelden), nimmt deine gespeicherte Stimme und legt die WAV-Datei im Studio-Ordner ab. Standardmäßig aus. Nur eine angemeldete Person kann es ändern."
+    },
+    "FLOW_MUSIC_VOICE": {
+      "label": "Gespeicherte Stimme für Flow Music",
+      "description": "Name der Stimme in deiner Flow-Music-Bibliothek, die jedes Lied singt. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "FLOW_MUSIC_MAX_PER_DAY": {
+      "label": "Flow Music: höchstens Lieder pro Tag",
+      "description": "Jede Bestellung zählt, auch eine mit unklarem Ergebnis. Nur eine angemeldete Person kann es ändern."
+    },
     "VF_DB_PATH": {
       "label": "Video-Factory-Datenbank",
       "description": "Leer schaltet die Verbindung zur Video Factory aus."

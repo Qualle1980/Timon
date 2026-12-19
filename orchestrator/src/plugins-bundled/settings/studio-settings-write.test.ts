@@ -20,9 +20,10 @@ import { issueMissionApiToken } from '../../users/api-tokens.js';
 import { invalidateSettingsCache, resolve, setSetting } from '../../settings.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
-const KEYS = ['STUDIO_DIR', 'STUDIO_NODE', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO'] as const;
+const KEYS = ['STUDIO_DIR', 'STUDIO_NODE', 'STUDIO_LIBRARY_DIR', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO', 'FLOW_MUSIC_ENABLED', 'FLOW_MUSIC_VOICE', 'FLOW_MUSIC_MAX_PER_DAY'] as const;
 const VALUE: Record<(typeof KEYS)[number], string> = {
-  STUDIO_DIR: 'C:\\somewhere', STUDIO_NODE: 'C:\\node.exe', DOT_MAIL_ENABLED: 'true', DOT_MAIL_FROM: 'a@gmail.com', DOT_MAIL_TO: 'b@dotmail.com',
+  STUDIO_DIR: 'C:\\somewhere', STUDIO_NODE: 'C:\\node.exe', STUDIO_LIBRARY_DIR: 'C:\\library', DOT_MAIL_ENABLED: 'true', DOT_MAIL_FROM: 'a@gmail.com', DOT_MAIL_TO: 'b@dotmail.com',
+  FLOW_MUSIC_ENABLED: 'true', FLOW_MUSIC_VOICE: 'Other', FLOW_MUSIC_MAX_PER_DAY: '9',
 };
 for (const key of KEYS) delete process.env[key];
 
