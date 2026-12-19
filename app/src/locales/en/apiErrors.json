@@ -679,6 +679,7 @@
     "gemini_live_incomplete": "The voice did not read the whole text aloud.",
     "gemini_live_no_token": "Google returned no voice token.",
     "gemini_live_sample_invalid": "The voice sample needs one of the listed voices and a short sentence.",
+    "gemini_live_read_invalid": "Reading aloud needs a text of at most 700 characters.",
     "gemini_live_no_audio": "Google returned no audio for the voice sample.",
     "mission_refused": "Connecting an app is your gesture, not an agent's.",
     "mcp_app_unknown": "This connector is not in the catalogue.",
