@@ -426,6 +426,9 @@ Island workspace of the user's screen (an agent's mission owner):
   timon ui-doc render <file.html> [--title TEXT] [--reply]
   timon ui-doc get <id>
                                              shows an HTML document as a card in this mission's chat
+  timon speech --dir <folder> --file <script.txt> [--voice NAME] [--style "how to speak"] [--replace]
+                                             speaks each line of the script with the Gemini voice into <folder>/01.wav, 02.wav ...
+                                             (a registered project folder; never overwrites without --replace)
   timon nav get                              pages hidden from the side menu, and its layout
   timon nav propose [--hide <path>]... [--order <p,p,---,p>] [--footer <p,p>] [--note TEXT]
                                              proposes the complete list of hidden pages (no flag = show all),
@@ -1179,6 +1182,12 @@ usage: timon islands arrangement-save <name> [--view PATH] [--project SLUG] [--f
 
 ```text
 usage: timon islands <get|propose|preset-save|arrangements|arrangement-save> [--view PATH] [--project SLUG]
+```
+
+### timon speech --dir folder --file script.txt [--voice NAME] [--style "how to speak"] [--replace]
+
+```text
+usage: timon speech --dir <folder> --file <script.txt> [--voice NAME] [--style "how to speak"] [--replace]
 ```
 
 ### timon navigate go path [--param k=v]... [--note TEXT]

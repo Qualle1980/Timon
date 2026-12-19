@@ -36,6 +36,8 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   // card only a person answers, then moves them to the trash (`general-path-delete.ts`).
   { method: 'POST', path: /^\/api\/general\/path-delete$/ },
   { method: 'POST', path: /^\/api\/general\/project-delete$/ },
+  // speech_files: the narrator voice writes WAV files into a project; the route checks the folder.
+  { method: 'POST', path: /^\/api\/gemini-live\/speech-files$/ },
   // own_scratch_list is GET /api/general/own-scratch (read; allowed by READ_METHODS).
   // preview_announce: the Jobs panel link to a localhost app under test.
   { method: 'POST', path: /^\/api\/previews$/ },

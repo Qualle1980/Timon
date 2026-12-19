@@ -1182,6 +1182,9 @@ Island workspace of the user's screen (an agent's mission owner):
   timon ui-doc render <file.html> [--title TEXT] [--reply]
   timon ui-doc get <id>
                                              shows an HTML document as a card in this mission's chat
+  timon speech --dir <folder> --file <script.txt> [--voice NAME] [--style "how to speak"] [--replace]
+                                             speaks each line of the script with the Gemini voice into <folder>/01.wav, 02.wav ...
+                                             (a registered project folder; never overwrites without --replace)
   timon nav get                              pages hidden from the side menu, and its layout
   timon nav propose [--hide <path>]... [--order <p,p,---,p>] [--footer <p,p>] [--note TEXT]
                                              proposes the complete list of hidden pages (no flag = show all),
@@ -4345,6 +4348,40 @@ async function cmdIslands(argv) {
  * `timon navigate routes|go` — the MCP tools `ui_routes` / `ui_navigate`.
  * `go` raises a card the user follows; nothing changes on screen by itself.
  */
+/**
+ * `timon speech --dir D --file F` — the MCP tool `speech_files`: one line of the script (UTF-8,
+ * blank lines skipped) is one piece, spoken into D/01.wav, 02.wav ... The daemon decides where it
+ * may write and never overwrites without --replace; the answer lists names, seconds and coverage.
+ */
+async function cmdSpeech(argv) {
+  const replaceAt = argv.indexOf('--replace');
+  const replace = replaceAt !== -1;
+  if (replace) argv.splice(replaceAt, 1);
+  const dir = takeFlag(argv, 'dir');
+  const file = takeFlag(argv, 'file');
+  const voice = takeFlag(argv, 'voice');
+  const style = takeFlag(argv, 'style');
+  if (!dir || !file || argv.length > 0) {
+    process.stderr.write('usage: timon speech --dir <folder> --file <script.txt> [--voice NAME] [--style "how to speak"] [--replace]\n');
+    process.exit(64);
+  }
+  let script;
+  try {
+    script = fs.readFileSync(file, 'utf8');
+  } catch {
+    process.stderr.write(`timon speech: cannot read ${file}\n`);
+    process.exit(64);
+  }
+  const pieces = script.replace(/^\uFEFF/, '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (pieces.length === 0) {
+    process.stderr.write('timon speech: the script has no text line\n');
+    process.exit(64);
+  }
+  const body = { dir: resolvePath(dir), pieces, ...(voice !== undefined ? { voice } : {}), ...(style !== undefined ? { style } : {}), ...(replace ? { replace: true } : {}) };
+  const j = await http('POST', '/api/gemini-live/speech-files', body);
+  process.stdout.write(JSON.stringify(j, null, 2) + '\n');
+}
+
 async function cmdNavigate(argv) {
   const [sub, ...rest] = argv;
   if (sub === 'routes') {
@@ -6382,6 +6419,9 @@ async function main() {
         break;
       case 'navigate':
         await cmdNavigate(rest);
+        break;
+      case 'speech':
+        await cmdSpeech(rest);
         break;
       case 'nav':
         await cmdNav(rest);
