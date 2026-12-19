@@ -84,6 +84,22 @@ export const tools = [
     },
   },
   {
+    name: 'studio_job',
+    title: 'Video studio',
+    description:
+      'General only. Runs the video studio (music videos and shorts, rendered on Kaggle). check: test a screenplay; submit: start a job, returns at once, you are woken when it is done or needs the person; '
+      + 'status / list / resume. ref = job name, or path of a drehbuch.json inside the studio folder. Never publishes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['check', 'submit', 'status', 'list', 'resume'] },
+        ref: { type: 'string', maxLength: 4000, description: 'Job name or path of the drehbuch.json (check, submit); job name (status, resume).' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'project_delete',
     title: 'Remove projects',
     description: 'General only. Ask on one approval card to remove registered projects and move their helper agents to agent trash while keeping learned lessons. '
@@ -236,7 +252,7 @@ export const GENERAL_READ_TOOLS = Object.freeze([
 export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
 // The General's final word on a review (accept or send back, with its reason on record).
 export const REVIEW_TOOLS = Object.freeze(['review_decide']);
-export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'project_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -257,7 +273,7 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze([
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'project_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the
@@ -282,6 +298,9 @@ export const handlers = {
   },
   async speech_files(args, { call }) {
     return await call('POST', '/api/gemini-live/speech-files', pick(args, ['dir', 'pieces', 'voice', 'style', 'replace', 'start']));
+  },
+  async studio_job(args, { call }) {
+    return await call('POST', '/api/video-factory/studio-jobs', pick(args, ['action', 'ref']));
   },
   async path_delete(args, { call }) {
     return await call('POST', '/api/general/path-delete', pick(args, ['paths', 'reason']));

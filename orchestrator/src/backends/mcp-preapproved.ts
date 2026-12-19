@@ -140,6 +140,9 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   // Narrated WAV files into a project: no card, it costs a few seconds of the owner's free Gemini quota
   // and only adds files where the route allows (`speech-files-routes.ts`).
   'mcp__timon__speech_files',
+  // The video studio: hands jobs to the fixed studio program (quota-free Kaggle GPU, never publishes). The route
+  // refuses everyone but the General and the command line and takes only a job name or a path inside the studio folder.
+  'mcp__timon__studio_job',
 ]);
 
 /**
