@@ -268,12 +268,11 @@ export function createFlowMusic(deps: FlowDeps) {
     await realClick(id, tab);
     await deps.sleep(1_000);
 
-    const row = await until(() => ev<{ rows: number; row: Pt; more: Pt } | null>(id, 'vocalRow', s.voice, FLOW.rowMoreHint.source), 15_000);
-    if (!row) throw new Stop('failed', 'vocal_missing');
-    if (row.rows > 1) throw new Stop('failed', 'vocal_ambiguous');
-    await pointer(id, 'move', row.row);
-    await realClick(id, row.more);
-    const item = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.addToPrompt, loose: true }), 10_000);
+    const more = await until(() => findPt(id, { sel: 'button', label: FLOW.vocalMore(s.voice) }), 15_000);
+    if (!more) throw new Stop('failed', 'vocal_missing');
+    if (more.n > 1) throw new Stop('failed', 'vocal_ambiguous');
+    await realClick(id, more);
+    const item = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.addToPrompt }), 10_000);
     if (!item) throw new Stop('failed', 'page_changed_add_to_prompt');
     await realClick(id, item);
 
@@ -387,7 +386,7 @@ export function createFlowMusic(deps: FlowDeps) {
       await realClick(id, more);
       let wav: Pt | null = null;
       for (let attempt = 0; attempt < 4 && !wav; attempt++) {
-        const dl = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.download, loose: true }), 8_000);
+        const dl = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.download }), 8_000);
         if (!dl) throw new Stop('failed', 'page_changed_download_menu');
         await pointer(id, 'move', dl);
         await deps.sleep(700);

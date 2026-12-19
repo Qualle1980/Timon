@@ -16,8 +16,8 @@ export const FLOW = {
   vocalsTab: ['gesang', 'vocals'],
   /** Buttons that only a page asking for a sign-in shows. */
   signIn: ['sign in', 'log in', 'anmelden', 'continue with google', 'mit google fortfahren'],
-  /** Label of the "..." button of a vocal row when it has one; otherwise the last button of the row. */
-  rowMoreHint: /more|option|menu|weitere|mehr/i,
+  /** The "..." button of a vocal row. The row also holds "Play <source song>", so only the whole label counts. */
+  vocalMore: (voice: string): string[] => [`more options for ${voice}`],
   /** Item of the "..." menu of a vocal. */
   addToPrompt: ['add to prompt'],
   /** The composer of the chat (the text box). */
@@ -36,7 +36,7 @@ export const FLOW = {
 const PAGE = {
   state: String.raw`() => ({ href: location.href, origin: location.origin, ready: document.readyState })`,
   /**
-   * q = { sel, text?: string[] (whole text, case blind), label?: string[] (whole aria-label), loose?: bool, last?: bool }.
+   * q = { sel, text?: string[] (whole text, case blind), label?: string[] (whole aria-label) }.
    * Scrolls the element into view and answers the centre of it in viewport pixels, or null.
    */
   find: String.raw`(q) => {
@@ -46,42 +46,16 @@ const PAGE = {
     const nodes = Array.from(document.querySelectorAll(q.sel)).filter((el) => {
       const t = norm(el.textContent);
       const a = norm(el.getAttribute('aria-label'));
-      if (text.length && !text.some((w) => (q.loose ? t.includes(w) : t === w))) return false;
+      if (text.length && !text.some((w) => t === w)) return false;
       if (label.length && !label.includes(a)) return false;
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     });
     if (!nodes.length) return null;
-    const el = nodes[q.last ? nodes.length - 1 : 0];
+    const el = nodes[0];
     el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), n: nodes.length };
-  }`,
-  /** The row of the saved vocal with this name and its "..." button: { rows, row: {x,y}, more: {x,y} } or null. */
-  vocalRow: String.raw`(voice, hint) => {
-    const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    const want = norm(voice);
-    const more = new RegExp(hint, 'i');
-    const rows = [];
-    for (const hit of Array.from(document.querySelectorAll('body *'))) {
-      if (hit.children.length || norm(hit.textContent) !== want) continue;
-      let row = hit;
-      for (let i = 0; i < 6 && row.parentElement; i++) {
-        row = row.parentElement;
-        const buttons = Array.from(row.querySelectorAll('button'));
-        if (!buttons.length) continue;
-        if (!rows.some((r) => r.row === row)) {
-          const button = buttons.find((b) => more.test(b.getAttribute('aria-label') || '')) || buttons[buttons.length - 1];
-          rows.push({ row, button });
-        }
-        break;
-      }
-    }
-    if (!rows.length) return null;
-    rows[0].row.scrollIntoView({ block: 'center' });
-    const a = rows[0].row.getBoundingClientRect();
-    const b = rows[0].button.getBoundingClientRect();
-    return { rows: rows.length, row: { x: Math.round(a.left + a.width / 2), y: Math.round(a.top + a.height / 2) }, more: { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) } };
   }`,
   /** The titles of all song cards on the page (from the label of their "More options for ..." button). */
   cards: String.raw`(prefix) => {
