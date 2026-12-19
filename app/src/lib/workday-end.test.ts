@@ -180,6 +180,7 @@ const THINKING_SENTENCES: ReadonlyArray<readonly [WorkdayStep['id'], string]> = 
   ['news', '3 new release(s) not reviewed: not allowed (upstream_review is not in TIMON_BACKGROUND_MODEL_CALLS)'],
   ['news', '2 proposal(s) from 4 new release(s)'],
   ['news', 'nothing that helps Timon in 4 new release(s)'],
+  ['news', 'nothing that helps Timon in 2 new release(s); notes of 1 release(s) were cut; 3 repeat(s) left out'],
   ['news', 'the call failed'],
   ['news', 'the answer could not be read'],
   // backup-check.ts and the step around it

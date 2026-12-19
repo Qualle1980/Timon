@@ -204,6 +204,8 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^the answer could not be read$/, 'newsAnswer', []],
   [/^(\d+) proposal\(s\) from (\d+) new release\(s\)$/, 'newsProposals', ['proposals', 'releases']],
   [/^nothing that helps Timon in (\d+) new release\(s\)$/, 'newsNothing', ['releases']],
+  [/^notes of (\d+) release\(s\) were cut$/, 'newsCut', ['releases']],
+  [/^(\d+) repeat\(s\) left out$/, 'newsRepeats', ['repeats']],
   [/^(\d+) repo\(s\) could not be read(?: \(.*\))?$/, 'newsPartial', ['repos']],
   [/^archive read to its end$/, 'checkRead', []],
   [/^database copy passes the quick check$/, 'checkQuick', []],

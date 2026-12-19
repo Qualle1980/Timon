@@ -137,6 +137,8 @@
         "newsAnswer": "The answer of the review could not be read",
         "newsProposals": "{proposals, plural, one {# proposal} other {# proposals}} from {releases, plural, one {# new release} other {# new releases}}",
         "newsNothing": "Nothing that helps Timon in {releases, plural, one {# new release} other {# new releases}}",
+        "newsCut": "The notes of {releases, plural, one {# release was} other {# releases were}} only partly read",
+        "newsRepeats": "{repeats, plural, one {# repeat} other {# repeats}} left out",
         "newsPartial": "{repos, plural, one {# repository} other {# repositories}} could not be read",
         "adviserOff": "The adviser is switched off",
         "adviserNoCalls": "The adviser is off: no model calls per day are allowed for the evaluation",

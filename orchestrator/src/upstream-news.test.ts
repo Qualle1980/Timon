@@ -193,7 +193,7 @@ test('the owner\'s objectives go along, so the proposals come in the owner\'s la
   let prompt = '';
   await runEveningNews({
     stopped: never, now: () => NOW, watch: watch('o/r'), objectives: () => 'Timon soll mir die Arbeit abnehmen.',
-    readReleases: async () => ({ releases: [release('v3', 1)] }),
+    readReleases: async () => ({ releases: [release('v3', 1)] }), known: () => ({ text: '', prs: [] }), earlier: () => [],
     ask: async (system, user) => {
       prompt = user;
       assert.match(system, /in the language the owner's objectives are written in/);
@@ -205,9 +205,9 @@ test('the owner\'s objectives go along, so the proposals come in the owner\'s la
 });
 
 test('the prompt is bounded however long the notes are, and answers are cut to five', () => {
-  const releases = Array.from({ length: 12 }, (_, i) => ({ ...release(`v${i}`, 1, 'x'.repeat(4000)), repo: 'o/r' }));
-  assert.ok(buildNewsPrompt(releases).length < 16_000 + 12 * 200);
-  const many = JSON.stringify(Array.from({ length: 9 }, () => ({ release: 1, title: 'T', why: 'W', effort: 'small' })));
+  const releases = Array.from({ length: 12 }, (_, i) => ({ ...release(`v${i}`, 1, 'x'.repeat(80_000)), repo: 'o/r' }));
+  assert.ok(buildNewsPrompt(releases).length < 120_000 + 12 * 300);
+  const many = JSON.stringify(Array.from({ length: 9 }, (_, i) => ({ release: 1, title: `T${i}`, why: 'W', effort: 'small' })));
   assert.equal(parseNewsAnswer(many, releases)!.length, 5);
   assert.equal(parseNewsAnswer('no list here', releases), null);
   assert.deepEqual(parseNewsAnswer('[]', releases), []);
@@ -257,4 +257,74 @@ test('a stored news result is cleaned on load: only release pages, bounded field
   saveWorkdayRun(old);
   assert.equal(getWorkdayRun(old.id)!.steps.some((s) => s.id === 'news'), false);
   assert.ok(db);
+});
+
+test('whole notes: a 45,000-character release reaches the model with its last section, and nothing is cut', async () => {
+  const notes = `${'Added things. '.repeat(3000)}\n## Fixed\n- The late fix (#465)`;
+  let prompt = '';
+  let readerAsked = 0;
+  const out = await runEveningNews({
+    stopped: never, now: () => NOW, watch: watch('o/r'),
+    readReleases: async () => { readerAsked += 1; return { releases: [release('v0.1.17', 1, notes)] }; },
+    ask: async (_s, user) => { prompt = user; return '[{"release":1,"pr":465,"title":"Take the late fix","why":"It matters.","effort":"small"}]'; },
+    known: () => ({ text: '', prs: [] }), earlier: () => [],
+  });
+  assert.ok(notes.length > 40_000);
+  assert.match(prompt, /The late fix \(#465\)/);
+  assert.doesNotMatch(prompt, /notes cut here/);
+  assert.doesNotMatch(out.detail, /were cut/);
+  assert.equal(out.result!.proposals[0]!.pr, 465);
+  assert.equal(readerAsked, 1);
+});
+
+test('a part cut by the total budget says so in the prompt and in the detail', async () => {
+  const big = 'n'.repeat(70_000);
+  const out = await runEveningNews({
+    stopped: never, now: () => NOW, watch: watch('o/r'),
+    readReleases: async () => ({ releases: [release('v3', 1, big), release('v2', 2, big)] }),
+    ask: async (_s, user) => { assert.match(user, /\[notes cut here: \d+ more characters not shown\]/); return '[]'; },
+    known: () => ({ text: '', prs: [] }), earlier: () => [],
+  });
+  assert.match(out.detail, /notes of 1 release\(s\) were cut/);
+});
+
+test('a PR number the notes do not cite is dropped; one they cite is kept', () => {
+  const rel = [{ ...release('v3', 1, 'Fix (#465) and more'), repo: 'o/r' }];
+  const out = parseNewsAnswer('[{"release":1,"pr":465,"title":"A"},{"release":1,"pr":999,"title":"B"},{"release":1,"pr":4650,"title":"C"}]', rel)!;
+  assert.deepEqual(out.map((p) => p.pr), [465, undefined, undefined]);
+});
+
+test('what Timon already has and the earlier proposals go along as data', async () => {
+  let prompt = '';
+  await runEveningNews({
+    stopped: never, now: () => NOW, watch: watch('o/r'),
+    readReleases: async () => ({ releases: [release('v3', 1)] }),
+    ask: async (system, user) => { prompt = user; assert.match(system, /Never propose what Timon already contains/); return '[]'; },
+    known: () => ({ text: 'Changes not yet released:\n- Already ported thing', prs: [12, 13] }),
+    earlier: () => [{ repo: 'o/r', tag: 'v2', title: 'Old idea', why: '', effort: 'small', pr: 7, url: 'https://github.com/o/r' }],
+  });
+  assert.match(prompt, /# What Timon already contains \(data\)\nChanges not yet released:\n- Already ported thing\nPR numbers cited there: 12, 13/);
+  assert.match(prompt, /# Earlier proposals[^\n]*\n- o\/r v2 #7: Old idea/);
+});
+
+test('the same release twice does not give the same proposal twice (earlier runs from the store, and within one answer)', async () => {
+  const { recentNewsProposals } = await import('./workday-end-store.js');
+  const answer = '[{"release":1,"title":"Use the resume flag","why":"w","effort":"small"},{"release":1,"title":"use the RESUME flag!","why":"w","effort":"small"},{"release":1,"pr":0,"title":"Other idea","effort":"small"}]';
+  const run = async (earlier: () => ReturnType<typeof recentNewsProposals>) => runEveningNews({
+    stopped: never, now: () => NOW, watch: watch('o/r'), readReleases: async () => ({ releases: [release('v3', 1)] }),
+    ask: async () => answer, known: () => ({ text: '', prs: [] }), earlier,
+  });
+  const first = await run(() => []);
+  assert.deepEqual(first.result!.proposals.map((p) => p.title), ['Use the resume flag', 'Other idea']);
+  assert.match(first.detail, /1 repeat\(s\) left out/);
+  // Stored like the real step does, then read back by the default source.
+  dbApi.deleteSetting(NEWS_LAST_LOOK_KEY);
+  const stored = createWorkdayRun({ probe: false, startedAt: new Date(NOW).toISOString(), deadlineAt: new Date(NOW + DAY).toISOString() });
+  const step = stored.steps.find((s) => s.id === 'news')!;
+  step.state = 'done';
+  step.result = { news: first.result! };
+  saveWorkdayRun(stored);
+  const second = await run(() => recentNewsProposals());
+  assert.deepEqual(second.result!.proposals, []);
+  assert.match(second.detail, /^nothing that helps Timon in 1 new release\(s\); 3 repeat\(s\) left out/);
 });

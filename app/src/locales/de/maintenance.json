@@ -137,6 +137,8 @@
         "newsAnswer": "Die Antwort der Prüfung war nicht lesbar",
         "newsProposals": "{proposals, plural, one {# Vorschlag} other {# Vorschläge}} aus {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
         "newsNothing": "Nichts, was TIMON hilft, in {releases, plural, one {# neuer Version} other {# neuen Versionen}}",
+        "newsCut": "Hinweise nur teilweise gelesen bei {releases, plural, one {# Version} other {# Versionen}}",
+        "newsRepeats": "{repeats, plural, one {# Wiederholung} other {# Wiederholungen}} weggelassen",
         "newsPartial": "{repos, plural, one {# Repository konnte} other {# Repositories konnten}} nicht gelesen werden",
         "adviserOff": "Der Berater ist aus",
         "adviserNoCalls": "Der Berater ist aus: für die Bewertung sind keine Modellaufrufe pro Tag erlaubt",
