@@ -34,6 +34,8 @@
       "otherControl": "另一台设备正在控制此浏览器。点击页面即可接管。",
       "missionProfile": "此任务会话绑定的浏览器配置",
       "frozenProfile": "此任务会话会保留已选配置。如需更改后续会话的配置，请编辑智能体。",
+      "openOwnProfile": "打开你自己的配置（智能体保留其配置）",
+      "assignedProfile": "此聊天的配置",
       "editAgent": "编辑智能体",
       "unavailable": "原生浏览器不可用。请启动 Timon 桌面应用后重试。",
       "normal": "普通视口",

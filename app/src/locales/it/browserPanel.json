@@ -34,6 +34,8 @@
       "otherControl": "Un altro dispositivo sta controllando questo browser. Fai clic sulla pagina per subentrare.",
       "missionProfile": "Profilo legato a questa missione",
       "frozenProfile": "Questa missione mantiene il profilo selezionato. Cambia l’agente per le missioni future.",
+      "openOwnProfile": "Apri un tuo profilo (l’agente mantiene il suo)",
+      "assignedProfile": "Profilo di questa chat",
       "editAgent": "Modifica l’agente",
       "unavailable": "Il browser nativo non è disponibile. Avvia l’applicazione desktop di Timon e riprova.",
       "normal": "Viewport normale",

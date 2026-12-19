@@ -2,6 +2,10 @@
 import { apiErrorMessage } from '@/lib/api-error';
 
 export type BrowserProfile = { id: string; name: string; scope_kind: string; scope_ref: string | null };
+/** The profiles a person may open beside the assigned one: those made by hand or for a fixed program, not the automatic ones. */
+export function openableProfiles(profiles: BrowserProfile[], assignedId: string | null): BrowserProfile[] {
+  return profiles.filter((profile) => profile.scope_kind === 'custom' && profile.id !== assignedId);
+}
 export type NativeBrowserStatus = {
   running: boolean; profileId: string; tabs: { id: string; url: string; title: string }[];
   activeTabId: string | null; width: number; height: number; mobile?: boolean;

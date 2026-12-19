@@ -34,6 +34,8 @@
       "otherControl": "Een ander apparaat bestuurt deze browser. Klik op de pagina om over te nemen.",
       "missionProfile": "Profiel gekoppeld aan deze missie",
       "frozenProfile": "Deze missie houdt haar gekozen profiel. Wijzig de agent voor toekomstige missies.",
+      "openOwnProfile": "Een eigen profiel openen (de agent houdt het zijne)",
+      "assignedProfile": "Profiel van deze chat",
       "editAgent": "Agent bewerken",
       "unavailable": "De native browser is niet beschikbaar. Start de Timon-desktopapp en probeer het opnieuw.",
       "normal": "Normale viewport",

@@ -8,7 +8,7 @@ import { DESKTOP_RES } from '@/lib/browser-display';
 import { desktopBridge } from '@/lib/desktop';
 import { activeMachineId } from '@/lib/machines/machine-storage';
 import { LOCAL_MACHINE_ID } from '@/lib/machines/machine-id';
-import { addressBarTarget, browserPanelBounds, nativeBrowserCommand, nativeBrowserRequest, shouldAutoClaim, type BrowserCommand, type BrowserProfile, type BrowserShot, type NativeBrowserStatus } from '@/lib/native-browser';
+import { addressBarTarget, browserPanelBounds, nativeBrowserCommand, nativeBrowserRequest, openableProfiles, shouldAutoClaim, type BrowserCommand, type BrowserProfile, type BrowserShot, type NativeBrowserStatus } from '@/lib/native-browser';
 import { getLocale, t } from '@/lib/i18n';
 import { cachedUiZoom, readUiZoom, subscribeUiZoom } from '@/lib/ui-zoom';
 import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
@@ -90,6 +90,13 @@ export function NativeBrowserView({ agent, mission, visible, available, capabili
   const [boundProfile, setProfile] = useState<BrowserProfile | null>(null);
   const profile = loadedBinding === bindingKey ? boundProfile : null;
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
+  // A profile the person opens for themselves, e.g. to sign in to one no agent may use.
+  // It changes neither the agent nor the mission, and ends when another conversation is shown.
+  const [ownView, setOwnView] = useState<{ binding: string; id: string } | null>(null);
+  const ownProfileId = ownView?.binding === bindingKey ? ownView.id : null;
+  const [assignedProfile, setAssignedProfile] = useState<BrowserProfile | null>(null);
+  const assigned = ownProfileId ? assignedProfile : profile;
+  const ownProfiles = openableProfiles(profiles, assigned?.id ?? null);
   const [boundStatus, setStatus] = useState<NativeBrowserStatus | null>(null);
   const status = loadedBinding === bindingKey ? boundStatus : null;
   const [clientId] = useState(() => crypto.randomUUID());
@@ -229,19 +236,21 @@ export function NativeBrowserView({ agent, mission, visible, available, capabili
     if (workspace.project) query.set('project', workspace.project);
     void (async () => {
       const [resolved, catalogue] = await Promise.all([
-        nativeBrowserRequest<{ profile: BrowserProfile | null }>(`resolve?${query}`, undefined, controller.signal),
+        ownProfileId ? null : nativeBrowserRequest<{ profile: BrowserProfile | null }>(`resolve?${query}`, undefined, controller.signal),
         nativeBrowserRequest<{ profiles: BrowserProfile[] }>('profiles', undefined, controller.signal),
       ]);
       if (controller.signal.aborted) return;
-      setProfiles(catalogue.profiles); setProfile(resolved.profile);
-      if (resolved.profile) {
-        const result = await browserCommand<NativeBrowserStatus>(resolved.profile.id, 'start', {}, controller.signal);
+      const shown = resolved ? resolved.profile : catalogue.profiles.find((value) => value.id === ownProfileId) ?? null;
+      setProfiles(catalogue.profiles); setProfile(shown);
+      if (resolved) setAssignedProfile(resolved.profile);
+      if (shown) {
+        const result = await browserCommand<NativeBrowserStatus>(shown.id, 'start', {}, controller.signal);
         if (!controller.signal.aborted) setStatus(result);
       }
     })().catch((err) => { if (!controller.signal.aborted) setError((err as Error).message); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [visible, available, workspace.owner, workspace.project, agent, mission, bindingKey, revision, browserCommand]);
+  }, [visible, available, workspace.owner, workspace.project, agent, mission, bindingKey, ownProfileId, revision, browserCommand]);
 
   // The window paints its content a tick after its first render: the surface
   // is observed once it exists, and re-measured when the window moves, which
@@ -463,6 +472,7 @@ export function NativeBrowserView({ agent, mission, visible, available, capabili
         method: 'PATCH', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ browser_profile_id: id }),
       });
       if (!response.ok) { const value = await response.json(); throw new Error(apiErrorMessage(value, { status: response.status })); }
+      setOwnView(null);
       setRevision((value) => value + 1);
     } catch (err) { setError((err as Error).message); setBusy(false); }
   };
@@ -511,15 +521,21 @@ export function NativeBrowserView({ agent, mission, visible, available, capabili
             <div className="space-y-1 rounded border border-border p-2">
               <div className="flex items-end gap-1">
       <label className="min-w-0 flex-1 text-[10px] text-muted-foreground">{mission ? t('browserPanel.native.missionProfile') : t('browserPanel.native.agentProfile', { agent })}
-        <select aria-label={t('browserPanel.native.profile')} value={profile?.id ?? '__none__'} disabled={busy || !available || !!mission} className={cn(field, 'mt-0.5 w-full text-foreground')} onChange={(event) => void chooseProfile(event.target.value === '__none__' ? null : event.target.value)}>
+        <select aria-label={t('browserPanel.native.profile')} value={assigned?.id ?? '__none__'} disabled={busy || !available || !!mission} className={cn(field, 'mt-0.5 w-full text-foreground')} onChange={(event) => void chooseProfile(event.target.value === '__none__' ? null : event.target.value)}>
           <option value="__none__">{t('browserPanel.native.noAccess')}</option>
-          {profile && !profiles.some((value) => value.id === profile.id) && <option value={profile.id}>{profile.name}</option>}
+          {assigned && !profiles.some((value) => value.id === assigned.id) && <option value={assigned.id}>{assigned.name}</option>}
           {profiles.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
         </select>
       </label>
       <button type="button" className={button} disabled={!available || !!mission} aria-label={t('browserPanel.native.createProfile')} title={t('browserPanel.native.createProfile')} onClick={() => setCreating(!creating)}><Plus className="size-4" /></button>
               </div>
     {mission && <p className="px-2 py-1 text-[10px] text-muted-foreground">{t('browserPanel.native.frozenProfile')} <a className="underline" href={`/edit?agent=${encodeURIComponent(agent)}`} onClick={(e) => { e.preventDefault(); openAgentEditor({ agent }); }}>{t('browserPanel.native.editAgent')}</a></p>}
+    {ownProfiles.length > 0 && <label className="block text-[10px] text-muted-foreground">{t('browserPanel.native.openOwnProfile')}
+      <select aria-label={t('browserPanel.native.openOwnProfile')} value={ownProfileId ?? '__assigned__'} disabled={busy || !available} className={cn(field, 'mt-0.5 w-full text-foreground')} onChange={(event) => setOwnView(event.target.value === '__assigned__' ? null : { binding: bindingKey, id: event.target.value })}>
+        <option value="__assigned__">{t('browserPanel.native.assignedProfile')}</option>
+        {ownProfiles.map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
+      </select>
+    </label>}
     {creating && <form className="flex gap-1 p-1.5" onSubmit={(event) => { event.preventDefault(); void createProfile(); }}><input className={cn(field, 'flex-1')} autoFocus placeholder={t('browserPanel.native.profileName')} aria-label={t('browserPanel.native.profileName')} value={newProfileName} onChange={(event) => setNewProfileName(event.target.value)} /><button type="submit" className={button} disabled={!newProfileName.trim()}>{t('browserPanel.native.create')}</button></form>}
 
             </div>
