@@ -68,7 +68,7 @@ export const tools = [
     title: 'Speak a script into WAV files',
     description:
       'General only. Speaks script pieces with the owner\'s Gemini voice and writes 01.wav, 02.wav ... into a folder of a registered project (or your work folder). '
-      + 'Answers with file names, seconds and coverage, never audio. Never overwrites unless replace is true. One piece per sentence or short paragraph.',
+      + 'Answers with file names, seconds and coverage, never audio. Never overwrites unless replace is true. One piece per sentence or short paragraph. On status "partial" repeat the same call with start = next.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -77,6 +77,7 @@ export const tools = [
         voice: { type: 'string', description: 'Gemini voice name; default is the chosen one.' },
         style: { type: 'string', maxLength: 200, description: 'How to speak, e.g. "warm, lively, quick pace". Never spoken.' },
         replace: { type: 'boolean' },
+        start: { type: 'integer', minimum: 1, maximum: 40 },
       },
       required: ['dir', 'pieces'],
       additionalProperties: false,
@@ -280,7 +281,7 @@ export const handlers = {
     return await call('POST', '/api/general/project-delete', pick(args, ['slugs', 'delete_folders', 'reason']));
   },
   async speech_files(args, { call }) {
-    return await call('POST', '/api/gemini-live/speech-files', pick(args, ['dir', 'pieces', 'voice', 'style', 'replace']));
+    return await call('POST', '/api/gemini-live/speech-files', pick(args, ['dir', 'pieces', 'voice', 'style', 'replace', 'start']));
   },
   async path_delete(args, { call }) {
     return await call('POST', '/api/general/path-delete', pick(args, ['paths', 'reason']));

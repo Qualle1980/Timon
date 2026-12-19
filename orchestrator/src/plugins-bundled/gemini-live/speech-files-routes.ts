@@ -7,6 +7,9 @@
  * file unless `replace` is given (and then only the NN.wav of this call), answers with names,
  * seconds and coverage and never with audio. Text, style and key are never logged.
  *
+ * A long script does not fit into one call: after `SPEECH_CALL_BUDGET_MS` the answer is `partial`
+ * with `next`, and the same call with `start: next` goes on. A caller that hung up stops the run.
+ *
  * It spends the owner's Gemini quota: the same switches as read-aloud apply.
  */
 import { randomUUID } from 'node:crypto';
@@ -27,7 +30,7 @@ import {
   geminiLiveVoice, readGeminiLiveKey, type ReadSampler,
 } from './routes.js';
 import { resolveSpeechDir } from './speech-dir.js';
-import { SPEECH_MAX_PIECES, speakPieces } from './speech.js';
+import { SPEECH_CALL_BUDGET_MS, SPEECH_MAX_PIECES, speakPieces } from './speech.js';
 
 type Caller = { kind: 'cli' } | { kind: 'general'; missionCwd: string | null };
 
@@ -53,10 +56,10 @@ export function speechCaller(req: Request): Caller | null {
 const fileName = (n: number): string => `${String(n).padStart(2, '0')}.wav`;
 
 /** What the target folder already holds of this call's file names, and the first one that is no plain file. */
-function existingFiles(dir: string, count: number): { names: string[]; notFile: string | null } {
+function existingFiles(dir: string, start: number, count: number): { names: string[]; notFile: string | null } {
   const names: string[] = [];
   let notFile: string | null = null;
-  for (let n = 1; n <= count; n += 1) {
+  for (let n = start; n <= count; n += 1) {
     try {
       const st = lstatSync(join(dir, fileName(n)));
       names.push(fileName(n));
@@ -70,7 +73,7 @@ function dropQuietly(path: string): void {
   try { unlinkSync(path); } catch { /* already gone */ }
 }
 
-export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSampler }): void {
+export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSampler; now: () => number }): void {
   // Built here, not at module level: this module and `routes.ts` import each other.
   const Body = z.strictObject({
     dir: z.string().min(1).max(4000),
@@ -78,7 +81,8 @@ export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSamp
     voice: z.string().trim().max(40).optional(),
     style: z.string().trim().max(STYLE_MAX_CHARS).optional(),
     replace: z.boolean().optional(),
-  });
+    start: z.number().int().min(1).max(SPEECH_MAX_PIECES).optional(),
+  }).refine((body) => (body.start ?? 1) <= body.pieces.length);
 
   router.post('/api/gemini-live/speech-files', async (req: Request, res: Response) => {
     if (!requireAuth(req, res)) return;
@@ -87,12 +91,15 @@ export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSamp
       res.status(403).json(apiError('speech_files_forbidden', 'only the General and the timon command line can write speech files'));
       return;
     }
+    const startedAt = deps.now();
+    let gone = false;
+    res.on('close', () => { gone = !res.writableEnded; });
     const parsed = Body.safeParse(req.body ?? {});
     if (!parsed.success) {
-      res.status(400).json(apiError('speech_files_invalid', `a folder, 1 to ${SPEECH_MAX_PIECES} pieces of 1 to ${READ_ALOUD_MAX_CHARS} characters, an optional known voice, a style of at most ${STYLE_MAX_CHARS} characters and an optional replace flag`));
+      res.status(400).json(apiError('speech_files_invalid', `a folder, 1 to ${SPEECH_MAX_PIECES} pieces of 1 to ${READ_ALOUD_MAX_CHARS} characters, an optional known voice, a style of at most ${STYLE_MAX_CHARS} characters and an optional replace flag; start is the number of a piece`));
       return;
     }
-    const { pieces, style, replace } = parsed.data;
+    const { pieces, style, replace, start = 1 } = parsed.data;
     let voice = geminiLiveVoice(settingStr(GEMINI_LIVE_VOICE_SETTING));
     if (parsed.data.voice) {
       voice = geminiLiveVoice(parsed.data.voice);
@@ -108,7 +115,7 @@ export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSamp
       res.status(403).json(apiError('speech_files_dir_refused', `the folder is refused: ${target.reason}`, { reason: target.reason }));
       return;
     }
-    const found = target.exists ? existingFiles(target.dir, pieces.length) : { names: [], notFile: null };
+    const found = target.exists ? existingFiles(target.dir, start, pieces.length) : { names: [], notFile: null };
     if (found.notFile || (found.names.length > 0 && !replace)) {
       const list = (found.notFile ? [found.notFile] : found.names).join(', ');
       res.status(409).json(apiError('speech_files_exists', `nothing was spoken: ${list} already exists${found.notFile ? ' and is not a plain file' : '; pass replace to overwrite the files of this call'}`, { files: list }));
@@ -142,7 +149,7 @@ export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSamp
         throw error;
       }
       files.push({ n: piece.n, file: name, seconds: piece.seconds, coverage: piece.coverage });
-    }).catch((error: unknown) => {
+    }, { start, stop: () => gone || deps.now() - startedAt >= SPEECH_CALL_BUDGET_MS }).catch((error: unknown) => {
       // A write problem, not a Google one. Not echoed: the message may quote a path.
       console.warn(`[gemini-live] speech file write failed: ${(error as NodeJS.ErrnoException).code ?? 'error'}`);
       writeFailed = true;
@@ -150,7 +157,7 @@ export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSamp
     });
     auditRequest(req, 'speech_files.written', `${files.length}/${pieces.length} files`);
     if (writeFailed) {
-      const piece = files.length + 1;
+      const piece = start + files.length;
       res.status(500).json({ ...apiError('speech_files_write_failed', `piece ${piece} could not be written; ${files.length} file(s) done stay`, { piece }), files, failed_piece: piece });
       return;
     }
@@ -163,8 +170,9 @@ export function registerSpeechFilesRoutes(router: Router, deps: { read: ReadSamp
       });
       return;
     }
+    const next = start + files.length;
     res.json({
-      status: 'done',
+      ...(next <= pieces.length ? { status: 'partial', next } : { status: 'done' }),
       dir: target.dir,
       voice: voice ?? 'default',
       files,

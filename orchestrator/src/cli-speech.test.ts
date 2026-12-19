@@ -75,6 +75,18 @@ test('CLI: missing flags, an unreadable or empty script exit 64; a refusal exits
   }, { status: 409, body: { error: 'nothing was spoken: 01.wav already exists', code: 'speech_files_exists' } });
 });
 
+test('CLI: a partial answer is continued at next, and a daemon without progress ends the loop (Wrong: half a script with exit 0, or an endless loop)', async () => {
+  const script = join(dir, 'long.txt');
+  writeFileSync(script, 'Eins.\nZwei.\n', 'utf8');
+  await withDaemon(async (base, seen) => {
+    const run = await cli(base, ['speech', '--dir', dir, '--file', script]);
+    assert.equal(run.code, 2, run.out);
+    const calls = seen.filter((x) => x.url === '/api/gemini-live/speech-files');
+    assert.deepEqual(calls.map((x) => x.body.start), [undefined, 2]);
+    assert.match(run.out, /no progress/);
+  }, { status: 200, body: { status: 'partial', next: 2, files: [] } });
+});
+
 test('speech_files is a General-only tool with a short schema and no card (Wrong: every mission lists it, or a card asks first)', () => {
   assert.ok(general.GENERAL_ONLY_TOOLS.includes('speech_files'));
   assert.ok(general.MAIN_CONVERSATION_TOOLS.includes('speech_files'));

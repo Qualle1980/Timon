@@ -267,7 +267,7 @@ export function registerRoutes(
   const speakSample: LiveSampler = deps.sample ?? ((key, voice, text) => liveSampleDetailed(key, voice, text));
   const readTry: ReadSampler = deps.read ?? ((key, voice, strategy, text, style) => liveReadTry(key, voice, strategy, text, LIVE_WS_URL, style));
   const now = deps.now ?? Date.now;
-  registerSpeechFilesRoutes(router, { read: readTry });
+  registerSpeechFilesRoutes(router, { read: readTry, now });
 
   router.get('/api/gemini-live/status', (req: Request, res: Response) => {
     if (!requireAuth(req, res)) return;

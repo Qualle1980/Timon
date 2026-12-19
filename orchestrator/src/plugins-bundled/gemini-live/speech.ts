@@ -15,6 +15,13 @@ import {
 export const SPEECH_MAX_PIECES = 40;
 export { READ_ALOUD_MAX_CHARS as SPEECH_PIECE_MAX_CHARS, STYLE_MAX_CHARS as SPEECH_STYLE_MAX_CHARS };
 
+/**
+ * After this long a call starts no further piece and answers with what is done. The callers give up
+ * on their own (codex at 60 s, node's `fetch` at 300 s without an answer), and the longest single
+ * piece (three tries) still ends below the second limit.
+ */
+export const SPEECH_CALL_BUDGET_MS = 45_000;
+
 /** The Live model speaks 16-bit mono PCM at 24 kHz. */
 const PCM_BYTES_PER_SECOND = 24_000 * 2;
 
@@ -23,7 +30,8 @@ export type SpeechFailure = { n: number; reason: 'incomplete' | 'refused' | 'no_
 
 /**
  * Speaks `pieces` in order. `onPiece` runs after each finished piece (it stores the file); a throw
- * there ends the run like a failed piece would. Returns the failure, or null when all were spoken.
+ * there ends the run like a failed piece would. Returns the failure, or null when none failed.
+ * `start` is the number of the first piece to speak; `stop` is asked before every further piece.
  */
 export async function speakPieces(
   key: string,
@@ -32,8 +40,11 @@ export async function speakPieces(
   style: string | undefined,
   sample: ReadSampler,
   onPiece: (piece: SpokenPiece) => void | Promise<void>,
+  opts: { start?: number; stop?: () => boolean } = {},
 ): Promise<SpeechFailure | null> {
-  for (let i = 0; i < pieces.length; i += 1) {
+  const first = (opts.start ?? 1) - 1;
+  for (let i = first; i < pieces.length; i += 1) {
+    if (i > first && opts.stop?.()) return null;
     const n = i + 1;
     let pcm: Buffer;
     let coverage: number;

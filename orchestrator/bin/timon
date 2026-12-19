@@ -4345,10 +4345,6 @@ async function cmdIslands(argv) {
 }
 
 /**
- * `timon navigate routes|go` — the MCP tools `ui_routes` / `ui_navigate`.
- * `go` raises a card the user follows; nothing changes on screen by itself.
- */
-/**
  * `timon speech --dir D --file F` — the MCP tool `speech_files`: one line of the script (UTF-8,
  * blank lines skipped) is one piece, spoken into D/01.wav, 02.wav ... The daemon decides where it
  * may write and never overwrites without --replace; the answer lists names, seconds and coverage.
@@ -4378,10 +4374,27 @@ async function cmdSpeech(argv) {
     process.exit(64);
   }
   const body = { dir: resolvePath(dir), pieces, ...(voice !== undefined ? { voice } : {}), ...(style !== undefined ? { style } : {}), ...(replace ? { replace: true } : {}) };
-  const j = await http('POST', '/api/gemini-live/speech-files', body);
+  // A long script comes back in parts: go on at the piece the daemon names.
+  let j = await http('POST', '/api/gemini-live/speech-files', body);
+  const files = [...(j.files ?? [])];
+  for (let start = 1; j.status === 'partial'; ) {
+    if (!(j.next > start)) {
+      process.stderr.write('timon speech: the daemon made no progress; stopped\n');
+      process.exitCode = 2;
+      break;
+    }
+    start = j.next;
+    j = await http('POST', '/api/gemini-live/speech-files', { ...body, start });
+    files.push(...(j.files ?? []));
+  }
+  if (j.files) j = { ...j, files, total_seconds: Math.round(files.reduce((sum, f) => sum + f.seconds, 0) * 10) / 10 };
   process.stdout.write(JSON.stringify(j, null, 2) + '\n');
 }
 
+/**
+ * `timon navigate routes|go` — the MCP tools `ui_routes` / `ui_navigate`.
+ * `go` raises a card the user follows; nothing changes on screen by itself.
+ */
 async function cmdNavigate(argv) {
   const [sub, ...rest] = argv;
   if (sub === 'routes') {

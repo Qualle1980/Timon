@@ -40,6 +40,9 @@ setMainAgentName('Jarvis');
 
 type Asked = { voice: string | null; strategy: string; text: string; style: string | undefined };
 const asked: Asked[] = [];
+/** The route's clock, and how far every spoken piece moves it. */
+let clock = 1_000_000;
+let pieceMs = 0;
 /** Sentences the fake voice reads wrongly (it greets instead), by their text. */
 const broken = new Set<string>();
 const logged: string[] = [];
@@ -61,8 +64,10 @@ app.use(express.json());
 registerUserRoutes(app, { setupPolicy: 'free' });
 registerSecretRoutes(app);
 registerRoutes(app, {
+  now: () => clock,
   read: async (_key, voice, strategy, text, style) => {
     asked.push({ voice, strategy, text, style });
+    clock += pieceMs;
     if (broken.has(text)) return { pcm: Buffer.from([9, 0]), transcript: 'Guten Morgen' };
     // 1 second of audio and the exact words as transcript.
     return { pcm: Buffer.alloc(48_000, 1), transcript: text };
@@ -254,6 +259,30 @@ test('a failed piece is reported by number; the pieces already done stay and non
   assert.deepEqual(r.json.files.map((f: { file: string }) => f.file), ['01.wav']);
   assert.deepEqual(readdirSync(dir), ['01.wav']);
   assert.ok(asked.slice(before).every((a) => a.text !== PIECES[2]), 'the third piece was never spoken');
+});
+
+test('a long script ends in time with partial and next; start goes on there without touching the files done (Wrong: one call outlives its caller)', async () => {
+  const dir = fresh();
+  pieceMs = 30_000;
+  const one = await post({ dir, pieces: PIECES });
+  assert.equal(one.status, 200, one.text);
+  assert.equal(one.json.status, 'partial');
+  assert.equal(one.json.next, 3);
+  assert.deepEqual(readdirSync(dir).sort(), ['01.wav', '02.wav']);
+  const before = asked.length;
+  const two = await post({ dir, pieces: PIECES, start: 3 });
+  pieceMs = 0;
+  assert.equal(two.status, 200, two.text);
+  assert.equal(two.json.status, 'done');
+  assert.equal(two.json.next, undefined);
+  assert.deepEqual(two.json.files.map((f: { file: string }) => f.file), ['03.wav']);
+  assert.deepEqual(asked.slice(before).map((a) => a.text), [PIECES[2]]);
+  // A failure after a restart names the real piece, and a start behind the script is refused.
+  broken.add(PIECES[2]!);
+  const failed = await post({ dir: fresh(), pieces: PIECES, start: 3 });
+  broken.clear();
+  assert.equal(failed.json.failed_piece, 3);
+  assert.equal((await post({ dir, pieces: PIECES, start: 4 })).status, 400);
 });
 
 test('the same switches as read-aloud: setting off and no key answer 409 and speak nothing (Wrong: the quota is spent anyway)', async () => {
