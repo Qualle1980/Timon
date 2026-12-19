@@ -34,6 +34,8 @@
       "otherControl": "Inne urządzenie steruje tą przeglądarką. Kliknij stronę, aby przejąć kontrolę.",
       "missionProfile": "Profil powiązany z tą misją",
       "frozenProfile": "Ta misja zachowuje wybrany profil. Zmień agenta dla przyszłych misji.",
+      "openOwnProfile": "Otwórz własny profil (agent zachowuje swój)",
+      "assignedProfile": "Profil tego czatu",
       "editAgent": "Edytuj agenta",
       "unavailable": "Natywna przeglądarka jest niedostępna. Uruchom aplikację desktopową Timon i spróbuj ponownie.",
       "normal": "Zwykły widok",

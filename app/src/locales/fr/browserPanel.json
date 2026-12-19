@@ -34,6 +34,8 @@
       "otherControl": "Un autre appareil contrôle ce navigateur. Cliquez sur la page pour reprendre la main.",
       "missionProfile": "Profil affecté à cette mission",
       "frozenProfile": "Cette mission conserve son profil. Modifiez l’agent pour les prochaines missions.",
+      "openOwnProfile": "Ouvrir un de vos profils (l’agent garde le sien)",
+      "assignedProfile": "Profil de ce chat",
       "editAgent": "Modifier l’agent",
       "unavailable": "Le navigateur natif est indisponible. Démarrez l’application Timon et réessayez.",
       "normal": "Vue normale",
