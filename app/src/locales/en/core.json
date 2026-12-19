@@ -1569,6 +1569,8 @@
     "interruptionUserStop": "mission stopped by hand — the work is not replayed",
     "interruptionTimeout": "mission killed: turn silent too long",
     "interruptionTurnBudget": "mission stopped: turn budget reached while still working",
+    "interruptionStepLimit": "mission stopped: the turn reached its limit of tool calls",
+    "interruptionTokenBudget": "mission stopped: the mission reached its token budget",
     "interruptionCrash": "mission killed: unexpected stop",
     "interruptionLaunchDeferred": "launch held back: the worker slot was busy, the task waits for a free slot",
     "interruptionUnknown": "mission killed: undetermined cause (no usable signal)",

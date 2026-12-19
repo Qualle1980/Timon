@@ -304,6 +304,7 @@ The same tab holds **Share anonymous usage statistics**: its row says whether st
 
 - **Silent turn before reap** (45 min by default): a turn is stopped as stuck only once its agent has produced nothing for that long, no output, no tool progress, no event. A long turn that keeps working is left alone. The mission shows **Interrupted**, cause *silent too long*.
 - **Turn budget** (4 h by default, `0` turns it off): a ceiling on the length of a single turn, even one still working. Past it, the turn is stopped with the cause *turn budget reached*, and its Kanban task is not replayed automatically. On an autonomous mission, turns the agent resumes by itself after a background job finishes count as one.
+- **Tool calls per turn** (off by default, `0`) and **Token budget per mission** (off by default, `0`): two optional safeguards against a model that loops. At 80 % of the limit the agent is warned; at the limit the mission is stopped with the cause *tool call limit reached* or *token budget reached*, and its Kanban task is not replayed automatically. The token total is kept in memory: after a restart of the daemon it starts again at zero.
 
 A turn waiting on a permission card you have not answered is never stopped by either setting.
 

@@ -1569,6 +1569,8 @@
     "interruptionUserStop": "mission arrêtée à la main — le travail n'est pas rejoué",
     "interruptionTimeout": "mission tuée : tour silencieux trop longtemps",
     "interruptionTurnBudget": "mission arrêtée : budget de durée du tour atteint, alors qu'elle travaillait encore",
+    "interruptionStepLimit": "mission arrêtée : le tour a atteint sa limite d'appels d'outils",
+    "interruptionTokenBudget": "mission arrêtée : la mission a atteint son budget de tokens",
     "interruptionCrash": "mission tuée : arrêt inattendu",
     "interruptionLaunchDeferred": "lancement différé : le poste de travail était occupé, la tâche attend une place libre",
     "interruptionUnknown": "mission tuée : cause indéterminée (aucun signal exploitable)",

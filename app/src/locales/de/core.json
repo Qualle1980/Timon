@@ -1832,6 +1832,8 @@
     "interruptionUserStop": "Mission von Hand gestoppt — die Arbeit wird nicht erneut gestartet",
     "interruptionTimeout": "Mission beendet: Turn zu lange stumm",
     "interruptionTurnBudget": "Mission gestoppt: Turn-Budget erreicht, während sie noch arbeitete",
+    "interruptionStepLimit": "Mission gestoppt: Die Runde hat ihre Grenze für Werkzeugaufrufe erreicht",
+    "interruptionTokenBudget": "Mission gestoppt: Die Mission hat ihr Token-Budget erreicht",
     "interruptionCrash": "Mission beendet: unerwarteter Stopp",
     "interruptionLaunchDeferred": "Start zurückgestellt: der Worker-Platz war belegt, die Aufgabe wartet auf einen freien Platz",
     "interruptionUnknown": "Mission beendet: Ursache unbestimmt (kein verwertbares Signal)",

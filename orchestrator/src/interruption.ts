@@ -32,6 +32,8 @@ export const INTERRUPTION_REASONS = [
   'user_stop',
   'timeout',
   'turn_budget',
+  'step_limit',
+  'token_budget',
   'crash',
   'launch_deferred',
   'unknown',
@@ -91,6 +93,9 @@ const LABELS: Record<InterruptionReason, string> = {
   // past `TIMON_REAP_TURN_MAX_MS`. Calling that "hung" sent people looking for
   // a frozen process that never existed (TIM-0094).
   turn_budget: 'turn ran past its duration budget while still active (turn budget reap)',
+  // Opt-in ceilings (`usage-guard.ts`): the agent was warned at 80 %, then stopped.
+  step_limit: 'the turn reached its limit of tool calls (TIMON_MAX_STEPS_PER_TURN)',
+  token_budget: 'the mission reached its token budget (TIMON_MISSION_TOKEN_BUDGET)',
   crash: 'unexpected stop of the process or of the orchestrator',
   // Distinct from `crash`: nothing failed. The launch was held back because a
   // worker slot was taken for now or the commit budget was full; the dispatcher
@@ -199,6 +204,8 @@ export function interruptionMessage(
  *   - `turn_budget`: the turn was alive and working for hours. Replaying it
  *     identically would most likely burn the same budget again, up to
  *     `MAX_SYSTEM_REQUEUES` times over.
+ *   - `step_limit`, `token_budget`: a ceiling the operator set; replaying the
+ *     same brief would spend up to it again.
  */
 const REQUEUEABLE: readonly InterruptionReason[] = ['killed', 'timeout', 'crash', 'overloaded'];
 

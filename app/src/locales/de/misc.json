@@ -308,7 +308,7 @@
       "stopped": "von Hand gestoppt",
       "user_stop": "von Hand gestoppt",
       "timeout": "Turn zu lange stumm",
-      "turn_budget": "Turn-Budget erreicht",
+      "turn_budget": "Turn-Budget erreicht", "step_limit": "Grenze für Werkzeugaufrufe erreicht", "token_budget": "Token-Budget erreicht",
       "crash": "unerwarteter Stopp",
       "launch_deferred": "wartet auf freien Worker-Platz",
       "unknown": "unbekannte Ursache"

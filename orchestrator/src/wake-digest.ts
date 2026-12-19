@@ -84,7 +84,7 @@ export type ReturnPayload = {
  *  PENDING (system requeue) or IN_PROGRESS: a kill, crash, stop or failed
  *  status. A plain PENDING without these is a quiet auto-requeue. */
 const URGENT_END_REASONS = new Set([
-  'killed', 'crash', 'timeout', 'turn_budget', 'stopped', 'user_stop', 'unknown',
+  'killed', 'crash', 'timeout', 'turn_budget', 'step_limit', 'token_budget', 'stopped', 'user_stop', 'unknown',
   'permission_denied',
 ]);
 const URGENT_END_STATUSES = new Set(['failed', 'terminated']);
