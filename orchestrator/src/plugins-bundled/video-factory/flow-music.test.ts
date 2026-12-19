@@ -43,7 +43,7 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
   const k: Knobs = { loggedIn: true, hasVocal: true, cardDelayMs: 35_000, downloadDelayMs: 20_000, download: wavBytes(), ...knobs };
   const s = {
     url: 'about:blank', view: 'blank', composer: '', focused: false, chip: false, sentAt: null as number | null, wavAt: null as number | null,
-    menuFocus: null as string | null,
+    menuFocus: null as string | null, running: false,
     cards: ['Old Song'], chat: 'https://www.flowmusic.app/chat/abc',
   };
   const log = { calls: [] as string[], clicks: [] as string[], sends: 0, wavClicks: 0, typed: [] as string[], deleted: [] as string[], expectedSeen: '' };
@@ -104,8 +104,11 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
   const call: FlowDeps['call'] = async (_profile, command) => {
     const action = String(command.action);
     if (action !== 'evaluate') log.calls.push(action);
+    // Like the desktop: a closed profile answers its status and refuses everything else.
+    if (!s.running && action === 'status') return { running: false, tabs: [], activeTabId: null, downloads: [] };
+    if (!s.running && action !== 'start') throw new Error('The requested browser profile is not running.');
     switch (action) {
-      case 'start': return {};
+      case 'start': s.running = true; return {};
       case 'status': return { running: true, tabs: [{ id: 't1', url: s.url }], activeTabId: 't1', downloads: downloadsNow() };
       case 'navigate': {
         const url = String(command.url);
@@ -337,7 +340,8 @@ test('restart after "sent": the new daemon goes on looking for the card and down
   const second = w.make();
   assert.equal(phase(second, name), 'sent');
   w.clock.t += 11 * 60_000;
-  w.browser.state.url = w.browser.state.chat;
+  // Timon was closed in between: the browser profile is closed too.
+  w.browser.state.running = false;
   await second.tick();
   await w.settle(() => phase(second, name) === 'done');
   assert.equal(w.browser.log.sends, 1);
