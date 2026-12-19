@@ -266,37 +266,55 @@ async function fetchPieceFromDaemon(text: string, signal: AbortSignal): Promise<
 }
 
 /** Web Audio plays the pieces back to back on one clock, so there is no gap between them. */
-function webAudioPlayer(): Pick<ReadAloudDeps, 'prepare' | 'play' | 'stopPlayback'> {
+export function webAudioPlayer(create: () => AudioContext = () => new AudioContext()): Pick<ReadAloudDeps, 'prepare' | 'play' | 'stopPlayback'> {
   let ctx: AudioContext | null = null;
   let nextAt = 0;
+  /** Counts the stops: a piece still being decoded when one comes must not start afterwards. */
+  let stops = 0;
+  /** The piece handed over last, until it is scheduled: pieces are decoded one after another, in order. */
+  let scheduled: Promise<void> = Promise.resolve();
   const sources = new Set<AudioBufferSourceNode>();
   return {
     prepare() {
       // Inside the click: a context created later (after the first fetch) may be blocked from playing.
-      ctx ??= new AudioContext();
+      ctx ??= create();
       if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
     },
     async play(wav, onStart) {
-      ctx ??= new AudioContext();
+      ctx ??= create();
       const context = ctx;
-      if (context.state === 'suspended') await context.resume();
-      const buffer = await context.decodeAudioData(wav.slice(0));
-      const source = context.createBufferSource();
-      source.buffer = buffer;
-      source.connect(context.destination);
-      const startAt = Math.max(context.currentTime + 0.02, nextAt);
-      nextAt = startAt + buffer.duration;
-      sources.add(source);
-      return new Promise<void>((resolve) => {
-        source.onended = () => { sources.delete(source); resolve(); };
-        source.start(startAt);
-        window.setTimeout(onStart, Math.max(0, (startAt - context.currentTime) * 1000));
-      });
+      const mine = stops;
+      const before = scheduled;
+      let release!: () => void;
+      scheduled = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await before;
+        if (mine !== stops) return;
+        if (context.state === 'suspended') await context.resume();
+        const buffer = await context.decodeAudioData(wav.slice(0));
+        if (mine !== stops) return;
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        const startAt = Math.max(context.currentTime + 0.02, nextAt);
+        nextAt = startAt + buffer.duration;
+        sources.add(source);
+        // Not awaited here: the next piece may be decoded while this one sounds.
+        return new Promise<void>((resolve) => {
+          source.onended = () => { sources.delete(source); resolve(); };
+          source.start(startAt);
+          setTimeout(onStart, Math.max(0, (startAt - context.currentTime) * 1000));
+        });
+      } finally {
+        release();
+      }
     },
     stopPlayback() {
       for (const source of sources) { source.onended = null; try { source.stop(); } catch { /* not started yet */ } }
       sources.clear();
       nextAt = 0;
+      stops += 1;
+      scheduled = Promise.resolve();
     },
   };
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createReadAloud, htmlToSpeechInput, markdownToSpeech, splitForSpeech, type ReadAloudDeps } from './read-aloud';
+import { createReadAloud, htmlToSpeechInput, markdownToSpeech, splitForSpeech, webAudioPlayer, type ReadAloudDeps } from './read-aloud';
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 async function settle() { for (let i = 0; i < 8; i += 1) await tick(); }
@@ -197,4 +197,61 @@ test('fallback: the last piece failing to play is not lost', async () => {
   f.plays[0]!.d.reject(new Error('decode'));
   await settle();
   assert.deepEqual(f.browser, ['Erster Satz. Zweiter Satz.']);
+});
+
+/** A fake audio device: each decode is held until the test releases it; `started` lists the durations in start order. */
+function fakeAudio() {
+  const decodes: Array<Deferred<{ duration: number }>> = [];
+  const started: Array<{ duration: number; at: number }> = [];
+  class FakeContext {
+    state = 'running';
+    currentTime = 0;
+    destination = {};
+    resume() { return Promise.resolve(); }
+    decodeAudioData() { const d = deferred<{ duration: number }>(); decodes.push(d); return d.promise; }
+    createBufferSource() {
+      return {
+        buffer: { duration: 0 },
+        onended: null,
+        connect() { /* no device */ },
+        start(at: number) { started.push({ duration: this.buffer.duration, at }); },
+        stop() { /* no device */ },
+      };
+    }
+  }
+  return { decodes, started, create: () => new FakeContext() as unknown as AudioContext };
+}
+
+test('player: a short piece never overtakes the longer one before it', async () => {
+  const audio = fakeAudio();
+  const player = webAudioPlayer(audio.create);
+  void player.play(new ArrayBuffer(8), () => undefined);
+  void player.play(new ArrayBuffer(8), () => undefined);
+  await settle();
+  // The second piece is ready first wherever the player decodes both at once.
+  audio.decodes[1]?.resolve({ duration: 2 });
+  await settle();
+  audio.decodes[0]!.resolve({ duration: 40 });
+  await settle();
+  audio.decodes[1]!.resolve({ duration: 2 });
+  await settle();
+  assert.deepEqual(audio.started.map((s) => s.duration), [40, 2]);
+  assert.ok(audio.started[1]!.at >= audio.started[0]!.at + 40);
+});
+
+test('player: a stop while a piece is decoded keeps it silent, and the next reading plays', async () => {
+  const audio = fakeAudio();
+  const player = webAudioPlayer(audio.create);
+  const cut = [player.play(new ArrayBuffer(8), () => undefined), player.play(new ArrayBuffer(8), () => undefined)];
+  await settle();
+  player.stopPlayback();
+  audio.decodes[0]!.resolve({ duration: 40 });
+  // Both settle: the one being decoded and the one waiting behind it.
+  await Promise.all(cut);
+  assert.equal(audio.started.length, 0);
+  void player.play(new ArrayBuffer(8), () => undefined);
+  await settle();
+  audio.decodes[1]!.resolve({ duration: 3 });
+  await settle();
+  assert.deepEqual(audio.started.map((s) => s.duration), [3]);
 });
