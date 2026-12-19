@@ -722,6 +722,19 @@
       "label": "Fernzugriff über HTTP erlauben",
       "description": "Nur für lokale Entwicklung: Ohne HTTPS wird das Remote-Token im Klartext übertragen. Wird beim Neustart der App angewendet. Eine über Docker Compose bereitgestellte App ignoriert diese Einstellung und liest TIMON_ALLOW_HTTP aus ihrer .env."
     },
+    "STUDIO_DIR": {
+      "label": "Ordner des Videostudios",
+      "description": "Ordner, in dem das Videostudio liegt (darin ablauf/studio.mjs). Das Werkzeug studio_job des Generals startet nur dieses Programm. Leer = nicht eingerichtet. Braucht das Modul video-factory."
+    },
+    "STUDIO_NODE": {
+      "label": "Node-Programm für das Videostudio",
+      "description": "Leer = das Programm, mit dem der Dienst läuft. Das Studio braucht Node 24 oder neuer."
+    },
+    "STUDIO_RESUME_MINUTES": {
+      "label": "Videostudio: offene Aufträge prüfen alle",
+      "description": "Offene Studio-Aufträge gehen nach einem Start und danach in diesem Abstand weiter (holen, schneiden, prüfen). Ohne offene Aufträge läuft nichts.",
+      "unit": "min"
+    },
     "VF_DB_PATH": {
       "label": "Video-Factory-Datenbank",
       "description": "Leer schaltet die Verbindung zur Video Factory aus."

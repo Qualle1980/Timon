@@ -133,7 +133,7 @@ test('refused references: outside the studio folder, "..", network paths, wrong 
   const cases: [string, string][] = [
     [outside, 'not inside the studio folder'],
     [`${w.studio}\\entwuerfe\\..\\..\\outside.json`, '".."'],
-    ['\\\\server\\share\\drehbuch.json', 'network'],
+    ['\\\\server\\share\\drehbuch.json', process.platform === 'win32' ? 'network' : 'must be absolute'],
     [join(w.studio, 'ablauf', 'studio.mjs'), '.json file'],
     [join(w.studio, 'entwuerfe', 'gibt-es-nicht.json'), 'does not exist'],
     ['', 'job name'],
