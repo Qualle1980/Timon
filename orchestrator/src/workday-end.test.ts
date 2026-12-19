@@ -567,6 +567,65 @@ test('missions step waits for a studio upload that a running mission starts afte
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish the run');
 });
 
+/** Moves the fake clock in steps until the check holds (a minute of the step is 12 steps). */
+async function stepUntil(pred: () => boolean, label: string, maxMs = 40 * 60_000): Promise<void> {
+  for (let spent = 0; spent <= maxMs; spent += 5_000) {
+    if (pred()) return;
+    advance(5_000);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(label);
+}
+
+test('missions step waits for an open picture order at the Dot, collects every minute, and ends when the pictures are there', async () => {
+  let polls = 0;
+  let uploading = false;
+  let open = true;
+  withDeps({
+    studioUploading: () => uploading,
+    studioDot: {
+      pending: () => open,
+      // The third collection brings the last picture: the studio moves the job on, so its upload starts at once.
+      poll: async () => { polls += 1; if (polls === 3) { open = false; uploading = true; } },
+    },
+  });
+  const started = clock;
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  const missions = () => latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!;
+  await stepUntil(() => polls === 3 && uploading, 'three collections');
+  assert.ok(clock - started >= 120_000, 'one collection a minute, not faster');
+  assert.notEqual(missions().state, 'done', 'the step holds while the upload that follows runs');
+  uploading = false;
+  await stepUntil(() => missions().state === 'done', 'the step ends after the upload');
+  assert.equal(missions().state, 'done');
+  await stepUntil(() => latestWorkdayRun()?.state === 'ready', 'finish the run');
+});
+
+test('missions step does not wait longer than its limit for a picture order that stays open', async () => {
+  let polls = 0;
+  withDeps({
+    studioUploading: () => false,
+    studioDot: { pending: () => true, poll: async () => { polls += 1; } },
+  });
+  const started = clock;
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  const missions = () => latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!;
+  await stepUntil(() => missions().state !== 'running', 'the step gives up at its limit');
+  assert.equal(missions().state, 'timeout');
+  assert.ok(clock - started <= 31 * 60_000, `limit not raised: ${(clock - started) / 60_000} minutes`);
+  assert.ok(polls >= 28 && polls <= 32, `about one collection a minute (${polls})`);
+  await stepUntil(() => latestWorkdayRun()?.state === 'ready', 'then the PC is shut down as usual');
+});
+
+test('missions step with no open picture order asks nothing and ends at once', async () => {
+  let polls = 0;
+  withDeps({ studioUploading: () => false, studioDot: { pending: () => false, poll: async () => { polls += 1; } } });
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.steps.find((s) => s.id === 'missions')?.state === 'done', 'missions done at once');
+  assert.equal(polls, 0);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish');
+});
+
 test('missions step does not wait for a studio job that computes at Kaggle (no upload running)', async () => {
   studioDeps(() => false);
   assert.equal((await startWorkdayEnd({ probe: true })).ok, true);

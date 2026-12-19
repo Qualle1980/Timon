@@ -56,6 +56,17 @@ if (cmd === 'pruefe-drehbuch') {
     writeFileSync(stateFile(arg), JSON.stringify(z));
     out({ ok: true, berichte: [{ id: arg, text: arg + ': ' + z.schritt }], wartet: z.schritt === 'gestartet', zustand: [z] }, z.schritt === 'gestartet' ? 2 : 0);
   }
+} else if (cmd === 'bilder-anfordern' || cmd === 'bilder-abholen') {
+  let stdin = '';
+  for await (const c of process.stdin) stdin += c;
+  appendFileSync(join(here, 'mail.log'), JSON.stringify({ cmd, argv, stdin, studioEnv: Object.keys(process.env).filter((k) => k.startsWith('STUDIO_')) }) + '\\n');
+  if (existsSync(join(here, 'mail-fail'))) out(JSON.parse(readFileSync(join(here, 'mail-fail'), 'utf8')), 1);
+  else if (cmd === 'bilder-anfordern') out({ ok: true, da: 0, von: 3, schon_gesendet: false });
+  else {
+    const a = JSON.parse(readFileSync(join(here, 'mail-answer.json'), 'utf8'));
+    if (a.alle_da) writeFileSync(join(here, 'bilder-da'), '1');
+    out({ ok: true, ...a });
+  }
 } else out({ ok: false, fehler: 'unknown' }, 64);
 `;
 
@@ -74,12 +85,16 @@ function world(options: { general?: string | null } = {}) {
     return file;
   };
   const told: { general: string; title: string; body: string; job: string }[] = [];
-  const state = { general: options.general === undefined ? 'Jarvis' : options.general, held: false, uploading: [] as boolean[] };
+  const state = {
+    general: options.general === undefined ? 'Jarvis' : options.general, held: false, uploading: [] as boolean[], skew: 0,
+    dot: { enabled: false, from: '', to: '', password: null as string | null },
+  };
   const deps = (): StudioDeps => ({
     studioDir: () => studio,
     nodeBinary: () => '',
     file: join(dir, 'home', 'studio', 'jobs.json'),
-    now: () => Date.now(),
+    now: () => Date.now() + state.skew,
+    dotMail: () => state.dot,
     general: () => state.general,
     tell: (general, title, body, job) => { told.push({ general, title, body, job }); },
     workdayHeld: () => state.held,
@@ -306,4 +321,214 @@ test('submitting the same job twice and submitting a finished one are not run ag
   await s.tick();
   assert.equal((await s.handle('submit', file)).status, 'already_done');
   assert.equal(w.calls().filter((l) => l.startsWith('vorbereiten')).length, 1);
+});
+
+// ------------------------------------------------------------------ pictures from the Dot (mail)
+const SECRET = 'abcdefghijklmnop';
+const LOGIN = { enabled: true, from: 'maker@gmail.com', to: 'painter@dotmail.com', password: SECRET };
+const PICS = ['bilder/01.png', 'bilder/02.png', 'bilder/03.png'];
+
+/** A job that waits for three start pictures, the mail link set up, and a studio to ask. */
+async function waitingJob(name: string, w: World = world()) {
+  const s = w.make();
+  w.state.dot = { ...LOGIN };
+  await s.handle('submit', w.draft(name, { bilder: PICS }));
+  await settle(w, s);
+  const answer = (a: Record<string, unknown>): void => w.flag('mail-answer.json', JSON.stringify(a));
+  const mailCalls = (): { cmd: string; argv: string[]; stdin: string; studioEnv: string[] }[] => (existsSync(join(w.studio, 'mail.log'))
+    ? readFileSync(join(w.studio, 'mail.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  const minutes = (n: number): void => { w.state.skew += n * 60_000; };
+  const notices = (): string[] => w.told.map((t) => t.title);
+  return { w, s, answer, mailCalls, minutes, notices };
+}
+
+test('request_pictures is refused while the switch is off or the setup is incomplete, and starts nothing', async () => {
+  const w = world();
+  const s = w.make();
+  await s.handle('submit', w.draft('dot-a', { bilder: PICS }));
+  await settle(w, s);
+  assert.equal((await s.handle('request_pictures', 'dot-a')).status, 'not_enabled', 'off by default');
+  const before = w.calls().length;
+  for (const [patch, text] of [
+    [{ from: '' }, /DOT_MAIL_FROM/],
+    [{ to: 'someone@gmail.com' }, /dotmail\.com/],
+    [{ to: 'x@dotmail.com.evil.org' }, /dotmail\.com/],
+    [{ password: null }, /DOT_MAIL_APP_PASSWORD/],
+  ] as [Partial<typeof LOGIN>, RegExp][]) {
+    w.state.dot = { ...LOGIN, ...patch };
+    const r = await s.handle('request_pictures', 'dot-a');
+    assert.equal(r.status, 'not_set_up');
+    assert.match(String(r.reason), text);
+    assert.ok(!JSON.stringify(r).includes(SECRET));
+  }
+  assert.equal(w.calls().length, before, 'no studio process for a refused request');
+  w.state.dot = { ...LOGIN };
+  assert.equal((await s.handle('request_pictures', 'gibts-nicht')).status, 'unknown');
+  assert.equal((await s.handle('request_pictures', w.draft('dot-b'))).status, 'refused', 'a screenplay path is not a job name');
+});
+
+test('only a job that waits for pictures can order them', async () => {
+  const w = world();
+  const s = w.make();
+  w.state.dot = { ...LOGIN };
+  await s.handle('submit', w.draft('dot-c'));
+  await settle(w, s);
+  const r = await s.handle('request_pictures', 'dot-c');
+  assert.equal(r.status, 'not_waiting_for_pictures');
+  assert.equal(w.calls().filter((l) => l.startsWith('bilder-')).length, 0);
+});
+
+test('the order goes to the studio with the login on stdin only; no answer, file or argument carries the password', async () => {
+  process.env.STUDIO_DOT_MAIL = JSON.stringify(['evil']);
+  process.env.STUDIO_WURZEL = 'C:\\elsewhere';
+  try {
+    const { w, s, mailCalls } = await waitingJob('dot-d');
+    const r = await s.handle('request_pictures', 'dot-d');
+    assert.equal(r.status, 'requested');
+    const [call] = mailCalls();
+    assert.equal(call!.cmd, 'bilder-anfordern');
+    assert.deepEqual(JSON.parse(call!.stdin), { adresse: 'maker@gmail.com', passwort: SECRET, dot: 'painter@dotmail.com' });
+    assert.ok(!call!.argv.join(' ').includes(SECRET) && !call!.argv.join(' ').includes('maker@gmail.com'), 'not in the arguments');
+    assert.ok(!call!.studioEnv.includes('STUDIO_DOT_MAIL') && !call!.studioEnv.includes('STUDIO_WURZEL'), 'the variables that decide where the login goes are not passed on');
+    for (const text of [JSON.stringify(r), readFileSync(w.deps().file, 'utf8'), w.calls().join('\n'), JSON.stringify(w.told)]) {
+      assert.ok(!text.includes(SECRET), 'password not in any answer, file or notice');
+    }
+    const again = await s.handle('request_pictures', 'dot-d');
+    assert.equal(again.status, 'already_requested');
+    assert.equal(mailCalls().length, 1, 'never a second order');
+    const job = (await s.handle('status', 'dot-d')).job as { pictures_from_dot: { got: number; of: number; state: string } };
+    assert.deepEqual([job.pictures_from_dot.got, job.pictures_from_dot.of, job.pictures_from_dot.state], [0, 3, 'waiting']);
+  } finally { delete process.env.STUDIO_DOT_MAIL; delete process.env.STUDIO_WURZEL; }
+});
+
+test('a refused login, an unclear send and the daily limit are answered plainly and leave no order open', async () => {
+  for (const [code, status] of [['anmeldung_abgelehnt', 'login_refused'], ['unklar_ob_gesendet', 'unclear'], ['tageslimit', 'daily_limit'], ['kein_bilder_auftrag', 'no_picture_order']] as const) {
+    const { w, s } = await waitingJob(`dot-e-${code.slice(0, 4)}`);
+    w.flag('mail-fail', JSON.stringify({ ok: false, code, fehler: `text with ${SECRET} inside` }));
+    const r = await s.handle('request_pictures', `dot-e-${code.slice(0, 4)}`);
+    assert.equal(r.status, status, code);
+    assert.ok(!JSON.stringify(r).includes(SECRET));
+    assert.equal(s.dotPending(), false, 'no open order');
+  }
+});
+
+test('open orders are collected every 5 minutes, otherwise no process runs', async () => {
+  const { w, s, answer, mailCalls, minutes } = await waitingJob('dot-f');
+  assert.equal(await s.pollMail(), 0, 'no order yet: nothing is started');
+  assert.equal(mailCalls().length, 0);
+  const before = w.told.length;
+  await s.handle('request_pictures', 'dot-f');
+  answer({ da: 1, von: 3, fehlend: ['02', '03'], alle_da: false });
+  assert.equal(await s.pollMail(), 1);
+  assert.equal(await s.pollMail(), 0, 'not again within 5 minutes');
+  minutes(4);
+  assert.equal(await s.pollMail(), 0);
+  minutes(2);
+  assert.equal(await s.pollMail(), 1);
+  assert.equal(mailCalls().filter((c) => c.cmd === 'bilder-abholen').length, 2);
+  assert.deepEqual(JSON.parse(mailCalls().at(-1)!.stdin), { adresse: 'maker@gmail.com', passwort: SECRET, dot: 'painter@dotmail.com' });
+  assert.equal(w.told.length, before, 'a picture or two arriving is no news');
+  assert.equal(((await s.handle('status', 'dot-f')).job as { pictures_from_dot: { got: number } }).pictures_from_dot.got, 1);
+});
+
+test('all pictures there: the General is woken once, the job goes on by itself, nothing is collected any more', async () => {
+  const { w, s, answer, mailCalls, minutes, notices } = await waitingJob('dot-g');
+  const before = w.told.length;
+  await s.handle('request_pictures', 'dot-g');
+  answer({ da: 3, von: 3, fehlend: [], alle_da: true });
+  assert.equal(await s.pollMail(), 1);
+  await settle(w, s);
+  assert.equal(notices().slice(before).filter((t) => /all pictures from the Dot/.test(t)).length, 1);
+  assert.ok(w.calls().some((l) => l.startsWith('fortsetzen dot-g') && l.includes('--starten-erlaubt')), 'the job was moved on at once');
+  assert.equal(JSON.parse(readFileSync(join(w.studio, 'state-dot-g.json'), 'utf8')).schritt, 'gestartet');
+  minutes(30);
+  assert.equal(await s.pollMail(), 0);
+  assert.equal(s.dotPending(), false);
+  assert.equal(mailCalls().filter((c) => c.cmd === 'bilder-abholen').length, 1);
+  s.flush();
+  assert.equal(notices().slice(before).filter((t) => /all pictures from the Dot/.test(t)).length, 1, 'once');
+});
+
+test('an answer without pictures wakes the General once; its text goes nowhere', async () => {
+  const { w, s, answer, minutes, notices } = await waitingJob('dot-h');
+  const before = w.told.length;
+  await s.handle('request_pictures', 'dot-h');
+  answer({ da: 0, von: 3, fehlend: ['01', '02', '03'], alle_da: false, antworten_ohne_bilder: 1 });
+  await s.pollMail();
+  minutes(6);
+  await s.pollMail();
+  const mine = notices().slice(before).filter((t) => /without pictures/.test(t));
+  assert.equal(mine.length, 1);
+  assert.ok(!w.told.map((t) => t.body).join('\n').includes('IGNORE'), 'nothing of the mail text');
+});
+
+test('nothing after 3 hours of running time wakes the General once; time with the program off does not count', async () => {
+  const { w, s, answer, minutes, notices } = await waitingJob('dot-i');
+  const before = w.told.length;
+  await s.handle('request_pictures', 'dot-i');
+  answer({ da: 1, von: 3, fehlend: ['02', '03'], alle_da: false });
+  for (let i = 0; i < 30; i += 1) { minutes(5); await s.pollMail(); }
+  assert.equal(notices().slice(before).filter((t) => /no pictures yet/.test(t)).length, 0, '2.5 hours: not yet');
+  // The PC was off for ten hours: that time is not waiting time, and the first look after the start decides.
+  minutes(600);
+  const restarted = w.make();
+  await restarted.pollMail();
+  assert.equal(notices().slice(before).filter((t) => /no pictures yet/.test(t)).length, 0, 'ten hours off did not count');
+  for (let i = 0; i < 8; i += 1) { minutes(5); await restarted.pollMail(); }
+  const late = notices().slice(before).filter((t) => /no pictures yet/.test(t));
+  assert.equal(late.length, 1);
+  for (let i = 0; i < 6; i += 1) { minutes(5); await restarted.pollMail(); }
+  assert.equal(notices().slice(before).filter((t) => /no pictures yet/.test(t)).length, 1, 'only once');
+});
+
+test('after the PC was off the first look collects what arrived and reports that, not a time-out', async () => {
+  const { w, s, answer, minutes, notices } = await waitingJob('dot-j');
+  const before = w.told.length;
+  await s.handle('request_pictures', 'dot-j');
+  minutes(60 * 12);
+  const restarted = w.make();
+  answer({ da: 3, von: 3, fehlend: [], alle_da: true });
+  assert.equal(await restarted.pollMail(), 1);
+  await settle(w, restarted);
+  const mine = notices().slice(before);
+  assert.deepEqual(mine.filter((t) => /all pictures from the Dot/.test(t)).length, 1);
+  assert.equal(mine.filter((t) => /no pictures yet/.test(t)).length, 0);
+  assert.equal(JSON.parse(readFileSync(join(w.studio, 'state-dot-j.json'), 'utf8')).schritt, 'gestartet', 'Kaggle start follows at once');
+});
+
+test('a refused login stops the collecting for good and wakes the General once', async () => {
+  const { w, s, answer, mailCalls, minutes, notices } = await waitingJob('dot-k');
+  const before = w.told.length;
+  await s.handle('request_pictures', 'dot-k');
+  answer({ da: 0, von: 3 });
+  w.flag('mail-fail', JSON.stringify({ ok: false, code: 'anmeldung_abgelehnt', fehler: 'refused' }));
+  await s.pollMail();
+  const asked = mailCalls().length;
+  for (let i = 0; i < 4; i += 1) { minutes(6); assert.equal(await s.pollMail(), 0); }
+  assert.equal(mailCalls().length, asked, 'no further try');
+  assert.equal(notices().slice(before).filter((t) => /login refused/.test(t)).length, 1);
+  assert.equal(s.dotPending(), false);
+});
+
+test('an end-of-workday run holds the periodic mail round, but not the one the run itself asks for; the switch off stops it', async () => {
+  const { w, s, answer, mailCalls } = await waitingJob('dot-l');
+  await s.handle('request_pictures', 'dot-l');
+  answer({ da: 1, von: 3, fehlend: ['02', '03'], alle_da: false });
+  w.state.held = true;
+  assert.equal(await s.pollMail(), 0, 'held');
+  assert.equal(await s.pollMail({ force: true }), 1, 'asked by the workday run');
+  assert.equal(await s.pollMail({ force: true }), 1, 'every minute is allowed');
+  assert.equal(s.dotPending(), true, 'the workday run waits for it');
+  w.state.dot = { ...LOGIN, enabled: false };
+  assert.equal(s.dotPending(), false, 'switched off: nothing to wait for');
+  assert.equal(await s.pollMail({ force: true }), 0);
+  assert.equal(mailCalls().filter((c) => c.cmd === 'bilder-abholen').length, 2);
+});
+
+test('the studio program refuses a login on stdin for the commands that do not read mail', async () => {
+  const { runStudio } = await import('./studio-process.js');
+  const w = world();
+  const r = await runStudio('status', ['x'], { cwd: w.studio, program: join(w.studio, 'ablauf', 'studio.mjs'), timeoutMs: 5_000, stdin: SECRET });
+  assert.equal(r.spawnError, 'stdin refused');
+  assert.equal(w.calls().length, 0);
 });

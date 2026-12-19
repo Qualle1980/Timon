@@ -14,8 +14,12 @@ import { isWithin } from '../../path-delete-rules.js';
 import { speechDirSyntax } from '../gemini-live/speech-dir.js';
 
 /** Commands the daemon may run; every other word is refused. */
-export const STUDIO_COMMANDS = ['pruefe-drehbuch', 'vorbereiten', 'fortsetzen', 'status'] as const;
+export const STUDIO_COMMANDS = ['pruefe-drehbuch', 'vorbereiten', 'fortsetzen', 'status', 'bilder-anfordern', 'bilder-abholen'] as const;
 export type StudioCommand = (typeof STUDIO_COMMANDS)[number];
+/** The two commands that read the mailbox: they get the mail login on stdin, and only they. */
+export const MAIL_COMMANDS: readonly StudioCommand[] = ['bilder-anfordern', 'bilder-abholen'];
+/** STUDIO_* variables that would change which program receives the mail login or where files are read from: never passed on with it. */
+const MAIL_ENV_BLOCK = new Set(['STUDIO_DOT_MAIL', 'STUDIO_PYTHON', 'STUDIO_WURZEL']);
 
 export const JOB_NAME = /^[a-z0-9][a-z0-9-]{1,35}$/;
 const OUT_CAP = 512 * 1024;
@@ -72,12 +76,17 @@ export function resolveStudioRef(raw: unknown, studio: { dir: string }, wantFile
 
 export type StudioRun = { code: number | null; timedOut: boolean; json: Record<string, any> | null; stderrTail: string; spawnError: string | null };
 
-export type RunOptions = { cwd: string; program: string; node?: string; timeoutMs: number; onStart?: (pid: number) => void };
+export type RunOptions = {
+  cwd: string; program: string; node?: string; timeoutMs: number; onStart?: (pid: number) => void;
+  /** Written to the program's stdin and closed. Only for the mail commands (the mail login as JSON); never logged. */
+  stdin?: string;
+};
 
-function childEnv(): NodeJS.ProcessEnv {
+function childEnv(mail: boolean): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     const up = key.toUpperCase();
+    if (mail && MAIL_ENV_BLOCK.has(up)) continue;
     if (value !== undefined && (ENV_KEEP.has(up) || up.startsWith('KAGGLE_') || up.startsWith('STUDIO_'))) env[key] = value;
   }
   env.PYTHONUTF8 = '1';
@@ -88,9 +97,14 @@ function childEnv(): NodeJS.ProcessEnv {
 export function runStudio(command: StudioCommand, args: string[], opts: RunOptions): Promise<StudioRun> {
   return new Promise((done) => {
     if (!STUDIO_COMMANDS.includes(command)) { done({ code: null, timedOut: false, json: null, stderrTail: '', spawnError: 'command refused' }); return; }
+    const mail = MAIL_COMMANDS.includes(command);
+    if (opts.stdin !== undefined && !mail) { done({ code: null, timedOut: false, json: null, stderrTail: '', spawnError: 'stdin refused' }); return; }
     const child = spawn(opts.node || process.execPath, [opts.program, command, ...args, '--json'], {
-      cwd: opts.cwd, env: childEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], shell: false,
+      cwd: opts.cwd, env: childEnv(mail), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], shell: false,
     });
+    // Closed at once when there is nothing to hand over; the mail login (only for the mail commands) goes in here and nowhere else.
+    child.stdin.on('error', () => { /* the program ended before it read everything; its answer decides */ });
+    child.stdin.end(opts.stdin);
     if (child.pid) {
       // Gentle on the machine: the studio cuts video with ffmpeg.
       try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* already gone */ }

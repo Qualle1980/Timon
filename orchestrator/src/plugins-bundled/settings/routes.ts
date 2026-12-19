@@ -27,6 +27,9 @@ import {
 
 const sessionModeSchema = z.object({ mode: z.enum(SERVICE_SESSION_MODES) }).strict();
 
+/** Settings that name the program the studio runs and where its mail goes: only a signed-in person writes them. */
+const STUDIO_PERSON_ONLY_KEYS: ReadonlySet<string> = new Set(['STUDIO_DIR', 'STUDIO_NODE', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO']);
+
 const memoryPresetSchema = z.object({ ramGb: z.union([z.literal(8), z.literal(16), z.literal(32), z.literal(64)]) }).strict();
 
 /**
@@ -207,7 +210,9 @@ export function registerRoutes(app: Router): void {
       || req.params.key === 'TIMON_BACKGROUND_MODEL_CALLS'
       || req.params.key === 'TIMON_BACKUP_DIR'
       // The folder is read on every running-mission list. An agent must not point it somewhere.
-      || req.params.key === 'TIMON_EXTERNAL_HELPER_STATE_DIR')
+      || req.params.key === 'TIMON_EXTERNAL_HELPER_STATE_DIR'
+      // They decide which program the daemon starts for the video studio and where its mail goes.
+      || STUDIO_PERSON_ONLY_KEYS.has(req.params.key))
       && !isPersonAuth(req.auth)) {
       forbidden(req, res, { kind: 'permission', permission: 'settings:write' });
       return;

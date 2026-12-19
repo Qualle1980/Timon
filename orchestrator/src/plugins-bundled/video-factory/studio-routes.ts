@@ -14,12 +14,13 @@ import { apiError } from '../../api-error.js';
 import { mainAgentName } from '../../main-agent.js';
 import { TIMON_HOME } from '../../paths.js';
 import { settingNum, settingStr } from '../../settings.js';
-import { setStudioUploadRunning } from '../../studio-hold.js';
+import { setStudioDotHooks, setStudioUploadRunning } from '../../studio-hold.js';
 import { sendDaemonRecap } from '../../wake.js';
 import { isWorkdayEndDispatchHeld } from '../../workday-end-hold.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import { requireAuth } from '../../users/identity.js';
 import { speechCaller } from '../gemini-live/speech-files-routes.js';
+import { dotMailConfig } from './dot-mail-config.js';
 import { createStudio, type Studio, type StudioDeps } from './studio-jobs.js';
 
 export const STUDIO_DIR_SETTING = 'STUDIO_DIR';
@@ -32,6 +33,7 @@ export function defaultStudioDeps(): StudioDeps {
     nodeBinary: () => settingStr(STUDIO_NODE_SETTING),
     file: join(TIMON_HOME, 'studio', 'jobs.json'),
     now: () => Date.now(),
+    dotMail: dotMailConfig,
     general: () => mainAgentName(),
     tell: (general, title, body, job) => sendDaemonRecap(general, title, body, { fields: { wake_reason: 'studio_job', job } }),
     workdayHeld: () => isWorkdayEndDispatchHeld(),
@@ -43,9 +45,20 @@ export function defaultStudioDeps(): StudioDeps {
 let shared: Studio | null = null;
 /** The one studio of this daemon. */
 export function sharedStudio(): Studio {
-  shared ??= createStudio(defaultStudioDeps());
+  if (!shared) {
+    const studio = createStudio(defaultStudioDeps());
+    shared = studio;
+    // The end-of-workday run may wait for an open picture order and asks for a collection now and then.
+    setStudioDotHooks({
+      pending: () => studio.dotPending(),
+      poll: async () => { try { await studio.pollMail({ force: true }); } catch (error) { console.warn(`[studio] mail round failed: ${(error as Error).message}`); } },
+    });
+  }
   return shared;
 }
+
+/** Every five minutes while a picture order is open (the round itself starts nothing otherwise). */
+export const MAIL_ROUND_MS = 5 * 60_000;
 
 export function resumeEveryMs(): number {
   const minutes = settingNum(STUDIO_RESUME_SETTING);
@@ -53,7 +66,7 @@ export function resumeEveryMs(): number {
 }
 
 const Body = z.strictObject({
-  action: z.enum(['check', 'submit', 'status', 'list', 'resume']),
+  action: z.enum(['check', 'submit', 'status', 'list', 'resume', 'request_pictures']),
   ref: z.string().trim().min(1).max(4000).optional(),
 });
 
@@ -66,12 +79,12 @@ export function registerStudioRoutes(router: Router, studio: () => Studio = shar
     }
     const parsed = Body.safeParse(req.body ?? {});
     if (!parsed.success) {
-      res.status(400).json(apiError('studio_invalid', 'an action (check, submit, status, list, resume) and at most one ref: a job name or the path of a drehbuch.json inside the studio folder'));
+      res.status(400).json(apiError('studio_invalid', 'an action (check, submit, status, list, resume, request_pictures) and at most one ref: a job name or the path of a drehbuch.json inside the studio folder'));
       return;
     }
     const { action, ref } = parsed.data;
-    if ((action === 'check' || action === 'submit') && !ref) {
-      res.status(400).json(apiError('studio_invalid', `${action} needs a ref: the path of a drehbuch.json inside the studio folder, or a known job name`));
+    if ((action === 'check' || action === 'submit' || action === 'request_pictures') && !ref) {
+      res.status(400).json(apiError('studio_invalid', action === 'request_pictures' ? 'request_pictures needs a ref: the name of a job that waits for start pictures' : `${action} needs a ref: the path of a drehbuch.json inside the studio folder, or a known job name`));
       return;
     }
     const reply = await studio().handle(action, ref);

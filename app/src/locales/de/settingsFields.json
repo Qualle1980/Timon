@@ -735,6 +735,18 @@
       "description": "Offene Studio-Aufträge gehen nach einem Start und danach in diesem Abstand weiter (holen, schneiden, prüfen). Ohne offene Aufträge läuft nichts.",
       "unit": "min"
     },
+    "DOT_MAIL_ENABLED": {
+      "label": "Startbilder per Mail beim Dot bestellen",
+      "description": "Fehlen einem Studio-Auftrag Startbilder, darf der General den Bilder-Auftrag per Mail an den Dot schicken (studio_job request_pictures); die Antworten werden hier abgeholt. Standardmäßig aus. Braucht DOT_MAIL_FROM, DOT_MAIL_TO und das Geheimnis DOT_MAIL_APP_PASSWORD im Tresor. Nur eine angemeldete Person kann es ändern."
+    },
+    "DOT_MAIL_FROM": {
+      "label": "Gmail-Adresse für den Dot",
+      "description": "Deine Gmail-Adresse. Sie sendet den Auftrag an den Dot und empfängt die Antworten. Das App-Passwort ist das Geheimnis DOT_MAIL_APP_PASSWORD im Tresor. Nur eine angemeldete Person kann es ändern."
+    },
+    "DOT_MAIL_TO": {
+      "label": "Adresse des Dot",
+      "description": "Die eine Adresse, die die Bilder-Aufträge bekommt; sie muss auf @dotmail.com enden. Nur eine angemeldete Person kann sie ändern."
+    },
     "VF_DB_PATH": {
       "label": "Video-Factory-Datenbank",
       "description": "Leer schaltet die Verbindung zur Video Factory aus."

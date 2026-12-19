@@ -8,7 +8,8 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ModuleManifest } from '../../kernel/registry.js';
 import { whenBootWorkAllowed } from '../../deferred-boot.js';
 import { registerRoutes } from './routes.js';
-import { registerStudioRoutes, resumeEveryMs, sharedStudio } from './studio-routes.js';
+import { setStudioDotHooks } from '../../studio-hold.js';
+import { MAIL_ROUND_MS, registerStudioRoutes, resumeEveryMs, sharedStudio } from './studio-routes.js';
 
 /** After the first view: the start itself must not get slower. */
 const FIRST_RESUME_DELAY_MS = 3 * 60_000;
@@ -36,17 +37,24 @@ export function apply(ctx: Context): void {
     const round = (): void => {
       void studio.tick().catch((error: unknown) => console.warn(`[studio] resume round failed: ${(error as Error).message}`));
     };
+    // The mail round: collects the replies of an open picture order (read only); without an open order it starts nothing.
+    const mailRound = (): Promise<void> => studio.pollMail().then(() => undefined, (error: unknown) => console.warn(`[studio] mail round failed: ${(error as Error).message}`));
     let first: NodeJS.Timeout | null = null;
     const stopWait = whenBootWorkAllowed(() => {
-      first = setTimeout(round, FIRST_RESUME_DELAY_MS);
+      // After a start the mailbox is looked at first; only then is anything reported or moved on.
+      first = setTimeout(() => { void mailRound().then(round); }, FIRST_RESUME_DELAY_MS);
       first.unref();
     });
     const timer = setInterval(round, resumeEveryMs());
     timer.unref();
+    const mailTimer = setInterval(() => { void mailRound(); }, MAIL_ROUND_MS);
+    mailTimer.unref();
     return () => {
       stopWait();
       if (first) clearTimeout(first);
       clearInterval(timer);
+      clearInterval(mailTimer);
+      setStudioDotHooks(null);
       studio.dispose();
     };
   });
