@@ -79,6 +79,8 @@ export type FlowDeps = {
 };
 
 const POLL_MS = 3_000;
+/** A menu answers at once; looking every three seconds would only be slow. */
+const MENU_POLL_MS = 200;
 const PAGE_WAIT_MS = 30_000;
 const CONFIRM_MS = 60_000;
 /** After the send click, the card should show up within this time; later the order is "unclear". */
@@ -97,6 +99,8 @@ class Stop extends Error {
 }
 /** A person uses the profile: wait, never fight. */
 class InUse extends Error {}
+/** This instance was ended (the module was reloaded): a later one may already be at work on the same song. */
+class Disposed extends Error {}
 
 const localDay = (ms: number): string => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
 
@@ -126,7 +130,8 @@ export function createFlowMusic(deps: FlowDeps) {
   }
 
   function save(): void {
-    if (!store) return;
+    // An ended instance must not write its old copy over the work of the next one.
+    if (!store || disposed) return;
     mkdirSync(dirname(deps.file), { recursive: true });
     const tmp = `${deps.file}.tmp`;
     writeFileSync(tmp, JSON.stringify(store), 'utf8');
@@ -147,7 +152,7 @@ export function createFlowMusic(deps: FlowDeps) {
 
   function flush(): void {
     const general = deps.general();
-    if (!general || !store) return;
+    if (!general || !store || disposed) return;
     for (const s of store.songs) {
       if (!s.pending) continue;
       const notice = s.pending;
@@ -176,7 +181,7 @@ export function createFlowMusic(deps: FlowDeps) {
         `STUDIO-RESULT The browser profile "Flow Music" is not signed in to ${FLOW.origin} (${code ?? 'login'}). Nothing was sent. Tell the person to open that profile in the Timon browser and sign in; then the song can be ordered again under the same name.`);
     } else if (phase === 'failed') {
       queue(s, 'failed', `STUDIO-SONG ${s.name}: failed`,
-        `STUDIO-RESULT The song "${s.name}" could not be made: ${code ?? 'unknown'}. ${s.sendingAt ? 'The order WAS sent to Flow Music, so look at its chat before ordering again.' : 'Nothing was sent.'} Tell the person.`);
+        `STUDIO-RESULT The song "${s.name}" could not be made: ${code ?? 'unknown'}. ${s.sendingAt ? s.cardTitle ? 'The song itself exists in Flow Music, only the download failed: order it again with the same file and only the download is repeated, no new song is made.' : 'The order WAS sent to Flow Music, so look at its chat before ordering again.' : 'Nothing was sent.'} Tell the person.`);
     } else if (phase === 'unclear') {
       queue(s, 'unclear', `STUDIO-SONG ${s.name}: unclear`, unclearText(s));
     }
@@ -184,6 +189,11 @@ export function createFlowMusic(deps: FlowDeps) {
 
   // ------------------------------------------------------------------ the browser
   type Pt = { x: number; y: number };
+  /** Every command to the browser goes through here: an ended instance clicks nothing any more. */
+  const browser: FlowDeps['call'] = async (...args) => {
+    if (disposed) throw new Disposed();
+    return deps.call(...args);
+  };
   const profileId = (): string => {
     const p = deps.profile();
     if (!p) throw new Stop('failed', 'no_profile_owner');
@@ -191,7 +201,7 @@ export function createFlowMusic(deps: FlowDeps) {
   };
 
   const status = async (id: string): Promise<{ tabs: { id: string; url: string }[]; activeTabId: string | null; downloads: Download[] }> => {
-    const r = (await deps.call(id, { action: 'status' })) as Record<string, unknown> | null;
+    const r = (await browser(id, { action: 'status' })) as Record<string, unknown> | null;
     return {
       tabs: Array.isArray(r?.tabs) ? (r!.tabs as { id: string; url: string }[]) : [],
       activeTabId: typeof r?.activeTabId === 'string' ? r.activeTabId : null,
@@ -209,17 +219,17 @@ export function createFlowMusic(deps: FlowDeps) {
   }
 
   async function ev<T>(id: string, fn: PageFn, ...args: unknown[]): Promise<T> {
-    const r = (await deps.call(id, { action: 'evaluate', expression: pageExpression(fn, ...args) })) as { result?: T } | null;
+    const r = (await browser(id, { action: 'evaluate', expression: pageExpression(fn, ...args) })) as { result?: T } | null;
     return (r?.result ?? null) as T;
   }
 
   /** Looks at the page until `check` answers something; errors while a page loads are tried again. */
-  async function until<T>(check: () => Promise<T | null | false>, ms: number): Promise<T | null> {
+  async function until<T>(check: () => Promise<T | null | false>, ms: number, pollMs = POLL_MS): Promise<T | null> {
     const end = deps.now() + ms;
     for (;;) {
-      try { const v = await check(); if (v) return v; } catch (error) { if (error instanceof InUse || error instanceof Stop) throw error; }
+      try { const v = await check(); if (v) return v; } catch (error) { if (error instanceof InUse || error instanceof Stop || error instanceof Disposed) throw error; }
       if (deps.now() >= end) return null;
-      await deps.sleep(Math.min(POLL_MS, Math.max(250, end - deps.now())));
+      await deps.sleep(Math.min(pollMs, Math.max(50, end - deps.now())));
     }
   }
 
@@ -230,7 +240,7 @@ export function createFlowMusic(deps: FlowDeps) {
       free(id);
       if (!(await onFlow(id))) throw new Stop('login_needed', 'foreign_origin');
     }
-    await deps.call(id, { action: 'input', event: { type, x: p.x, y: p.y } });
+    await browser(id, { action: 'input', event: { type, x: p.x, y: p.y } });
   }
 
   /** Real pointer events (Radix menus ignore element.click()): move, then click at the centre. */
@@ -239,11 +249,17 @@ export function createFlowMusic(deps: FlowDeps) {
     await pointer(id, 'click', p);
   }
 
+  async function pressKey(id: string, key: string): Promise<void> {
+    free(id);
+    if (!(await onFlow(id))) throw new Stop('login_needed', 'foreign_origin');
+    await browser(id, { action: 'input', event: { type: 'key', key } });
+  }
+
   const findPt = (id: string, q: Record<string, unknown>): Promise<(Pt & { n: number }) | null> => ev(id, 'find', q);
 
   async function navigate(id: string, url: string): Promise<void> {
     free(id);
-    await deps.call(id, { action: 'navigate', url });
+    await browser(id, { action: 'navigate', url });
     const page = await until(async () => {
       const s = await ev<{ origin: string; ready: string } | null>(id, 'state');
       return s && s.ready !== 'loading' ? s : null;
@@ -256,7 +272,7 @@ export function createFlowMusic(deps: FlowDeps) {
   async function prepareAndSend(s: Song): Promise<void> {
     const id = profileId();
     free(id);
-    await deps.call(id, { action: 'start' }, { timeoutMs: 85_000 });
+    await browser(id, { action: 'start' }, { timeoutMs: 85_000 });
     await navigate(id, FLOW.libraryUrl);
 
     // The vocals tab of the library.
@@ -298,7 +314,7 @@ export function createFlowMusic(deps: FlowDeps) {
     await realClick(id, box);
     if (!(await ev<boolean>(id, 'focusComposer', FLOW.composer))) throw new Stop('login_needed', 'composer_missing');
     free(id);
-    await deps.call(id, { action: 'input', event: { type: 'text', text: s.order } });
+    await browser(id, { action: 'input', event: { type: 'text', text: s.order } });
 
     // The last look before the send: chip and exact text.
     const check = await ev<{ has: boolean; match: boolean; chip: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order);
@@ -381,25 +397,41 @@ export function createFlowMusic(deps: FlowDeps) {
     if (s.downloadClickedAt === null) {
       free(id);
       s.downloadsBefore = (await status(id)).downloads.map((d) => d.id);
-      const more = await findPt(id, { sel: 'button', label: [`${FLOW.cardMorePrefix}${s.cardTitle}`] });
+      const card = { sel: 'button', label: [`${FLOW.cardMorePrefix}${s.cardTitle}`] };
+      let more = await until(() => findPt(id, card), 15_000);
+      if (!more) {
+        // After a restart the tab may show another page of the site.
+        await navigate(id, s.chatUrl ?? FLOW.origin);
+        more = await until(() => findPt(id, card), PAGE_WAIT_MS);
+      }
       if (!more) throw new Stop('failed', 'page_changed_card_menu');
       await realClick(id, more);
-      let wav: Pt | null = null;
-      for (let attempt = 0; attempt < 4 && !wav; attempt++) {
-        const dl = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.download }), 8_000);
-        if (!dl) throw new Stop('failed', 'page_changed_download_menu');
-        await pointer(id, 'move', dl);
-        await deps.sleep(700);
-        wav = await findPt(id, { sel: FLOW.menuItem, text: FLOW.wav });
-        if (!wav && attempt >= 1) { await pointer(id, 'click', dl); await deps.sleep(700); wav = await findPt(id, { sel: FLOW.menuItem, text: FLOW.wav }); }
+      const dl = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.download }), 8_000, MENU_POLL_MS);
+      if (!dl) throw new Stop('failed', 'page_changed_download_menu');
+      // The pointer rests on "Download"; the submenu is walked with the keys. A pointer that jumps to "WAV" closes the
+      // submenu when it opens to the left (a narrow window), and the click lands on nothing.
+      await pointer(id, 'move', dl);
+      const focused = (accept: (item: string) => boolean): Promise<string | null> => until(async () => {
+        const item = await ev<string | null>(id, 'focusedItem', FLOW.menuItem);
+        return item !== null && accept(item) ? item : null;
+      }, 3_000, MENU_POLL_MS);
+      const isDownload = (item: string): boolean => (FLOW.download as readonly string[]).includes(item);
+      const isWav = (item: string | null): boolean => item !== null && (FLOW.wav as readonly string[]).includes(item);
+      if (!(await focused(isDownload))) throw new Stop('failed', 'page_changed_download_menu');
+      await pressKey(id, 'ArrowRight');
+      let item = await focused((t) => !isDownload(t));
+      for (let step = 0; step < 8 && item !== null && !isWav(item); step++) {
+        const before: string = item;
+        await pressKey(id, 'ArrowDown');
+        item = await focused((t) => t !== before);
       }
-      if (!wav) throw new Stop('failed', 'page_changed_wav_item');
+      if (!isWav(item)) throw new Stop('failed', 'page_changed_wav_item');
       free(id);
       // Saved before the click: this click is made once, whatever happens next.
       s.downloadClickedAt = deps.now();
       s.step = 'download_clicked';
       touch(s);
-      await realClick(id, wav);
+      await pressKey(id, 'Enter');
     }
 
     // The download shows up in the browser's list up to a minute after the click.
@@ -433,7 +465,7 @@ export function createFlowMusic(deps: FlowDeps) {
     let total = 0;
     try {
       for (let offset = 0; ;) {
-        const r = (await deps.call(id, { action: 'downloadRead', downloadId: d.id, offset, length: 128 * 1024 })) as { data?: string; eof?: boolean } | null;
+        const r = (await browser(id, { action: 'downloadRead', downloadId: d.id, offset, length: 128 * 1024 })) as { data?: string; eof?: boolean } | null;
         const bytes = Buffer.from(typeof r?.data === 'string' ? r.data : '', 'base64');
         if (bytes.length) { writeAll(fd, bytes); total += bytes.length; offset += bytes.length; }
         if (r?.eof === true) break;
@@ -457,7 +489,7 @@ export function createFlowMusic(deps: FlowDeps) {
     // Recorded with the result, before anything else can fail: a song is copied once, never again after a restart.
     s.library = copyToLibrary(target, s.name);
     touch(s);
-    try { await deps.call(id, { action: 'downloadDelete', downloadId: d.id }); } catch { /* the copy is made; a leftover in the browser does no harm */ }
+    try { await browser(id, { action: 'downloadDelete', downloadId: d.id }); } catch { /* the copy is made; a leftover in the browser does no harm */ }
     queue(s, 'done', `STUDIO-SONG ${s.name}: finished`,
       `STUDIO-RESULT The song "${s.name}" (title "${s.titel}") is finished and saved as WAV:\n${target}\n${s.seconds ? `Length about ${Math.floor(s.seconds / 60)}:${String(Math.round(s.seconds % 60)).padStart(2, '0')}. ` : ''}`
       + (s.library?.name ? `A copy also lies in the person's library folder as Musik/${s.library.name}. ` : s.library?.error ? `The copy into the library folder failed (${s.library.error}); the song itself is fine. ` : '')
@@ -505,6 +537,7 @@ export function createFlowMusic(deps: FlowDeps) {
   }
 
   function handleError(s: Song, error: unknown): void {
+    if (error instanceof Disposed) return;
     if (error instanceof InUse) {
       s.blockedSince = s.blockedSince ?? deps.now();
       s.note = 'browser_in_use';
@@ -584,6 +617,17 @@ export function createFlowMusic(deps: FlowDeps) {
     const open = load().songs.find(isOpen);
     if (open) return { status: 'busy', song: brief(open), hint: 'one song at a time' };
     const old = find(o.name);
+    // The song exists, only its download failed: the same order fetches it, nothing is sent again.
+    if (old && old.phase === 'failed' && old.cardTitle && !old.file) {
+      old.phase = 'sent';
+      old.step = 'card_found';
+      old.note = null;
+      old.downloadClickedAt = null;
+      old.sent = old.sent.filter((k) => k !== 'failed');
+      touch(old);
+      void drive(old).catch((error: unknown) => deps.log(`song drive failed: ${(error as Error).message}`));
+      return { status: 'download_again', name: old.name, hint: 'the song exists in Flow Music already; only the download is repeated, no new song is made. You are woken once.' };
+    }
     // Only an attempt that proved to send nothing may be made again under its name.
     if (old && !((old.phase === 'failed' || old.phase === 'login_needed') && old.sendingAt === null)) return { status: 'already_ordered', name: o.name, song: brief(old), hint: 'use another name for a new song' };
     const today = localDay(deps.now());
