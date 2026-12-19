@@ -12,7 +12,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { dbApi } from '../../db.js';
 import { browserProfileAllows, getBrowserProfile, listBrowserProfiles, resolveBrowserProfile } from '../../browser-profiles.js';
-import { FLOW_PROFILE_NAME, flowMusicOwner, flowMusicProfile } from './flow-music-defaults.js';
+import { db } from '../../db.js';
+import { defaultStudioDeps } from './studio-routes.js';
+import { FLOW_PROFILE_NAME, flowMusicOwner, flowMusicProfile, defaultFlowDeps, tellGeneral } from './flow-music-defaults.js';
 
 const admin = createTestAccount(dbApi, { email: 'flow-admin@example.com', name: 'Admin', passwordHash: 'unused', isSuperadmin: true });
 const other = createTestAccount(dbApi, { email: 'flow-other@example.com', name: 'Other', passwordHash: 'unused', isSuperadmin: false });
@@ -45,4 +47,13 @@ test('no agent, worker or workflow can resolve or use it: the empty allowlist ad
   }
   assert.equal(browserProfileAllows(profile, { ownerUserId: admin.id, workflowSlug: 'publish' }), false);
   assert.equal(browserProfileAllows(profile, { ownerUserId: admin.id }), false, 'not even a context with no agent');
+});
+
+test('a notice to the General names its account, also after an earlier conversation that belonged to nobody', () => {
+  dbApi.createMission(randomUUID(), 'NoticeGeneral', 'an old wake without an account');
+  assert.equal(defaultFlowDeps(() => '').tell, tellGeneral);
+  assert.equal(defaultStudioDeps().tell, tellGeneral, 'songs and studio jobs tell the same way');
+  tellGeneral('NoticeGeneral', 'STUDIO-SONG x: finished', 'body', 'x');
+  const rows = db.prepare('SELECT owner_user_id FROM agent_messages WHERE to_agent = ?').all('NoticeGeneral') as { owner_user_id: string | null }[];
+  assert.deepEqual(rows.map((r) => r.owner_user_id), [admin.id]);
 });
