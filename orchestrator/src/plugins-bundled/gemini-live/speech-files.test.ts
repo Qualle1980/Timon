@@ -116,7 +116,7 @@ const generalMission = (cwd?: string): string => {
   if (cwd) dbApi.setMissionCwdOverride(id, cwd);
   return id;
 };
-const PIECES = ['Guten Morgen, liebe Gäste.', 'Heute gibt es zwanzig Prozent auf alles.', 'Wir freuen uns auf euch.'];
+const PIECES = ['Guten Morgen, liebe G\u00e4ste.', 'Heute gibt es zwanzig Prozent auf alles.', 'Wir freuen uns auf euch.'];
 
 test('an anonymous request is refused before anything is read or spoken (Wrong: the route trusts the network)', async () => {
   const before = asked.length;
@@ -164,7 +164,7 @@ test('the CLI writes 01.wav.. into a project folder: names, seconds, coverage, n
   assert.deepEqual(mine.map((a) => a.text), PIECES);
   assert.ok(mine.every((a) => a.voice === 'Kore' && a.style === 'warm, lively, quick pace'));
   // Neither the text nor the key is logged.
-  assert.ok(!logged.some((l) => l.includes('Gäste') || l.includes(KEY) || l.includes('quick pace')));
+  assert.ok(!logged.some((l) => l.includes('G\u00e4ste') || l.includes(KEY) || l.includes('quick pace')));
 });
 
 test('the General writes into its own mission folder, but not beside it (Wrong: any folder the General names)', async () => {

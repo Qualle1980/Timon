@@ -27,17 +27,17 @@ const dir = mkdtempSync(join(tmpdir(), 'timon-cli-speech-'));
 
 test('CLI: one script line is one piece (UTF-8 umlauts kept, blank lines and a BOM dropped), flags reach the route as the MCP tool sends them', async () => {
   const script = join(dir, 'script.txt');
-  writeFileSync(script, '\uFEFFGrüß dich, Fußball-Fans!\r\n\r\n  Größe ist nicht alles.  \n\nÜber alles Gute.\n', 'utf8');
+  writeFileSync(script, '\uFEFFGr\u00fc\u00df dich, Fu\u00dfball-Fans!\r\n\r\n  Gr\u00f6\u00dfe ist nicht alles.  \n\n\u00dcber alles Gute.\n', 'utf8');
   await withDaemon(async (base, seen) => {
-    const run = await cli(base, ['speech', '--dir', join(dir, 'out'), '--file', script, '--voice', 'Kore', '--style', 'warm, schnell: Größe', '--replace']);
+    const run = await cli(base, ['speech', '--dir', join(dir, 'out'), '--file', script, '--voice', 'Kore', '--style', 'warm, schnell: Gr\u00f6\u00dfe', '--replace']);
     assert.equal(run.code, 0, run.out);
     const fromCli = seen.find((x) => x.url === '/api/gemini-live/speech-files');
     assert.equal(fromCli?.method, 'POST');
     assert.deepEqual(fromCli?.body, {
       dir: join(dir, 'out'),
-      pieces: ['Grüß dich, Fußball-Fans!', 'Größe ist nicht alles.', 'Über alles Gute.'],
+      pieces: ['Gr\u00fc\u00df dich, Fu\u00dfball-Fans!', 'Gr\u00f6\u00dfe ist nicht alles.', '\u00dcber alles Gute.'],
       voice: 'Kore',
-      style: 'warm, schnell: Größe',
+      style: 'warm, schnell: Gr\u00f6\u00dfe',
       replace: true,
     });
     // Without the optional flags only the folder and the pieces travel; a relative folder becomes absolute.
