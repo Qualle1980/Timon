@@ -351,10 +351,11 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   // A studio submit that is still preparing or uploading may finish first; a job that computes at Kaggle holds nothing.
   const studioUploading = deps().studioUploading ?? studioUploadRunning;
   const initial = waiting();
-  const studioAtStart = studioUploading() ? 1 : 0;
-  const total = initial.length + studioAtStart;
-  const waitText = (n: number) => `waiting on ${n} mission(s)${studioAtStart ? ' and a studio upload' : ''}`;
-  patchStepCounts(run, 'missions', epoch, 0, total, total === 0 ? 'no running missions' : waitText(total));
+  // Asked again in every round: the General may hand a job in while this step already waits for its mission.
+  let studioSeen = studioUploading();
+  let total = initial.length + (studioSeen ? 1 : 0);
+  patchStepCounts(run, 'missions', epoch, 0, total, total === 0 ? 'no running missions'
+    : `waiting on ${initial.length} mission(s)${studioSeen ? ' and a studio upload' : ''}`);
   if (total === 0) {
     finishStep(run, 'missions', epoch, 'done', 'no running missions', { done: 0, total: 0 });
     return;
@@ -365,7 +366,12 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
     while (nowMs() < deadline) {
       if (stopped(run)) return 'cancelled' as const;
       const still = waiting().filter((m) => ids.has(m.id));
-      const left = still.length + (studioAtStart && studioUploading() ? 1 : 0);
+      const uploading = studioUploading();
+      if (uploading && !studioSeen) {
+        studioSeen = true;
+        total += 1;
+      }
+      const left = still.length + (uploading ? 1 : 0);
       patchStepCounts(run, 'missions', epoch, total - left, total,
         left ? `${left} still running` : 'missions finished');
       if (left === 0) return 'done' as const;
@@ -375,7 +381,7 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   });
   if (stopped(run)) return;
   if (outcome.timedOut || outcome.value === 'timeout') {
-    const still = waiting().filter((m) => ids.has(m.id)).length + (studioAtStart && studioUploading() ? 1 : 0);
+    const still = waiting().filter((m) => ids.has(m.id)).length + (studioSeen && studioUploading() ? 1 : 0);
     finishStep(run, 'missions', epoch, 'timeout',
       `${still} mission(s) still running after the limit; left as they are`,
       { done: total - still, total });

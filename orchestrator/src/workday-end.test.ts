@@ -541,6 +541,32 @@ test('missions step lets a running studio upload finish first', async () => {
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish the run');
 });
 
+test('missions step waits for a studio upload that a running mission starts after the step began', async () => {
+  let missionRuns = true;
+  let uploading = false;
+  withDeps({
+    listRunningMissions: () => (missionRuns ? [{ id: 'general-1' }] : []),
+    missionNeedsWait: () => true,
+    studioUploading: () => uploading,
+  });
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  const missions = () => latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!;
+  // The General hands the job in and ends its turn while the upload is still on.
+  uploading = true;
+  missionRuns = false;
+  let polls = 0;
+  let endedDuringUpload = false;
+  await waitUntil(() => {
+    polls += 1;
+    if (uploading && missions().state === 'done') endedDuringUpload = true;
+    if (polls > 6) uploading = false;
+    return missions().state === 'done';
+  }, 'the missions step ends once the late upload is over');
+  assert.equal(endedDuringUpload, false, 'the step must not end while the upload runs');
+  assert.deepEqual([missions().done, missions().total], [2, 2]);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish the run');
+});
+
 test('missions step does not wait for a studio job that computes at Kaggle (no upload running)', async () => {
   studioDeps(() => false);
   assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
