@@ -1,0 +1,653 @@
+/**
+ * One song at a time from Google Flow Music, ordered by the General (`studio_job song`).
+ *
+ * A FIXED program drives https://www.flowmusic.app in the dedicated browser profile "Flow Music": no model, no free
+ * command, no free argument. It attaches the saved vocal, checks that the vocal chip and the exact order text are in
+ * the composer, sends, waits for the song card, downloads the WAV once, checks it and wakes the General once.
+ *
+ * Safety rules kept here: the intent is saved BEFORE the send click ("sending") and a crash in between leaves the
+ * song "unclear", never sent again by itself; an existing name is never ordered twice; the daily limit counts every
+ * order that reached "sending"; the download menu is clicked once; nothing is clicked unless the active tab is on the
+ * Flow Music origin; a person using the profile is never fought (the song waits as "browser_in_use").
+ * Page text is foreign data: it is compared with the table in `flow-page.ts` and never passed on.
+ */
+import { closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { speechDirSyntax } from '../gemini-live/speech-dir.js';
+import { FLOW, orderText, pageExpression, SongOrder, VOICE_NAME, type PageFn } from './flow-page.js';
+import { JOB_NAME, resolveStudioDir, resolveStudioRef } from './studio-process.js';
+
+export type SongPhase = 'queued' | 'sending' | 'sent' | 'done' | 'failed' | 'unclear' | 'login_needed';
+
+export type Song = {
+  name: string;
+  titel: string;
+  orderedAt: number;
+  updatedAt: number;
+  phase: SongPhase;
+  /** Where the work is: waiting_card, download_clicked ... */
+  step: string | null;
+  /** A short code of the last problem; never page text. */
+  note: string | null;
+  attempts: number;
+  voice: string;
+  /** Text of the order, saved so that a restart compares the same thing. */
+  order: string;
+  /** When the send click was about to happen (counts for the daily limit). */
+  sendingAt: number | null;
+  sentAt: number | null;
+  chatUrl: string | null;
+  /** Card titles on the page before the order was sent. */
+  before: string[];
+  cardTitle: string | null;
+  downloadsBefore: string[];
+  downloadClickedAt: number | null;
+  file: string | null;
+  /** The copy in the person's library folder (file name only), or the code of why there is none. Decided once, at the end. */
+  library?: { done: boolean; name: string | null; error: string | null };
+  bytes: number | null;
+  seconds: number | null;
+  blockedSince: number | null;
+  sent: string[];
+  pending: { key: string; title: string; body: string } | null;
+};
+
+type Store = { version: 1; songs: Song[] };
+export type SongReply = Record<string, unknown> & { status: string };
+
+export type BrowserCall = (profileId: string, command: Record<string, unknown>, options?: { timeoutMs?: number }) => Promise<unknown>;
+
+export type FlowDeps = {
+  /** Value of the setting STUDIO_DIR. */
+  studioDir: () => string;
+  file: string;
+  /** Value of the setting STUDIO_LIBRARY_DIR (empty = no copy). */
+  libraryDir: () => string;
+  now: () => number;
+  /** Waits; a test advances its clock instead. */
+  sleep: (ms: number) => Promise<void>;
+  settings: () => { enabled: boolean; voice: string; maxPerDay: number };
+  /** The dedicated browser profile (found or created); null while no owner exists. */
+  profile: () => { id: string } | null;
+  call: BrowserCall;
+  /** A person holds the control of this profile right now. */
+  inUse: (profileId: string) => boolean;
+  general: () => string | null;
+  tell: (general: string, title: string, body: string, job: string) => void;
+  workdayHeld: () => boolean;
+  log: (text: string) => void;
+};
+
+const POLL_MS = 3_000;
+const PAGE_WAIT_MS = 30_000;
+const CONFIRM_MS = 60_000;
+/** After the send click, the card should show up within this time; later the order is "unclear". */
+const CARD_WAIT_MS = 15 * 60_000;
+const DOWNLOAD_WAIT_MS = 3 * 60_000;
+const DOWNLOAD_PROGRESS_EXTRA_MS = 3 * 60_000;
+const BLOCKED_NOTICE_MS = 20 * 60_000;
+const MAX_ATTEMPTS = 5;
+const LOGIN_RETRY_MS = 10 * 60_000;
+const ORDER_FILE = 'lied-auftrag.json';
+const ORDER_MAX_BYTES = 64 * 1024;
+
+/** The browser answered, but not with what the table says: the code names the place to look. */
+class Stop extends Error {
+  constructor(readonly phase: 'failed' | 'login_needed', readonly code: string) { super(code); }
+}
+/** A person uses the profile: wait, never fight. */
+class InUse extends Error {}
+
+const localDay = (ms: number): string => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+
+export function createFlowMusic(deps: FlowDeps) {
+  let store: Store | null = null;
+  let running = false;
+  let disposed = false;
+
+  function load(): Store {
+    if (store) return store;
+    store = { version: 1, songs: [] };
+    if (existsSync(deps.file)) {
+      try {
+        const raw = JSON.parse(readFileSync(deps.file, 'utf8')) as Store;
+        if (raw && Array.isArray(raw.songs)) store = raw;
+      } catch { /* a broken file starts empty; the songs on disk stay */ }
+    }
+    // A restart in the middle of the send: nobody knows whether it went out, so it is never sent again.
+    for (const s of store.songs) {
+      if (s.phase === 'sending') {
+        s.phase = 'unclear';
+        s.note = 'crash_while_sending';
+        queue(s, 'unclear', `STUDIO-SONG ${s.name}: unclear`, unclearText(s));
+      }
+    }
+    return store;
+  }
+
+  function save(): void {
+    if (!store) return;
+    mkdirSync(dirname(deps.file), { recursive: true });
+    const tmp = `${deps.file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(store), 'utf8');
+    renameSync(tmp, deps.file);
+  }
+
+  const find = (name: string): Song | undefined => load().songs.find((s) => s.name === name);
+  const touch = (s: Song): void => { s.updatedAt = deps.now(); save(); };
+  const isOpen = (s: Song): boolean => s.phase === 'queued' || s.phase === 'sending' || s.phase === 'sent';
+
+  /** Queues a notice once per key; it is delivered by `flush`. */
+  function queue(s: Song, key: string, title: string, body: string): void {
+    if (s.sent.includes(key) || s.pending?.key === key) return;
+    s.pending = { key, title, body };
+    touch(s);
+    flush();
+  }
+
+  function flush(): void {
+    const general = deps.general();
+    if (!general || !store) return;
+    for (const s of store.songs) {
+      if (!s.pending) continue;
+      const notice = s.pending;
+      s.sent = [...s.sent, notice.key].slice(-20);
+      s.pending = null;
+      // Marked before the wake: a crash in between loses one notice rather than telling twice.
+      touch(s);
+      try { deps.tell(general, notice.title, notice.body, s.name); } catch (error) {
+        deps.log(`song notice for ${s.name} failed: ${(error as Error).message}`);
+        s.sent = s.sent.filter((k) => k !== notice.key);
+        s.pending = notice;
+        touch(s);
+      }
+    }
+  }
+
+  const unclearText = (s: Song): string => `STUDIO-RESULT The order for the song "${s.name}" may or may not have gone out to Flow Music (${s.note ?? 'unknown'}). `
+    + 'It is NOT sent again. Tell the person to look at the Flow Music chat in the browser profile "Flow Music"; they decide whether to order again under a new name.';
+
+  function finish(s: Song, phase: 'failed' | 'login_needed' | 'unclear' | 'done', code: string | null): void {
+    s.phase = phase;
+    s.note = code;
+    touch(s);
+    if (phase === 'login_needed') {
+      queue(s, 'login_needed', `STUDIO-SONG ${s.name}: sign-in needed`,
+        `STUDIO-RESULT The browser profile "Flow Music" is not signed in to ${FLOW.origin} (${code ?? 'login'}). Nothing was sent. Tell the person to open that profile in the Timon browser and sign in; then the song can be ordered again under the same name.`);
+    } else if (phase === 'failed') {
+      queue(s, 'failed', `STUDIO-SONG ${s.name}: failed`,
+        `STUDIO-RESULT The song "${s.name}" could not be made: ${code ?? 'unknown'}. ${s.sendingAt ? 'The order WAS sent to Flow Music, so look at its chat before ordering again.' : 'Nothing was sent.'} Tell the person.`);
+    } else if (phase === 'unclear') {
+      queue(s, 'unclear', `STUDIO-SONG ${s.name}: unclear`, unclearText(s));
+    }
+  }
+
+  // ------------------------------------------------------------------ the browser
+  type Pt = { x: number; y: number };
+  const profileId = (): string => {
+    const p = deps.profile();
+    if (!p) throw new Stop('failed', 'no_profile_owner');
+    return p.id;
+  };
+
+  const status = async (id: string): Promise<{ tabs: { id: string; url: string }[]; activeTabId: string | null; downloads: Download[] }> => {
+    const r = (await deps.call(id, { action: 'status' })) as Record<string, unknown> | null;
+    return {
+      tabs: Array.isArray(r?.tabs) ? (r!.tabs as { id: string; url: string }[]) : [],
+      activeTabId: typeof r?.activeTabId === 'string' ? r.activeTabId : null,
+      downloads: Array.isArray(r?.downloads) ? (r!.downloads as Download[]) : [],
+    };
+  };
+  type Download = { id: string; name: string; mimeType: string; size: number; receivedBytes: number; state: string };
+
+  const originOf = (url: string | undefined): string => { try { return new URL(url ?? '').origin; } catch { return ''; } };
+
+  /** True when the active tab is on the Flow Music origin. */
+  async function onFlow(id: string): Promise<boolean> {
+    const s = await status(id);
+    return originOf(s.tabs.find((t) => t.id === s.activeTabId)?.url) === FLOW.origin;
+  }
+
+  async function ev<T>(id: string, fn: PageFn, ...args: unknown[]): Promise<T> {
+    const r = (await deps.call(id, { action: 'evaluate', expression: pageExpression(fn, ...args) })) as { result?: T } | null;
+    return (r?.result ?? null) as T;
+  }
+
+  /** Looks at the page until `check` answers something; errors while a page loads are tried again. */
+  async function until<T>(check: () => Promise<T | null | false>, ms: number): Promise<T | null> {
+    const end = deps.now() + ms;
+    for (;;) {
+      try { const v = await check(); if (v) return v; } catch (error) { if (error instanceof InUse || error instanceof Stop) throw error; }
+      if (deps.now() >= end) return null;
+      await deps.sleep(Math.min(POLL_MS, Math.max(250, end - deps.now())));
+    }
+  }
+
+  const free = (id: string): void => { if (deps.inUse(id)) throw new InUse(); };
+
+  async function pointer(id: string, type: 'click' | 'move', p: Pt, opts: { check?: boolean } = {}): Promise<void> {
+    if (opts.check !== false) {
+      free(id);
+      if (!(await onFlow(id))) throw new Stop('login_needed', 'foreign_origin');
+    }
+    await deps.call(id, { action: 'input', event: { type, x: p.x, y: p.y } });
+  }
+
+  /** Real pointer events (Radix menus ignore element.click()): move, then click at the centre. */
+  async function realClick(id: string, p: Pt): Promise<void> {
+    await pointer(id, 'move', p);
+    await pointer(id, 'click', p);
+  }
+
+  const findPt = (id: string, q: Record<string, unknown>): Promise<(Pt & { n: number }) | null> => ev(id, 'find', q);
+
+  async function navigate(id: string, url: string): Promise<void> {
+    free(id);
+    await deps.call(id, { action: 'navigate', url });
+    const page = await until(async () => {
+      const s = await ev<{ origin: string; ready: string } | null>(id, 'state');
+      return s && s.ready !== 'loading' ? s : null;
+    }, PAGE_WAIT_MS);
+    if (!page) throw new Stop('failed', 'page_not_loading');
+    if (page.origin !== FLOW.origin) throw new Stop('login_needed', 'foreign_origin');
+  }
+
+  // ------------------------------------------------------------------ order: queued -> sent
+  async function prepareAndSend(s: Song): Promise<void> {
+    const id = profileId();
+    free(id);
+    await deps.call(id, { action: 'start' }, { timeoutMs: 85_000 });
+    await navigate(id, FLOW.libraryUrl);
+
+    // The vocals tab of the library.
+    const tab = await until(() => findPt(id, { sel: '[role="tab"], button, a', text: FLOW.vocalsTab }), PAGE_WAIT_MS);
+    if (!tab) {
+      const signIn = await ev<boolean>(id, 'hasButton', FLOW.signIn);
+      throw new Stop(signIn ? 'login_needed' : 'failed', signIn ? 'sign_in_page' : 'page_changed_vocals_tab');
+    }
+    await realClick(id, tab);
+    await deps.sleep(1_000);
+
+    const row = await until(() => ev<{ rows: number; row: Pt; more: Pt } | null>(id, 'vocalRow', s.voice, FLOW.rowMoreHint.source), 15_000);
+    if (!row) throw new Stop('failed', 'vocal_missing');
+    if (row.rows > 1) throw new Stop('failed', 'vocal_ambiguous');
+    await pointer(id, 'move', row.row);
+    await realClick(id, row.more);
+    const item = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.addToPrompt, loose: true }), 10_000);
+    if (!item) throw new Stop('failed', 'page_changed_add_to_prompt');
+    await realClick(id, item);
+
+    // The last chat opens with the vocal chip in the composer.
+    const chips = [...FLOW.chipLabels(s.voice)];
+    const composer = await until(async () => {
+      const c = await ev<{ has: boolean; chip: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order);
+      return c?.has ? c : null;
+    }, PAGE_WAIT_MS);
+    if (!composer) throw new Stop('login_needed', 'composer_missing');
+    if (!composer.chip) {
+      const again = await until(async () => { const c = await ev<{ chip: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order); return c?.chip ? c : null; }, 10_000);
+      if (!again) throw new Stop('failed', 'chip_missing');
+    }
+
+    s.before = (await ev<string[] | null>(id, 'cards', FLOW.cardMorePrefix) ?? []).slice(0, 300);
+    s.chatUrl = (await ev<{ href: string }>(id, 'state')).href;
+    save();
+
+    // Replace whatever the composer holds with the order text.
+    const box = await findPt(id, { sel: FLOW.composer });
+    if (!box) throw new Stop('login_needed', 'composer_missing');
+    await realClick(id, box);
+    if (!(await ev<boolean>(id, 'focusComposer', FLOW.composer))) throw new Stop('login_needed', 'composer_missing');
+    free(id);
+    await deps.call(id, { action: 'input', event: { type: 'text', text: s.order } });
+
+    // The last look before the send: chip and exact text.
+    const check = await ev<{ has: boolean; match: boolean; chip: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order);
+    if (!check?.has) throw new Stop('login_needed', 'composer_missing');
+    if (!check.chip) throw new Stop('failed', 'chip_missing');
+    if (!check.match) throw new Stop('failed', 'text_mismatch');
+    const send = await findPt(id, { sel: 'button', label: FLOW.sendLabel });
+    if (!send) throw new Stop('failed', 'page_changed_send_button');
+    free(id);
+    if (!(await onFlow(id))) throw new Stop('login_needed', 'foreign_origin');
+
+    // Saved before the click: from here on a crash means "unclear", never a second send.
+    s.phase = 'sending';
+    s.sendingAt = deps.now();
+    s.step = 'sending';
+    touch(s);
+    try {
+      await pointer(id, 'move', send, { check: false });
+      await pointer(id, 'click', send, { check: false });
+    } catch (error) {
+      s.note = `send_click_${(error as Error).name === 'NativeBrowserError' ? 'refused' : 'error'}`;
+      finish(s, 'unclear', s.note);
+      return;
+    }
+    // Did the page take it? The composer empties or a new card appears; if neither, it stays unclear and is not clicked again.
+    const taken = await until(async () => {
+      const c = await ev<{ empty: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order);
+      if (c?.empty) return true;
+      const now = await ev<string[] | null>(id, 'cards', FLOW.cardMorePrefix) ?? [];
+      return now.some((t) => !s.before.includes(t));
+    }, CONFIRM_MS).catch(() => null);
+    if (!taken) { finish(s, 'unclear', 'composer_not_cleared'); return; }
+    s.phase = 'sent';
+    s.sentAt = deps.now();
+    s.step = 'waiting_card';
+    s.note = null;
+    touch(s);
+  }
+
+  // ------------------------------------------------------------------ sent -> done
+  async function collect(s: Song): Promise<void> {
+    const id = profileId();
+    free(id);
+    if (!(await onFlow(id))) {
+      // After a restart the tab may be elsewhere: back to the chat the order went to; a sign-in page there is the person's job.
+      try { await navigate(id, s.chatUrl ?? FLOW.origin); } catch (error) {
+        if (error instanceof Stop && error.phase === 'login_needed') {
+          queue(s, 'login_needed', `STUDIO-SONG ${s.name}: sign-in needed`,
+            `STUDIO-RESULT The song "${s.name}" was ordered, but the browser profile "Flow Music" asks for a sign-in at ${FLOW.origin} now. Tell the person to sign in there; the song is picked up afterwards by itself.`);
+          s.note = 'login_needed';
+          touch(s);
+          return;
+        }
+        throw error;
+      }
+    }
+    if (s.note === 'login_needed' || s.note === 'browser_in_use') { s.note = null; s.blockedSince = null; touch(s); }
+
+    if (!s.cardTitle) {
+      const end = (s.sentAt ?? deps.now()) + CARD_WAIT_MS;
+      const found = await until(async () => {
+        const now = (await ev<string[] | null>(id, 'cards', FLOW.cardMorePrefix)) ?? [];
+        const fresh = now.filter((t) => !s.before.includes(t));
+        if (!fresh.length) return null;
+        // One new card, or the one named like the order; several others cannot be told apart.
+        const same = fresh.filter((t) => t.trim().toLowerCase() === s.titel.trim().toLowerCase());
+        if (same.length === 1) return same[0]!;
+        if (fresh.length === 1) return fresh[0]!;
+        throw new Stop('failed', 'card_ambiguous');
+      }, Math.max(0, Math.min(3 * 60_000, end - deps.now())));
+      if (!found) {
+        if (deps.now() >= end) finish(s, 'unclear', 'no_song_card');
+        return;
+      }
+      s.cardTitle = found;
+      s.step = 'card_found';
+      touch(s);
+    }
+
+    if (s.downloadClickedAt === null) {
+      free(id);
+      s.downloadsBefore = (await status(id)).downloads.map((d) => d.id);
+      const more = await findPt(id, { sel: 'button', label: [`${FLOW.cardMorePrefix}${s.cardTitle}`] });
+      if (!more) throw new Stop('failed', 'page_changed_card_menu');
+      await realClick(id, more);
+      let wav: Pt | null = null;
+      for (let attempt = 0; attempt < 4 && !wav; attempt++) {
+        const dl = await until(() => findPt(id, { sel: FLOW.menuItem, text: FLOW.download, loose: true }), 8_000);
+        if (!dl) throw new Stop('failed', 'page_changed_download_menu');
+        await pointer(id, 'move', dl);
+        await deps.sleep(700);
+        wav = await findPt(id, { sel: FLOW.menuItem, text: FLOW.wav });
+        if (!wav && attempt >= 1) { await pointer(id, 'click', dl); await deps.sleep(700); wav = await findPt(id, { sel: FLOW.menuItem, text: FLOW.wav }); }
+      }
+      if (!wav) throw new Stop('failed', 'page_changed_wav_item');
+      free(id);
+      // Saved before the click: this click is made once, whatever happens next.
+      s.downloadClickedAt = deps.now();
+      s.step = 'download_clicked';
+      touch(s);
+      await realClick(id, wav);
+    }
+
+    // The download shows up in the browser's list up to a minute after the click.
+    const clicked = s.downloadClickedAt!;
+    const got = await until(async () => {
+      const list = (await status(id)).downloads.filter((d) => !s.downloadsBefore.includes(d.id));
+      const bad = list.find((d) => d.state === 'interrupted' || d.state === 'cancelled');
+      if (bad && !list.some((d) => d.state === 'completed')) throw new Stop('failed', 'download_interrupted');
+      const done = list.find((d) => d.state === 'completed' && (/\.wav$/i.test(d.name) || /wav/i.test(d.mimeType)));
+      if (done) return done;
+      const moving = list.some((d) => d.state === 'progressing');
+      // A download that is still coming gets more time; none at all is given up on after three minutes.
+      if (deps.now() - clicked > DOWNLOAD_WAIT_MS + (moving ? DOWNLOAD_PROGRESS_EXTRA_MS : 0)) throw new Stop('failed', 'download_timeout');
+      return null;
+    }, 2 * 60_000);
+    if (!got) return; // looked long enough for this round; the next one goes on
+    await save_wav(s, id, got);
+  }
+
+  /** Reads the finished download in chunks, checks it and puts it in place without overwriting anything. */
+  async function save_wav(s: Song, id: string, d: Download): Promise<void> {
+    const studio = resolveStudioDir(deps.studioDir());
+    if (!studio.ok) throw new Stop('failed', 'studio_not_set_up');
+    const dir = join(studio.dir, 'lieder', s.name, 'lied');
+    const target = join(dir, `${s.name}.wav`);
+    if (existsSync(target)) throw new Stop('failed', 'already_exists');
+    mkdirSync(dir, { recursive: true });
+    const part = `${target}.part`;
+    rmSync(part, { force: true });
+    const fd = openSync(part, 'w');
+    let total = 0;
+    try {
+      for (let offset = 0; ;) {
+        const r = (await deps.call(id, { action: 'downloadRead', downloadId: d.id, offset, length: 128 * 1024 })) as { data?: string; eof?: boolean } | null;
+        const bytes = Buffer.from(typeof r?.data === 'string' ? r.data : '', 'base64');
+        if (bytes.length) { writeAll(fd, bytes); total += bytes.length; offset += bytes.length; }
+        if (r?.eof === true) break;
+        if (!bytes.length) throw new Stop('failed', 'download_read_empty');
+      }
+    } catch (error) { closeSync(fd); rmSync(part, { force: true }); throw error; }
+    closeSync(fd);
+    try {
+      const head = readHead(part);
+      if (total !== d.receivedBytes || (d.size > 0 && total !== d.size)) throw new Stop('failed', 'size_mismatch');
+      if (head.length < 44 || head.toString('latin1', 0, 4) !== 'RIFF' || head.toString('latin1', 8, 12) !== 'WAVE') throw new Stop('failed', 'bad_wav');
+      s.seconds = wavSeconds(head, total);
+      if (existsSync(target)) throw new Stop('failed', 'already_exists');
+      copyFileSync(part, target, constants.COPYFILE_EXCL);
+    } finally { rmSync(part, { force: true }); }
+    s.file = target;
+    s.bytes = total;
+    s.phase = 'done';
+    s.step = null;
+    s.note = null;
+    // Recorded with the result, before anything else can fail: a song is copied once, never again after a restart.
+    s.library = copyToLibrary(target, s.name);
+    touch(s);
+    try { await deps.call(id, { action: 'downloadDelete', downloadId: d.id }); } catch { /* the copy is made; a leftover in the browser does no harm */ }
+    queue(s, 'done', `STUDIO-SONG ${s.name}: finished`,
+      `STUDIO-RESULT The song "${s.name}" (title "${s.titel}") is finished and saved as WAV:\n${target}\n${s.seconds ? `Length about ${Math.floor(s.seconds / 60)}:${String(Math.round(s.seconds % 60)).padStart(2, '0')}. ` : ''}`
+      + (s.library?.name ? `A copy also lies in the person's library folder as Musik/${s.library.name}. ` : s.library?.error ? `The copy into the library folder failed (${s.library.error}); the song itself is fine. ` : '')
+      + 'The person must listen to it first; never publish it. Report it in a few sentences.');
+  }
+
+  /**
+   * Copies a finished song to <library>/Musik/<name>.wav. Never overwrites: a taken name gets " 2", " 3" ... (COPYFILE_EXCL).
+   * A failure is noted and never turns the song into a failure; the original in the studio stays.
+   */
+  function copyToLibrary(source: string, name: string): { done: boolean; name: string | null; error: string | null } {
+    const raw = deps.libraryDir().trim();
+    if (!raw) return { done: false, name: null, error: null };
+    try {
+      if (speechDirSyntax(raw)) return { done: false, name: null, error: 'library_dir_invalid' };
+      if (!existsSync(raw) || !statSync(raw).isDirectory()) return { done: false, name: null, error: 'library_dir_missing' };
+      const dir = join(raw, 'Musik');
+      mkdirSync(dir, { recursive: true });
+      for (let n = 1; n <= 99; n++) {
+        const file = `${name}${n === 1 ? '' : ` ${n}`}.wav`;
+        try { copyFileSync(source, join(dir, file), constants.COPYFILE_EXCL); return { done: true, name: file, error: null }; } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+      return { done: false, name: null, error: 'library_names_taken' };
+    } catch (error) {
+      deps.log(`song ${name}: library copy failed (${(error as NodeJS.ErrnoException).code ?? 'error'})`);
+      return { done: false, name: null, error: 'library_copy_failed' };
+    }
+  }
+
+  // ------------------------------------------------------------------ driving
+  async function drive(s: Song): Promise<void> {
+    if (running || disposed) return;
+    running = true;
+    try {
+      if (s.phase === 'queued') {
+        if (!deps.settings().enabled) return;
+        try { await prepareAndSend(s); } catch (error) { handleError(s, error); }
+      }
+      if (s.phase === 'sent') {
+        try { await collect(s); } catch (error) { handleError(s, error); }
+      }
+    } finally { running = false; }
+  }
+
+  function handleError(s: Song, error: unknown): void {
+    if (error instanceof InUse) {
+      s.blockedSince = s.blockedSince ?? deps.now();
+      s.note = 'browser_in_use';
+      touch(s);
+      if (deps.now() - s.blockedSince > BLOCKED_NOTICE_MS) {
+        queue(s, 'browser_in_use', `STUDIO-SONG ${s.name}: waiting for the browser`,
+          `STUDIO-RESULT The song "${s.name}" waits because a person has been using the browser profile "Flow Music" for a while. It goes on by itself when they are done. Nothing is lost.`);
+      }
+      return;
+    }
+    s.blockedSince = null;
+    if (s.phase === 'sending') { finish(s, 'unclear', error instanceof Stop ? error.code : 'error_while_sending'); return; }
+    if (error instanceof Stop) {
+      if (s.phase === 'sent' && error.phase === 'login_needed') { s.note = error.code; touch(s); return; }
+      finish(s, error.phase, error.code);
+      return;
+    }
+    const code = (error as { body?: { code?: string } }).body?.code ?? 'browser_error';
+    deps.log(`song ${s.name}: ${code}`);
+    s.attempts += 1;
+    s.note = code;
+    touch(s);
+    // Before the send a hiccup of the browser is retried; after it, waiting goes on until the deadlines.
+    if (s.phase === 'queued' && s.attempts >= MAX_ATTEMPTS) finish(s, 'failed', code);
+  }
+
+  /** Looks at the open song. Does nothing (no browser call) without an open song. */
+  async function tick(opts: { force?: boolean } = {}): Promise<void> {
+    if (disposed) return;
+    flush();
+    const s = load().songs.find(isOpen);
+    if (!s || running) return;
+    if (!deps.settings().enabled) return;
+    if (s.phase === 'queued' && !opts.force && deps.workdayHeld()) return;
+    // Asking for a sign-in: look again only now and then, not every minute.
+    if (s.phase === 'sent' && s.note === 'login_needed' && deps.now() - s.updatedAt < LOGIN_RETRY_MS) return;
+    await drive(s);
+  }
+
+  // ------------------------------------------------------------------ actions
+  function brief(s: Song): Record<string, unknown> {
+    return {
+      name: s.name, phase: s.phase, step: s.step, note: s.note, title: s.titel,
+      ...(s.file ? { file: s.file, bytes: s.bytes, seconds: s.seconds, library_copy: s.library?.name ?? s.library?.error ?? null } : {}),
+      since_minutes: Math.round((deps.now() - s.orderedAt) / 60_000),
+    };
+  }
+
+  function readOrder(ref: unknown, dir: string): { ok: true; order: SongOrder } | { ok: false; reply: SongReply } {
+    const target = resolveStudioRef(ref, { dir }, true);
+    if (!target.ok) return { ok: false, reply: { status: 'refused', reason: target.reason } };
+    if (!target.file || target.file.split(/[\\/]/).pop()!.toLowerCase() !== ORDER_FILE) return { ok: false, reply: { status: 'refused', reason: `a song order is a file named ${ORDER_FILE} inside the studio folder` } };
+    let text: string;
+    try {
+      if (statSync(target.file).size > ORDER_MAX_BYTES) return { ok: false, reply: { status: 'refused', reason: 'the song order is larger than 64 KB' } };
+      text = readFileSync(target.file, 'utf8');
+    } catch { return { ok: false, reply: { status: 'refused', reason: 'the file cannot be read' } }; }
+    let json: unknown;
+    try { json = JSON.parse(text); } catch { return { ok: false, reply: { status: 'invalid', errors: ['the file is not valid JSON'] } }; }
+    const parsed = SongOrder.safeParse(json);
+    if (!parsed.success) return { ok: false, reply: { status: 'invalid', errors: parsed.error.issues.slice(0, 8).map((i) => `${i.path.join('.') || 'file'}: ${i.message}`.slice(0, 200)) } };
+    return { ok: true, order: parsed.data };
+  }
+
+  async function order(ref: unknown): Promise<SongReply> {
+    const cfg = deps.settings();
+    if (!cfg.enabled) return { status: 'not_enabled', reason: 'the setting FLOW_MUSIC_ENABLED is off' };
+    if (!VOICE_NAME.test(cfg.voice)) return { status: 'not_set_up', reason: 'the setting FLOW_MUSIC_VOICE is empty or not a plain name' };
+    const studio = resolveStudioDir(deps.studioDir());
+    if (!studio.ok) return { status: 'not_set_up', reason: studio.reason };
+    if (deps.workdayHeld()) return { status: 'held', hint: 'an end-of-workday run is on: no new song is started now; try again later' };
+    const read = readOrder(ref, studio.dir);
+    if (!read.ok) return read.reply;
+    const o = read.order;
+    if (!JOB_NAME.test(o.name)) return { status: 'invalid', errors: ['name is not usable'] };
+    if (existsSync(join(studio.dir, 'lieder', o.name, 'lied', `${o.name}.wav`))) return { status: 'already_exists', name: o.name, hint: 'a song with this name is already saved; use another name' };
+    const open = load().songs.find(isOpen);
+    if (open) return { status: 'busy', song: brief(open), hint: 'one song at a time' };
+    const old = find(o.name);
+    // Only an attempt that proved to send nothing may be made again under its name.
+    if (old && !((old.phase === 'failed' || old.phase === 'login_needed') && old.sendingAt === null)) return { status: 'already_ordered', name: o.name, song: brief(old), hint: 'use another name for a new song' };
+    const today = localDay(deps.now());
+    const used = load().songs.filter((x) => x.sendingAt !== null && localDay(x.sendingAt) === today).length;
+    if (used >= cfg.maxPerDay) return { status: 'daily_limit', hint: `the limit of ${cfg.maxPerDay} songs a day (FLOW_MUSIC_MAX_PER_DAY) is used up` };
+    if (!deps.profile()) return { status: 'not_set_up', reason: 'no account owns the browser profile "Flow Music" yet' };
+    const song: Song = {
+      name: o.name, titel: o.titel, orderedAt: deps.now(), updatedAt: deps.now(), phase: 'queued', step: null, note: null, attempts: 0,
+      voice: cfg.voice, order: orderText(o, cfg.voice), sendingAt: null, sentAt: null, chatUrl: null, before: [], cardTitle: null,
+      downloadsBefore: [], downloadClickedAt: null, file: null, bytes: null, seconds: null, blockedSince: null, sent: [], pending: null,
+    };
+    store = { version: 1, songs: [...load().songs.filter((x) => x.name !== o.name), song].slice(-100) };
+    save();
+    void drive(song).catch((error: unknown) => deps.log(`song drive failed: ${(error as Error).message}`));
+    return { status: 'ordered', name: o.name, hint: 'the browser works in the background; you are woken once when the song is saved or needs the person. The person must listen to it before anything is published.' };
+  }
+
+  async function songStatus(ref: unknown): Promise<SongReply> {
+    const songs = load().songs;
+    if (ref === undefined || ref === null || ref === '') return { status: 'ok', open: songs.filter(isOpen).length, songs: songs.slice(-10).reverse().map(brief) };
+    if (typeof ref !== 'string' || !JOB_NAME.test(ref.trim())) return { status: 'refused', reason: 'a song name is needed' };
+    const s = find(ref.trim());
+    return s ? { status: 'ok', song: brief(s) } : { status: 'unknown', hint: 'no such song was ordered through this tool' };
+  }
+
+  async function handle(action: string, ref: unknown): Promise<SongReply> {
+    if (action === 'song') return await order(ref);
+    if (action === 'song_status') return await songStatus(ref);
+    return { status: 'refused', reason: 'unknown action' };
+  }
+
+  return {
+    handle, tick, flush, load,
+    open: () => load().songs.filter(isOpen).length,
+    dispose: () => { disposed = true; },
+  };
+}
+
+export type FlowMusic = ReturnType<typeof createFlowMusic>;
+
+function writeAll(fd: number, bytes: Buffer): void {
+  let done = 0;
+  while (done < bytes.length) done += writeSync(fd, bytes, done, bytes.length - done);
+}
+
+function readHead(file: string): Buffer {
+  const fd = openSync(file, 'r');
+  try { const b = Buffer.alloc(4096); const n = readSync(fd, b, 0, b.length, 0); return b.subarray(0, n); } finally { closeSync(fd); }
+}
+
+/** Length from the `fmt ` byte rate and the `data` chunk; a streamed file with a bogus size uses the rest of the file. */
+export function wavSeconds(head: Buffer, fileSize: number): number | null {
+  let pos = 12;
+  let byteRate = 0;
+  while (pos + 8 <= head.length) {
+    const id = head.toString('latin1', pos, pos + 4);
+    const size = head.readUInt32LE(pos + 4);
+    if (id === 'fmt ' && pos + 16 <= head.length) byteRate = head.readUInt32LE(pos + 16);
+    if (id === 'data') {
+      const real = size === 0 || size === 0xffffffff || pos + 8 + size > fileSize ? fileSize - (pos + 8) : size;
+      return byteRate > 0 ? real / byteRate : null;
+    }
+    pos += 8 + size + (size % 2);
+  }
+  return null;
+}

@@ -109,3 +109,17 @@ test('the General may send it without a card (route allowed, tool pre-approved)'
   assert.ok(GENERAL_PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__studio_job'));
   assert.equal(generalRouteAllowed('POST', '/api/video-factory/studio-jobs/extra'), false);
 });
+
+test('song needs a ref (the lied-auftrag.json); song_status takes none; the actions reach the studio only for the General', async () => {
+  asked.length = 0;
+  const bad = await post({ action: 'song' });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error?.code ?? bad.json.code, 'studio_invalid');
+  assert.equal((await post({ action: 'song', ref: 'x', extra: 1 })).status, 400);
+  assert.equal((await post({ action: 'song', ref: 'D:\\studio\\a\\lied-auftrag.json' }, { cookie: adminCookie })).status, 403, 'a person is no caller');
+  assert.equal((await post({ action: 'song', ref: 'D:\\studio\\a\\lied-auftrag.json' }, { mission: mission('p.coder') })).status, 403, 'a worker');
+  assert.equal(asked.length, 0);
+  assert.equal((await post({ action: 'song', ref: 'D:\\studio\\a\\lied-auftrag.json' }, { mission: mission('Jarvis') })).status, 200);
+  assert.equal((await post({ action: 'song_status' })).status, 200);
+  assert.deepEqual(asked.map((a) => a.action), ['song', 'song_status']);
+});

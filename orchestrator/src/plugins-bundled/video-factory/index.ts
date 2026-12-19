@@ -9,7 +9,7 @@ import type { ModuleManifest } from '../../kernel/registry.js';
 import { whenBootWorkAllowed } from '../../deferred-boot.js';
 import { registerRoutes } from './routes.js';
 import { setStudioDotHooks } from '../../studio-hold.js';
-import { MAIL_ROUND_MS, registerStudioRoutes, resumeEveryMs, sharedStudio } from './studio-routes.js';
+import { MAIL_ROUND_MS, registerStudioRoutes, resumeEveryMs, sharedStudio, SONG_ROUND_MS } from './studio-routes.js';
 
 /** After the first view: the start itself must not get slower. */
 const FIRST_RESUME_DELAY_MS = 3 * 60_000;
@@ -49,11 +49,14 @@ export function apply(ctx: Context): void {
     timer.unref();
     const mailTimer = setInterval(() => { void mailRound(); }, MAIL_ROUND_MS);
     mailTimer.unref();
+    const songTimer = setInterval(() => { void studio.songTick().catch((error: unknown) => console.warn(`[studio] song round failed: ${(error as Error).message}`)); }, SONG_ROUND_MS);
+    songTimer.unref();
     return () => {
       stopWait();
       if (first) clearTimeout(first);
       clearInterval(timer);
       clearInterval(mailTimer);
+      clearInterval(songTimer);
       setStudioDotHooks(null);
       studio.dispose();
     };

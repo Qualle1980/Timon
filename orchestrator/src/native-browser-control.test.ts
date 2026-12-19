@@ -29,3 +29,15 @@ test('spectators cannot renew, resize or release another controller; explicit ta
   controls.release('one', user);
   assert.equal(controls.status('one').holder, null);
 });
+
+test('a person holding the control marks the profile as in use; an agent or nobody does not', async () => {
+  const { profileInUseByPerson, registerActiveBrowserControls } = await import('./native-browser-control.js');
+  const controls = browserControls(() => 0);
+  registerActiveBrowserControls(controls);
+  assert.equal(profileInUseByPerson('p1'), false);
+  controls.acquire('p1', { id: 'mission:1', kind: 'agent' });
+  assert.equal(profileInUseByPerson('p1'), false, 'an agent is no reason to hold back');
+  controls.acquire('p1', { id: 'user:a:b', kind: 'human' }, true);
+  assert.equal(profileInUseByPerson('p1'), true);
+  assert.equal(profileInUseByPerson('p2'), false, 'other profiles are free');
+});

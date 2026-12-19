@@ -10,7 +10,7 @@ import { requireAuth, viewerFromRequest, isPersonAuth } from '../../users/identi
 import { browserErrorBody, callNativeBrowser, chromeMissingError, nativeBrowserCapabilities, NativeBrowserError } from '../../native-browser-provider.js';
 import { detectChromeBinary, type ChromeDetection } from '../../host/chrome-binary.js';
 import { settingStr } from '../../settings.js';
-import { browserControls, type BrowserActor } from '../../native-browser-control.js';
+import { browserControls, registerActiveBrowserControls, type BrowserActor } from '../../native-browser-control.js';
 import { fillBrowserCredential, fillRequestedCredential, isRequestedCredentialId, listBrowserCredentials, listRequestedCredentials,
   saveBrowserCredentialFromPage } from '../../browser-credentials.js';
 import { registerBrowserCredentialRoutes } from './credential-routes.js';
@@ -105,6 +105,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
   // The TIMON_CHROME_PATH setting (environment first, then the settings table) pins the browser.
   const detectChrome = deps.detectChrome ?? (() => detectChromeBinary({ env: { ...process.env, TIMON_CHROME_PATH: settingStr('TIMON_CHROME_PATH') } }));
   const controls = browserControls();
+  registerActiveBrowserControls(controls);
   const profileForRequest = (req: Request, profileId: string): BrowserProfile => {
     const profile = req.auth?.kind === 'api-token' ? missionProfile(req) : getBrowserProfile(profileId, viewerFromRequest(req));
     if (!profile || profile.id !== profileId) throw new NativeBrowserError(apiError('browser_profile_not_found', 'Browser profile not found.'), 404);
