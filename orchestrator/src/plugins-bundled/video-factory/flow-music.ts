@@ -359,7 +359,9 @@ export function createFlowMusic(deps: FlowDeps) {
     const id = profileId();
     free(id);
     if (!(await onFlow(id))) {
-      // After a restart the tab may be elsewhere: back to the chat the order went to; a sign-in page there is the person's job.
+      // After a restart of Timon the profile is closed: it is opened first, otherwise every command is refused.
+      await browser(id, { action: 'start' }, { timeoutMs: 85_000 });
+      // The tab may be elsewhere: back to the chat the order went to; a sign-in page there is the person's job.
       try { await navigate(id, s.chatUrl ?? FLOW.origin); } catch (error) {
         if (error instanceof Stop && error.phase === 'login_needed') {
           queue(s, 'login_needed', `STUDIO-SONG ${s.name}: sign-in needed`,
