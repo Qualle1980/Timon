@@ -15,13 +15,12 @@ import { mainAgentName } from '../../main-agent.js';
 import { TIMON_HOME } from '../../paths.js';
 import { settingNum, settingStr } from '../../settings.js';
 import { setStudioDotHooks, setStudioUploadRunning } from '../../studio-hold.js';
-import { sendDaemonRecap } from '../../wake.js';
 import { isWorkdayEndDispatchHeld } from '../../workday-end-hold.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import { requireAuth } from '../../users/identity.js';
 import { speechCaller } from '../gemini-live/speech-files-routes.js';
 import { dotMailConfig } from './dot-mail-config.js';
-import { createDefaultFlowMusic } from './flow-music-defaults.js';
+import { createDefaultFlowMusic, tellGeneral } from './flow-music-defaults.js';
 import { createStudio, type Studio, type StudioDeps } from './studio-jobs.js';
 
 export const STUDIO_DIR_SETTING = 'STUDIO_DIR';
@@ -36,7 +35,7 @@ export function defaultStudioDeps(): StudioDeps {
     now: () => Date.now(),
     dotMail: dotMailConfig,
     general: () => mainAgentName(),
-    tell: (general, title, body, job) => sendDaemonRecap(general, title, body, { fields: { wake_reason: 'studio_job', job } }),
+    tell: tellGeneral,
     workdayHeld: () => isWorkdayEndDispatchHeld(),
     setUploading: setStudioUploadRunning,
     log: (text) => console.warn(`[studio] ${text}`),

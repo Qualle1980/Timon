@@ -43,6 +43,14 @@ export function flowMusicProfile(owner: string | null = flowMusicOwner()): Brows
   return createBrowserProfile({ name: FLOW_PROFILE_NAME, owner_user_id: owner, scope_kind: 'custom', grants: { agent_names: [] } });
 }
 
+/**
+ * Tells the General about a song or a studio job. The notice names its account: without one the wake opens a
+ * conversation that belongs to nobody, and a person who writes on in it is refused (no project can be created).
+ */
+export function tellGeneral(general: string, title: string, body: string, job: string): void {
+  sendDaemonRecap(general, title, body, { ownerUserId: flowMusicOwner(general), fields: { wake_reason: 'studio_job', job } });
+}
+
 export function defaultFlowDeps(studioDir: () => string): FlowDeps {
   return {
     studioDir,
@@ -55,7 +63,7 @@ export function defaultFlowDeps(studioDir: () => string): FlowDeps {
     call: callNativeBrowser,
     inUse: profileInUseByPerson,
     general: () => mainAgentName(),
-    tell: (general, title, body, job) => sendDaemonRecap(general, title, body, { fields: { wake_reason: 'studio_job', job } }),
+    tell: tellGeneral,
     workdayHeld: () => isWorkdayEndDispatchHeld(),
     log: (text) => console.warn(`[studio] ${text}`),
   };

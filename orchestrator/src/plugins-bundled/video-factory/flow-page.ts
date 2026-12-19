@@ -53,9 +53,14 @@ const PAGE = {
     });
     if (!nodes.length) return null;
     const el = nodes[0];
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
     const r = el.getBoundingClientRect();
     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), n: nodes.length };
+  }`,
+  /** The text of the menu item that has the keyboard focus, or null. */
+  focusedItem: String.raw`(sel) => {
+    const el = document.activeElement;
+    return el && el.matches(sel) ? (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() : null;
   }`,
   /** The titles of all song cards on the page (from the label of their "More options for ..." button). */
   cards: String.raw`(prefix) => {

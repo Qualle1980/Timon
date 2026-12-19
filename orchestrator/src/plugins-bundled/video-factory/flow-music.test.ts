@@ -43,6 +43,7 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
   const k: Knobs = { loggedIn: true, hasVocal: true, cardDelayMs: 35_000, downloadDelayMs: 20_000, download: wavBytes(), ...knobs };
   const s = {
     url: 'about:blank', view: 'blank', composer: '', focused: false, chip: false, sentAt: null as number | null, wavAt: null as number | null,
+    menuFocus: null as string | null,
     cards: ['Old Song'], chat: 'https://www.flowmusic.app/chat/abc',
   };
   const log = { calls: [] as string[], clicks: [] as string[], sends: 0, wavClicks: 0, typed: [] as string[], deleted: [] as string[], expectedSeen: '' };
@@ -67,12 +68,12 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
         if (q.sel.includes('[role="tab"]')) return k.loggedIn && s.view !== 'login' && s.view !== 'blank' ? { x: 1, y: 1, n: 1 } : null;
         if (q.sel === FLOW.menuItem && q.text.includes('add to prompt')) return s.view === 'rowmenu' ? { x: 30, y: 30, n: 1 } : null;
         if (q.sel === FLOW.menuItem && q.text.includes('download')) return s.view === 'cardmenu' || s.view === 'sub' ? { x: 70, y: 70, n: 1 } : null;
-        if (q.sel === FLOW.menuItem && q.text.includes('wav')) return s.view === 'sub' ? { x: 80, y: 80, n: 1 } : null;
         if (q.sel === 'button' && q.label?.[0] === 'send message') return s.view === 'chat' ? { x: 50, y: 50, n: 1 } : null;
         if (q.sel === 'button' && s.view === 'vocals') return k.hasVocal && q.label?.[0] === `more options for ${VOICE}` ? { x: 20, y: 20, n: k.dupVoice ? 2 : 1 } : null;
         if (q.sel === 'button' && String(q.label?.[0]).startsWith(FLOW.cardMorePrefix)) return visibleCards().some((t) => `${FLOW.cardMorePrefix}${t}`.toLowerCase() === String(q.label[0]).toLowerCase()) ? { x: 60, y: 60, n: 1 } : null;
         return null;
       }
+      case 'focusedItem': return s.menuFocus;
       case 'cards': return s.view === 'chat' ? visibleCards() : [];
       case 'composer': {
         log.expectedSeen = a[2];
@@ -98,7 +99,6 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
       return;
     }
     if (at === '60,60') { s.view = 'cardmenu'; return; }
-    if (at === '80,80' && s.view === 'sub') { log.wavClicks += 1; if (s.wavAt === null) s.wavAt = clock.t + k.downloadDelayMs!; }
   }
 
   const call: FlowDeps['call'] = async (_profile, command) => {
@@ -116,8 +116,25 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
       }
       case 'evaluate': return { result: evaluate(String(command.expression)) };
       case 'input': {
-        const e = command.event as { type: string; x?: number; y?: number; text?: string };
-        if (e.type === 'move') { if (`${e.x},${e.y}` === '70,70' && (s.view === 'cardmenu' || s.view === 'sub')) s.view = 'sub'; return {}; }
+        const e = command.event as { type: string; x?: number; y?: number; text?: string; key?: string };
+        if (e.type === 'move') {
+          // Like the real menu: hovering "Download" focuses it, any other move closes the submenu.
+          if (`${e.x},${e.y}` === '70,70' && s.view === 'cardmenu') s.menuFocus = 'download';
+          else if (s.view === 'sub') { s.view = 'cardmenu'; s.menuFocus = null; }
+          return {};
+        }
+        if (e.type === 'key') {
+          const items = ['m4a', 'mp3', 'wav', 'as stems'];
+          if (e.key === 'ArrowRight' && s.menuFocus === 'download') { s.view = 'sub'; s.menuFocus = items[0]!; }
+          else if (e.key === 'ArrowDown' && s.view === 'sub') s.menuFocus = items[Math.min(items.indexOf(s.menuFocus!) + 1, items.length - 1)]!;
+          else if (e.key === 'Enter' && s.view === 'sub') {
+            assert.equal(s.menuFocus, 'wav', 'only the WAV item is chosen');
+            log.wavClicks += 1;
+            s.wavAt = clock.t + k.downloadDelayMs!;
+            s.view = 'chat'; s.menuFocus = null;
+          }
+          return {};
+        }
         if (e.type === 'click') { click(e.x!, e.y!); return {}; }
         if (e.type === 'text') { log.typed.push(e.text!); s.composer = (k.mangleText ? `${e.text}!` : e.text!); return {}; }
         throw new Error('unknown input');
@@ -342,7 +359,7 @@ test('a slow download (100 s) is waited for; one that never comes ends in a fail
   assert.equal(fb.load().songs[0]!.note, 'download_timeout');
   assert.equal(b.browser.log.wavClicks, 1, 'never clicked a second time');
   assert.ok(!existsSync(b.wav(nb)));
-  assert.match(b.told[0]!.body, /order WAS sent/);
+  assert.match(b.told[0]!.body, /only the download failed/);
 });
 
 test('a download that is no WAV, or whose size differs from the browser\'s report, is not kept', async () => {
@@ -490,4 +507,21 @@ test('a failing copy is noted but the song is still done; it is tried once, also
   await again.tick({ force: true }); await flow.tick({ force: true });
   assert.ok(!existsSync(join(w.state.library, 'Musik')), 'not copied later');
   assert.equal(w.told.length, 1);
+});
+
+test('a failed download is fetched again by the same order: no new song, one more WAV click, one wake', async () => {
+  const w = world({ downloadDelayMs: 40 * 60_000 }); const flow = w.make(); const name = nameOf();
+  const ref = w.draft(name);
+  await flow.handle('song', ref);
+  await drain(flow, name, 'failed');
+  assert.match(w.told.at(-1)!.body, /only the download is repeated/);
+  const told = w.told.length;
+  w.browser.knobs.downloadDelayMs = 4_000;
+  assert.equal((await flow.handle('song', ref)).status, 'download_again');
+  await w.settle(() => phase(flow, name) === 'done');
+  assert.equal(w.browser.log.sends, 1, 'the order went out once');
+  assert.equal(w.browser.log.wavClicks, 2);
+  assert.equal(w.told.length, told + 1);
+  assert.ok(readFileSync(w.wav(name)).equals(w.browser.knobs.download!));
+  assert.equal((await flow.handle('song', ref)).status, 'already_exists');
 });
