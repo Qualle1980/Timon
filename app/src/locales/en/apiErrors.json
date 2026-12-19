@@ -196,6 +196,8 @@
     "todo_not_found": "This idea no longer exists.",
     "pipeline_not_found": "Pipeline not found.",
     "pipeline_read_only": "This is a shared system pipeline: only a superadmin can change or delete it.",
+    "studio_forbidden": "Only the General and the timon command line can use the video studio.",
+    "studio_invalid": "Invalid studio request: give an action and a job name or the path of a screenplay inside the studio folder.",
     "skill_not_found": "Skill not found.",
     "skill_id_required": "A skill id is required.",
     "skill_exists": "A skill with this id already exists: choose another id.",

@@ -188,6 +188,8 @@
     "todo_not_found": "Cette idée n'existe plus.",
     "pipeline_not_found": "Pipeline introuvable.",
     "pipeline_read_only": "Ce pipeline système est partagé : seul un superadmin peut le modifier ou le supprimer.",
+    "studio_forbidden": "Seuls le Général et la ligne de commande timon peuvent utiliser le studio vidéo.",
+    "studio_invalid": "Demande au studio invalide : indiquez une action et un nom de travail ou le chemin d'un scénario dans le dossier du studio.",
     "skill_not_found": "Skill introuvable.",
     "skill_id_required": "Un identifiant de skill est requis.",
     "skill_exists": "Un skill porte déjà cet identifiant : choisissez-en un autre.",

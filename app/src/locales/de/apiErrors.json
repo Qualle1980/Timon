@@ -194,6 +194,8 @@
     "todo_not_found": "Diese Idee existiert nicht mehr.",
     "pipeline_not_found": "Pipeline nicht gefunden.",
     "pipeline_read_only": "Diese Pipeline ist eine gemeinsame Systempipeline: Nur ein Superadmin kann sie ändern oder löschen.",
+    "studio_forbidden": "Nur der General und die Timon-Befehlszeile können das Videostudio benutzen.",
+    "studio_invalid": "Ungültige Studio-Anfrage: Gib eine Aktion und einen Auftragsnamen oder den Pfad eines Drehbuchs im Studio-Ordner an.",
     "skill_not_found": "Skill nicht gefunden.",
     "skill_id_required": "Eine Skill-ID ist erforderlich.",
     "skill_exists": "Ein Skill mit dieser ID existiert bereits: Wähle eine andere ID.",
