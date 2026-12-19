@@ -37,7 +37,7 @@ import { TIMON_HOME } from './paths.js';
 import { settingStr } from './settings.js';
 import { runVaultDupeWeek } from './vault-dupe-week.js';
 import { configuredVaultRoot } from './vault-root.js';
-import { studioUploadRunning } from './studio-hold.js';
+import { studioDotPending, studioDotPoll, studioUploadRunning } from './studio-hold.js';
 import { runNoteLinks, type NoteLinksReport } from './vault-note-links.js';
 import {
   readWorkdayEndContract,
@@ -132,6 +132,8 @@ export type WorkdayEndDeps = {
   missionNeedsWait?: (missionId: string) => boolean;
   /** Whether a studio submit is still preparing or uploading; defaults to the studio's own flag. */
   studioUploading?: () => boolean;
+  /** An open picture order at the Dot (the end-of-workday run waits for it within the missions limit) and collecting it now. */
+  studioDot?: { pending: () => boolean; poll: () => Promise<void> };
   startGuardTask?: (name: string) => Promise<{ ok: boolean; detail: string }>;
   runCliUpdateTask?: (
     name: string,
@@ -349,7 +351,11 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   const needsWait = deps().missionNeedsWait ?? missionNeedsWorkdayWait;
   const waiting = () => list().filter((m) => needsWait(m.id));
   // A studio submit that is still preparing or uploading may finish first; a job that computes at Kaggle holds nothing.
-  const studioUploading = deps().studioUploading ?? studioUploadRunning;
+  // An open picture order at the Dot counts the same way: the pictures may arrive within the limit, then the job is uploaded
+  // and started before the PC goes off. The limit is not raised; what has not arrived is collected after the next start.
+  const uploadRunning = deps().studioUploading ?? studioUploadRunning;
+  const dot = deps().studioDot ?? { pending: studioDotPending, poll: studioDotPoll };
+  const studioUploading = (): boolean => uploadRunning() || dot.pending();
   const initial = waiting();
   // Asked again in every round: the General may hand a job in while this step already waits for its mission.
   let studioSeen = studioUploading();
@@ -363,8 +369,14 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
   const ids = new Set(initial.map((m) => m.id));
   const limit = STEP_LIMIT_MS.missions;
   const outcome = await withStepTimeout(limit, runDeadline, async (deadline) => {
+    let nextPoll = 0;
     while (nowMs() < deadline) {
       if (stopped(run)) return 'cancelled' as const;
+      // Every minute: collect the mailbox (the studio moves the job on by itself when all pictures are there).
+      if (dot.pending() && nowMs() >= nextPoll) {
+        nextPoll = nowMs() + 60_000;
+        void dot.poll().catch(() => undefined);
+      }
       const still = waiting().filter((m) => ids.has(m.id));
       const uploading = studioUploading();
       if (uploading && !studioSeen) {

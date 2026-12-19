@@ -88,12 +88,13 @@ export const tools = [
     title: 'Video studio',
     description:
       'General only. Runs the video studio (music videos and shorts, rendered on Kaggle). check: test a screenplay; submit: start a job, returns at once, you are woken when it is done or needs the person; '
-      + 'status / list / resume. ref = job name, or path of a drehbuch.json inside the studio folder. Never publishes.',
+      + 'status / list / resume; request_pictures: for a job that waits for start pictures and has a picture order, mail the order to the Dot (only when the person switched DOT_MAIL_ENABLED on), the replies are collected by themselves and you are woken once. '
+      + 'ref = job name, or path of a drehbuch.json inside the studio folder. Never publishes.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['check', 'submit', 'status', 'list', 'resume'] },
-        ref: { type: 'string', maxLength: 4000, description: 'Job name or path of the drehbuch.json (check, submit); job name (status, resume).' },
+        action: { type: 'string', enum: ['check', 'submit', 'status', 'list', 'resume', 'request_pictures'] },
+        ref: { type: 'string', maxLength: 4000, description: 'Job name or path of the drehbuch.json (check, submit); job name (status, resume, request_pictures).' },
       },
       required: ['action'],
       additionalProperties: false,
