@@ -25,7 +25,7 @@
  *    sniff, nothing to render inline.
  */
 
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { TIMON_HOME } from './paths.js';
@@ -61,6 +61,12 @@ export type ChatAttachmentInput = {
 export type PersistedAttachment = {
   name: string;
   path: string;
+  /**
+   * Where `path` really leads, links followed. The Timon home is reached through a junction on some
+   * installs, and the CLI refuses to read a path whose real place it cannot determine: the agent is
+   * told this one. `path` stays what was written (the purge and the stored message use it).
+   */
+  realPath?: string;
   size: number;
   mime: string;
 };
@@ -124,6 +130,7 @@ export function persistChatAttachments(
     saved.push({
       name: unique,
       path: full,
+      realPath: realPathOrNull(full) ?? full,
       size: bytes.length,
       mime: typeof raw.mime === 'string' && raw.mime ? raw.mime : 'application/octet-stream',
     });
@@ -134,6 +141,10 @@ export function persistChatAttachments(
     throw err;
   }
   return saved;
+}
+
+function realPathOrNull(path: string): string | null {
+  try { return realpathSync.native(path); } catch { return null; }
 }
 
 /** `report.txt`, then `report (2).txt`… — case-insensitive, as on Windows and macOS disks. */
@@ -250,7 +261,7 @@ function fmtBytes(n: number): string {
  *  attached, they do not need to read the paths again. */
 export function attachmentParts(files: PersistedAttachment[]): PromptPart[] {
   if (files.length === 0) return [];
-  const lines = files.map((f) => `- \`${f.path}\` (${f.name}, ${fmtBytes(f.size)}, ${f.mime})`);
+  const lines = files.map((f) => `- \`${f.realPath ?? f.path}\` (${f.name}, ${fmtBytes(f.size)}, ${f.mime})`);
   return [{
     kind: 'instruction',
     label: 'attachments',
