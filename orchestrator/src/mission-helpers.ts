@@ -313,6 +313,13 @@ export function missionHelpers(missionId: string): MissionHelper[] {
     .sort((a, b) => a.started_at - b.started_at || a.task_id.localeCompare(b.task_id));
 }
 
+/** Background helpers of a mission that have not reported an end (a lost notification keeps one counted). */
+export function backgroundHelperCount(missionId: string): number {
+  let n = 0;
+  for (const entry of byMission.get(missionId)?.values() ?? []) if (entry.kind === 'bg') n += 1;
+  return n;
+}
+
 export type HelperFields = { helpers: MissionHelper[] };
 
 /** API field for the Jobs panel; empty once the process is gone. */

@@ -2,47 +2,34 @@
 
 /**
  * Read-aloud of a briefing, shared by every place that shows one (the morning card, the archive
- * detail, the cockpit widget): the same short spoken text and the same voice as a chat message's
- * read-aloud button (`briefing-speech.ts`).
+ * detail, the cockpit widget): the same short spoken text and the same Gemini voice as a chat
+ * message's read-aloud button (`read-aloud.ts`).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { speakBriefing, speechSupported, type SpeechHandle } from '@/lib/briefing-speech';
-import { regionalTag } from '@/lib/intl';
+import { useEffect } from 'react';
+import { markdownToSpeech } from '@/lib/read-aloud';
+import { speechLabels, useReadAloud } from '@/lib/use-read-aloud';
 
 export type BriefingSpeech = {
   /** Whether this browser can speak at all; the button is not shown when it cannot. */
   supported: boolean;
+  /** Preparing or speaking: the button then offers to stop. */
   speaking: boolean;
+  /** Waiting for the first sound. */
+  loading: boolean;
   toggle: () => void;
   stop: () => void;
 };
 
 export function useBriefingSpeech(spoken: string): BriefingSpeech {
-  const [speaking, setSpeaking] = useState(false);
-  const handleRef = useRef<SpeechHandle | null>(null);
-  const tickRef = useRef<number | null>(null);
-
-  const stop = useCallback(() => {
-    if (tickRef.current !== null) { window.clearInterval(tickRef.current); tickRef.current = null; }
-    handleRef.current?.stop();
-    handleRef.current = null;
-    setSpeaking(false);
-  }, []);
-
+  const reader = useReadAloud();
+  const { stop } = reader;
   // Another text (another briefing opened) or leaving the screen ends what is being read.
   useEffect(() => stop, [spoken, stop]);
-
-  const toggle = useCallback(() => {
-    if (handleRef.current) { stop(); return; }
-    if (!spoken || !speechSupported()) return;
-    // A voice is picked by language and region, as the chat does: `de` alone may get any German voice.
-    const handle = speakBriefing(spoken, regionalTag());
-    handleRef.current = handle;
-    setSpeaking(true);
-    tickRef.current = window.setInterval(() => {
-      if (!handle.speaking) stop();
-    }, 400);
-  }, [spoken, stop]);
-
-  return { supported: speechSupported(), speaking, toggle, stop };
+  return {
+    supported: reader.supported,
+    speaking: reader.state !== 'idle',
+    loading: reader.state === 'loading',
+    toggle: () => reader.toggle(() => markdownToSpeech(spoken, speechLabels())),
+    stop,
+  };
 }

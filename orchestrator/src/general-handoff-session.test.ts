@@ -18,7 +18,7 @@ process.env.TIMON_HARD_MAX_LIVE_MISSIONS ??= '50';
 const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
 
-const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning, setHandoffForTest } = await import('./agent.js');
+const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning, setHandoffForTest, requestGeneralFreshOnProject } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { setMainAgentName } = await import('./main-agent.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
@@ -57,6 +57,16 @@ async function handle(line) {
   }
   if (line.startsWith('big')) { assistant(330000); await sleep(150); result('ok'); return; }
   if (line.startsWith('small')) { assistant(100000); result('ok'); return; }
+  // 180k: over the new-project minimum (30k of growth) but far under the 320k threshold. The -bg
+  // form ends its turn with a background helper still running; bg-done reports that helper finished.
+  if (line.startsWith('medium')) {
+    assistant(180000);
+    if (line.startsWith('medium-bg')) out({ type: 'system', payload: { subtype: 'task_started', task_id: 'bg-1', is_backgrounded: true, subagent_type: 'coder', description: 'long job' } });
+    await sleep(150);
+    result('ok');
+    return;
+  }
+  if (line.startsWith('bg-done')) { out({ type: 'system', payload: { subtype: 'task_notification', task_id: 'bg-1', status: 'completed' } }); result('ok'); return; }
   if (line.startsWith('[TIMON-')) {
     const m = mode();
     if (m === 'compact') {
@@ -330,5 +340,37 @@ test('the same handoff request never compacts twice', async () => {
   assert.equal(userTexts(missionId).filter((t) => t.startsWith('/compact')).length, 1, 'one compaction command');
   assert.equal(events(missionId, 'context_handoff_verified').length, 1);
   assert.equal(events(missionId, 'context_handoff_reminder').length, 0, 'the late deadline did not count as a miss');
+  killAgent(missionId, { source: 'test' });
+});
+
+test('a new-project handoff is reported as new_project, not as the threshold', async () => {
+  mode('write');
+  const missionId = await general();
+  assert.equal(await sendToAgent(missionId, 'small'), 'delivered');
+  await until(() => resultCount(missionId) === 2, 'the first turn');
+  const assistants = events(missionId, 'assistant').length;
+  assert.equal(await sendToAgent(missionId, 'medium'), 'delivered');
+  await until(() => events(missionId, 'assistant').length > assistants, 'the answer with its usage');
+  assert.equal(requestGeneralFreshOnProject('reason-project'), true);
+  await until(() => events(missionId, 'context_compacted').length === 1, 'the in-place compaction is recorded');
+  assert.equal(payloadOf(events(missionId, 'context_compacted')[0]!).reason, 'new_project');
+  killAgent(missionId, { source: 'test' });
+});
+
+test('a new-project handoff waits while a background helper runs and fires at the first clean end without one', async () => {
+  mode('write');
+  const missionId = await general();
+  assert.equal(await sendToAgent(missionId, 'small'), 'delivered');
+  await until(() => resultCount(missionId) === 2, 'the first turn');
+  const assistants = events(missionId, 'assistant').length;
+  assert.equal(await sendToAgent(missionId, 'medium-bg'), 'delivered');
+  await until(() => events(missionId, 'assistant').length > assistants, 'the answer with its usage');
+  assert.equal(requestGeneralFreshOnProject('held-project'), true);
+  await until(() => resultCount(missionId) === 3, 'the turn that leaves a helper running');
+  await settle(600);
+  assert.equal(events(missionId, 'context_handoff_requested').length, 0, 'a running helper must not be stopped by the handoff');
+  assert.equal(await sendToAgent(missionId, 'bg-done'), 'delivered');
+  await until(() => events(missionId, 'context_handoff_requested').length === 1, 'the handoff once no helper runs');
+  assert.equal(payloadOf(events(missionId, 'context_handoff_requested')[0]!).reason, 'new_project');
   killAgent(missionId, { source: 'test' });
 });

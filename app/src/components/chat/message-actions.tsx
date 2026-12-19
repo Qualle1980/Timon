@@ -15,13 +15,14 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, FileCode2, Reply, Square, Volume2 } from 'lucide-react';
+import { Check, Copy, FileCode2, Loader2, Reply, Square, Volume2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { cn } from '@/lib/utils';
 import { t as i18n } from '@/lib/i18n';
 import { copyToClipboard } from '@/lib/clipboard';
-import { regionalTag } from '@/lib/intl';
+import { htmlToSpeechInput } from '@/lib/read-aloud';
+import { speechLabels, useReadAloud } from '@/lib/use-read-aloud';
 import { Slot } from '@/lib/plugin-host/render';
 import { declareSlot, register, slotKind } from '@/lib/plugin-host/slots';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -251,46 +252,21 @@ function ReplyAction() {
   );
 }
 
-/** The browser's own voice, in the interface's language. */
+/** The Gemini voice, the same as voice mode; the browser's voice only when it is not available. */
 function ReadAloudAction() {
   const message = useChatMessage();
-  const [speaking, setSpeaking] = useState(false);
-  const utterance = useRef<SpeechSynthesisUtterance | null>(null);
-  useEffect(() => () => {
-    if (utterance.current) window.speechSynthesis?.cancel();
-  }, []);
-  const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window;
-  if (!message || message.role !== 'agent' || !message.html || !canSpeak) return null;
-  const toggle = () => {
-    const synth = window.speechSynthesis;
-    if (speaking) {
-      synth.cancel();
-      return;
-    }
-    const text = plainTextOf(message.html).replace(/\s+/g, ' ');
-    if (!text) return;
-    const next = new SpeechSynthesisUtterance(text);
-    // A voice is picked by language and region: `fr` alone may get any French voice.
-    next.lang = regionalTag();
-    const done = () => {
-      if (utterance.current === next) utterance.current = null;
-      setSpeaking(false);
-    };
-    next.onend = done;
-    next.onerror = done;
-    synth.cancel();
-    utterance.current = next;
-    setSpeaking(true);
-    synth.speak(next);
-  };
+  const reader = useReadAloud();
+  if (!message || message.role !== 'agent' || !message.html || !reader.supported) return null;
+  const speaking = reader.state !== 'idle';
+  const toggle = () => reader.toggle(() => htmlToSpeechInput(message.html, speechLabels()));
   return (
     <MessageActionButton
-      label={speaking ? i18n('chatPage.stopReading') : i18n('chatPage.readAloud')}
+      label={reader.state === 'loading' ? i18n('chatPage.readAloudLoading') : speaking ? i18n('chatPage.stopReading') : i18n('chatPage.readAloud')}
       onClick={toggle}
       pressed={speaking}
       active={speaking}
     >
-      {speaking ? <Square className="size-3.5 fill-current" /> : <Volume2 className="size-4" />}
+      {reader.state === 'loading' ? <Loader2 className="size-4 animate-spin" /> : speaking ? <Square className="size-3.5 fill-current" /> : <Volume2 className="size-4" />}
     </MessageActionButton>
   );
 }

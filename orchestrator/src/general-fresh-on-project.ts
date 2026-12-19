@@ -61,8 +61,27 @@ export function idleFreshOnProjectDue(input: {
 
 /** Projects that already queued or skipped a fresh-on-project handoff this process. */
 const firedProjects = new Set<string>();
-/** Mission → project slug waiting for the next clean end of turn. */
-const pendingByMission = new Map<string, string>();
+/** Mission → project slug waiting for the next clean end of turn, and when it was queued. */
+const pendingByMission = new Map<string, { readonly project: string; readonly since: number }>();
+
+/**
+ * Longest a queued new-project handoff waits for background helpers to finish. A helper whose end
+ * notification was lost looks alive for ever; after this the handoff goes ahead anyway.
+ */
+export const FRESH_ON_PROJECT_HOLD_MAX_MS = 45 * 60_000;
+
+/**
+ * Whether a queued new-project handoff must keep waiting: the handoff makes the General stop what it
+ * runs, so background helpers (Agent tool subagents) still running must not be cut off by it.
+ */
+export function freshOnProjectHeldBack(input: {
+  readonly pendingSince: number | null;
+  readonly now: number;
+  readonly backgroundHelpers: number;
+}): boolean {
+  if (input.pendingSince === null || input.backgroundHelpers <= 0) return false;
+  return input.now - input.pendingSince < FRESH_ON_PROJECT_HOLD_MAX_MS;
+}
 
 export function projectFreshAlreadyFired(project: string): boolean {
   return firedProjects.has(project);
@@ -73,21 +92,26 @@ export function markProjectFreshFired(project: string): void {
 }
 
 /** Queue a handoff for this mission at its next clean end of turn; marks the project once. */
-export function notePendingFreshOnProject(missionId: string, project: string): void {
-  pendingByMission.set(missionId, project);
+export function notePendingFreshOnProject(missionId: string, project: string, now: number = Date.now()): void {
+  pendingByMission.set(missionId, { project, since: now });
   firedProjects.add(project);
 }
 
 export function peekPendingFreshOnProject(missionId: string): string | null {
-  return pendingByMission.get(missionId) ?? null;
+  return pendingByMission.get(missionId)?.project ?? null;
+}
+
+/** When the pending request of this mission was queued, or null when none waits. */
+export function pendingFreshOnProjectSince(missionId: string): number | null {
+  return pendingByMission.get(missionId)?.since ?? null;
 }
 
 /** Take and clear a pending project for this mission, or null when none waits. */
 export function takePendingFreshOnProject(missionId: string): string | null {
-  const project = pendingByMission.get(missionId);
-  if (project === undefined) return null;
+  const pending = pendingByMission.get(missionId);
+  if (pending === undefined) return null;
   pendingByMission.delete(missionId);
-  return project;
+  return pending.project;
 }
 
 /** Test-only: forget every project and pending mission. */

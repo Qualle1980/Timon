@@ -174,6 +174,8 @@ const THINKING_SENTENCES: ReadonlyArray<readonly [WorkdayStep['id'], string]> = 
   // upstream-news.ts
   ['news', 'no repositories are watched (TIMON_BRIEFING_WATCH is empty)'],
   ['news', 'GitHub could not be read'],
+  ['news', 'GitHub could not be read (o/a: network_error, o/b: http_404)'],
+  ['news', 'nothing that helps Timon in 2 new release(s); 1 repo(s) could not be read (openai/codex: limit_exceeded)'],
   ['news', 'no new release since the last look; 1 repo(s) could not be read'],
   ['news', '3 new release(s) not reviewed: not allowed (upstream_review is not in TIMON_BACKGROUND_MODEL_CALLS)'],
   ['news', '2 proposal(s) from 4 new release(s)'],

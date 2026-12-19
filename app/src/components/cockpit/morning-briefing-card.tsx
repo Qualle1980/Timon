@@ -251,7 +251,7 @@ export function MorningBriefingCard(): ReactElement | null {
       <div className="mt-4 flex shrink-0 flex-wrap gap-2">
         {speech.supported ? (
           <Button type="button" variant="secondary" size="sm" onClick={speech.toggle} data-testid="briefing-speak">
-            {speech.speaking ? t('cockpit.briefing.morning.speakStop') : t('cockpit.briefing.morning.speak')}
+            {speech.loading ? t('chatPage.readAloudLoading') : speech.speaking ? t('cockpit.briefing.morning.speakStop') : t('cockpit.briefing.morning.speak')}
           </Button>
         ) : null}
         <Button type="button" size="sm" disabled={busy} onClick={() => { void markSeen(); }} data-testid="briefing-seen">

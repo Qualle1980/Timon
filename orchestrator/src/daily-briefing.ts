@@ -17,7 +17,7 @@ import { collectWorkdayBriefing, type WorkdayStructuredItem } from './briefing-w
 import { daemonMessage } from './daemon-message.js';
 import { db, dbApi } from './db.js';
 import { gitLog } from './git.js';
-import { upstreamReleases, validRepo } from './general-upstream.js';
+import { unreadableRepos, upstreamReleases, validRepo, type UpstreamSearchError } from './general-upstream.js';
 import { createNotification } from './notifications.js';
 import { mainAgentName } from './main-agent.js';
 import { listPending } from './permissions.js';
@@ -224,10 +224,10 @@ export const defaultBriefingSources: BriefingSources = {
     const repos = briefingWatchList();
     if (repos.length === 0) return null;
     const pairs: { text: string; structured: BriefingStructuredItem }[] = [];
-    let failed = 0;
+    const failures: Array<{ repo: string; error: UpstreamSearchError }> = [];
     for (const repo of repos) {
       const read = await upstreamReleases(repo);
-      if ('error' in read) { failed += 1; continue; }
+      if ('error' in read) { failures.push({ repo, error: read.error }); continue; }
       for (const r of read.releases) {
         if (Date.parse(r.publishedAt) >= since) {
           const date = r.publishedAt.slice(0, 10);
@@ -239,7 +239,7 @@ export const defaultBriefingSources: BriefingSources = {
       }
     }
     // Every repository failed: the section cannot say "no new release".
-    if (failed === repos.length) throw new Error('GitHub could not be read');
+    if (failures.length === repos.length) throw new Error(`GitHub could not be read (${unreadableRepos(failures)})`);
     return cappedStructured(pairs);
   },
   async vault(since) {

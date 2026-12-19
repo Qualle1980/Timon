@@ -677,6 +677,7 @@
     "gemini_live_incomplete": "Die Stimme hat den Text nicht ganz vorgelesen.",
     "gemini_live_no_token": "Google hat kein Sprach-Token zurückgegeben.",
     "gemini_live_sample_invalid": "Die Hörprobe braucht eine der angebotenen Stimmen und einen kurzen Satz.",
+    "gemini_live_read_invalid": "Zum Vorlesen braucht es einen Text von höchstens 700 Zeichen.",
     "gemini_live_no_audio": "Google hat für die Hörprobe kein Audio geliefert.",
     "mission_refused": "Das Verbinden einer App ist deine Handlung, nicht die eines Agenten.",
     "mcp_app_unknown": "Dieser Connector ist nicht im Katalog.",

@@ -165,7 +165,7 @@ async function relayedAnswer(upstream: globalThis.Response, started: number): Pr
   const isBinary = ct.length > 0 && !/^application\/json/i.test(ct) && !/^text\//i.test(ct);
   if (isBinary) {
     const buf = await upstream.arrayBuffer();
-    for (const name of ['x-content-type-options', 'content-security-policy'] as const) {
+    for (const name of ['x-content-type-options', 'content-security-policy', 'x-timon-read-coverage', 'x-timon-read-strategy'] as const) {
       const value = upstream.headers.get(name);
       if (value) outHeaders.set(name, value);
     }

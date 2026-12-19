@@ -4259,7 +4259,8 @@ export function ChatClient({
     // the General no longer holds it.
     if (meta.type === 'context_fresh_session') {
       // Before its limit, the General handed off and Timon checked the file; otherwise its CLI compacted.
-      const handedOff = (payload as { reason?: unknown } | null)?.reason === 'handoff_threshold';
+      const freshReason = (payload as { reason?: unknown } | null)?.reason;
+      const handedOff = freshReason === 'handoff_threshold' || freshReason === 'new_project';
       setLiveStats((s) => (s.generalHandoff === undefined ? s : { ...s, generalHandoff: undefined }));
       setMessages((m) => [
         ...m,

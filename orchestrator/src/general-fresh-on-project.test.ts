@@ -18,6 +18,9 @@ import {
   markProjectFreshFired,
   notePendingFreshOnProject,
   peekPendingFreshOnProject,
+  freshOnProjectHeldBack,
+  pendingFreshOnProjectSince,
+  FRESH_ON_PROJECT_HOLD_MAX_MS,
   projectFreshAlreadyFired,
   takePendingFreshOnProject,
 } from './general-fresh-on-project.js';
@@ -91,4 +94,21 @@ test('idleFreshOnProjectDue: when the General is released or idle, arm before th
   assert.equal(idleFreshOnProjectDue({ minTokens: 30_000, hasLiveGeneral: true, alreadyFiredForProject: false }), false, 'live: end-of-turn handoff path');
   assert.equal(idleFreshOnProjectDue({ minTokens: 0, hasLiveGeneral: false, alreadyFiredForProject: false }), false, '0 turns it off');
   assert.equal(idleFreshOnProjectDue({ minTokens: 30_000, hasLiveGeneral: false, alreadyFiredForProject: true }), false, 'once per project');
+});
+
+test('freshOnProjectHeldBack: a running background helper holds the handoff back, but never longer than 45 minutes', () => {
+  assert.equal(FRESH_ON_PROJECT_HOLD_MAX_MS, 45 * 60_000);
+  const t0 = 1_000_000;
+  assert.equal(freshOnProjectHeldBack({ pendingSince: t0, now: t0 + 1000, backgroundHelpers: 4 }), true);
+  assert.equal(freshOnProjectHeldBack({ pendingSince: t0, now: t0 + 1000, backgroundHelpers: 0 }), false);
+  assert.equal(freshOnProjectHeldBack({ pendingSince: t0, now: t0 + FRESH_ON_PROJECT_HOLD_MAX_MS - 1, backgroundHelpers: 1 }), true);
+  // A lost notification: the helper looks alive for ever, the handoff goes ahead after the cap.
+  assert.equal(freshOnProjectHeldBack({ pendingSince: t0, now: t0 + FRESH_ON_PROJECT_HOLD_MAX_MS, backgroundHelpers: 1 }), false);
+  assert.equal(freshOnProjectHeldBack({ pendingSince: null, now: t0, backgroundHelpers: 1 }), false);
+});
+
+test('pending request remembers when it was queued', () => {
+  notePendingFreshOnProject('m-since', 'shop', 5_000);
+  assert.equal(pendingFreshOnProjectSince('m-since'), 5_000);
+  assert.equal(pendingFreshOnProjectSince('nobody'), null);
 });

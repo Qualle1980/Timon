@@ -200,7 +200,7 @@ export function freshSessionKickoff(handoffPath: string | null, opts: {
 }
 
 /** Why the General's context was compacted in its own conversation (`context_compacted`). */
-export type ContextCompactedReason = 'handoff_threshold' | 'auto_compact' | 'person';
+export type ContextCompactedReason = 'handoff_threshold' | 'new_project' | 'auto_compact' | 'person';
 
 /** The `context_compacted` thread event: the app shows it as one line (keep the names). */
 export type ContextCompactedPayload = {
