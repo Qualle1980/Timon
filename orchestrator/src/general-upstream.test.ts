@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import {
-  httpsTransport, upstreamCheck, upstreamReleases, upstreamSearch, UPSTREAM_NOTES_MAX_CHARS, validRepo,
+  httpsTransport, upstreamCheck, upstreamReleases, upstreamSearch, UPSTREAM_NOTES_MAX_CHARS, UPSTREAM_RELEASES_MAX_BYTES, validRepo,
   type UpstreamCheckBlocked, type UpstreamCheckOk, type UpstreamDeps, type UpstreamTransport, type UpstreamTransportRequest,
 } from './general-upstream.js';
 import type { AddressLookup } from './plugins/net-guard.js';
@@ -414,8 +414,32 @@ test('releases: the notes come with each release, cut to a bound; a missing or o
   assert.ok(!('error' in read));
   assert.deepEqual(read.releases.map((r) => r.notes.length), [UPSTREAM_NOTES_MAX_CHARS, 13, 0, 0]);
   // An answer past the byte limit of the guarded GET is still an error, not a cut list.
-  const huge = fakeTransport(() => ({ body: JSON.stringify([{ tag_name: 'v', published_at: '2026-12-02T10:00:00Z', html_url: 'https://github.com/o/r', body: 'y'.repeat(1024 * 1024) }]) }));
-  assert.deepEqual(await upstreamReleases('o/r', { lookup: publicLookup(), transport: huge }), { repo: 'o/r', error: 'limit_exceeded' });
+  const big = (n: number) => fakeTransport(() => ({ body: JSON.stringify([{ tag_name: 'v', published_at: '2026-12-02T10:00:00Z', html_url: 'https://github.com/o/r', body: 'y'.repeat(n) }]) }));
+  assert.deepEqual(await upstreamReleases('o/r', { lookup: publicLookup(), transport: big(UPSTREAM_RELEASES_MAX_BYTES) }), { repo: 'o/r', error: 'limit_exceeded' });
+});
+
+test('releases: five releases with long notes (openai/codex sends about 1.7 MB) are read, not refused at 1 MiB', async () => {
+  const notes = 'z'.repeat(330 * 1024);
+  const transport = fakeTransport(() => ({ body: JSON.stringify(Array.from({ length: 5 }, (_, i) => (
+    { tag_name: `v${5 - i}`, published_at: `2026-12-0${5 - i}T10:00:00Z`, html_url: 'https://github.com/o/r', body: notes }))) }));
+  const read = await upstreamReleases('o/r', { lookup: publicLookup(), transport });
+  assert.ok(!('error' in read));
+  assert.equal(read.releases.length, 5);
+  assert.equal(transport.calls.length, 1);
+  assert.ok(read.releases.every((r) => r.notes.length === UPSTREAM_NOTES_MAX_CHARS));
+});
+
+test('releases: a list past the larger limit is asked again for the newest release only', async () => {
+  const transport = fakeTransport((url) => {
+    if (url.search.includes('per_page=1')) {
+      return { body: JSON.stringify([{ tag_name: 'v9', published_at: '2026-12-09T10:00:00Z', html_url: 'https://github.com/o/r', body: 'n' }]) };
+    }
+    return { body: JSON.stringify([{ tag_name: 'v8', published_at: '2026-12-08T10:00:00Z', html_url: 'https://github.com/o/r', body: 'y'.repeat(UPSTREAM_RELEASES_MAX_BYTES) }]) };
+  });
+  const read = await upstreamReleases('o/r', { lookup: publicLookup(), transport });
+  assert.ok(!('error' in read));
+  assert.deepEqual(read.releases.map((r) => r.tag), ['v9']);
+  assert.equal(transport.calls.length, 2);
 });
 
 test('releases: a repository name that could change the path is refused before any request', async () => {

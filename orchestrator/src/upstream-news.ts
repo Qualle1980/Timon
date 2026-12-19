@@ -21,7 +21,7 @@ import {
 import { briefingWatchList, BRIEFING_MAX_LOOKBACK_MS } from './daily-briefing.js';
 import { dbApi } from './db.js';
 import { baseCfg, readObjectives } from './dreaming.js';
-import { upstreamReleases, type UpstreamRelease, type UpstreamSearchError } from './general-upstream.js';
+import { unreadableRepos, upstreamReleases, type UpstreamRelease, type UpstreamSearchError } from './general-upstream.js';
 import { oneShotPrompt } from './summary.js';
 import { NEWS_PROPOSALS_MAX, type NewsProposal, type NewsResult } from './workday-end-types.js';
 
@@ -131,18 +131,20 @@ export async function runEveningNews(hooks: NewsHooks): Promise<NewsStepResult> 
   const since = Number.isFinite(lastLook) && lastLook > 0 ? Math.max(lastLook, now - BRIEFING_MAX_LOOKBACK_MS) : now - BRIEFING_MAX_LOOKBACK_MS;
   const read = hooks.readReleases ?? ((repo: string) => upstreamReleases(repo));
   const found: NewsRelease[] = [];
-  let failed = 0;
+  const failures: Array<{ repo: string; error: UpstreamSearchError }> = [];
   for (const repo of repos) {
     if (hooks.stopped()) return { state: 'timeout', detail: 'time limit reached', ...noCounter, result: null };
     const got = await read(repo);
-    if ('error' in got) { failed += 1; continue; }
+    if ('error' in got) { failures.push({ repo, error: got.error }); continue; }
     for (const r of got.releases) if (Date.parse(r.publishedAt) > since) found.push({ ...r, repo });
   }
+  const failed = failures.length;
   if (failed === repos.length) {
-    return { state: 'failed', detail: 'GitHub could not be read', ...noCounter, result: null };
+    // Which repository and why (status or reason) stays in the detail: the network, a limit or the repository itself.
+    return { state: 'failed', detail: `GitHub could not be read (${unreadableRepos(failures)})`, ...noCounter, result: null };
   }
   found.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
-  const partial = failed > 0 ? [`${failed} repo(s) could not be read`] : [];
+  const partial = failed > 0 ? [`${failed} repo(s) could not be read (${unreadableRepos(failures)})`] : [];
   // A repository that could not be read may hold news: the look is not marked as done then.
   const markLook = (): void => { if (failed === 0) dbApi.setSetting(NEWS_LAST_LOOK_KEY, String(now)); };
   const readCount = repos.length - failed;

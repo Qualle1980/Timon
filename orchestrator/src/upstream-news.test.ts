@@ -126,14 +126,14 @@ test('failing sources: all repositories unreadable fails; one unreadable is name
   const allFail = await runEveningNews({
     stopped: never, now: () => NOW, watch: watch('o/a', 'o/b'), readReleases: async () => ({ error: 'network_error' }),
   });
-  assert.deepEqual([allFail.state, allFail.detail], ['failed', 'GitHub could not be read']);
+  assert.deepEqual([allFail.state, allFail.detail], ['failed', 'GitHub could not be read (o/a: network_error, o/b: network_error)']);
   const some = await runEveningNews({
     stopped: never, now: () => NOW, watch: watch('o/a', 'o/b'),
     readReleases: async (repo) => (repo === 'o/a' ? { error: 'rate_limited' as const } : { releases: [release('v3', 1)] }),
     ask: async () => '[]',
   });
   assert.equal(some.state, 'done');
-  assert.equal(some.detail, 'nothing that helps Timon in 1 new release(s); 1 repo(s) could not be read');
+  assert.equal(some.detail, 'nothing that helps Timon in 1 new release(s); 1 repo(s) could not be read (o/a: rate_limited)');
   assert.equal(lastLook(), undefined, 'a repository that was not read may hold news');
 });
 

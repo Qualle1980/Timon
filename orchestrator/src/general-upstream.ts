@@ -56,6 +56,8 @@ export type UpstreamDeps = {
   readonly allowHosts?: readonly string[];
   /** Whole-fetch deadline; tests shorten it (default: `UPSTREAM_LIMITS.timeoutMs`). */
   readonly timeoutMs?: number;
+  /** Largest body read (default: `UPSTREAM_LIMITS.maxBytes`). */
+  readonly maxBytes?: number;
   readonly now?: () => Date;
 };
 
@@ -154,7 +156,7 @@ async function judgeHop(url: URL, allowHosts: readonly string[], lookup: Address
   return addresses;
 }
 
-async function readCapped(body: Readable, signal: AbortSignal): Promise<Buffer> {
+async function readCapped(body: Readable, signal: AbortSignal, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let total = 0;
   const onAbort = () => body.destroy(new Refused('limit', `timeout after deadline`));
@@ -163,9 +165,9 @@ async function readCapped(body: Readable, signal: AbortSignal): Promise<Buffer> 
     for await (const chunk of body) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
       total += buffer.byteLength;
-      if (total > UPSTREAM_LIMITS.maxBytes) {
+      if (total > maxBytes) {
         body.destroy();
-        throw new Refused('limit', `response larger than ${UPSTREAM_LIMITS.maxBytes} bytes`);
+        throw new Refused('limit', `response larger than ${maxBytes} bytes`);
       }
       chunks.push(buffer);
     }
@@ -182,6 +184,7 @@ async function guardedGet(startUrl: string, deps: UpstreamDeps): Promise<GetResu
   const lookup = deps.lookup ?? systemLookup;
   const transport = deps.transport ?? httpsTransport();
   const timeoutMs = deps.timeoutMs ?? UPSTREAM_LIMITS.timeoutMs;
+  const maxBytes = deps.maxBytes ?? UPSTREAM_LIMITS.maxBytes;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Refused('limit', `timeout after ${timeoutMs} ms`)), timeoutMs);
   const { signal } = controller;
@@ -229,11 +232,11 @@ async function guardedGet(startUrl: string, deps: UpstreamDeps): Promise<GetResu
         return { kind: 'limit', detail: `content-encoding ${encoding} not allowed` };
       }
       const declared = Number(headerValue(response.headers, 'content-length'));
-      if (Number.isFinite(declared) && declared > UPSTREAM_LIMITS.maxBytes) {
+      if (Number.isFinite(declared) && declared > maxBytes) {
         response.body.destroy();
-        return { kind: 'limit', detail: `response larger than ${UPSTREAM_LIMITS.maxBytes} bytes` };
+        return { kind: 'limit', detail: `response larger than ${maxBytes} bytes` };
       }
-      const body = await Promise.race([readCapped(response.body, signal), deadline]);
+      const body = await Promise.race([readCapped(response.body, signal, maxBytes), deadline]);
       return { kind: 'ok', finalUrl: url.href, status: response.status, contentType, headers: response.headers, body };
     }
   } catch (error) {
@@ -433,6 +436,9 @@ export function validRepo(value: string): boolean {
 /** Release notes are foreign text: only this much of one is kept, and the whole answer is capped by `UPSTREAM_LIMITS.maxBytes`. */
 export const UPSTREAM_NOTES_MAX_CHARS = 4000;
 
+/** The byte limit for a list of releases: their notes are long, and are cut to `UPSTREAM_NOTES_MAX_CHARS` after reading. */
+export const UPSTREAM_RELEASES_MAX_BYTES = 4 * 1024 * 1024;
+
 export type UpstreamRelease = { tag: string; name: string; publishedAt: string; url: string; notes: string };
 export type UpstreamReleasesResult =
   | { repo: string; releases: UpstreamRelease[] }
@@ -445,7 +451,14 @@ export type UpstreamReleasesResult =
  */
 export async function upstreamReleases(repo: string, deps: UpstreamDeps = {}): Promise<UpstreamReleasesResult> {
   if (!validRepo(repo)) return { repo, error: 'blocked_destination' };
-  const result = await guardedGet(`https://api.github.com/repos/${repo}/releases?per_page=5`, deps);
+  // Five releases with long notes are far past the general 1 MiB limit (openai/codex: about 1.7 MB), and
+  // the notes are cut only after reading: the list gets a larger limit of its own, and when even that is
+  // exceeded the newest release alone is asked for, so a watched repository is never unreadable for its size.
+  const limited: UpstreamDeps = { ...deps, maxBytes: deps.maxBytes ?? UPSTREAM_RELEASES_MAX_BYTES };
+  let result = await guardedGet(`https://api.github.com/repos/${repo}/releases?per_page=5`, limited);
+  if (result.kind === 'limit' && /larger than/.test(result.detail)) {
+    result = await guardedGet(`https://api.github.com/repos/${repo}/releases?per_page=1`, limited);
+  }
   if (result.kind !== 'ok') {
     return { repo, error: result.kind === 'blocked_destination' ? 'blocked_destination' : result.kind === 'limit' ? 'limit_exceeded' : 'network_error' };
   }
@@ -469,4 +482,9 @@ export async function upstreamReleases(repo: string, deps: UpstreamDeps = {}): P
   }
   releases.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   return { repo, releases };
+}
+
+/** `owner/repo: reason, ...` for the repositories that could not be read: the status says whether it was the network, a limit or the repository. */
+export function unreadableRepos(failed: ReadonlyArray<{ readonly repo: string; readonly error: UpstreamSearchError }>): string {
+  return failed.map((f) => `${f.repo}: ${f.error}`).join(', ');
 }
