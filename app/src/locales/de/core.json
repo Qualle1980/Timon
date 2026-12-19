@@ -2058,6 +2058,8 @@
     "attachFile": "Datei anhängen",
     "attachImagesOnly": "Dieses Backend akzeptiert nur Bilder: Füge stattdessen ein Bild ein oder ziehe es hierher.",
     "attachmentsUnsupported": "{backend} akzeptiert keine angehängten Dateien (nur Bilder). Entferne sie oder wechsle zu einem lokalen Backend.",
+    "sendWhenLoaded": "Du kannst senden, sobald die Konversation geladen ist",
+    "sendNotLoaded": "Diese Konversation konnte nicht geladen werden. Wähle sie noch einmal in der Liste aus oder starte eine neue Konversation.",
     "dropToAttach": "Zum Anhängen ablegen",
     "slashPopupHelp": "Skills & Befehle · ↑↓ navigieren · ⏎/⇥ einfügen · Esc schließen",
     "imagesLostOnSwitch": "Die angehängten Bilder sind dem Wechsel nicht gefolgt — sende sie bei Bedarf erneut.",

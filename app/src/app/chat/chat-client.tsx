@@ -215,6 +215,7 @@ import { regionalTag } from '@/lib/intl';
 import { BRAND } from '@/lib/brand';
 import { formatMsgTime } from '@/lib/message-time';
 import { draftKey, loadDraft, moveDraft, saveDraft, useComposerDraft } from '@/lib/composer-draft';
+import { useComposerFiles, useComposerImages } from '@/lib/composer-attachments';
 import {
   attachmentPreviewUrl,
   attachmentsForTurn,
@@ -1032,6 +1033,20 @@ function decodeGrokRawToolOutput(text: string): string {
 /** Characters of a plain-text tool result shown in its bubble. */
 const TOOL_RESULT_MAX = 1200;
 
+/** How long a conversation's reads may take before its load counts as failed: sending waits for the load,
+ *  and must not wait forever. Long enough for a big thread on a slow disk. */
+const CHAT_BIND_TIMEOUT_MS = 30_000;
+
+/** `pending`, or a rejection once `signal` aborts: a read already under way elsewhere (a preload) cannot take the signal itself. */
+function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 /**
  * The text a tool_result block shows, read at replay — cheap string work
  * only; `renderToolResult` turns it into HTML when the bubble is drawn.
@@ -1428,6 +1443,13 @@ export function ChatClient({
   const cacheEpoch = useRef(chatCacheEpoch());
   /** Bumped by every bind: an overtaken one stops writing. */
   const bindGeneration = useRef(0);
+  /** The conversation bind under way (`bindMission`), `null` once the newest one has ended: until then
+   *  nothing is sent, because no mission is bound meanwhile and a send would start a conversation of its own. */
+  const bindInFlight = useRef<object | null>(null);
+  /** The conversation on screen whose load failed or timed out: nothing is bound behind it, and a send
+   *  must not start a conversation of its own. Cleared by the next bind (picking it again retries) and by
+   *  "New conversation". */
+  const bindFailed = useRef<string | null>(null);
   /** What is on the wire from this view: a second click on the same message does not send it again. */
   const sendsInFlight = useRef(new Set<string>());
   /** The person typed, picked a chat, or sent. A late project bind must not replace that. */
@@ -1697,7 +1719,7 @@ export function ChatClient({
    *  Stored as base64 + media type so they can be POSTed inline with the
    *  next user turn. `previewUrl` is a transient blob:// for the
    *  composer thumbnail row — revoked when the image is removed. */
-  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  const [pendingImages, setPendingImages] = useComposerImages(draftOwner);
   /** Read by the add callbacks to know what the message already carries,
    *  without recreating them at every change. */
   const pendingImagesRef = useRef<PendingImage[]>([]);
@@ -1750,7 +1772,7 @@ export function ChatClient({
    *  PDF or a .pptx, so those travel as bytes the daemon writes to disk and
    *  the agent opens with its own tools. Same row also holds the long
    *  clipboard pastes pulled out of the input. */
-  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [pendingFiles, setPendingFiles] = useComposerFiles(draftOwner);
   const pendingFilesRef = useRef<PendingFile[]>([]);
   pendingFilesRef.current = pendingFiles;
   /** Does the backend of the next turn take files other than images? Kept in a
@@ -3044,8 +3066,8 @@ export function ChatClient({
    * mission is still running. Used both on mount and when the user clicks a
    * different mission in the rail.
    */
-  const bindMission = useCallback(
-    async (missionId: string): Promise<boolean> => {
+  const bindMissionNow = useCallback(
+    async (missionId: string, signal: AbortSignal): Promise<boolean> => {
       cacheShownMission();
       cacheEpoch.current = chatCacheEpoch();
       const mine = ++bindGeneration.current;
@@ -3071,6 +3093,8 @@ export function ChatClient({
         setStats({ tok: 0, cost: 0 });
         setLiveStats({ model: null, lastContextTokens: 0, contextWindows: {}, totalIn: 0, totalOut: 0, rateLimits: {}, extraUsage: null });
         setThinking(false);
+        // The answer being written in the conversation left is not this one's.
+        resetStream();
         setMissionBackend(null);
         setMissionModel(null);
         setMissionCwd(null);
@@ -3116,7 +3140,7 @@ export function ChatClient({
         timer.phase('cache');
         timer.painted(() => bindGeneration.current === mine);
         try {
-          const r = await fetch(historyDeltaUrl(missionId, cached.lastEventId), { cache: 'no-store' });
+          const r = await fetch(historyDeltaUrl(missionId, cached.lastEventId), { cache: 'no-store', signal });
           if (bindGeneration.current !== mine) return false;
           if (r.status === 404) {
             // Deleted, or no longer visible to this account.
@@ -3149,9 +3173,11 @@ export function ChatClient({
       try {
         // A chat switch read it already, while the previous conversation
         // was still on screen (`chat-mission-preload.ts`).
+        const takePreloaded = takePreloadedChatMission(missionId);
         const r = await (
-          takePreloadedChatMission(missionId)
-          ?? fetch(missionDetailUrl(missionId), { cache: 'no-store' })
+          takePreloaded
+            ? untilAborted(takePreloaded, signal)
+            : fetch(missionDetailUrl(missionId), { cache: 'no-store', signal })
         );
         timer.phase('request');
         if (bindGeneration.current !== mine) return false;
@@ -3214,6 +3240,26 @@ export function ChatClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+  /** `bindMissionNow`, marked in flight: a switch from the rail leaves no mission bound for a while, and
+   *  without the mark a message sent meanwhile started a new conversation. */
+  const bindMission = useCallback(async (missionId: string): Promise<boolean> => {
+    const mine = {};
+    bindInFlight.current = mine;
+    bindFailed.current = null;
+    // A read that never answers would hold sending forever: past the delay it fails as a refused read
+    // does, and picking the conversation again retries.
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), CHAT_BIND_TIMEOUT_MS);
+    try {
+      const bound = await bindMissionNow(missionId, abort.signal);
+      // Still the newest bind, not abandoned: its conversation is on screen with nothing bound behind it.
+      if (!bound && bindInFlight.current === mine) bindFailed.current = missionId;
+      return bound;
+    } finally {
+      clearTimeout(timeout);
+      if (bindInFlight.current === mine) bindInFlight.current = null;
+    }
+  }, [bindMissionNow]);
 
   /**
    * Clear everything and arm "fresh start": the next user message POSTs to
@@ -3231,6 +3277,9 @@ export function ChatClient({
     cacheEpoch.current = chatCacheEpoch();
     // A bind still in flight would otherwise land over the blank conversation.
     bindGeneration.current += 1;
+    // Abandoned: the blank conversation can send at once, not when it ends.
+    bindInFlight.current = null;
+    bindFailed.current = null;
     activeStream.current?.close();
     activeStream.current = null;
     activeMissionId.current = null;
@@ -3422,7 +3471,11 @@ export function ChatClient({
       }
       const list = await refreshMissions();
       if (cancelled) return;
-      if (!list.length) return;
+      // Nothing in the list to open either: the next message starts a conversation, as before.
+      if (!list.length) {
+        bindFailed.current = null;
+        return;
+      }
       const requested = missionParam && list.find((m) => m.id === missionParam);
       // The setup conversation is over once the wizard ends: the cockpit card
       // and the chat page start fresh instead of reopening it.
@@ -5310,6 +5363,17 @@ export function ChatClient({
   }, [agentId]);
 
   const send = useCallback(async (mode?: WorkingEnterMode) => {
+    // While the rail switches conversation no mission is bound, and after a conversation failed to load
+    // none is either: a send would start a conversation of its own. The draft stays in the field; a retry
+    // or voice turn asked for meanwhile is dropped, or the next Enter would send its text in place of the draft.
+    const loading = bindInFlight.current !== null;
+    if (loading || bindFailed.current !== null) {
+      replayTurnText.current = null;
+      voiceTurnText.current = null;
+      voiceTurnContext.current = '';
+      toast(i18n(loading ? 'chatPage.sendWhenLoaded' : 'chatPage.sendNotLoaded'));
+      return;
+    }
     // A GPT-Live turn arrives here with its own words: it must leave the
     // draft and its attachments exactly where the user left them.
     // Retry after the provider gave up (TODO #459): the same words again, with
