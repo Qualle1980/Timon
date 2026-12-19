@@ -735,6 +735,18 @@
       "description": "Open studio jobs go on (fetch, cut, check) after a start and then at this interval. Nothing runs while no job is open.",
       "unit": "min"
     },
+    "DOT_MAIL_ENABLED": {
+      "label": "Order start pictures from the Dot by mail",
+      "description": "When a studio job lacks start pictures, the General may mail the picture order to the Dot (studio_job request_pictures) and the replies are collected here. Off by default. Needs DOT_MAIL_FROM, DOT_MAIL_TO and the secret DOT_MAIL_APP_PASSWORD in the vault. Only a signed-in person can change it."
+    },
+    "DOT_MAIL_FROM": {
+      "label": "Gmail address used for the Dot",
+      "description": "Your Gmail address. It sends the order to the Dot and receives the replies. The app password is the secret DOT_MAIL_APP_PASSWORD in the vault. Only a signed-in person can change it."
+    },
+    "DOT_MAIL_TO": {
+      "label": "Address of the Dot",
+      "description": "The one address that receives the picture orders; it must end in @dotmail.com. Only a signed-in person can change it."
+    },
     "VF_DB_PATH": {
       "label": "video-factory database",
       "description": "Empty disables the Video Factory connection."
