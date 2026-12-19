@@ -181,6 +181,7 @@ function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
       title: e.title.slice(0, 200),
       why: typeof e.why === 'string' ? e.why.slice(0, 400) : '',
       effort: typeof e.effort === 'string' && EFFORTS.has(e.effort) ? e.effort as NewsProposal['effort'] : 'medium',
+      ...(typeof e.pr === 'number' && Number.isInteger(e.pr) && e.pr > 0 && e.pr < 10_000_000 ? { pr: e.pr } : {}),
       url: e.url.slice(0, 500),
     });
   }
@@ -346,6 +347,18 @@ export function latestWorkdayRun(): WorkdayRun | null {
 /** Unfinished runs found at boot (state still `running`). */
 export function listUnfinishedWorkdayRuns(): WorkdayRun[] {
   return (selectUnfinished.all() as Row[]).map(fromRow);
+}
+
+const selectRecent = db.prepare(`SELECT * FROM workday_end_runs ORDER BY started_at DESC LIMIT ?`);
+
+/** The news proposals of the last runs, newest first: what the evening review already said (the person's reaction is not stored). */
+export function recentNewsProposals(runs = 14): NewsProposal[] {
+  const out: NewsProposal[] = [];
+  for (const row of selectRecent.all(runs) as Row[]) {
+    const news = fromRow(row).steps.find((s) => s.id === 'news')?.result?.news;
+    if (news) out.push(...news.proposals);
+  }
+  return out;
 }
 
 export function dismissWorkdayReport(id: string): boolean {

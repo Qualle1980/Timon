@@ -440,6 +440,12 @@ export const UPSTREAM_NOTES_MAX_CHARS = 4000;
 export const UPSTREAM_RELEASES_MAX_BYTES = 4 * 1024 * 1024;
 
 export type UpstreamRelease = { tag: string; name: string; publishedAt: string; url: string; notes: string };
+export type UpstreamReleasesOptions = {
+  /** How much of one release's notes is kept (default `UPSTREAM_NOTES_MAX_CHARS`; the evening news step reads whole notes). */
+  readonly notesMaxChars?: number;
+};
+/** The whole-fetch deadline when a caller asks for long notes: the list is several hundred kilobytes then. */
+export const UPSTREAM_LONG_NOTES_TIMEOUT_MS = 30_000;
 export type UpstreamReleasesResult =
   | { repo: string; releases: UpstreamRelease[] }
   | { repo: string; error: UpstreamSearchError };
@@ -449,12 +455,17 @@ export type UpstreamReleasesResult =
  * out), newest first, through the same guarded GET as the searches. No token: the
  * anonymous limit (60 requests an hour) is ample for one read per briefing.
  */
-export async function upstreamReleases(repo: string, deps: UpstreamDeps = {}): Promise<UpstreamReleasesResult> {
+export async function upstreamReleases(repo: string, deps: UpstreamDeps = {}, options: UpstreamReleasesOptions = {}): Promise<UpstreamReleasesResult> {
   if (!validRepo(repo)) return { repo, error: 'blocked_destination' };
+  const notesMax = Math.max(0, Math.floor(options.notesMaxChars ?? UPSTREAM_NOTES_MAX_CHARS));
   // Five releases with long notes are far past the general 1 MiB limit (openai/codex: about 1.7 MB), and
   // the notes are cut only after reading: the list gets a larger limit of its own, and when even that is
   // exceeded the newest release alone is asked for, so a watched repository is never unreadable for its size.
-  const limited: UpstreamDeps = { ...deps, maxBytes: deps.maxBytes ?? UPSTREAM_RELEASES_MAX_BYTES };
+  const limited: UpstreamDeps = {
+    ...deps,
+    maxBytes: deps.maxBytes ?? UPSTREAM_RELEASES_MAX_BYTES,
+    ...(notesMax > UPSTREAM_NOTES_MAX_CHARS ? { timeoutMs: deps.timeoutMs ?? UPSTREAM_LONG_NOTES_TIMEOUT_MS } : {}),
+  };
   let result = await guardedGet(`https://api.github.com/repos/${repo}/releases?per_page=5`, limited);
   if (result.kind === 'limit' && /larger than/.test(result.detail)) {
     result = await guardedGet(`https://api.github.com/repos/${repo}/releases?per_page=1`, limited);
@@ -477,7 +488,7 @@ export async function upstreamReleases(repo: string, deps: UpstreamDeps = {}): P
       name: (typeof r.name === 'string' && r.name ? r.name : r.tag_name).slice(0, 200),
       publishedAt: r.published_at,
       url: r.html_url,
-      notes: typeof r.body === 'string' ? r.body.slice(0, UPSTREAM_NOTES_MAX_CHARS) : '',
+      notes: typeof r.body === 'string' ? r.body.slice(0, notesMax) : '',
     });
   }
   releases.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));

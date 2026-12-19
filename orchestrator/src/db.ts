@@ -121,9 +121,16 @@ if (packagedDaemon()) {
 prepareOwnerOnlyFile(DB_PATH);
 for (const suffix of ['-wal', '-shm']) tightenToOwner(`${DB_PATH}${suffix}`);
 
+export const SQLITE_CACHE_MB = 64;
+export const SQLITE_MMAP_MB = 256;
 export const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// Page cache and memory-mapped reads: measured on a copy of a 328 MB database (530 missions, 68,000 events),
+// the mission list went from 108 to 15 ms and a full scan of the events from 154 to 22 ms warm, for about
+// 130 MB more resident memory (mapped pages the system can drop). Values as upstream (sqlite-memory.ts).
+db.pragma(`cache_size = ${-SQLITE_CACHE_MB * 1024}`); // negative: KiB, not pages
+db.pragma(`mmap_size = ${SQLITE_MMAP_MB * 1024 * 1024}`);
 
 // `todo_later` becomes `project_todo` (volet 3/4 of the Kanban work): the
 // table name IS the permission key (`OWNED_TABLES` is interpolated into SQL) and the
@@ -9931,6 +9938,20 @@ export const dbApi = {
       return row;
     });
     return tx(id);
+  },
+  /** The caller read the end state of child `childId` itself (`mission_wait`):
+   *  take its still-pending `mission_complete` return addressed to `toMission`
+   *  out of delivery, so it is neither re-injected nor counted by the wake
+   *  fallback. Returns how many were picked. */
+  pickMissionReturnRead(childId: string, toMission: string): number {
+    const rows = db.prepare(
+      `SELECT id FROM agent_messages
+        WHERE from_mission = ? AND to_mission = ? AND status = 'pending' AND kind = 'notification'
+          AND json_extract(payload, '$.kind') = 'mission_complete'`,
+    ).all(childId, toMission) as { id: string }[];
+    let n = 0;
+    for (const r of rows) if (dbApi.pickMessage(r.id)) n++;
+    return n;
   },
   listMessagesForMission(missionId: string, limit = 100, viewer?: DbViewer | null): AgentMessageRow[] {
     const owner = ownerSql(viewer, 'agent_messages');

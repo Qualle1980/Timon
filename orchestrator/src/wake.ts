@@ -866,6 +866,20 @@ async function routeToOwnerMissions(
       }
       const tries = (routeDeferrals.get(missionId) ?? 0) + 1;
       routeDeferrals.set(missionId, tries);
+      // A live owner inside an active turn is making progress (a parent long in `mission_wait`): a second
+      // mission of the same agent next to it would duplicate the work. The fallback below is for an owner
+      // that is dead or idle; a really hung turn is ended by the reaper in agent.ts (silence past
+      // TIMON_REAP_HUNG_MS, or the turn budget), which frees the batch.
+      if (isRunning(missionId)) {
+        // Quiet: the first deferral, then once per ceiling, not every sweep.
+        if (tries === 1 || tries % MAX_ROUTE_DEFERRALS === 0) {
+          console.log(
+            `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy - owner alive in an active turn, ` +
+            `delivery deferred (${tries} sweeps, ${msgs.length} msg)`,
+          );
+        }
+        continue;
+      }
       if (exactReply || tries <= MAX_ROUTE_DEFERRALS) {
         console.log(
           `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy — delivery deferred ` +

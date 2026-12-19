@@ -137,6 +137,8 @@
         "newsAnswer": "La réponse de l’examen n’a pas pu être lue",
         "newsProposals": "{proposals, plural, one {# proposition} other {# propositions}} issues de {releases, plural, one {# nouvelle version} other {# nouvelles versions}}",
         "newsNothing": "Rien qui aide TIMON dans {releases, plural, one {# nouvelle version} other {# nouvelles versions}}",
+        "newsCut": "Notes lues en partie pour {releases, plural, one {# version} other {# versions}}",
+        "newsRepeats": "{repeats, plural, one {# répétition omise} other {# répétitions omises}}",
         "newsPartial": "{repos, plural, one {# dépôt n’a} other {# dépôts n’ont}} pas pu être lu",
         "adviserOff": "Le conseiller est désactivé",
         "adviserNoCalls": "Le conseiller est désactivé : aucun appel de modèle par jour n’est autorisé pour l’évaluation",

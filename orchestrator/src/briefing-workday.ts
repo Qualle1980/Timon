@@ -247,7 +247,7 @@ export function collectWorkdayBriefing(
   if (news) {
     for (const p of news.proposals) {
       pairs.push({
-        text: `${p.title} (${p.repo} ${p.tag}): ${p.why}`,
+        text: `${p.title} (${p.repo} ${p.tag}${p.pr ? ` #${p.pr}` : ''}): ${p.why}`,
         structured: {
           type: 'workday_news',
           repo: p.repo,

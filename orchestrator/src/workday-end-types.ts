@@ -61,6 +61,8 @@ export type NewsProposal = {
   title: string;
   why: string;
   effort: 'small' | 'medium' | 'large';
+  /** The upstream PR number, only when the release notes of this very release cite it. */
+  pr?: number;
   /** The release page; taken from the release the proposal names, never from the model's words. */
   url: string;
 };

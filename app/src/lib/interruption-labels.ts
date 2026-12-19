@@ -23,6 +23,8 @@ export const INTERRUPTION_REASONS = [
   'user_stop',
   'timeout',
   'turn_budget',
+  'step_limit',
+  'token_budget',
   'crash',
   'launch_deferred',
   'unknown',
@@ -43,6 +45,9 @@ export const INTERRUPTION_LABEL_KEYS: Record<InterruptionReason, string> = {
   user_stop: 'kanbanPage.interruptionUserStop',
   timeout: 'kanbanPage.interruptionTimeout',
   turn_budget: 'kanbanPage.interruptionTurnBudget',
+  // The opt-in ceilings on tool calls per turn and tokens per mission (off by default).
+  step_limit: 'kanbanPage.interruptionStepLimit',
+  token_budget: 'kanbanPage.interruptionTokenBudget',
   crash: 'kanbanPage.interruptionCrash',
   // The launch was held back for a busy worker slot: a wait the dispatcher retries
   // on its own, never a crash (G3/C5).

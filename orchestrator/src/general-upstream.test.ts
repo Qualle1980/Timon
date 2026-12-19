@@ -459,3 +459,14 @@ test('releases: an HTTP error or a body that is not a list is an error, never an
   const b = await upstreamReleases('ai-timon/timon', { lookup: publicLookup(), transport: notList });
   assert.deepEqual(b, { repo: 'ai-timon/timon', error: 'invalid_response' });
 });
+
+test('releases: a caller can ask for whole notes (the evening news step), the default cut stays', async () => {
+  const body = 'w'.repeat(45_293);
+  const mk = () => fakeTransport(() => ({ body: JSON.stringify([{ tag_name: 'v0.1.17', published_at: '2026-12-02T10:00:00Z', html_url: 'https://github.com/o/r', body }]) }));
+  const whole = await upstreamReleases('o/r', { lookup: publicLookup(), transport: mk() }, { notesMaxChars: 80_000 });
+  assert.ok(!('error' in whole));
+  assert.equal(whole.releases[0]!.notes.length, 45_293);
+  const cut = await upstreamReleases('o/r', { lookup: publicLookup(), transport: mk() });
+  assert.ok(!('error' in cut));
+  assert.equal(cut.releases[0]!.notes.length, UPSTREAM_NOTES_MAX_CHARS);
+});

@@ -40,6 +40,7 @@ import {
   recordSteerQueued, recordSteerSendStarted, recordUserEvent, type GeneralTurnKey,
 } from './general-turn.js';
 import { originFromSpawnSource, type UserEventOrigin } from './user-origin.js';
+import { clearUsage, noteSteps, noteTokens, usageWarning, type UsageTrip } from './usage-guard.js';
 import type { PromptPresentation } from './prompt-presentation.js';
 import { recordRequestDelivery } from './agent-request-replies.js';
 import { missionMemoryProject, projectFromCwd } from './task-project.js';
@@ -513,12 +514,14 @@ export type RunningAgent = {
    *    - 'hung': reap of a turn silent for too long → `failed`, cause `timeout`
    *    - 'budget': reap of a turn past its duration budget, still working →
    *      `failed`, cause `turn_budget` (not replayed: it would burn it again)
+   *    - 'step_limit' / 'token_budget': the opt-in ceilings (`usage-guard.ts`) →
+   *      `failed`, causes `step_limit` / `token_budget` (not replayed)
    *    - 'bounced': a TASK mission whose turn bounced off its provider (sterile
    *      `result`), or a session-driven mission (ACP) whose session died, chat
    *      included → `failed`, with the cause observed on the stream
    *  undefined = unsolicited exit → fall back to the exit code (exit 0
    *  = completed, ≠ 0 = crash → failed). */
-  terminationIntent?: 'idle' | 'hung' | 'budget' | 'stopped' | 'interrupted' | 'bounced';
+  terminationIntent?: 'idle' | 'hung' | 'budget' | 'stopped' | 'interrupted' | 'bounced' | 'step_limit' | 'token_budget';
   /** The CLI process itself (the spawned pid, except behind a Windows
    *  `.cmd` shim) and its direct children once its MCP servers were up. What
    *  appears under the CLI after that is work the mission started (cf.
@@ -3924,6 +3927,8 @@ async function spawnTurn(args: {
       );
     }
     if (backend.finishMissionOnExit || failed || agent.terminationIntent || failedTurnEnds) {
+      // The mission is over for good: so are the counts of its usage ceilings.
+      clearUsage(missionId);
       // The process is over: a General turn still open got no `result` (S2a-fix1 Nr. 2).
       const stop = agent.terminationIntent;
       endOpenGeneralTurns(missionId, personStop || stop === 'idle' || stop === 'stopped' || stop === 'interrupted' ? 'cancelled' : 'failed');
@@ -3954,7 +3959,7 @@ async function spawnTurn(args: {
       const intent = agent.terminationIntent;
       const status: 'completed' | 'failed' | 'terminated' =
         intent === 'idle' || intent === 'stopped' || intent === 'interrupted' ? 'terminated'
-          : intent === 'hung' || intent === 'budget' || intent === 'bounced' ? 'failed'
+          : intent === 'hung' || intent === 'budget' || intent === 'bounced' || intent === 'step_limit' || intent === 'token_budget' ? 'failed'
             : failed || failedTurnEnds ? 'failed' : 'completed';
       // Death cause, on the same grid as the status above:
       //  - completed           → none (clean end, the task isn't
@@ -3981,6 +3986,8 @@ async function spawnTurn(args: {
           : intent === 'bounced' ? agent.interruptedBy ?? 'crash'
           : intent === 'hung' ? 'timeout'
           : intent === 'budget' ? 'turn_budget'
+          : intent === 'step_limit' ? 'step_limit'
+          : intent === 'token_budget' ? 'token_budget'
             // `interrupted` before `idle`/`stopped`: the human gesture must
             // stay legible on the Kanban, and it's not replayable.
             : intent === 'interrupted' ? 'stopped'
@@ -9171,6 +9178,27 @@ function finalizeBouncedTask(agent: RunningAgent): void {
 }
 
 /**
+ * The opt-in ceilings of `usage-guard.ts`: a warning at 80 % (steered into the running turn, steps only: a
+ * token warning comes with a `result`, when no turn is left to steer), the stop at 100 % the way the reaper
+ * stops a turn past its budget, with a cause that is not replayed.
+ */
+function guardUsage(agent: RunningAgent, trip: UsageTrip | null): void {
+  if (!trip || agent.terminationIntent || agent.switching) return;
+  const label = `[usage-guard] mission ${agent.missionId.slice(0, 8)} (${agent.agentName}) ${trip.kind} ${trip.used}/${trip.limit}`;
+  if (trip.verdict === 'warn') {
+    console.warn(`${label} -> warned`);
+    if (trip.kind === 'steps') {
+      void steerMission(agent.missionId, usageWarning(trip), { kind: 'system', from: 'orchestrator', mission_id: agent.missionId })
+        .catch((err: unknown) => console.warn(`[usage-guard] could not warn mission ${agent.missionId.slice(0, 8)}: ${(err as Error).message}`));
+    }
+    return;
+  }
+  console.warn(`${label} -> stop`);
+  agent.terminationIntent = trip.kind === 'steps' ? 'step_limit' : 'token_budget';
+  try { agent.handle.stop(); } catch { /* already dead */ }
+}
+
+/**
  * Tool uses an ACP agent asks about become an Allow/Deny card, like the ones
  * claude's `timon_ask` MCP raises: same requests, same auto-refusal on a
  * mission nobody watches. A developer-owned mission is allowed straight away,
@@ -9942,6 +9970,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // The General's (and workers') Claude Code helpers: Jobs panel sub-rows
   // (mission-helpers.ts), derived from the same stream at no token cost.
   noteHelperEvent(agent.missionId, type, stored);
+  // The opt-in ceiling on tool calls per turn (off at 0, so nothing happens by default).
+  if (type === 'assistant' || type === 'result') guardUsage(agent, noteSteps(agent.missionId, type, payload, settingNum('TIMON_MAX_STEPS_PER_TURN')));
   if (generalStore.isGeneralMission(agent.missionId)) noticeGeneralHelperOverruns(agent);
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
@@ -9990,6 +10020,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
       }
     }
     if (bookedUsage) {
+      // The opt-in token budget of the mission (off at 0).
+      guardUsage(agent, noteTokens(agent.missionId, bookedUsage, settingNum('TIMON_MISSION_TOKEN_BUDGET')));
       // attemptKey includes event id so an upsert replacement of (mission, turn_key)
       // still leaves each attempt distinct in the supervision inbox.
       observeAgentUsage({

@@ -239,6 +239,16 @@
       "description": "Standardmäßig 45 min. Eine laufende Runde wird als festgefahren gestoppt, sobald ihr Agent so lange nichts erzeugt hat – keine Ausgabe, kein Werkzeugfortschritt, kein Ereignis. Eine lange, weiterhin arbeitende Runde bleibt unberührt (siehe Rundenbudget unten). Zugleich die implizite Obergrenze für das automatische Zeitlimit einer Freigabe: Ein längeres wäre sinnlos.",
       "unit": "ms"
     },
+    "TIMON_MAX_STEPS_PER_TURN": {
+      "label": "Werkzeugaufrufe pro Runde (Grenze)",
+      "description": "0 schaltet sie aus (Standard). Obergrenze für die Werkzeugaufrufe, die eine Runde machen darf. Bei 80 % wird der Agent in seiner laufenden Runde gewarnt; an der Grenze wird die Mission mit der Ursache „Grenze für Werkzeugaufrufe erreicht“ gestoppt, und ihre Kanban-Aufgabe wird nicht automatisch wiederholt. Die Zählung beginnt mit jeder Runde neu.",
+      "unit": "Aufrufe"
+    },
+    "TIMON_MISSION_TOKEN_BUDGET": {
+      "label": "Token-Budget pro Mission",
+      "description": "0 schaltet es aus (Standard). Obergrenze für die Eingabe- und Ausgabe-Tokens, die eine Mission über alle ihre Runden verbrauchen darf. An der Grenze wird die Mission mit der Ursache „Token-Budget erreicht“ gestoppt, und ihre Kanban-Aufgabe wird nicht automatisch wiederholt. Zwischengespeicherte Eingabe wird nicht gesondert gezählt. Die Summe liegt im Arbeitsspeicher: Nach einem Neustart des Daemons beginnt sie wieder bei null.",
+      "unit": "Tokens"
+    },
     "TIMON_REAP_TURN_MAX_MS": {
       "label": "Rundenbudget",
       "description": "Standardmäßig 4 h, 0 schaltet es aus. Harte Obergrenze für die Dauer einer einzelnen Runde, selbst wenn sie noch arbeitet: Danach wird die Runde mit der Ursache „Rundenbudget erreicht“ gestoppt und nie als festgefahren gemeldet. Bei einer autonomen Mission zählen Runden, die ihre CLI selbst öffnet (nach Abschluss eines Hintergrundauftrags), als eine Runde ab dem Ende der letzten von Timon gestarteten Runde. Eine Runde, die auf eine menschliche Freigabekarte wartet, wird wie beim Beenden festgefahrener Runden verschont.",
