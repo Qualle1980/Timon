@@ -37,6 +37,7 @@ import { TIMON_HOME } from './paths.js';
 import { settingStr } from './settings.js';
 import { runVaultDupeWeek } from './vault-dupe-week.js';
 import { configuredVaultRoot } from './vault-root.js';
+import { studioUploadRunning } from './studio-hold.js';
 import { runNoteLinks, type NoteLinksReport } from './vault-note-links.js';
 import {
   readWorkdayEndContract,
@@ -129,6 +130,8 @@ export type WorkdayEndDeps = {
   listRunningMissions?: () => ReadonlyArray<{ id: string }>;
   /** Whether a listed mission still needs waiting; defaults to `missionNeedsWorkdayWait`. */
   missionNeedsWait?: (missionId: string) => boolean;
+  /** Whether a studio submit is still preparing or uploading; defaults to the studio's own flag. */
+  studioUploading?: () => boolean;
   startGuardTask?: (name: string) => Promise<{ ok: boolean; detail: string }>;
   runCliUpdateTask?: (
     name: string,
@@ -345,9 +348,14 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
     ?? (() => dbApi.listRunningMissions().map((m) => ({ id: m.id })));
   const needsWait = deps().missionNeedsWait ?? missionNeedsWorkdayWait;
   const waiting = () => list().filter((m) => needsWait(m.id));
+  // A studio submit that is still preparing or uploading may finish first; a job that computes at Kaggle holds nothing.
+  const studioUploading = deps().studioUploading ?? studioUploadRunning;
   const initial = waiting();
-  const total = initial.length;
-  patchStepCounts(run, 'missions', epoch, 0, total, total === 0 ? 'no running missions' : `waiting on ${total} mission(s)`);
+  // Asked again in every round: the General may hand a job in while this step already waits for its mission.
+  let studioSeen = studioUploading();
+  let total = initial.length + (studioSeen ? 1 : 0);
+  patchStepCounts(run, 'missions', epoch, 0, total, total === 0 ? 'no running missions'
+    : `waiting on ${initial.length} mission(s)${studioSeen ? ' and a studio upload' : ''}`);
   if (total === 0) {
     finishStep(run, 'missions', epoch, 'done', 'no running missions', { done: 0, total: 0 });
     return;
@@ -358,16 +366,22 @@ async function stepMissions(run: WorkdayRun, epoch: number, runDeadline: number)
     while (nowMs() < deadline) {
       if (stopped(run)) return 'cancelled' as const;
       const still = waiting().filter((m) => ids.has(m.id));
-      patchStepCounts(run, 'missions', epoch, total - still.length, total,
-        still.length ? `${still.length} still running` : 'missions finished');
-      if (still.length === 0) return 'done' as const;
+      const uploading = studioUploading();
+      if (uploading && !studioSeen) {
+        studioSeen = true;
+        total += 1;
+      }
+      const left = still.length + (uploading ? 1 : 0);
+      patchStepCounts(run, 'missions', epoch, total - left, total,
+        left ? `${left} still running` : 'missions finished');
+      if (left === 0) return 'done' as const;
       await sleep(Math.min(1_000, Math.max(50, deadline - nowMs())));
     }
     return 'timeout' as const;
   });
   if (stopped(run)) return;
   if (outcome.timedOut || outcome.value === 'timeout') {
-    const still = waiting().filter((m) => ids.has(m.id)).length;
+    const still = waiting().filter((m) => ids.has(m.id)).length + (studioSeen && studioUploading() ? 1 : 0);
     finishStep(run, 'missions', epoch, 'timeout',
       `${still} mission(s) still running after the limit; left as they are`,
       { done: total - still, total });

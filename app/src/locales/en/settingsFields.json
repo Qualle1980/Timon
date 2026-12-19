@@ -722,6 +722,19 @@
       "label": "Allow remote access over HTTP",
       "description": "Local development only: without HTTPS, the remote token travels in the clear. Applied when the app restarts. An app served by Docker Compose ignores this setting: it reads TIMON_ALLOW_HTTP from its .env."
     },
+    "STUDIO_DIR": {
+      "label": "Video studio folder",
+      "description": "Folder of the video studio (it holds ablauf/studio.mjs). The General's studio_job tool starts only that program. Empty = not set up. Needs the video-factory module."
+    },
+    "STUDIO_NODE": {
+      "label": "Node program for the video studio",
+      "description": "Empty = the program that runs the daemon. The studio needs Node 24 or newer."
+    },
+    "STUDIO_RESUME_MINUTES": {
+      "label": "Video studio: look at open jobs every",
+      "description": "Open studio jobs go on (fetch, cut, check) after a start and then at this interval. Nothing runs while no job is open.",
+      "unit": "min"
+    },
     "VF_DB_PATH": {
       "label": "video-factory database",
       "description": "Empty disables the Video Factory connection."

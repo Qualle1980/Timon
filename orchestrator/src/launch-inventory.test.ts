@@ -137,6 +137,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/host/windows-bundle.ts': 'S', // the daemon's own git (bundle create/verify/fetch) with the neutral -c, never mission code
   'src/host/windows-landing.ts': 'S', // the daemon's own git (fetch/update-ref/merge) with the neutral -c, never mission code
   'src/host/windows-acceptance-live.ts': 'S', // the operator's acceptance: the hull with fixed arguments, canary commands it writes itself
+  'src/plugins-bundled/video-factory/studio-process.ts': 'S', // the video studio's fixed program (studio.mjs) with a fixed command list, no shell, never mission code
   'src/host/maintenance.ts': 'O', // person-only: schtasks /Run and the owner's configured publish/merge argv; never a mission
   'src/workday-end-tasks.ts': 'O', // person-only: a read-only Get-ScheduledTask query and the owner's configured scheduled task, fixed arguments; never a mission
 

@@ -502,6 +502,79 @@ test('missions step with only an idle General finishes at once', async () => {
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish');
 });
 
+function studioDeps(studioUploading: () => boolean): void {
+  setWorkdayEndDepsForTest({
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    listRunningMissions: () => [],
+    missionNeedsWait: () => false,
+    studioUploading,
+    startGuardTask: async () => ({ ok: true, detail: 'started' }),
+    runJudge: async () => ({ detail: 'ok', done: 0, total: 0 }),
+    runCleanup: async () => ({ detail: 'ok' }),
+    runCliUpdateTask: async () => ({ ok: true, detail: 'ok', timedOut: false }),
+    runBackup: async () => {
+      const out = join(process.env.TIMON_HOME!, 'backups', 'studio-g.tar.gz');
+      mkdirSync(join(process.env.TIMON_HOME!, 'backups'), { recursive: true });
+      writeFileSync(out, 'x');
+      return { out, bytes: 1 };
+    },
+    evaluationOn: () => true,
+    judgeOn: () => true,
+    advanceBackupNextRun: () => undefined,
+  });
+}
+
+test('missions step lets a running studio upload finish first', async () => {
+  let uploading = true;
+  studioDeps(() => uploading);
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  let polls = 0;
+  await waitUntil(() => {
+    polls += 1;
+    if (polls > 3) uploading = false;
+    return latestWorkdayRun()?.steps.find((s) => s.id === 'missions')?.state === 'done';
+  }, 'the missions step ends once the upload is over');
+  assert.ok(polls > 3, 'it waited while the upload ran');
+  const missions = latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!;
+  assert.deepEqual([missions.done, missions.total], [1, 1]);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish the run');
+});
+
+test('missions step waits for a studio upload that a running mission starts after the step began', async () => {
+  let missionRuns = true;
+  let uploading = false;
+  withDeps({
+    listRunningMissions: () => (missionRuns ? [{ id: 'general-1' }] : []),
+    missionNeedsWait: () => true,
+    studioUploading: () => uploading,
+  });
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  const missions = () => latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!;
+  // The General hands the job in and ends its turn while the upload is still on.
+  uploading = true;
+  missionRuns = false;
+  let polls = 0;
+  let endedDuringUpload = false;
+  await waitUntil(() => {
+    polls += 1;
+    if (uploading && missions().state === 'done') endedDuringUpload = true;
+    if (polls > 6) uploading = false;
+    return missions().state === 'done';
+  }, 'the missions step ends once the late upload is over');
+  assert.equal(endedDuringUpload, false, 'the step must not end while the upload runs');
+  assert.deepEqual([missions().done, missions().total], [2, 2]);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish the run');
+});
+
+test('missions step does not wait for a studio job that computes at Kaggle (no upload running)', async () => {
+  studioDeps(() => false);
+  assert.equal((await startWorkdayEnd({ probe: true })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.steps.find((s) => s.id === 'missions')?.state === 'done', 'missions done at once');
+  assert.equal(latestWorkdayRun()!.steps.find((s) => s.id === 'missions')!.total, 0);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'finish');
+});
+
 test('contract file is written under TIMON_HOME/tmp', async () => {
   assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
   assert.equal(existsSync(workdayEndContractPath()), true);
