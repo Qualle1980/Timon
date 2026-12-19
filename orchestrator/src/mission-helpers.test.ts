@@ -7,6 +7,7 @@ import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  backgroundHelperCount,
   clearAllMissionHelpers,
   clearMissionHelpers,
   GENERAL_HELPER_NOTICE_DEFAULT_MS,
@@ -180,6 +181,18 @@ test('result clears foreground helpers and leaves background ones', () => {
   }, T0 + 1);
   emit('result', { subtype: 'success', is_error: false }, T0 + 2);
   assert.deepEqual(missionHelpers(MID).map((h) => h.task_id), ['bg']);
+});
+
+test('backgroundHelperCount counts only background helpers still running', () => {
+  assert.equal(backgroundHelperCount(MID), 0);
+  emit('system', { subtype: 'task_started', task_id: 'a', description: 'one', is_backgrounded: true }, T0);
+  emit('system', { subtype: 'task_started', task_id: 'b', description: 'two', is_backgrounded: true }, T0);
+  emit('system', { subtype: 'task_started', task_id: 'f', description: 'fg', is_backgrounded: false }, T0);
+  assert.equal(backgroundHelperCount(MID), 2);
+  emit('system', { subtype: 'task_notification', task_id: 'a', status: 'completed' }, T0 + 1);
+  assert.equal(backgroundHelperCount(MID), 1);
+  emit('system', { subtype: 'task_notification', task_id: 'b', status: 'failed' }, T0 + 2);
+  assert.equal(backgroundHelperCount(MID), 0);
 });
 
 test('clearMissionHelpers drops everything; API fields are empty when not alive', () => {

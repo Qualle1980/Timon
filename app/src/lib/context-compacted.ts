@@ -8,7 +8,7 @@ import { formatTokens } from './agent-injections';
 /** The thread event of an in-place compaction (daemon contract: do not rename). */
 export const CONTEXT_COMPACTED_EVENT = 'context_compacted';
 
-export type ContextCompactedReason = 'handoff_threshold' | 'auto_compact' | 'person';
+export type ContextCompactedReason = 'handoff_threshold' | 'new_project' | 'auto_compact' | 'person';
 
 export type ContextCompactedPayload = {
   reason: ContextCompactedReason;
@@ -17,7 +17,7 @@ export type ContextCompactedPayload = {
   handoff: string | null;
 };
 
-const REASONS: ReadonlySet<string> = new Set(['handoff_threshold', 'auto_compact', 'person']);
+const REASONS: ReadonlySet<string> = new Set(['handoff_threshold', 'new_project', 'auto_compact', 'person']);
 
 /** The payload of a `context_compacted` event, or null when it is not one. */
 export function parseContextCompacted(payload: unknown): ContextCompactedPayload | null {

@@ -174,7 +174,7 @@ import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
 import {
   clearMissionHelpers, generalHelperNoticeMs, helperOverrunNoticeText, helpersDueForNotice,
-  markHelperNoticed, missionHelpers, noteHelperEvent,
+  backgroundHelperCount, markHelperNoticed, missionHelpers, noteHelperEvent,
 } from './mission-helpers.js';
 import {
   compactBoundaryOf, compactedKickoff, contextTokensOfAssistant, freshSessionKickoff, generalCompactInstruction,
@@ -187,8 +187,8 @@ import {
   type HandoffEvent, type HandoffPhase, type HandoffRequestInput,
 } from './general-handoff.js';
 import {
-  freshOnProjectDue, generalFreshOnProjectMinTokens, idleFreshOnProjectDue, markProjectFreshFired,
-  notePendingFreshOnProject, peekPendingFreshOnProject, projectFreshAlreadyFired, takePendingFreshOnProject,
+  freshOnProjectDue, freshOnProjectHeldBack, generalFreshOnProjectMinTokens, idleFreshOnProjectDue, markProjectFreshFired,
+  notePendingFreshOnProject, peekPendingFreshOnProject, pendingFreshOnProjectSince, projectFreshAlreadyFired, takePendingFreshOnProject,
 } from './general-fresh-on-project.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
 import { assertSpawnPinned, buildSealedSpawn } from './backends/sealed-spawn.js';
@@ -4814,6 +4814,8 @@ async function compactGeneralInPlace(live: RunningAgent, handoffPath: string, op
   readonly requestId?: string;
   readonly facts?: string | null;
   readonly lateMessages?: readonly string[];
+  /** Why the handoff was asked; the thread event names it. */
+  readonly reason?: 'handoff_threshold' | 'new_project';
 }): Promise<'compacted' | 'busy' | 'refused' | 'failed'> {
   const missionId = live.missionId;
   if (opts.requestId !== undefined && freshSessionRequests.has(opts.requestId)) return 'refused';
@@ -4829,7 +4831,8 @@ async function compactGeneralInPlace(live: RunningAgent, handoffPath: string, op
   if (!taken) return 'busy';
   if (opts.requestId !== undefined) freshSessionRequests.add(opts.requestId);
   clearHandoffTimer(live);
-  live.compacting = { reason: 'handoff_threshold' };
+  const reason = opts.reason ?? 'handoff_threshold';
+  live.compacting = { reason };
   const before = live.contextTokens ?? null;
   const seen: { boundary: ReturnType<typeof compactBoundaryOf> } = { boundary: null };
   let settle!: (outcome: { error: string } | { ok: true }) => void;
@@ -4868,7 +4871,7 @@ async function compactGeneralInPlace(live: RunningAgent, handoffPath: string, op
     const outcome = await ended;
     if ('error' in outcome) {
       recordHandoffEvent(missionId, 'context_compact_failed', {
-        reason: 'handoff_threshold', error: outcome.error, handoff: handoffPath,
+        reason, error: outcome.error, handoff: handoffPath,
         ...(opts.requestId !== undefined ? { request_id: opts.requestId } : {}),
       });
       console.warn(`[context] mission ${missionId.slice(0, 8)}: in-place compaction failed (${outcome.error}); the CLI's compaction stays the safety net`);
@@ -4876,7 +4879,7 @@ async function compactGeneralInPlace(live: RunningAgent, handoffPath: string, op
     }
     const after = seen.boundary?.postTokens ?? null;
     recordContextCompacted(missionId, {
-      reason: 'handoff_threshold', before_tokens: seen.boundary?.preTokens ?? before ?? 0, after_tokens: after, handoff: handoffPath,
+      reason, before_tokens: seen.boundary?.preTokens ?? before ?? 0, after_tokens: after, handoff: handoffPath,
     });
     resetContextMeasure(live, after);
     live.handoff = undefined;
@@ -5073,7 +5076,7 @@ function stepGeneralHandoff(
       ? startFreshGeneralSession(agent, check.path, {
         reason: freshReason, requestId: h.requestId, bytes: check.bytes, facts, lateMessages: h.lateMessages,
       })
-      : compactGeneralInPlace(agent, check.path, { requestId: h.requestId, facts, lateMessages: h.lateMessages });
+      : compactGeneralInPlace(agent, check.path, { requestId: h.requestId, facts, lateMessages: h.lateMessages, reason: h.reason });
     void next.then((outcome) => {
       // A turn began in between (a message queued at that very moment): the request stays open and
       // the next clean end of turn checks the handoff again.
@@ -5098,7 +5101,15 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
     const limit = generalContextWindowTokens();
     const pct = generalHandoffThresholdPct();
     const pendingProject = peekPendingFreshOnProject(agent.missionId);
-    if (pendingProject) {
+    // The handoff stops what the General runs: while background helpers (Agent tool subagents) are
+    // still running, the request stays queued for the next clean end of turn (at most 45 minutes,
+    // so a lost end notification cannot hold it for ever). The threshold handoff below is unchanged.
+    const heldBack = pendingProject !== null && freshOnProjectHeldBack({
+      pendingSince: pendingFreshOnProjectSince(agent.missionId),
+      now: Date.now(),
+      backgroundHelpers: backgroundHelperCount(agent.missionId),
+    });
+    if (pendingProject && !heldBack) {
       takePendingFreshOnProject(agent.missionId);
       const min = generalFreshOnProjectMinTokens();
       if (typeof agent.contextTokens === 'number' && freshOnProjectDue({

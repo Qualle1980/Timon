@@ -86,3 +86,7 @@ test('after verified → compacted the handoff state is cleared', () => {
   const idle = { lastContextTokens: 10 };
   assert.equal(liveStatsAfterContextCompacted(idle, null), idle);
 });
+
+test('a new-project handoff keeps its own reason instead of becoming an automatic compaction', () => {
+  assert.equal(parseContextCompacted({ reason: 'new_project', before_tokens: 90_000, after_tokens: 9_000, handoff: 'h.md' })?.reason, 'new_project');
+});
