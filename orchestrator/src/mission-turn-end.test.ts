@@ -267,3 +267,55 @@ test('L13-1: mission_wait returns at once when the worker waits on a permission 
   assert.equal(polls, 1, 'wrong variant: it keeps polling while the request runs out');
   assert.ok(Date.now() - started < 1000);
 });
+
+
+// --- `mission_wait` consumes the return it already read (issue #428) --------
+
+async function getAs(path: string, missionId: string): Promise<{ status: number; body: MissionView }> {
+  const app = express();
+  app.use((req, _res, next) => {
+    req.auth = { kind: 'api-token', user: null, isSuperadmin: true, permissions: ['*'], missionId } as RequestAuth;
+    next();
+  });
+  app.use(express.json());
+  registerRoutes(app);
+  const server = app.listen(0);
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}${path}`);
+    return { status: r.status, body: (await r.json()) as MissionView };
+  } finally {
+    server.close();
+  }
+}
+
+function childWithReturn(parent: string): { child: string; messageId: string } {
+  const child = mission();
+  dbApi.setMissionLineage(child, { parentMissionId: parent, parentAgent: 'timon.coder', taskId: null });
+  const row = dbApi.enqueueMessage({ id: randomUUID(), fromMission: child, fromAgent: 'timon.helper',
+    toAgent: 'timon.coder', toMission: parent, kind: 'notification',
+    payload: JSON.stringify({ kind: 'mission_complete', mission_id: child, status: 'completed' }) });
+  return { child, messageId: row.id };
+}
+
+test('the waiting parent reading a finished turn marks the return as picked', async () => {
+  const parent = mission();
+  const { child, messageId } = childWithReturn(parent);
+  // Turn still open: nothing is read yet.
+  assert.equal((await getAs(`/api/missions/${child}?view=status`, parent)).status, 200);
+  assert.equal(dbApi.getMessage(messageId)?.status, 'pending');
+
+  dbApi.insertEvent(child, 'result', { subtype: 'success' });
+  await getAs(`/api/missions/${child}?view=status`, parent);
+  assert.equal(dbApi.getMessage(messageId)?.status, 'picked');
+});
+
+test('a reader that is not the waiting parent leaves the return pending', async () => {
+  const parent = mission();
+  const { child, messageId } = childWithReturn(parent);
+  dbApi.insertEvent(child, 'result', { subtype: 'success' });
+  await getAs(`/api/missions/${child}?view=status`, mission());
+  await get(`/api/missions/${child}?view=status`);
+  assert.equal(dbApi.getMessage(messageId)?.status, 'pending');
+});
