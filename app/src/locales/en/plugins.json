@@ -168,6 +168,10 @@
         "label": "State of Timon",
         "description": "Checks every few minutes whether everything behind the scenes still works (restarts, space, backups, sign-ins) and says so in plain words. It repairs nothing by itself."
       },
+      "@timon/mail": {
+        "label": "Mail",
+        "description": "Reads your Hotmail, Gmail and contact mailboxes, read only, sorts what matters from the rest, and shows it on one page and in the morning briefing. It sends, deletes and moves nothing."
+      },
       "@timon/jobs": {
         "label": "Jobs",
         "description": "A daily search of three free job boards for the jobs that fit your profile, scored against your own facts, with a line in the morning briefing."

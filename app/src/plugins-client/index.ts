@@ -45,6 +45,7 @@ import { machinesClient } from './machines';
 import { telemetryClient } from './telemetry';
 import { updatesClient } from './updates';
 import { jobsClient } from './jobs';
+import { mailClient } from './mail';
 
 export const BUNDLED_CLIENT_PLUGINS: readonly BundledClientPlugin[] = [
   uiThemeClient,
@@ -85,4 +86,5 @@ export const BUNDLED_CLIENT_PLUGINS: readonly BundledClientPlugin[] = [
   telemetryClient,
   updatesClient,
   jobsClient,
+  mailClient,
 ];

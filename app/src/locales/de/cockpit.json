@@ -205,6 +205,7 @@
         "unsaved": "Noch nicht gesichert",
         "news": "Nützliche Neuerungen",
         "jobs": "Passende Stellen",
+        "mail": "Post",
         "workday": "Feierabend",
         "toDelete": "Soll das weg?"
       },
@@ -227,6 +228,10 @@
         "unsavedUnreadable": "{slug}: konnte nicht gelesen werden",
         "newsProposal": "{title} ({repo} {tag}, Aufwand {effort}): {why}",
         "jobMatch": "{title} ({company}), {score} Punkte: {fit}",
+        "mailAccount": "{account}: {recent, plural, =0 {nichts Neues} one {# neue} other {# neue}} in den letzten 24 Stunden, {important, plural, =0 {keine wichtige} one {# wichtige} other {# wichtige}}",
+        "mailAccountProblem": "{account}: {state}",
+        "mailImportant": "{account}: {subject} ({from}){summary}",
+        "mailUnrated": "{count, plural, one {# Nachricht ist} other {# Nachrichten sind}} noch nicht bewertet.",
         "jobNoFirm": "Firma nicht genannt",
         "jobNone": {
           "none": "Heute nichts, das passt.",
@@ -270,6 +275,7 @@
         "toDelete": "{count, plural, one {# Sache wartet} other {# Sachen warten}} aufs Löschen, steht auf der Karte.",
         "news": "{count, plural, one {Es gibt # Neuigkeit.} other {Es gibt # Neuigkeiten.}}",
         "jobs": "{count, plural, one {Eine Stelle passt zu dir.} other {# Stellen passen zu dir.}}",
+        "mail": "{count, plural, one {Eine wichtige E-Mail.} other {# wichtige E-Mails.}}",
         "dreams": "{count, plural, one {# neue Idee} other {# neue Ideen}} von heute Nacht.",
         "backupFailed": "Achtung: die Sicherung ist fehlgeschlagen.",
         "nothingOpen": "Sonst ist nichts offen."
