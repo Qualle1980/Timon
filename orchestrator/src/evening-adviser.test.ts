@@ -241,12 +241,15 @@ test('a rejected safeguard change is dropped and a delicate proposal carries its
   assert.equal(result.result!.askedEntries[0]!.proposalId, asked);
   assert.equal(dbApi.getProposal(asked)!.text_de, 'Versionshinweise automatisch ver\u00f6ffentlichen.');
   assert.equal(A.proposalAdviserReasonDe(asked), 'Die Ver\u00f6ffentlichung ist extern.');
+  assert.equal(A.proposalAdviserReason(asked), 'publishes externally');
+  assert.equal(A.proposalAdviserReason(dropped), null);
 });
 
 test('a proposal waiting from an older adviser run gets German text and a fresh decision', async () => {
   const id = propose('Publish release notes automatically.');
   await evening(() => ({ decision: 'ask', reason: 'publishes externally' }));
   assert.equal(A.proposalAdviserReasonDe(id), null);
+  assert.equal(A.proposalAdviserReason(id), 'publishes externally', 'an ask without German wording still says why');
   clock += DAY;
   await evening(() => ({
     decision: 'ask', reason: 'publishes externally',

@@ -10,7 +10,7 @@ import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import { AGENT_DOC_MAX_BYTES, canonicalAgentName, deleteDoc, deleteMemory, getAgent, listDocs, listMemory, loadConfig, projectFromCwd, readDoc, readMemory, writeDoc, writeMemory } from '../../agent.js';
 import { dbApi } from '../../db.js';
-import { adviserConfigured, lastAdviserRunAt, listAdoptedByAdviser, proposalAdviserReasonDe, proposalAdviserView } from '../../evening-adviser.js';
+import { adviserConfigured, lastAdviserRunAt, listAdoptedByAdviser, proposalAdviserReason, proposalAdviserReasonDe, proposalAdviserView } from '../../evening-adviser.js';
 import { delegatingAgent, delegationRefusal, tokenMission } from '../../delegation-guard.js';
 import {
   forbidden,
@@ -306,6 +306,7 @@ export function registerRoutes(app: Router): void {
         proposals: overview.proposals.map((p) => ({
           ...p,
           textDe: proposals.getProposal(p.id)?.text_de ?? null,
+          adviserReason: proposalAdviserReason(p.id),
           adviserReasonDe: proposalAdviserReasonDe(p.id),
         })),
       });

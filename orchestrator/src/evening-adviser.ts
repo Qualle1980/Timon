@@ -190,6 +190,12 @@ export function proposalAdviserView(p: MemoryProposalRow, now: number = Date.now
   return overdue(p.created_at, now) ? null : 'waiting';
 }
 
+/** Why the adviser handed this proposal to the person, in English; null when it did not, or gave no reason. */
+export function proposalAdviserReason(id: number): string | null {
+  const last = latestDecision.get('rule', String(id)) as { decision: string; reason: string } | undefined;
+  return last?.decision === 'ask' && !forcedAsk(last) ? last.reason || null : null;
+}
+
 export function proposalAdviserReasonDe(id: number): string | null {
   const last = latestDecision.get('rule', String(id)) as { decision: string; reason: string; reason_de: string | null } | undefined;
   return last?.decision === 'ask' && !forcedAsk(last) ? last.reason_de : null;
