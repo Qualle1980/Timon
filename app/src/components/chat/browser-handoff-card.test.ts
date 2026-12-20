@@ -17,7 +17,9 @@ const handoff = (over: Partial<BrowserHandoffView> = {}): BrowserHandoffView => 
 });
 
 test('only a well formed event becomes a card, and an outcome is final', () => {
-  assert.deepEqual(parseBrowserHandoff({ ...handoff(), url: 'https://shop.example/?token=x' }), handoff(), 'an address is not taken over');
+  // One object: each call reads the clock, and two reads may fall into different milliseconds.
+  const sent = handoff();
+  assert.deepEqual(parseBrowserHandoff({ ...sent, url: 'https://shop.example/?token=x' }), sent, 'an address is not taken over');
   assert.equal(parseBrowserHandoff({ ...handoff(), reason: 'one\ntwo' }), null);
   assert.equal(parseBrowserHandoff({ ...handoff(), kind: 'other' }), null);
   assert.equal(parseBrowserHandoffResolution({ id: 'h1', status: 'pending' }), null);
