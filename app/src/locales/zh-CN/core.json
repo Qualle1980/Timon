@@ -4192,7 +4192,19 @@
     "forked": "已创建分叉",
     "forkFailed": "无法分叉此任务会话",
     "forkedFrom": "分叉自“{title}”",
-    "forkedFromHidden": "分叉自另一个对话"
+    "forkedFromHidden": "分叉自另一个对话",
+    "chatProject": "此聊天的项目",
+    "noProject": "无项目",
+    "projectOfNewChat": "发送第一条消息后，此聊天将归入 {project}",
+    "projectLinked": "聊天已归入 {project}",
+    "projectUnlinked": "聊天已移出 {project}",
+    "projectChangeFailed": "此聊天的项目未更改：{error}",
+    "projectScope": "{project} 的聊天",
+    "showAllChats": "所有聊天",
+    "showProjectChats": "仅 {project}",
+    "noProjectChats": "此项目还没有聊天。",
+    "automaticChats": "自动启动",
+    "alsoIn": "也属于 {projects}"
   },
   "setupChat": {
     "escape": {

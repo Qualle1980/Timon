@@ -4125,7 +4125,19 @@
     "forked": "Bifurcação criada",
     "forkFailed": "Não foi possível bifurcar a missão",
     "forkedFrom": "Bifurcada de “{title}”",
-    "forkedFromHidden": "Bifurcada de outra conversa"
+    "forkedFromHidden": "Bifurcada de outra conversa",
+    "chatProject": "Projeto deste chat",
+    "noProject": "Sem projeto",
+    "projectOfNewChat": "Sua primeira mensagem coloca este chat em {project}",
+    "projectLinked": "Chat colocado em {project}",
+    "projectUnlinked": "Chat retirado de {project}",
+    "projectChangeFailed": "O projeto deste chat não foi alterado: {error}",
+    "projectScope": "Chats de {project}",
+    "showAllChats": "Todos os chats",
+    "showProjectChats": "Somente {project}",
+    "noProjectChats": "Ainda não há chat neste projeto.",
+    "automaticChats": "Iniciados automaticamente",
+    "alsoIn": "Também em {projects}"
   },
   "setupChat": {
     "escape": {

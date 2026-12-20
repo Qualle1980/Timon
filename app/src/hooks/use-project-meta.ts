@@ -3,12 +3,14 @@
 import { useEffect, useState } from 'react';
 import { sharedGet } from '@/lib/shared-read';
 
-const CHANGED = 'timon:projects-changed';
+/** Fired on `window` when a project, or which chats belong to one, changed. */
+export const PROJECTS_CHANGED_EVENT = 'timon:projects-changed';
 
 /** Tells every mounted reader that a project's name, colour or logo changed
- *  (the project's window, opened from a chat, renames the pill it came from). */
+ *  (the project's window, opened from a chat, renames the pill it came from), or the
+ *  chats filed under it: the chat list reads its rows again. */
 export function announceProjectsChanged(): void {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CHANGED));
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT));
 }
 
 export type ProjectMeta = {
@@ -28,8 +30,8 @@ export function useProjectMeta(): Map<string, ProjectMeta> {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const again = () => setRound((n) => n + 1);
-    window.addEventListener(CHANGED, again);
-    return () => window.removeEventListener(CHANGED, again);
+    window.addEventListener(PROJECTS_CHANGED_EVENT, again);
+    return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, again);
   }, []);
   useEffect(() => {
     let off = false;

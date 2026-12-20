@@ -877,6 +877,10 @@
     "path_delete_invalid": "Diese Löschanfrage ist ungültig: {detail}",
     "path_delete_failed": "Das Löschen konnte nicht vorbereitet werden.",
     "project_delete_invalid": "Diese Anfrage zum Entfernen von Projekten ist ungültig.",
+    "project_link_invalid": "Diese Anfrage zum Zuordnen eines Chats ist ungültig.",
+    "project_unknown": "Das Projekt „{project}“ gibt es nicht.",
+    "project_chats_invalid": "Diese Anfrage nach den Chats eines Projekts ist ungültig.",
+    "not_a_conversation": "Nur ein Gespräch mit dem Hauptagenten kann einem Projekt zugeordnet werden.",
     "project_delete_failed": "Das Entfernen der Projekte konnte nicht vorbereitet werden.",
     "own_scratch_list_failed": "Die Resteliste konnte nicht erstellt werden.",
     "own_scratch_notice_not_found": "Kein Rest-Hinweis zum Weglegen."
