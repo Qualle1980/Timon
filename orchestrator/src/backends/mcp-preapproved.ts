@@ -142,6 +142,8 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__project_link_chat',
   // Reads the titles and dates of the project's chats with the person.
   'mcp__timon__project_chats',
+  // The card in the chat is the question: only the person opens it, and nothing runs until they do.
+  'mcp__timon__browser_handoff',
   // Narrated WAV files into a project: no card, it costs a few seconds of the owner's free Gemini quota
   // and only adds files where the route allows (`speech-files-routes.ts`).
   'mcp__timon__speech_files',

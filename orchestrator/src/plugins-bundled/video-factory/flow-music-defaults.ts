@@ -3,6 +3,7 @@
  * Kept apart from `flow-music.ts` so that the driver itself needs no database.
  */
 import { join } from 'node:path';
+import { heldBrowserHandoff } from '../../browser-handoffs.js';
 import { createBrowserProfile, listBrowserProfiles, type BrowserProfile } from '../../browser-profiles.js';
 import { dbApi } from '../../db.js';
 import { mainAgentName } from '../../main-agent.js';
@@ -70,7 +71,7 @@ export function defaultFlowDeps(studioDir: () => string): FlowDeps {
     settings: () => ({ enabled: settingBool(FLOW_MUSIC_ENABLED_SETTING), voice: settingStr(FLOW_MUSIC_VOICE_SETTING).trim(), maxPerDay: settingInt(FLOW_MUSIC_MAX_SETTING) }),
     profile: () => flowMusicProfile(),
     call: callNativeBrowser,
-    inUse: profileInUseByPerson,
+    inUse: (profileId) => profileInUseByPerson(profileId) || heldBrowserHandoff(profileId) !== null,
     general: () => mainAgentName(),
     tell: tellGeneral,
     workdayHeld: () => isWorkdayEndDispatchHeld(),

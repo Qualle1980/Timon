@@ -5,6 +5,7 @@
  *
  * Display only: no delivery, launch or decision ever reads it.
  */
+import { missionsWaitingInBrowser } from './browser-handoffs.js';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
 import { isGeneralConversation } from './general-conversation.js';
@@ -50,7 +51,7 @@ export function projectNotices(ownerUserId: string): ProjectNotice[] {
     return found;
   };
   for (const project of dbApi.listUnseenProjects(ownerUserId)) entry(project).new = true;
-  for (const id of missionsWaitingForPerson()) {
+  for (const id of [...missionsWaitingForPerson(), ...missionsWaitingInBrowser(ownerUserId)]) {
     if (dbApi.getMission(id)?.owner_user_id !== ownerUserId) continue;
     for (const project of projectsOfMission(id)) entry(project).waiting = true;
   }
@@ -68,7 +69,7 @@ export function watchProjectNotices(): () => void {
     try {
       if (ev.kind === 'turn_complete') {
         if (ev.outcome !== 'cancelled' && isGeneralConversation(ev.missionId)) noteDelivered(ev.missionId, null);
-      } else if (ev.kind === 'event' && ev.type.startsWith('permission_')) {
+      } else if (ev.kind === 'event' && (ev.type.startsWith('permission_') || ev.type.startsWith('browser_handoff'))) {
         const owner = dbApi.getMission(ev.missionId)?.owner_user_id ?? null;
         for (const project of projectsOfMission(ev.missionId)) changed(owner, project);
       }

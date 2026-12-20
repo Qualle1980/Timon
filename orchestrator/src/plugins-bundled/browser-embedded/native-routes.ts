@@ -19,6 +19,9 @@ import { noteCollectedBrowserRecording, saveBrowserRecording, stopBrowserRecordi
 import { annotationStateOf, picksOf, saveBrowserAnnotations, type BrowserAnnotationOrigin } from '../../browser-annotations.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
 import { browserUnavailableRefusal } from '../../built-in-browser.js';
+import { privateLogUntil, renewBrowserHandoffHold } from '../../browser-handoffs.js';
+import { withoutPrivateLog } from './handoff-page.js';
+import { admitAgent, refuseAgentDuringHandoff, registerBrowserHandoffRoutes, type BrowserHandoffSeams } from './handoff-routes.js';
 
 // `annotateHighlight` shows a stored selector again: a rectangle comes back, never the page's words.
 // `annotateUnpin` drops the desktop bubble's pins of annotations sent or deleted elsewhere (TODO #481).
@@ -97,6 +100,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
   detectChrome?: () => ChromeDetection;
   /** Why no provider answers, coded: the server's browser host, or the desktop app (`built-in-browser.ts`). */
   unavailable?: () => Promise<ApiErrorBody>;
+  handoff?: BrowserHandoffSeams;
 } = {}): void {
   const call = deps.call ?? callNativeBrowser;
   const unavailable = deps.unavailable ?? (() => browserUnavailableRefusal());
@@ -126,7 +130,26 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     }
     return { id: `user:${viewerFromRequest(req)?.id ?? 'operator'}:${clientId}`, kind: 'human' };
   };
+  /**
+   * Every command passes here. While the profile is handed to the person (`browser-handoffs.ts`)
+   * an agent gets nothing of it, whatever the command: reads, dialog answers and media return before
+   * the queue, so the check comes first, again when a queued command's turn comes, and once more on
+   * the answer, for what was under way when the person opened the page. Only a person's session is
+   * let through: the daemon token is held by agents too.
+   */
   const runCommand = async (req: Request, profile: BrowserProfile): Promise<unknown> => {
+    if (isPersonAuth(req.auth)) {
+      renewBrowserHandoffHold(profile.id);
+      return runAdmitted(req, profile, () => {});
+    }
+    const guard = () => refuseAgentDuringHandoff(profile.id, req.auth?.missionId);
+    guard();
+    await admitAgent(profile.id, guard, serial, call);
+    const result = await runAdmitted(req, profile, guard);
+    guard();
+    return withoutPrivateLog(String(req.body?.action), result, profile.id, privateLogUntil(profile.id), call);
+  };
+  const runAdmitted = async (req: Request, profile: BrowserProfile, guard: () => void): Promise<unknown> => {
     const action = req.body?.action;
     if (typeof action !== 'string' || !commands.has(action)) throw new NativeBrowserError(apiError('browser_command_unknown', 'Unknown browser command.'));
     if (req.auth?.kind === 'api-token' && humanOnly.has(action)) {
@@ -179,6 +202,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
       return result;
     }
     return serial(profile.id, async () => {
+      guard();
       if (action === 'releaseControl') {
         controls.release(profile.id, actor!);
         await call(profile.id, { action: 'revokePresentation' });
@@ -249,6 +273,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     const origin: BrowserAnnotationOrigin = { kind: 'user', id: profile.owner_user_id };
     saveBrowserAnnotations(profile, picks, origin);
   };
+  registerBrowserHandoffRoutes(app, { missionProfile, serial, call, ...deps.handoff });
   const handle = (operation: (req: Request) => unknown | Promise<unknown>) => async (req: Request, res: import('express').Response) => {
     if (!requireAuth(req, res)) return;
     res.setHeader('Cache-Control', 'no-store');

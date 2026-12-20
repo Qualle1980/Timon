@@ -151,6 +151,25 @@ export const tools = [
     },
   },
   {
+    name: 'browser_handoff',
+    title: 'Hand the browser to the person',
+    description: 'General only. Asks the person into YOUR built-in browser for something only they may do. One card in this chat; they open the page, do it and click Done. '
+      + 'Call it as soon as a page wants a sign-in (Google, a payment service, any account): do not type or fill a password yourself, and never ask for one in the chat. '
+      + 'Open the page first, then call this without url; give url only for a page that is not open yet. '
+      + 'kind sign_in (default) reloads the page before they type; kind confirm leaves it as it is (a button to press, a half filled form). '
+      + 'Your browser commands are refused until they are done: end your turn, HANDOFF-DONE wakes you in this chat with the page still open. withdraw: true takes a waiting card back.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', minLength: 1, maxLength: 200, description: 'One short line in the person\'s language: what they must do and why, e.g. "Please sign in to Google again, the session has expired."' },
+        url: { type: 'string', maxLength: 16384, description: 'http(s) address, only when the page is not open yet.' },
+        kind: { type: 'string', enum: ['sign_in', 'confirm'], default: 'sign_in' },
+        withdraw: { type: 'boolean', default: false },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'general_plan_submit',
     title: 'Submit a General plan',
     description:
@@ -286,7 +305,7 @@ export const GENERAL_READ_TOOLS = Object.freeze([
 export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
 // The General's final word on a review (accept or send back, with its reason on record).
 export const REVIEW_TOOLS = Object.freeze(['review_decide']);
-export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'project_link_chat', 'project_chats', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'project_link_chat', 'project_chats', 'browser_handoff', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -307,7 +326,7 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze([
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'project_link_chat', 'project_chats', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'project_link_chat', 'project_chats', 'browser_handoff', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the
@@ -332,6 +351,9 @@ export const handlers = {
   },
   async project_link_chat(args, { call }) {
     return await call('POST', '/api/general/project-link', pick(args, ['project', 'remove']));
+  },
+  async browser_handoff(args, { call }) {
+    return await call('POST', '/api/general/browser-handoff', pick(args, ['reason', 'url', 'kind', 'withdraw']));
   },
   async project_chats(args, { call }) {
     const limit = args.limit === undefined ? '' : `?limit=${encodeURIComponent(String(args.limit))}`;

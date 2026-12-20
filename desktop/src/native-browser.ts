@@ -48,6 +48,8 @@ interface BrowserTab {
   devtools: DevtoolsLog | null; trace: Array<{ name: string; value: number }> | null;
   /** The identity applied to the tab's current document (see `identityForUrl`). */
   identity: BrowserIdentity;
+  /** Order of use, not a time: raised each time the tab comes to the front. */
+  usedAt: number;
 }
 interface BrowserDialog {
   id: string; tabId: string; type: string; message: string; defaultPrompt: string; url: string;
@@ -156,7 +158,6 @@ function conversationOf(value: unknown): BubbleConversation | null {
   return { agent, mission: null, ...(fresh === true ? { fresh: true } : {}) };
 }
 
-const MAX_TABS = 24;
 // Chromium commits cookies on its own roughly every 30 s; a kill inside that window loses a fresh sign-in.
 const COOKIE_FLUSH_DELAY_MS = 2_000;
 const STORAGE_FLUSH_MS = 30_000;
@@ -1114,12 +1115,7 @@ export class NativeBrowserEngine {
       }
       case 'closeTab': {
         const id = this.tabId(profile, body.tabId);
-        const closing = profile.tabs.get(id)!;
-        if (profile.annotation?.active && profile.annotation.tabId === id) this.stopAnnotation(profile, 'tab-closed');
-        this.removeView(profile, closing);
-        profile.tabs.delete(id);
-        this.recordStep(profile, { t: Date.now(), type: 'closeTab', tabId: id });
-        closing.view.webContents.close({ waitForBeforeUnload: false });
+        this.dropTab(profile, profile.tabs.get(id)!);
         if (!profile.tabs.size) {
           const replacement = this.createTab(profile);
           await this.applyViewport(profile, replacement);
@@ -1249,10 +1245,9 @@ export class NativeBrowserEngine {
     try {
       const saved = objectOf(JSON.parse(readFileSync(join(directory, 'timon-tabs.json'), 'utf8')));
       if (Array.isArray(saved.urls) && saved.urls.length) {
-        urls = saved.urls.slice(0, MAX_TABS).map(browserUrlOf);
-      }
-      if (typeof saved.activeIndex === 'number' && saved.activeIndex >= 0 && saved.activeIndex < urls.length) {
-        activeIndex = Math.floor(saved.activeIndex);
+        const restored = tabsToRestore(saved.urls, saved.activeIndex);
+        urls = restored.urls.map(browserUrlOf);
+        activeIndex = restored.activeIndex;
       }
       profile.viewport = viewportOf(objectOf(saved.viewport));
     } catch { /* A new/corrupt tab list never prevents access to the persistent profile. */ }
@@ -1270,8 +1265,21 @@ export class NativeBrowserEngine {
     }
   }
 
+  private dropTab(profile: BrowserProfile, tab: BrowserTab): void {
+    if (profile.annotation?.active && profile.annotation.tabId === tab.id) this.stopAnnotation(profile, 'tab-closed');
+    this.removeView(profile, tab);
+    profile.tabs.delete(tab.id);
+    this.recordStep(profile, { t: Date.now(), type: 'closeTab', tabId: tab.id });
+    tab.view.webContents.close({ waitForBeforeUnload: false });
+  }
+
   private createTab(profile: BrowserProfile, popupPreferences?: WebPreferences, guest?: WebContents, openerTabId?: string): BrowserTab {
-    if (profile.tabs.size >= MAX_TABS) throw new BrowserCommandError(`A browser profile can have at most ${MAX_TABS} tabs.`);
+    while (profile.tabs.size >= MAX_TABS) {
+      // Full: the page nobody looked at for longest gives way, as a refusal would stop the work here.
+      const oldest = leastRecentlyUsed(profile.tabs.values(), new Set([profile.activeTabId, openerTabId ?? '']));
+      if (!oldest) throw new BrowserCommandError(`A browser profile can have at most ${MAX_TABS} tabs.`);
+      this.dropTab(profile, oldest);
+    }
     const view = new WebContentsView({ ...(guest ? { webContents: guest } : {}), webPreferences: {
       ...popupPreferences, session: profile.session, sandbox: true, contextIsolation: true,
       nodeIntegration: false, nodeIntegrationInSubFrames: false, webviewTag: false,
@@ -1279,7 +1287,7 @@ export class NativeBrowserEngine {
       // One bounded prompt capability; never the Timon UI preload or a CDP endpoint.
       preload: fileURLToPath(new URL('./native-browser-preload.cjs', import.meta.url)),
     } });
-    const tab: BrowserTab = { id: randomUUID(), view, uiWaiters: new Set(), prepared: null, devtools: null, trace: null, identity: 'chrome' };
+    const tab: BrowserTab = { id: randomUUID(), view, uiWaiters: new Set(), prepared: null, devtools: null, trace: null, identity: 'chrome', usedAt: ++this.tabUses };
     profile.tabs.set(tab.id, tab);
     if (!profile.activeTabId) profile.activeTabId = tab.id;
     this.recordStep(profile, { t: Date.now(), type: 'newTab', tabId: tab.id, ...(openerTabId ? { openerTabId } : {}) });
@@ -1296,7 +1304,7 @@ export class NativeBrowserEngine {
     });
     contents.setWindowOpenHandler(({ url }) => {
       try { browserUrlOf(url); } catch { return { action: 'deny' }; }
-      if (profile.stopping || profile.tabs.size >= MAX_TABS) return { action: 'deny' };
+      if (profile.stopping) return { action: 'deny' };
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -1803,6 +1811,7 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     if (profile.activeTabId !== tabId) this.recordStep(profile, { t: Date.now(), type: 'switchTab', tabId });
     if (profile.annotation?.active && profile.annotation.tabId !== tabId) this.stopAnnotation(profile, 'tab-change');
     profile.activeTabId = tabId;
+    profile.tabs.get(tabId)!.usedAt = ++this.tabUses;
     this.presentActive(profile);
     this.saveTabs(profile);
   }

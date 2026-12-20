@@ -19,6 +19,17 @@ export function timonBrowserBullet(): string {
 `;
 }
 
+/** Handing the General's browser to the person: a tool of the `timon` MCP, the General's alone. */
+export function browserHandoffBullet(): string {
+  return `- **A page wants a sign-in, or a confirmation only the person may give**: open the page, then call
+  \`browser_handoff\` with one line saying what and why. They do it in your browser and click Done. Saved
+  passwords (\`fill_credential\`) still exist, but for Google, payment and other important accounts the
+  person signs in themselves. Your browser commands are refused until Done; end your turn, the message
+  \`HANDOFF-DONE\` wakes you in the same chat, signed in. Use \`kind: confirm\` when nothing is typed that
+  you must not see: the page is then not reloaded.
+`;
+}
+
 /** Showing an image or a video in the conversation: a tool of the `timon` MCP. */
 export function chatShowMediaBullet(): string {
   return `- **Show an image or video** with the \`chat_show_media\` tool (\`src\`, \`caption\`); a markdown
@@ -80,7 +91,7 @@ Read the part you need, when you need it.
 
 ## Built-in browser
 
-${timonBrowserBullet()}
+${timonBrowserBullet()}${browserHandoffBullet()}
 ## Showing things in the conversation
 
 ${chatShowMediaBullet()}${uiRenderBullet()}
