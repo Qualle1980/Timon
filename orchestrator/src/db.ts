@@ -8635,10 +8635,15 @@ export const dbApi = {
     ).get(missionId) as { payload: string } | undefined;
     return row?.payload ?? null;
   },
-  /** Links a conversation to a project (idempotent). See the `project_conversations` table. */
-  linkProjectConversation(project: string, missionId: string, at: number = Date.now()): void {
-    db.prepare(`INSERT OR IGNORE INTO project_conversations (project, mission_id, linked_at) VALUES (?, ?, ?)`)
-      .run(project, missionId, at);
+  /** Links a conversation to a project (idempotent). Returns whether the link is new. See the `project_conversations` table. */
+  linkProjectConversation(project: string, missionId: string, at: number = Date.now()): boolean {
+    return db.prepare(`INSERT OR IGNORE INTO project_conversations (project, mission_id, linked_at) VALUES (?, ?, ?)`)
+      .run(project, missionId, at).changes > 0;
+  },
+  /** Takes a conversation out of a project; the conversation itself stays. Returns whether it was linked. */
+  unlinkProjectConversation(project: string, missionId: string): boolean {
+    return db.prepare(`DELETE FROM project_conversations WHERE project = ? AND mission_id = ?`)
+      .run(project, missionId).changes > 0;
   },
   /** The conversations linked to `project`, newest link first. */
   listProjectConversationIds(project: string): string[] {

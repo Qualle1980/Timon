@@ -36,6 +36,9 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   // card only a person answers, then moves them to the trash (`general-path-delete.ts`).
   { method: 'POST', path: /^\/api\/general\/path-delete$/ },
   { method: 'POST', path: /^\/api\/general\/project-delete$/ },
+  // project_link_chat: puts the General's own conversation (from its token) in an existing project
+  // or takes it out; it starts no work and creates nothing.
+  { method: 'POST', path: /^\/api\/general\/project-link$/ },
   // speech_files: the narrator voice writes WAV files into a project; the route checks the folder.
   { method: 'POST', path: /^\/api\/gemini-live\/speech-files$/ },
   // studio_job: check, submit, status, list and resume of the video studio; the route takes only a job name or a path in the studio folder.

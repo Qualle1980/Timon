@@ -1,10 +1,11 @@
 /**
  * Which General conversation belongs to which project, so that opening a project in the cockpit
  * opens its last chat (`project_conversations`, n:m). A link is written when the main agent
- * creates the project, when a person opens a chat for it, and once for the past (`backfill`).
+ * creates the project, when a person opens a chat for it, on request (`setProjectConversation`), and
+ * once for the past (`backfill`).
  *
- * Every write here is best effort: a failed link must never fail the start or the creation it
- * follows. The link is not `missions.memory_project`, which steers the memory of a whole mission.
+ * Every other write here is best effort: a failed link must never fail the start or the creation
+ * it follows. The link is not `missions.memory_project`, which steers the memory of a whole mission.
  */
 import type { Request } from 'express';
 import { dbApi } from './db.js';
@@ -27,6 +28,29 @@ const SLUG_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Whether `slug` is shaped like a project slug. */
 export function validProjectSlug(slug: unknown): slug is string {
   return typeof slug === 'string' && SLUG_RE.test(slug);
+}
+
+export type ProjectConversationChange =
+  | { ok: true; changed: boolean; projects: string[] }
+  | { ok: false; reason: 'unknown_project' };
+
+/**
+ * Links `missionId` to `project` or takes it out of it, on an explicit request: unlike the best
+ * effort writers below, the outcome is reported. Linking takes a project that exists and never
+ * creates one; unlinking also takes a slug whose project is gone, so a stale link can be removed.
+ * The caller has checked who may change this conversation. `projects`: its links afterwards.
+ */
+export function setProjectConversation(project: string, missionId: string, linked: boolean): ProjectConversationChange {
+  if (!validProjectSlug(project)) return { ok: false, reason: 'unknown_project' };
+  let changed: boolean;
+  if (linked) {
+    if (!listProjects().includes(project)) return { ok: false, reason: 'unknown_project' };
+    changed = dbApi.linkProjectConversation(project, missionId);
+  } else {
+    changed = dbApi.unlinkProjectConversation(project, missionId);
+    if (!changed && !listProjects().includes(project)) return { ok: false, reason: 'unknown_project' };
+  }
+  return { ok: true, changed, projects: dbApi.projectsOfConversation(missionId) };
 }
 
 /** Links `missionId` to `project`; never throws. */

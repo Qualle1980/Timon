@@ -137,6 +137,9 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   // so a second harness card in front of it would only ask the same question twice.
   'mcp__timon__path_delete',
   'mcp__timon__project_delete',
+  // Filing its own chat under an existing project: no work starts, nothing is created, and the
+  // person can undo it with one click.
+  'mcp__timon__project_link_chat',
   // Narrated WAV files into a project: no card, it costs a few seconds of the owner's free Gemini quota
   // and only adds files where the route allows (`speech-files-routes.ts`).
   'mcp__timon__speech_files',

@@ -1,0 +1,136 @@
+/**
+ * The chats of a project: filing a conversation under one and taking it out, by the General for its
+ * own chat and by a person with a click.
+ *
+ * `npm test -- src/project-chats.test.ts`
+ */
+import './test-home.js';
+import '../tests/helpers/paid-license.js';
+import '../tests/helpers/no-load-gate.js';
+import assert from 'node:assert/strict';
+import { after, beforeEach, test } from 'node:test';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+
+const { upsertAgent } = await import('./agent.js');
+const { db, dbApi } = await import('./db.js');
+const { MAIN_AGENT_KEY } = await import('./main-agent.js');
+const { createProject, listProjects } = await import('./projects.js');
+const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
+const { registerProjectChatRoutes } = await import('./plugins-bundled/missions/project-chat-routes.js');
+const { generalRouteAllowed } = await import('./general/guard.js');
+const { bus } = await import('./bus.js');
+const { createTestAccount } = await import('../tests/helpers/accounts.js');
+
+const GENERAL = 'chats-general';
+const WORKER = 'chats-worker';
+for (const name of [GENERAL, WORKER]) {
+  upsertAgent({ name, system_prompt: 'Test agent.',
+    config: { cwd: process.env.TIMON_HOME, backend: 'claude', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+}
+dbApi.setSetting(MAIN_AGENT_KEY, GENERAL);
+const owner = createTestAccount(dbApi, { email: 'chats-owner@example.test', name: 'Owner', passwordHash: 'x', isSuperadmin: true });
+const ada = createTestAccount(dbApi, { email: 'chats-ada@example.test', name: 'Ada', passwordHash: 'x', isSuperadmin: false });
+const bob = createTestAccount(dbApi, { email: 'chats-bob@example.test', name: 'Bob', passwordHash: 'x', isSuperadmin: false });
+for (const slug of ['studio', 'salon']) createProject(slug, { name: slug });
+
+const app = express();
+app.use(express.json());
+app.use((req, _res, next) => {
+  const who = req.header('x-test-user');
+  const mission = req.header('x-test-mission');
+  const user = [owner, ada, bob].find((u) => u.id === who) ?? null;
+  if (mission) {
+    req.auth = { kind: 'api-token', user, actorId: user?.id ?? null, isSuperadmin: false, missionId: mission, permissions: [] } as unknown as typeof req.auth;
+  } else if (user) {
+    req.auth = { kind: 'session', user, isSuperadmin: user.id === owner.id } as typeof req.auth;
+  } else if (who === 'daemon') {
+    req.auth = { kind: 'daemon-token', user: null, isSuperadmin: true } as typeof req.auth;
+  }
+  next();
+});
+registerRoutes(app);
+registerProjectChatRoutes(app);
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+after(() => { server.close(); });
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+type As = { user?: string; mission?: string };
+async function call(method: string, path: string, as: As, body?: unknown): Promise<{ status: number; body: Record<string, any> }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const r = await fetch(base + path, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(as.user ? { 'x-test-user': as.user } : {}), ...(as.mission ? { 'x-test-mission': as.mission } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: r.status, body: await r.json() as Record<string, unknown> };
+}
+
+let clock = 1_700_000_000_000;
+/** One conversation with `last` activity, each newer than the one before. */
+function chat(user: string | null, opts: { agent?: string; title?: string; channel?: string } = {}): string {
+  const id = randomUUID();
+  clock += 60_000;
+  dbApi.createMission(id, opts.agent ?? GENERAL, `brief ${id.slice(0, 4)}`, { channel: opts.channel ?? 'web' }, user);
+  db.prepare(`UPDATE missions SET started_at = ?, status = 'completed', title = ? WHERE id = ?`).run(clock, opts.title ?? null, id);
+  return id;
+}
+
+beforeEach(() => { db.prepare(`DELETE FROM project_conversations`).run(); });
+
+test('the General files its own chat under a project and takes it out again; the board follows the link', async () => {
+  assert.ok(generalRouteAllowed('POST', '/api/general/project-link'));
+  const id = chat(ada.id);
+  const focused: string[] = [];
+  const listen = (ev: { kind: string; project?: string }) => { if (ev.kind === 'board_focus') focused.push(ev.project!); };
+  bus.on('event', listen);
+  try {
+    const linked = await call('POST', '/api/general/project-link', { user: ada.id, mission: id }, { project: 'studio' });
+    assert.equal(linked.status, 200, JSON.stringify(linked.body));
+    assert.deepEqual(linked.body, { project: 'studio', linked: true, changed: true, projects: ['studio'] });
+    const again = await call('POST', '/api/general/project-link', { user: ada.id, mission: id }, { project: 'studio' });
+    assert.equal(again.body.changed, false, 'a second link is no second row');
+    assert.deepEqual(dbApi.listProjectConversationIds('studio'), [id]);
+    const second = await call('POST', '/api/general/project-link', { user: ada.id, mission: id }, { project: 'salon' });
+    assert.deepEqual([...second.body.projects].sort(), ['salon', 'studio'], 'a chat may belong to two projects');
+    assert.deepEqual(focused, ['studio', 'studio', 'salon']);
+    const gone = await call('POST', '/api/general/project-link', { user: ada.id, mission: id }, { project: 'studio', remove: true });
+    assert.deepEqual(gone.body, { project: 'studio', linked: false, changed: true, projects: ['salon'] });
+    assert.equal(focused.length, 3, 'taking a chat out moves nothing');
+  } finally { bus.off('event', listen); }
+});
+
+test('the General cannot name another chat, an unknown project is refused and never created', async () => {
+  const mine = chat(ada.id);
+  const other = chat(bob.id);
+  const before = listProjects().length;
+  const named = await call('POST', '/api/general/project-link', { user: ada.id, mission: mine }, { project: 'studio', mission_id: other });
+  assert.equal(named.status, 400);
+  const unknown = await call('POST', '/api/general/project-link', { user: ada.id, mission: mine }, { project: 'nope' });
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.code, 'project_unknown');
+  assert.equal((await call('POST', '/api/general/project-link', { user: ada.id, mission: mine }, { project: 'a b' })).status, 400);
+  assert.equal(listProjects().length, before);
+  assert.deepEqual(dbApi.projectsOfConversation(mine), []);
+  assert.deepEqual(dbApi.projectsOfConversation(other), []);
+});
+
+test('a worker, a task of the main agent, a person, the daemon token and an anonymous caller cannot use the General\'s link route', async () => {
+  const body = { project: 'studio' };
+  const parent = chat(ada.id);
+  const worker = chat(ada.id, { agent: WORKER });
+  const child = chat(ada.id);
+  dbApi.setMissionLineage(child, { parentMissionId: parent, parentAgent: GENERAL, taskId: null, routineId: null });
+  for (const as of [{ user: ada.id, mission: worker }, { user: ada.id, mission: child }, { user: ada.id }, { user: 'daemon' }]) {
+    assert.equal((await call('POST', '/api/general/project-link', as, body)).status, 403, JSON.stringify(as));
+  }
+  assert.equal((await call('POST', '/api/general/project-link', {}, body)).status, 401);
+  assert.deepEqual(dbApi.listProjectConversationIds('studio'), []);
+});
