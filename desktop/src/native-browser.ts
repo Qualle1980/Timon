@@ -39,6 +39,7 @@ import {
 } from './native-browser-bubble.js';
 import { AnnotationOverlay } from './native-browser-annotation-overlay.js';
 import { CHROME_SHIM_SOURCE } from './native-browser-chrome-shim.js';
+import { leastRecentlyUsed, MAX_TABS, tabsToRestore } from './native-browser-tabs.js';
 import { isValidAgentName, normalizeAgentName } from './agent-name-rule.js';
 
 interface BrowserTab {
@@ -248,6 +249,7 @@ export class NativeBrowserEngine {
   private readonly configuredSessions = new WeakSet<Session>();
   private readonly presentations = new Map<string, Presentation>();
   private closing = false;
+  private tabUses = 0;
   private readonly chromeSignin: ChromeSignin;
   /** Contents currently on Google's sign-in host: their requests keep the client hints Electron sends. */
   private readonly googleSigninContents = new Set<number>();
