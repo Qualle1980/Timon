@@ -167,6 +167,8 @@
           "trashed": "{count, plural, one {# leftover} other {# leftovers}} in the Recycle Bin",
           "left": "{count, plural, one {# leftover} other {# leftovers}} left in place",
           "ideasDropped": "{count, plural, one {# idea dropped} other {# ideas dropped}}",
+          "notesApplied": "{count, plural, one {# vault note marked} other {# vault notes marked}}",
+          "notesDropped": "{count, plural, one {# vault suggestion dismissed} other {# vault suggestions dismissed}}",
           "asked": "{count, plural, one {# question for you} other {# questions for you}}",
           "nothing": "Nothing was decided"
         },
@@ -176,10 +178,12 @@
         "kind": {
           "rule": "Rule",
           "leftover": "Leftover",
-          "idea": "Idea"
+          "idea": "Idea",
+          "note": "Vault note"
         },
         "decision": {
           "adopt": "Adopted",
+          "apply": "Applied",
           "drop": "Dropped",
           "ask": "Asked you",
           "trash": "In the Recycle Bin",

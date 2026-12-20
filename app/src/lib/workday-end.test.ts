@@ -318,6 +318,9 @@ test('the adviser step folds to one line of figures, shows only what is not zero
   assert.deepEqual(adviserSummaryParts(adviser()), [
     { key: 'adopted', count: 12 }, { key: 'dropped', count: 9 }, { key: 'trashed', count: 99 }, { key: 'asked', count: 1 },
   ]);
+  assert.deepEqual(adviserSummaryParts(adviser({ notes: { applied: 2, dropped: 1, asked: 0 } })).filter((p) => p.key.startsWith('notes')), [
+    { key: 'notesApplied', count: 2 }, { key: 'notesDropped', count: 1 },
+  ]);
   assert.equal(adviserEntries(adviser()).length, 1);
   assert.deepEqual(adviserSummaryParts(step({ id: 'adviser', state: 'done' })), [], 'a run stored before it existed');
   assert.deepEqual(adviserEntries(step({ id: 'adviser', state: 'done' })), []);
@@ -325,12 +328,12 @@ test('the adviser step folds to one line of figures, shows only what is not zero
   const root = join(process.cwd(), 'src', 'locales');
   for (const tag of ['en', 'de', 'fr']) {
     const dictionary = readLocaleDictionary(join(root, tag));
-    for (const part of adviserSummaryParts(adviser({ ideas: { dropped: 2, kept: 0 }, leftovers: { trashed: 99, left: 3, asked: 0, unchecked: 0 } }))) {
+    for (const part of adviserSummaryParts(adviser({ ideas: { dropped: 2, kept: 0 }, notes: { applied: 3, dropped: 2, asked: 0 }, leftovers: { trashed: 99, left: 3, asked: 0, unchecked: 0 } }))) {
       const key = `maintenance.workdayEnd.adviser.summary.${part.key}`;
       const text = translate([{ tag, dictionary }], key, { count: part.count }) ?? '';
       assert.match(text, new RegExp(`\\b${part.count}\\b`), `${tag}: ${key}: ${text}`);
     }
-    for (const key of ['summary.nothing', 'show', 'hide', 'waiting', 'kind.rule', 'kind.leftover', 'kind.idea', 'decision.adopt', 'decision.drop', 'decision.ask', 'decision.trash', 'decision.leave', 'decision.keep']) {
+    for (const key of ['summary.nothing', 'show', 'hide', 'waiting', 'kind.rule', 'kind.leftover', 'kind.idea', 'kind.note', 'decision.apply', 'decision.adopt', 'decision.drop', 'decision.ask', 'decision.trash', 'decision.leave', 'decision.keep']) {
       assert.equal(typeof lookup(dictionary, `maintenance.workdayEnd.adviser.${key}`), 'string', `${tag}: ${key}`);
     }
   }
