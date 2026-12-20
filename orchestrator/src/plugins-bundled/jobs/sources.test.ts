@@ -1,3 +1,4 @@
+// french-ok-file: German job adverts used as test samples (the reader must understand them)
 /** The three job sources and the reading of an advert. No network: every answer is written here. */
 import '../../test-home.js';
 import { test } from 'node:test';

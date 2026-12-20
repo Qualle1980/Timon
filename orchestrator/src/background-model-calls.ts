@@ -28,6 +28,8 @@ export const BACKGROUND_MODEL_REASONS = [
   'evaluation_judge',
   /** The evening review of the watched repositories' release notes (`upstream-news.ts`). */
   'upstream_review',
+  /** The points of new job adverts against the person's own facts (`plugins-bundled/jobs/match.ts`). */
+  'job_match',
 ] as const;
 
 export type BackgroundModelReason = (typeof BACKGROUND_MODEL_REASONS)[number];

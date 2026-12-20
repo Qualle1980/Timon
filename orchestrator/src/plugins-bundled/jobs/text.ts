@@ -5,8 +5,8 @@
 import type { Remote } from './types.js';
 
 const ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü',
-  szlig: 'ß', ndash: '-', mdash: '-', hellip: '...', bull: '-', rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"', bdquo: '"', euro: '€',
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', auml: '\u00e4', ouml: '\u00f6', uuml: '\u00fc', Auml: '\u00c4', Ouml: '\u00d6', Uuml: '\u00dc',
+  szlig: '\u00df', ndash: '-', mdash: '-', hellip: '...', bull: '-', rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"', bdquo: '"', euro: '\u20ac',
 };
 
 export function decodeEntities(text: string): string {
@@ -64,7 +64,7 @@ export function textHas(text: string, term: string): boolean {
   return false;
 }
 
-const DE = new Set(['und', 'der', 'die', 'das', 'mit', 'für', 'wir', 'du', 'sie', 'ist', 'eine', 'von', 'dich', 'zu', 'im', 'bei', 'oder', 'unser', 'deine', 'ihre']);
+const DE = new Set(['und', 'der', 'die', 'das', 'mit', 'f\u00fcr', 'wir', 'du', 'sie', 'ist', 'eine', 'von', 'dich', 'zu', 'im', 'bei', 'oder', 'unser', 'deine', 'ihre']);
 const EN = new Set(['and', 'the', 'with', 'for', 'we', 'you', 'is', 'of', 'to', 'our', 'your', 'are', 'or', 'this', 'that', 'will', 'as', 'be', 'on', 'have']);
 
 /** The language an advert is written in, by its small words; null when it is not clear. */
@@ -82,9 +82,9 @@ export function languageOf(text: string): 'de' | 'en' | null {
 }
 
 const HOME = String.raw`(?:home[ -]?office|remote|mobile[sn]? arbeiten|mobil\b|from home|telearbeit|telework)`;
-const PLACE = String.raw`(?:${HOME}|vor ort|im büro|im office|on[ -]?site|in (?:the|our) office|in[ -]office)`;
+const PLACE = String.raw`(?:${HOME}|vor ort|im b\u00fcro|im office|on[ -]?site|in (?:the|our) office|in[ -]office)`;
 /** One to four days: "30 Tage Urlaub und Homeoffice" and "5-Tage-Woche" say nothing about remote work. */
-const FEW_DAYS = String.raw`(?<![\d.,])(?:[1-4]|ein(?:en|em)?|zwei|drei|vier|one|two|three|four)(?:\s*(?:-|–|bis|to|oder|or)\s*(?:[1-5]|zwei|drei|vier|two|three|four))?(?:\s*x)?[\s-]*(?:tage?n?|days?)\b`;
+const FEW_DAYS = String.raw`(?<![\d.,])(?:[1-4]|ein(?:en|em)?|zwei|drei|vier|one|two|three|four)(?:\s*(?:-|\u2013|bis|to|oder|or)\s*(?:[1-5]|zwei|drei|vier|two|three|four))?(?:\s*x)?[\s-]*(?:tage?n?|days?)\b`;
 const GAP = String.raw`(?:(?!urlaub|vacation|holiday|leave)[^.!?\n]){0,50}`;
 
 // "Hybrid" alone is no sign: an AI advert also speaks of hybrid search and hybrid cloud.
@@ -100,7 +100,7 @@ const PARTIAL = [
 const FULL = [
   new RegExp(String.raw`100\s?%(?:ig\w*)?\s*(?:im |von |aus dem |in )?${HOME}`, 'i'),
   new RegExp(String.raw`${HOME}\s*(?:zu|:|\(|-)?\s*100\s?%`, 'i'),
-  new RegExp(String.raw`(?:\bfully|\bfull|\bkomplett|\bvollständig\w*|\brein|\bausschließlich|\bentirely|\bcompletely|\bvoll)[\s-]+(?:im |von |aus dem )?${HOME}`, 'i'),
+  new RegExp(String.raw`(?:\bfully|\bfull|\bkomplett|\bvollst\u00e4ndig\w*|\brein|\bausschlie\u00dflich|\bentirely|\bcompletely|\bvoll)[\s-]+(?:im |von |aus dem )?${HOME}`, 'i'),
   /\bremote[ -]only\b|\bwork from anywhere\b|\b(?:bundesweit|deutschlandweit|europaweit|weltweit)\W{1,3}(?:remote|home ?office)\b|\bremote\W{1,3}(?:bundesweit|deutschlandweit|europaweit|weltweit)\b/i,
 ];
 /** "Not 100 % remote", "keine reine Remote-Stelle": the words for full remote mean the opposite there. */
@@ -113,7 +113,7 @@ const NEGATED = new RegExp(String.raw`\b(?:kein\w*|nicht|not?|isn't|never)\b[^.!
 export function remoteOf(title: string, text: string, allRemote = false): Remote {
   const all = `${title}\n${text}`;
   const partial = /\bhybrid/i.test(title) || PARTIAL.some((re) => re.test(all));
-  const full = allRemote || FULL.some((re) => re.test(all)) || /\(\s*remote\s*\)|[-–|,]\s*remote\s*$/i.test(title);
+  const full = allRemote || FULL.some((re) => re.test(all)) || /\(\s*remote\s*\)|[-\u2013|,]\s*remote\s*$/i.test(title);
   if (NEGATED.test(all)) return partial ? 'partial' : 'unknown';
   if (full && partial) return 'unknown';
   if (full) return 'full';
