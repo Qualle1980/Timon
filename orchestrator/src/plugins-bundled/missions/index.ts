@@ -19,6 +19,7 @@ import { armMissionTitleBackfill } from '../../mission-title-backfill.js';
 import { startEgressProxy } from '../../egress/service.js';
 import { registerEgressRoutes } from '../../egress/routes.js';
 import { registerFenceGrantRoutes } from './fence-grant-routes.js';
+import { registerProjectChatRoutes } from './project-chat-routes.js';
 import { registerMissionExportRoutes } from '../../mission-export.js';
 import { watchMissionDurations } from '../../mission-forecast.js';
 import { runHourlyMissionPurge } from './purge.js';
@@ -50,6 +51,7 @@ export function apply(ctx: Context): void {
   registerRoutes(ctx.http.router());
   registerEgressRoutes(ctx.http.router());
   registerFenceGrantRoutes(ctx.http.router());
+  registerProjectChatRoutes(ctx.http.router());
   registerMissionExportRoutes(ctx.http.router());
 
   // Expiry of the permission cards must be armed BEFORE the sweep of

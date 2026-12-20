@@ -119,6 +119,38 @@ export const tools = [
     },
   },
   {
+    name: 'project_link_chat',
+    title: 'File this chat under a project',
+    description: 'General only. Puts THIS conversation in an existing project, so it shows up in that project\'s chats, or takes it out (remove: true). '
+      + 'Call it on your own as soon as the person says where the chat belongs ("this belongs to X", "file this under X", in any language); no question first. '
+      + 'A chat may belong to several projects. It never creates a project: an unknown slug is refused (project_list has the slugs; project_create makes a new one and links the chat itself).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 64, description: 'Slug of an existing project.' },
+        remove: { type: 'boolean', default: false, description: 'true: take the chat out of that project.' },
+      },
+      required: ['project'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'project_chats',
+    title: 'List the chats of a project',
+    description: 'General only, read-only. The chats with the person filed under a project: title, dates, which one is the main chat, and the stored summary if there is one. '
+      + 'Use it when the person refers to another chat of the project ("what did we decide in the other chat?"); '
+      + 'then search inside with mission_search (project) and open a passage with mission_message_get (mission_id, event_id).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 64, description: 'Slug of an existing project.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 30 },
+      },
+      required: ['project'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'general_plan_submit',
     title: 'Submit a General plan',
     description:
@@ -254,7 +286,7 @@ export const GENERAL_READ_TOOLS = Object.freeze([
 export const PLAN_TOOLS = Object.freeze(['plan_submit', 'plan_get', 'plan_item_start', 'plan_item_drop', 'plan_report']);
 // The General's final word on a review (accept or send back, with its reason on record).
 export const REVIEW_TOOLS = Object.freeze(['review_decide']);
-export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const GENERAL_ONLY_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'project_link_chat', 'project_chats', 'mission_export', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * Writes next to the read list. `vault_propose` stores a PROPOSAL for one vault note
@@ -275,7 +307,7 @@ export const GENERAL_PROPOSAL_TOOLS = Object.freeze([
  * IS the General on a machine that runs it in its own slot, so it searches and keeps the person's
  * memory like one, next to its whole catalog. The vault routes check the same rule at call time.
  */
-export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
+export const MAIN_CONVERSATION_TOOLS = Object.freeze(['own_scratch_list', 'path_delete', 'speech_files', 'studio_job', 'project_delete', 'project_link_chat', 'project_chats', 'vault_map', 'vault_search', 'vault_remember', ...PLAN_TOOLS, ...REVIEW_TOOLS]);
 
 /**
  * General-only tools the librarian's doc-task mission also shows (profile `librarian`): it reads the
@@ -297,6 +329,13 @@ export const handlers = {
   },
   async project_delete(args, { call }) {
     return await call('POST', '/api/general/project-delete', pick(args, ['slugs', 'delete_folders', 'reason']));
+  },
+  async project_link_chat(args, { call }) {
+    return await call('POST', '/api/general/project-link', pick(args, ['project', 'remove']));
+  },
+  async project_chats(args, { call }) {
+    const limit = args.limit === undefined ? '' : `?limit=${encodeURIComponent(String(args.limit))}`;
+    return await call('GET', `/api/projects/${encodeURIComponent(String(args.project ?? ''))}/chats${limit}`);
   },
   async speech_files(args, { call }) {
     return await call('POST', '/api/gemini-live/speech-files', pick(args, ['dir', 'pieces', 'voice', 'style', 'replace', 'start']));

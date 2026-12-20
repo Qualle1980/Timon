@@ -69,6 +69,8 @@ const TITLED = [
   'project_demo_create', 'workspace_list', 'timon_http_call', 'secret_create', 'secret_request',
   // mcp-tools-vault.mjs
   'vault_map', 'vault_search', 'vault_propose', 'vault_remember',
+  // mcp-tools-general.mjs
+  'project_link_chat', 'project_chats',
 ];
 
 test('a tool title follows the convention', async () => {

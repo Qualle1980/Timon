@@ -4125,7 +4125,19 @@
     "forked": "Aftakking gemaakt",
     "forkFailed": "De missie kon niet worden afgetakt",
     "forkedFrom": "Afgetakt van “{title}”",
-    "forkedFromHidden": "Afgetakt van een ander gesprek"
+    "forkedFromHidden": "Afgetakt van een ander gesprek",
+    "chatProject": "Project van deze chat",
+    "noProject": "Geen project",
+    "projectOfNewChat": "Je eerste bericht plaatst deze chat onder {project}",
+    "projectLinked": "Chat geplaatst onder {project}",
+    "projectUnlinked": "Chat verwijderd uit {project}",
+    "projectChangeFailed": "Het project van deze chat is niet gewijzigd: {error}",
+    "projectScope": "Chats van {project}",
+    "showAllChats": "Alle chats",
+    "showProjectChats": "Alleen {project}",
+    "noProjectChats": "Nog geen chat in dit project.",
+    "automaticChats": "Automatisch gestart",
+    "alsoIn": "Ook in {projects}"
   },
   "setupChat": {
     "escape": {

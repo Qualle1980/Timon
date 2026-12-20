@@ -31,9 +31,9 @@ import {
   type SkippedAttachment,
 } from './chat-attachments.js';
 import { defaultBackendName } from './backends/index.js';
-import { knownSpawnProject, withProjectContext } from './spawn-project-context.js';
+import { knownSpawnProject, siblingChats, withProjectContext } from './spawn-project-context.js';
 import { attachmentsRefusal } from './backends/capabilities.js';
-import { isPersonAuth, rejectIfDenied } from './users/identity.js';
+import { isPersonAuth, rejectIfDenied, viewerFromRequest } from './users/identity.js';
 import { anonymousCallerIsPerson } from './users/setup-token.js';
 import { config } from './config/load.js';
 import { generalBusyBody, launchErrorStatus, launchPrecheck, missionLaunchErrorBody } from './resources.js';
@@ -344,7 +344,11 @@ export function createSpawnHandler(launch: typeof spawnAgent = spawnAgent) {
         return;
       }
     }
-    const withProject = startProject ? withProjectContext(turn, startProject) : turn;
+    // The project's other chats are named to the General only, and only those of the account that starts it.
+    const siblings = startProject && person && mainName && mainName.toLowerCase() === agent.toLowerCase()
+      ? siblingChats(startProject, { agent: mainName, viewer: viewerFromRequest(req), ownerUserId, unowned: true })
+      : undefined;
+    const withProject = startProject ? withProjectContext(turn, startProject, siblings) : turn;
     const mission = withProject.text;
     const source = body.source_channel
       ? { channel: body.source_channel, meta: body.source_meta }

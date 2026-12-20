@@ -72,7 +72,7 @@ import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
 import { rejectGeneralForm } from '../../general-guard.js';
 import { isGeneralConversation, notePersonTurn } from '../../general-conversation.js';
-import { followHandover, validProjectSlug } from '../../project-conversations.js';
+import { mainProjectConversation, validProjectSlug } from '../../project-conversations.js';
 import { GeneralBusyElsewhereError } from '../../general-busy-error.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
@@ -916,9 +916,12 @@ export function registerRoutes(
     }
     const { limit, task_id: taskFilter, before, archived } = query.data;
     const archivedFor = archiveOwner(req) ?? undefined;
-    const page = { taskId: taskFilter, before, archived, archivedFor };
     const projectFilter = typeof req.query.project === 'string' ? req.query.project : null;
     const agentFilter = typeof req.query.agent === 'string' ? req.query.agent : null;
+    // A project is the work of its agents and the conversations filed under it: without the second
+    // half, a project whose work is a chat with the General looked empty.
+    const linkedProject = !agentFilter && projectFilter ? projectFilter : undefined;
+    const page = { taskId: taskFilter, before, archived, archivedFor, linkedProject };
     // Statuses actually represented by the `missions.status` column. REJECT an
     // unknown value instead of filtering it silently: an empty list is
     // indistinguishable from an idle system, while a 400 explains the problem.
@@ -1144,7 +1147,7 @@ export function registerRoutes(
     }
     const viewer = viewerFromRequest(req);
     const scope = scopedDb(viewer);
-    // A project asks for ITS last chat: only the conversations linked to it, by latest activity.
+    // A project asks for ITS main chat: only the conversations linked to it, the pinned one first.
     // The current-conversation pointer does not count there, and nothing else is offered instead.
     const projectQuery = req.query.project;
     if (projectQuery !== undefined) {
@@ -1152,15 +1155,8 @@ export function registerRoutes(
         res.status(400).json(apiError('project_invalid', 'expected ?project=SLUG'));
         return;
       }
-      const candidates = scope.listLatestMissionCandidates(agent, 2000, archiveOwner(req) ?? undefined, projectQuery);
-      const first = candidates[0];
-      const byId = new Map(candidates.map((c) => [c.id, c] as const));
-      const chosen = first
-        ? followHandover(first, (id) => byId.get(id) ?? (() => {
-            const row = scope.getMission(id);
-            return row ? { id: row.id, agent_name: row.agent_name, status: row.status, started_at: row.started_at, source_channel: row.source_channel ?? null, last_event_at: dbApi.lastEventAt(id) ?? null } : undefined;
-          })())
-        : undefined;
+      // A person gets a chat of their own; a caller without an account what it may read.
+      const chosen = mainProjectConversation(projectQuery, { agent, viewer, ownerUserId: archiveOwner(req) ?? undefined });
       res.json({
         mission: chosen
           ? {
@@ -1248,6 +1244,8 @@ export function registerRoutes(
       const agentFilter = typeof req.query.agent === 'string' ? req.query.agent : null;
       const projectFilter = typeof req.query.project === 'string' ? req.query.project : null;
       let agents: string[] | undefined;
+      // A project is the work of its agents and the chats filed under it.
+      const linkedProject = !agentFilter && projectFilter ? projectFilter : undefined;
       if (agentFilter) agents = [agentFilter];
       else if (projectFilter) {
         agents = listAgents().filter((a) => a.project === projectFilter).map((a) => a.name);
@@ -1256,7 +1254,7 @@ export function registerRoutes(
       const until = parseTimeBound(req.query.until as string | undefined);
       const archivedFor = archiveOwner(req);
       const hits = scopedDb(viewerFromRequest(req)).searchMissions({
-        q, agents, since: since ?? undefined, until: until ?? undefined, limit,
+        q, agents, linkedProject, since: since ?? undefined, until: until ?? undefined, limit,
       }).map((hit) => ({
         // An archived mission still answers a search; the list badges it for its archiver only.
         ...hit,

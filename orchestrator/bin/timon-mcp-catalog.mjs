@@ -1138,7 +1138,7 @@ const TOOLS = [
       properties: {
         q: { type: 'string', description: 'The search terms. E.g. `fallback quota`, `"rate limit"`.' },
         agent: { type: 'string', description: 'Restrict to an agent (exact name).' },
-        project: { type: 'string', description: 'Restrict to a project\'s agents (slug).' },
+        project: { type: 'string', description: 'Restrict to a project (slug): its agents\' missions and the chats filed under it.' },
         since: { type: 'string', description: 'Lower bound: `7d`, `12h`, or an ISO date.' },
         until: { type: 'string', description: 'Upper bound: same format as `since`.' },
         limit: { type: 'number', description: 'Max number of excerpts (default 30, max 200).' },
