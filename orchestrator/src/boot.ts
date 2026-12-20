@@ -7,6 +7,8 @@ import './log-boot.js';
 import './home-permissions-boot.js';
 // Before anything reads or writes the data: another daemon may be serving them.
 import './home-lock-boot.js';
+// Once the home is ours: this start goes on record, before anything below can fail.
+import './start-journal-boot.js';
 import './rejection-boot.js';
 import './data-restore-boot.js';
 import { waitForDataUpdate } from './data-update-boot.js';
