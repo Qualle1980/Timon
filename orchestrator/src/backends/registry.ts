@@ -1250,6 +1250,11 @@ function profileAuthCheck(id: string): ProviderDeclarations['authStatus'] {
   return profileDeclarations(id)?.authStatus;
 }
 
+/** Whether the provider has a sign-in the daemon can ask about; without one, "unknown" would stay for ever. */
+export function providerDeclaresSignIn(id: string): boolean {
+  return profileAuthCheck(id) !== undefined;
+}
+
 export async function providerAuthStatus(id: string, env: Readonly<Record<string, string>> = {}): Promise<ProviderAuthStatus | null> {
   const kept = keptStatus(id);
   if (kept) return kept;
