@@ -23,3 +23,7 @@ export const snippetOf = (text: string): string => cleanLine(stripMarkup(text), 
 export function cleanBlock(text: string, max: number): string {
   return text.replace(/\r\n?/g, '\n').replace(CONTROL, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
 }
+
+/** A plain address of one mailbox: no name, no angle brackets, no list, no space or line break. */
+export const MAIL_ADDRESS = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+export const isMailAddress = (value: string): boolean => value.length <= 254 && MAIL_ADDRESS.test(value);

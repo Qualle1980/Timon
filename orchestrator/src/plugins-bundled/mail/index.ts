@@ -1,14 +1,16 @@
 /**
- * Module `@timon/mail`: the person's mail, read only. It looks at up to three mailboxes (Hotmail through the Microsoft
+ * Module `@timon/mail`: the person's mail. It looks at up to three mailboxes (Hotmail through the Microsoft
  * 365 mail server, Gmail and a contact address over IMAP), keeps one cleaned line per message for 30 days, sorts
  * newsletters by their headers and all of it with one small model call without tools (only with the reason
  * `mail_triage` allowed), and shows the result on the page `/mail` and in the daily briefing. Every mailbox has its own
- * switch and all are off by default. It sends, deletes, moves and marks nothing.
+ * switch for reading and another for sending, and all are off by default. It deletes, moves and marks nothing. The only
+ * thing it ever sends is an answer that the General drafted and a signed-in person sent after reading it.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { refreshBriefingSection } from '../../daily-briefing.js';
 import type { ModuleManifest } from '../../kernel/registry.js';
 import { setMailBriefingSource } from '../../mail-briefing.js';
+import { markInterruptedSends } from './drafts.js';
 import { registerMailRoutes } from './routes.js';
 import { createEngine, defaultRunDeps, startBeat } from './run.js';
 import { briefingPart } from './view.js';
@@ -28,6 +30,8 @@ export function apply(ctx: Context): void {
     refreshBriefingSection('mail').catch((error: unknown) => console.warn(`[mail] briefing not updated: ${(error as Error).message}`));
   });
   registerMailRoutes(ctx.http.router(), engine);
+  // A send that was running when the daemon stopped: nobody knows whether it left, so it is never sent again.
+  markInterruptedSends(Date.now());
   ctx.effect(() => {
     setMailBriefingSource(briefingPart);
     const stop = startBeat(engine);

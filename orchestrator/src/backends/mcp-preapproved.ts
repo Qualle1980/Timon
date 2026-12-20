@@ -154,6 +154,9 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__job_list',
   // Reads the cleaned mail lines of the General's owner; cannot send, delete, move or mark anything.
   'mcp__timon__mail_list',
+  // Reads one message on demand, and writes the text of a draft answer that only a person can send.
+  'mcp__timon__mail_read',
+  'mcp__timon__mail_draft_reply',
 ]);
 
 /**

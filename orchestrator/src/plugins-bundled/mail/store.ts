@@ -1,7 +1,8 @@
 /**
  * What the mail module keeps, always per account of Timon: one line per message (sender, subject, time, the mailbox,
  * at most 500 characters of the start, and the sort result) and the last state of each mailbox. Never a full text.
- * Lines older than 30 days are deleted. Every function takes the owner.
+ * Lines older than 30 days are deleted. Every function takes the owner. Answers waiting for the person (`drafts.ts`) live
+ * in the same database and are deleted after the same time.
  */
 import { db } from '../../db.js';
 import { KEEP_DAYS, type MailAccountState, type FetchedMail, type MailAccountId } from './types.js';
@@ -36,6 +37,29 @@ CREATE TABLE IF NOT EXISTS mail_account_state (
   PRIMARY KEY (owner_user_id, account),
   FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS mail_drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_user_id TEXT NOT NULL,
+  account TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  to_addr TEXT NOT NULL,
+  from_addr TEXT NOT NULL,
+  reply_to_differs INTEGER NOT NULL DEFAULT 0,
+  subject TEXT NOT NULL,
+  text TEXT NOT NULL,
+  in_reply_to TEXT,
+  refs TEXT,
+  original_from TEXT NOT NULL,
+  original_excerpt TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'draft',
+  reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mail_drafts_owner ON mail_drafts(owner_user_id, created_at);
 `);
 
 export type MailRow = {
@@ -96,7 +120,10 @@ export function setRating(owner: string, id: number, rating: { level: number; su
 
 /** Deletes what is older than the keeping time; returns how many lines went. */
 export function pruneOld(owner: string, now: number): number {
-  return db.prepare('DELETE FROM mail_items WHERE owner_user_id = ? AND received_at < ?').run(owner, now - KEEP_DAYS * 86_400_000).changes;
+  const cut = now - KEEP_DAYS * 86_400_000;
+  // A draft that is being sent is never deleted under the send.
+  db.prepare("DELETE FROM mail_drafts WHERE owner_user_id = ? AND created_at < ? AND status != 'sending'").run(owner, cut);
+  return db.prepare('DELETE FROM mail_items WHERE owner_user_id = ? AND received_at < ?').run(owner, cut).changes;
 }
 
 export function setAccountState(owner: string, account: MailAccountId, state: MailAccountState, now: number, readCount = 0): void {

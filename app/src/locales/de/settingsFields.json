@@ -757,7 +757,7 @@
     },
     "MAIL_GMAIL_ENABLED": {
       "label": "Gmail lesen",
-      "description": "Liest den Posteingang deines Gmail-Kontos über IMAP, nur lesend (nichts wird als gelesen markiert). Nur dieser Schalter erlaubt dem Post-Modul, das Geheimnis DOT_MAIL_APP_PASSWORD zu benutzen. Standardmäßig aus. Nur eine angemeldete Person kann es ändern."
+      "description": "Liest den Posteingang deines Gmail-Kontos über IMAP, nur lesend (nichts wird als gelesen markiert). Zusammen mit MAIL_GMAIL_SEND_ENABLED ist das die einzige Möglichkeit, wie das Post-Modul das Geheimnis DOT_MAIL_APP_PASSWORD benutzt. Standardmäßig aus. Nur eine angemeldete Person kann es ändern."
     },
     "MAIL_GMAIL_ADDRESS": {
       "label": "Gmail-Adresse zum Lesen",
@@ -778,6 +778,26 @@
     "MAIL_CONTACT_ADDRESS": {
       "label": "Kontakt-Adresse (Anmeldename)",
       "description": "Die Adresse des Postfachs, zugleich der Anmeldename. Das Passwort ist das Geheimnis MAIL_CONTACT_PASSWORD im Tresor. Nur eine angemeldete Person kann sie ändern."
+    },
+    "MAIL_HOTMAIL_SEND_ENABLED": {
+      "label": "Antworten von Hotmail senden",
+      "description": "Erlaubt dir, auf der Seite E-Mails mit dem Knopf Senden eine Antwort auf eine Hotmail-Nachricht zu schicken, nachdem du den ganzen Text gesehen hast. Der General kann nur einen Entwurf schreiben. Braucht eine zweite Anmeldung, die das Senden erlaubt. Getrennt vom Lese-Schalter; standardmäßig aus. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_GMAIL_SEND_ENABLED": {
+      "label": "Antworten von Gmail senden",
+      "description": "Erlaubt dir, auf der Seite E-Mails mit dem Knopf Senden eine Antwort auf eine Gmail-Nachricht zu schicken, nachdem du den ganzen Text gesehen hast. Der General kann nur einen Entwurf schreiben. Benutzt das Geheimnis DOT_MAIL_APP_PASSWORD über SMTP (smtp.gmail.com). Getrennt vom Lese-Schalter; standardmäßig aus. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_CONTACT_SEND_ENABLED": {
+      "label": "Antworten von der Kontakt-Adresse senden",
+      "description": "Erlaubt dir, auf der Seite E-Mails mit dem Knopf Senden eine Antwort auf eine Nachricht der Kontakt-Adresse zu schicken, nachdem du den ganzen Text gesehen hast. Der General kann nur einen Entwurf schreiben. Braucht MAIL_CONTACT_SMTP_HOST. Getrennt vom Lese-Schalter; standardmäßig aus. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_CONTACT_SMTP_HOST": {
+      "label": "SMTP-Server der Kontakt-Adresse",
+      "description": "Der SMTP-Servername des Mail-Anbieters, zum Beispiel smtp.example.org. Die Verbindung ist verschlüsselt und das Zertifikat wird geprüft. Anmeldename und Passwort sind dieselben wie beim Lesen. Die gesendete Antwort wird nicht in den Ordner Gesendet dieses Postfachs kopiert. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_CONTACT_SMTP_PORT": {
+      "label": "SMTP-Port der Kontakt-Adresse",
+      "description": "465 (von Anfang an verschlüsselt) oder 587 (STARTTLS, wird verlangt). Nur eine angemeldete Person kann ihn ändern."
     },
     "MAIL_PYTHON": {
       "label": "Python-Programm zum Lesen der Post",
