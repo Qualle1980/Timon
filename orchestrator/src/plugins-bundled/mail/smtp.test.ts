@@ -1,3 +1,4 @@
+// french-ok-file: German mail text used as test samples (the sender must keep it as plain UTF-8)
 /** Sending an answer against a stand-in SMTP server on this machine: the message, the failures that may be retried, and the unclear ones. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

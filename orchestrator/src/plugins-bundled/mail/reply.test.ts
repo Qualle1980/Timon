@@ -1,3 +1,4 @@
+// french-ok-file: German mail text used as test samples (the sender must keep it as plain UTF-8)
 /** Answering a mail: who may write, change, discard and send a draft, and that a draft is sent once, as shown, from the mailbox it came from. No network. */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
