@@ -135,7 +135,7 @@ test('the chip names the chat\'s project, files it at a click, and a blank chat 
     await ui.until(() => ui.host.textContent === 'Studio', 'the project of the chat');
     await ui.render(chip(null, null));
     assert.equal(ui.host.textContent, 'No project', 'a new, empty chat');
-    assert.equal(ui.host.querySelector('button'), null, 'there is no chat to file yet');
+    assert.ok(!ui.host.querySelector('button'), 'there is no chat to file yet');
     await ui.render(chip(null, 'salon'));
     assert.equal(ui.host.textContent, 'Salon');
     await ui.render(chip('two', null));

@@ -100,7 +100,7 @@ export function ChatProjectChip({ missionId, startProject }: { missionId: string
     : projects.length > 1 ? projects.map(nameOf).join(', ') : t('missionRail.chatProject');
   const face = cn(
     'inline-flex h-6 min-w-0 max-w-[16rem] items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium',
-    projects.length ? 'bg-primary/12 text-foreground' : 'bg-foreground/[0.05] text-muted-foreground',
+    projects.length ? 'bg-primary/[0.12] text-foreground' : 'bg-foreground/[0.05] text-muted-foreground',
   );
   const inner = (
     <>
