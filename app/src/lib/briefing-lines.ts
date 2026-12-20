@@ -99,7 +99,8 @@ export function structuredLine(item: BriefingStructuredItem): BriefingLine {
           account: t(`mailPage.account.${item.account}`), subject: item.subject || t('mailPage.noSubject'), from: item.from || t('mailPage.noSender'),
           summary: item.summary ? `: ${item.summary}` : '',
         }),
-        important: item.level >= 3,
+        // A briefing made before there were badges knows only the level.
+        important: item.badge ? item.badge !== 'important' : item.level >= 3,
         item,
       };
     case 'mail_unrated':

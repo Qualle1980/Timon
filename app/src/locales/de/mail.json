@@ -47,7 +47,8 @@
         "refused": "Der Mailserver hat die Antwort abgelehnt.",
         "recipient_refused": "Der Mailserver hat die Adresse des Empfängers abgelehnt.",
         "bad_input": "Die Antwort enthält etwas, das nicht gesendet werden darf."
-      }
+      },
+      "sentTitle": "Gesendete Antworten"
     },
     "allOff": "Kein Postfach ist eingeschaltet. Schalte in den Einstellungen (Post) jedes Postfach einzeln ein.",
     "account": {
@@ -75,15 +76,16 @@
     "noImportant": "Im Moment nichts Wichtiges.",
     "rest": "Der Rest",
     "kind": {
-      "newsletter": "Rundbriefe und Werbung",
       "ordinary": "Gewöhnliches",
-      "unrated": "Nicht bewertet"
-    },
-    "level": {
-      "3": "Heute",
-      "2": "Wichtig",
-      "1": "Gewöhnlich",
-      "0": "Werbung"
+      "github": "GitHub",
+      "jobs": "Jobangebote",
+      "housing": "Wohnungsangebote",
+      "dot": "Dot",
+      "signin": "Anmeldehinweise",
+      "newsletter": "Rundbriefe und Werbung",
+      "past": "Vorbei (abgelaufene Termine)",
+      "unrated": "Noch nicht bewertet",
+      "done": "Erledigt"
     },
     "needsReply": "Antwort erwartet",
     "noSubject": "(ohne Betreff)",
@@ -92,6 +94,32 @@
       "notAllowed": "Diese Nachrichten sind nicht bewertet, weil Hintergrund-Modellaufrufe für Post nicht erlaubt sind (Grund mail_triage in den Einstellungen, Hintergrund-Modellaufrufe).",
       "waiting": "Diese Nachrichten werden beim nächsten Abruf bewertet."
     },
-    "foreign": "Texte auf dieser Seite stammen aus fremden E-Mails und werden nur angezeigt, nie befolgt."
+    "foreign": "Texte auf dieser Seite stammen aus fremden E-Mails und werden nur angezeigt, nie befolgt.",
+    "badge": {
+      "security": "Sicherheit",
+      "today": "Heute",
+      "todayAt": "Heute {time}",
+      "overdue": "Überfällig",
+      "important": "Wichtig"
+    },
+    "newest": "Gezeigt werden die neuesten {shown} von {count}.",
+    "done": {
+      "mark": "Erledigt",
+      "back": "Doch nicht erledigt",
+      "hint": "Das merkt sich nur Timon. In deinem Postfach ändert sich nichts."
+    },
+    "full": {
+      "loading": "Hole die Mail aus deinem Postfach…",
+      "from": "Von: {from}",
+      "to": "An: {to}",
+      "at": "Empfangen: {when}",
+      "due": "Datum in der Mail: {when}",
+      "gone": "Diese Mail ist nicht mehr im Postfach oder wurde in einen anderen Ordner verschoben. Timon hat nur diesen Anfang behalten:",
+      "failed": "Die Mail konnte nicht geöffnet werden.",
+      "retry": "Noch einmal versuchen",
+      "cut": "Diese Mail ist außergewöhnlich lang. Der Text wurde hier abgeschnitten; der Rest steht nur in deinem Postfach.",
+      "empty": "Diese Mail hat keinen lesbaren Text. Vielleicht enthält sie nur Bilder oder Anhänge.",
+      "security": "Vorsicht: Solche Mails werden oft gefälscht. Öffne die Seite des Anbieters lieber selbst, nicht über einen Link in der Mail."
+    }
   }
 }

@@ -2,14 +2,23 @@
 import '@/lib/i18n-test-locales';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { allOff, stateTone, unratedNotice, type MailReply } from './mail.js';
+import { allOff, badgeText, dueText, REST_KINDS, stateTone, unratedNotice, withDone, withDraft, type DraftItem, type MailGroup, type MailItem, type MailReply, type RestKind } from './mail.js';
 import { structuredLine } from './briefing-lines.js';
 
-const group = { count: 0, items: [] };
+const rest = (over: Partial<Record<RestKind, MailGroup>> = {}): MailReply['rest'] =>
+  ({ ...Object.fromEntries(REST_KINDS.map((kind) => [kind, { count: 0, items: [] }])), ...over }) as MailReply['rest'];
+const mail: MailItem = {
+  id: 7, account: 'gmail', from: 'Jo <jo@example.org>', subject: 'Interview', at: 1, snippet: 's', level: 3, group: 'important', badge: 'today', due: '2026-12-20T15:30', dueKind: 'appointment',
+  summary: null, needsReply: false, newsletter: false, ratedBy: 'model', doneAt: null,
+};
+const draft: DraftItem = {
+  id: 3, account: 'gmail', to: 'jo@example.org', originalFrom: 'Jo', replyToDiffers: false, fromAddress: 'jo@example.org', subject: 'Re: x', text: 'Yes', excerpt: '', version: 1,
+  status: 'draft', reason: null, createdAt: 1, sentAt: null,
+};
 function reply(over: Partial<MailReply> = {}): MailReply {
   return {
     accounts: [{ id: 'gmail', enabled: true, sendEnabled: false, state: 'ok', checkedAt: 1, readCount: 2, count: 2, important: 0 }],
-    drafts: [], important: [], rest: { newsletter: group, ordinary: group, unrated: group }, running: false, lastLook: null, ratingAllowed: true, ...over,
+    drafts: [], sent: [], important: [], rest: rest(), running: false, lastLook: null, ratingAllowed: true, ...over,
   };
 }
 
@@ -22,7 +31,7 @@ test('states are quiet, fine or a problem', () => {
 
 test('the page says why lines are not rated, and when every mailbox is off', () => {
   assert.equal(unratedNotice(reply()), null);
-  const waiting = reply({ rest: { newsletter: group, ordinary: group, unrated: { count: 2, items: [] } } });
+  const waiting = reply({ rest: rest({ unrated: { count: 2, items: [] } }) });
   assert.equal(unratedNotice(waiting), 'waiting');
   assert.equal(unratedNotice({ ...waiting, ratingAllowed: false }), 'notAllowed');
   assert.equal(allOff(reply()), false);
@@ -45,4 +54,42 @@ test('the page shows a draft with its mailbox and says nothing is sent until the
   assert.match(t('mailPage.rules'), /Send/);
   assert.match(t('mailPage.drafts.hint'), /until you press Send/);
   assert.match(t('mailPage.drafts.reason.send_not_allowed'), /sign in once more/i);
+});
+
+test('the chip names the time of today, and a date without a time is no midnight', () => {
+  assert.match(badgeText(mail), /^Today .*3:30/);
+  assert.equal(badgeText({ badge: 'today', due: '2026-12-20' }), 'Today');
+  assert.equal(badgeText({ badge: 'overdue', due: '2026-12-19T10:00' }), 'Overdue');
+  assert.equal(badgeText({ badge: null, due: null }), '');
+  assert.match(dueText('2026-12-20'), /20/);
+  assert.doesNotMatch(dueText('2026-12-20'), /12:00/);
+  assert.equal(dueText(null), '');
+});
+
+test('an answer leaves the waiting ones the moment it was sent; one that was not sent stays there', () => {
+  const before = reply({ drafts: [draft, { ...draft, id: 4 }] });
+  const sent = withDraft(before, { ...draft, status: 'sent', sentAt: 5 });
+  assert.deepEqual([sent.drafts.map((d) => d.id), sent.sent.map((d) => d.id)], [[4], [3]]);
+  const failed = withDraft(before, { ...draft, status: 'failed', reason: 'refused' });
+  assert.deepEqual([failed.drafts.map((d) => d.status), failed.sent.length], [['failed', 'draft'], 0]);
+});
+
+test('a ticked-off mail goes to "done" at once and can be taken back', () => {
+  const done = withDone(reply({ important: [mail] }), mail, true, 9);
+  assert.deepEqual([done.important.length, done.rest.done.count, done.rest.done.items[0]!.doneAt, done.rest.done.items[0]!.badge], [0, 1, 9, null]);
+  assert.equal(withDone(done, mail, true, 10).rest.done.count, 1, 'twice is once');
+  assert.equal(withDone(done, mail, false, 11).rest.done.count, 0);
+});
+
+test('every group, every chip and every reason has its words', async () => {
+  const { t } = await import('./i18n.js');
+  for (const key of [...REST_KINDS.map((k) => `kind.${k}`), ...['security', 'today', 'overdue', 'important'].map((b) => `badge.${b}`), 'full.gone', 'full.cut', 'full.security', 'full.retry', 'done.mark', 'done.back']) {
+    assert.ok(!t(`mailPage.${key}`).startsWith('mailPage.'), key);
+  }
+});
+
+test('the briefing highlights a warning and what is overdue, not every important mail', () => {
+  const line = (badge: 'security' | 'today' | 'overdue' | 'important', level: number) =>
+    structuredLine({ type: 'mail_important', account: 'gmail', from: 'x', subject: 's', summary: '', level, needsReply: false, badge }).important;
+  assert.deepEqual([line('security', 2), line('today', 3), line('overdue', 2), line('important', 2)], [true, true, true, false]);
 });
