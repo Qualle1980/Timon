@@ -93,3 +93,11 @@ test('the briefing highlights a warning and what is overdue, not every important
     structuredLine({ type: 'mail_important', account: 'gmail', from: 'x', subject: 's', summary: '', level, needsReply: false, badge }).important;
   assert.deepEqual([line('security', 2), line('today', 3), line('overdue', 2), line('important', 2)], [true, true, true, false]);
 });
+
+test('the sent line adds no period of its own, so a relative time ending in one is not doubled', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const lang of ['de', 'en']) {
+    const json = JSON.parse(readFileSync(new URL(`../locales/${lang}/mail.json`, import.meta.url), 'utf8')) as { mailPage: { drafts: { sentAt: string } } };
+    assert.ok(!json.mailPage.drafts.sentAt.endsWith('.'), lang);
+  }
+});

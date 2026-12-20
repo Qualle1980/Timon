@@ -27,7 +27,7 @@
         "failed": "Not sent",
         "unclear": "Unclear whether it was sent"
       },
-      "sentAt": "Sent {when}.",
+      "sentAt": "Sent {when}",
       "unclear": "It is unclear whether the answer arrived. It will not be sent again by itself. Look in the folder “Sent” of this mailbox. You can discard this note.",
       "sendOff": "Sending is not switched on for this mailbox. Switch it on in Settings (Mail); until then you can read, change and discard the answer.",
       "changed": "The answer was changed meanwhile. Read it again before you send it.",

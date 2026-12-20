@@ -110,7 +110,7 @@ function FullBody({ mail, full, onRetry }: { mail: MailItem; full: FullMail | 'u
       <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-[13px]">
         {t('mailPage.full.failed')} {full === 'unreachable' ? t('mailPage.unreachable') : t(`mailPage.state.${full.problem}`, { when: '', count: 0 })}
       </p>
-      <Button size="sm" variant="secondary" onClick={onRetry}>{t('mailPage.full.retry')}</Button>
+      <Button size="sm" className="max-sm:min-h-11" variant="secondary" onClick={onRetry}>{t('mailPage.full.retry')}</Button>
     </div>
   );
 }
@@ -149,10 +149,10 @@ function Line({ mail, onDone }: { mail: MailItem; onDone: SetDone }) {
       </button>
       <div id={panel}>{open ? <FullText mail={mail} /> : null}</div>
       {important ? (
-        <div className="px-4 pb-3"><Button size="sm" variant="secondary" disabled={busy} title={t('mailPage.done.hint')} onClick={() => { void tick(true); }}>{t('mailPage.done.mark')}</Button></div>
+        <div className="px-4 pb-3"><Button size="sm" className="max-sm:min-h-11" variant="secondary" disabled={busy} title={t('mailPage.done.hint')} onClick={() => { void tick(true); }}>{t('mailPage.done.mark')}</Button></div>
       ) : null}
       {mail.group === 'done' ? (
-        <div className="px-4 pb-3"><Button size="sm" variant="secondary" disabled={busy} onClick={() => { void tick(false); }}>{t('mailPage.done.back')}</Button></div>
+        <div className="px-4 pb-3"><Button size="sm" className="max-sm:min-h-11" variant="secondary" disabled={busy} onClick={() => { void tick(false); }}>{t('mailPage.done.back')}</Button></div>
       ) : null}
     </li>
   );
@@ -254,17 +254,17 @@ function Draft({ draft, sendEnabled, onChanged, onSent }: { draft: DraftItem; se
       <div className="flex flex-wrap gap-2">
         {waiting && editing ? (
           <>
-            <Button size="sm" disabled={busy || !text.trim()} onClick={() => { void save(); }}>{t('mailPage.drafts.save')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setText(draft.text); }}>{t('mailPage.drafts.cancel')}</Button>
+            <Button size="sm" className="max-sm:min-h-11" disabled={busy || !text.trim()} onClick={() => { void save(); }}>{t('mailPage.drafts.save')}</Button>
+            <Button size="sm" className="max-sm:min-h-11" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setText(draft.text); }}>{t('mailPage.drafts.cancel')}</Button>
           </>
         ) : null}
         {waiting && !editing ? (
           <>
-            <Button size="sm" disabled={busy} onClick={send}>{busy ? t('mailPage.drafts.sending') : t('mailPage.drafts.send')}</Button>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setText(draft.text); setEditing(true); }}>{t('mailPage.drafts.change')}</Button>
+            <Button size="sm" className="max-sm:min-h-11" disabled={busy} onClick={send}>{busy ? t('mailPage.drafts.sending') : t('mailPage.drafts.send')}</Button>
+            <Button size="sm" className="max-sm:min-h-11" variant="secondary" disabled={busy} onClick={() => { setText(draft.text); setEditing(true); }}>{t('mailPage.drafts.change')}</Button>
           </>
         ) : null}
-        {draft.status !== 'sending' && !editing ? <Button size="sm" variant="ghost" disabled={busy} onClick={discard}>{t('mailPage.drafts.discard')}</Button> : null}
+        {draft.status !== 'sending' && !editing ? <Button size="sm" className="max-sm:min-h-11" variant="ghost" disabled={busy} onClick={discard}>{t('mailPage.drafts.discard')}</Button> : null}
       </div>
     </li>
   );
@@ -349,7 +349,7 @@ export function MailPage() {
         <header className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="mr-auto text-base font-semibold">{t('mailPage.title')}</h1>
-            <Button size="sm" disabled={busy || running || allOff(reply)} onClick={() => { void refresh(); }}>
+            <Button size="sm" className="max-sm:min-h-11" disabled={busy || running || allOff(reply)} onClick={() => { void refresh(); }}>
               {running ? t('mailPage.refreshing') : t('mailPage.refresh')}
             </Button>
           </div>

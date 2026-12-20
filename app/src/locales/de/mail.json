@@ -27,7 +27,7 @@
         "failed": "Nicht gesendet",
         "unclear": "Unklar, ob gesendet"
       },
-      "sentAt": "Gesendet {when}.",
+      "sentAt": "Gesendet {when}",
       "unclear": "Es ist unklar, ob die Antwort angekommen ist. Sie wird nicht von selbst noch einmal gesendet. Schau im Ordner „Gesendet“ dieses Postfachs nach. Diesen Hinweis kannst du verwerfen.",
       "sendOff": "Senden ist für dieses Postfach noch nicht eingeschaltet. Schalte es in den Einstellungen (Post) ein; bis dahin kannst du die Antwort lesen, ändern und verwerfen.",
       "changed": "Die Antwort wurde inzwischen geändert. Lies sie noch einmal, bevor du sendest.",

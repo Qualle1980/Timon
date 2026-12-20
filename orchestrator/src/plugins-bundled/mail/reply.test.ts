@@ -378,3 +378,14 @@ test('the General\'s tools offer no way to send, to set a recipient or to change
     assert.match(draft.description, /waits on the page E-Mails/);
   }
 });
+
+test('a mail whose answer was sent no longer waits for a reply', async () => {
+  clearDrafts();
+  db.prepare('UPDATE mail_items SET needs_reply = 1 WHERE id = ?').run(gmailId);
+  assert.equal(store.listMail(admin).find((r) => r.id === gmailId)!.needs_reply, 1);
+  await draftOf();
+  const { id, version } = first();
+  assert.equal(store.listMail(admin).find((r) => r.id === gmailId)!.needs_reply, 1, 'a draft alone still waits');
+  await call('POST', `/api/mail/drafts/${id}/send`, PERSON, { version });
+  assert.equal(store.listMail(admin).find((r) => r.id === gmailId)!.needs_reply, 0);
+});

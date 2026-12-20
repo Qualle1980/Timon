@@ -139,8 +139,12 @@ export function addMail(owner: string, account: MailAccountId, mail: FetchedMail
 }
 
 export function listMail(owner: string, options: { account?: MailAccountId; limit?: number } = {}): MailRow[] {
-  return db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = @owner AND (@account IS NULL OR account = @account)
-    ORDER BY received_at DESC, id DESC LIMIT @limit`).all({ owner, account: options.account ?? null, limit: options.limit ?? LIST_MAX }) as MailRow[];
+  // A mail whose answer was already sent no longer waits for one.
+  const answered = new Set((db.prepare(`SELECT account, ext_id FROM mail_drafts WHERE owner_user_id = ? AND status = 'sent'`).all(owner) as { account: string; ext_id: string }[])
+    .map((d) => `${d.account}\u0000${d.ext_id}`));
+  return (db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = @owner AND (@account IS NULL OR account = @account)
+    ORDER BY received_at DESC, id DESC LIMIT @limit`).all({ owner, account: options.account ?? null, limit: options.limit ?? LIST_MAX }) as MailRow[])
+    .map((row) => (row.needs_reply === 1 && answered.has(`${row.account}\u0000${row.ext_id}`) ? { ...row, needs_reply: 0 } : row));
 }
 
 export function getMail(owner: string, id: number): MailRow | undefined {
