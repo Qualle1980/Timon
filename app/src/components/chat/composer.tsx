@@ -81,7 +81,7 @@ import { Slot, SlotSingle } from '@/lib/plugin-host/render';
 import { declareSlot, register, slotKind } from '@/lib/plugin-host/slots';
 import { contextLimitFor, nextStandardLimit } from './chat-format';
 import {
-  generalHandoffStatusOf, isGeneralChat, useGeneralContextWindow,
+  contextLimitShown, generalHandoffStatusOf, isGeneralChat, useGeneralContextWindow,
 } from '@/lib/general-context-window';
 import { AccountUsageStatus } from '@/components/account-usage-status';
 import { useProviderAccess } from '@/hooks/use-me';
@@ -1336,9 +1336,7 @@ function ComposerContextGauge({
   // from its handoff; never above the model's own window.
   const general = isGeneralChat(agent, effBackend);
   const generalLimit = useGeneralContextWindow(general);
-  const configured = general && generalLimit.tokens !== null
-    ? (modelWindow ? Math.min(modelWindow, generalLimit.tokens) : generalLimit.tokens)
-    : modelWindow;
+  const configured = contextLimitShown(general, modelWindow, generalLimit.tokens);
   // `null` = unknown window (silent backend + model outside the
   // catalog). We then display the tokens consumed WITHOUT a denominator
   // or percentage: an honestly degraded gauge beats a made-up "/ 200k".
