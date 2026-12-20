@@ -346,7 +346,11 @@ Answer with one JSON object and nothing else:
 
 /* ---- the step's result ---- */
 
-export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea'; decision: string; label: string; reason: string; proposalId?: number } & Translation;
+/**
+ * `path` is the real absolute path of a leftover entry, set only on the questions handed to the
+ * person (`askedEntries`), so the morning card can move exactly that entry; the model never sees it.
+ */
+export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea'; decision: string; label: string; reason: string; proposalId?: number; path?: string } & Translation;
 
 export type AdviserResult = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
@@ -782,7 +786,7 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
     const last = latestDecision.get('leftover', subject) as { decision: string; reason: string; reason_de: string | null } | undefined;
     if (last && last.decision !== 'unchecked' && last.reason_de) {
       if (last.decision === 'ask') {
-        ctx.result.askedEntries.push({ kind: 'leftover', decision: 'ask', label: oneLine(entry.name), labelDe: oneLine(entry.name), reason: last.reason, reasonDe: last.reason_de });
+        ctx.result.askedEntries.push({ kind: 'leftover', decision: 'ask', label: oneLine(entry.name), labelDe: oneLine(entry.name), reason: last.reason, reasonDe: last.reason_de, path: entry.path });
       }
       continue;
     }
@@ -849,7 +853,7 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
         ctx.result.leftovers.asked += 1;
         ctx.result.asked += 1;
       } else ctx.result.leftovers.left += 1;
-      note(ctx, { kind: 'leftover', decision, label, reason, ...translation });
+      note(ctx, { kind: 'leftover', decision, label, reason, ...translation, ...(decision === 'ask' ? { path: entry.path } : {}) });
     }
     if (!toMove.length) continue;
     if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }

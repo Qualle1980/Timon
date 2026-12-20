@@ -167,7 +167,7 @@
         "unsaved": "Not saved yet",
         "news": "Proposals from release notes",
         "workday": "End of day",
-        "toDelete": "Should be deleted"
+        "toDelete": "Should this go?"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -232,8 +232,16 @@
         "seen": "Read",
         "remove": "Remove from list",
         "trashOk": "OK — move to Recycle Bin",
-        "trashNoPath": "These items have no path yet; open Needs you or wait for the next end-of-day run.",
-        "trashFailed": "Could not move the leftovers to the Recycle Bin."
+        "trashNoPath": "No location was saved, so it cannot be moved from here.",
+        "trashFailed": "Could not move the leftovers to the Recycle Bin.",
+        "trashDone": "{count, plural, one {# item is now in the Recycle Bin.} other {# items are now in the Recycle Bin.}}",
+        "trashPartial": "{moved, plural, =0 {Nothing moved} one {# item moved} other {# items moved}}, {failed, plural, one {# stayed} other {# stayed}}. The reason is on the row.",
+        "trashRow": {
+          "refused": "Not moved, refused: {detail}",
+          "failed": "Not moved, failed: {detail}",
+          "changed": "Not moved, it changed since the evening: {detail}",
+          "unknown": "Not moved, no answer for this item."
+        }
       },
       "archive": {
         "title": "Briefings",

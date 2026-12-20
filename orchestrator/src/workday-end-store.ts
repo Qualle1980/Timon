@@ -211,6 +211,8 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
         ...(typeof e.labelDe === 'string' ? { labelDe: e.labelDe.slice(0, 1600) } : {}),
         ...(typeof e.reasonDe === 'string' ? { reasonDe: e.reasonDe.slice(0, 200) } : {}),
         ...(typeof e.proposalId === 'number' ? { proposalId: e.proposalId } : {}),
+        // Never cut: a shortened path would name another entry.
+        ...(typeof e.path === 'string' && e.path.length > 0 && e.path.length <= 4000 ? { path: e.path } : {}),
       });
     }
     return entries;
