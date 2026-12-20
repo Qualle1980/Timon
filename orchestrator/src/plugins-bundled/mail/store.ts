@@ -4,7 +4,7 @@
  * Lines older than 30 days are deleted. Every function takes the owner.
  */
 import { db } from '../../db.js';
-import { KEEP_DAYS, type AccountState, type FetchedMail, type MailAccountId } from './types.js';
+import { KEEP_DAYS, type MailAccountState, type FetchedMail, type MailAccountId } from './types.js';
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS mail_items (
@@ -99,15 +99,15 @@ export function pruneOld(owner: string, now: number): number {
   return db.prepare('DELETE FROM mail_items WHERE owner_user_id = ? AND received_at < ?').run(owner, now - KEEP_DAYS * 86_400_000).changes;
 }
 
-export function setAccountState(owner: string, account: MailAccountId, state: AccountState, now: number, readCount = 0): void {
+export function setAccountState(owner: string, account: MailAccountId, state: MailAccountState, now: number, readCount = 0): void {
   db.prepare(`INSERT INTO mail_account_state (owner_user_id, account, state, checked_at, read_count) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(owner_user_id, account) DO UPDATE SET state = excluded.state, checked_at = excluded.checked_at, read_count = excluded.read_count`)
     .run(owner, account, state, now, readCount);
 }
 
-export type StoredState = { account: MailAccountId; state: AccountState; checkedAt: number; readCount: number };
+export type StoredState = { account: MailAccountId; state: MailAccountState; checkedAt: number; readCount: number };
 export function accountStates(owner: string): StoredState[] {
   const rows = db.prepare('SELECT account, state, checked_at, read_count FROM mail_account_state WHERE owner_user_id = ?').all(owner) as
-    Array<{ account: MailAccountId; state: AccountState; checked_at: number; read_count: number }>;
+    Array<{ account: MailAccountId; state: MailAccountState; checked_at: number; read_count: number }>;
   return rows.map((r) => ({ account: r.account, state: r.state, checkedAt: r.checked_at, readCount: r.read_count }));
 }

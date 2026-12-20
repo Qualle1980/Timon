@@ -28,4 +28,4 @@ export type AccountProblem =
 export type FetchResult = { ok: true; messages: FetchedMail[] } | { ok: false; problem: AccountProblem };
 
 /** A state of one account on the page. `off` = the switch is off, `ok` = read at `checkedAt`. */
-export type AccountState = 'off' | 'ok' | AccountProblem;
+export type MailAccountState = 'off' | 'ok' | AccountProblem;

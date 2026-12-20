@@ -1,5 +1,5 @@
 /** A stand-in IMAP server for tests: records every command, serves fixed messages, speaks just enough of the protocol. */
-import { createServer, type Server } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 
@@ -7,7 +7,10 @@ export type FakeImap = { port: number; commands: string[]; close: () => Promise<
 
 export async function startFakeImap(messages: string[], options: { password?: string; hang?: boolean } = {}): Promise<FakeImap> {
   const commands: string[] = [];
+  const sockets = new Set<Socket>();
   const server: Server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => undefined);
     socket.write('* OK fake ready\r\n');
     if (options.hang) return;
@@ -44,6 +47,7 @@ export async function startFakeImap(messages: string[], options: { password?: st
   return {
     port: (server.address() as AddressInfo).port,
     commands,
-    close: () => new Promise((done) => { (server as Server & { closeAllConnections?: () => void }).closeAllConnections?.(); server.close(() => done()); }),
+    // A socket nobody reads (`hang`) never notices that its client is gone: without this, close() waits for ever.
+    close: () => new Promise((done) => { server.close(() => done()); for (const socket of sockets) socket.destroy(); }),
   };
 }

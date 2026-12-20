@@ -3,7 +3,7 @@ import { seatOwner } from '../../jobs-briefing.js';
 import type { MailBriefing } from '../../mail-briefing.js';
 import { enabledAccounts } from './config.js';
 import { accountStates, listMail, type MailRow } from './store.js';
-import { MAIL_ACCOUNTS, type AccountState, type MailAccountId } from './types.js';
+import { MAIL_ACCOUNTS, type MailAccountState, type MailAccountId } from './types.js';
 
 /** From this level on a message is "important"; 3 is "needs the person today". */
 export const IMPORTANT_LEVEL = 2;
@@ -36,7 +36,7 @@ export function shownMail(owner: string): MailRow[] {
   return listMail(owner).filter((row) => on.has(row.account));
 }
 
-export type PageState = AccountState | 'pending';
+export type PageState = MailAccountState | 'pending';
 export type AccountView = { id: MailAccountId; enabled: boolean; state: PageState; checkedAt: number | null; readCount: number; count: number; important: number };
 
 export function accountViews(owner: string, rows: readonly MailRow[]): AccountView[] {
