@@ -3239,6 +3239,9 @@ export type LatestMissionCandidate = {
   started_at: number;
   source_channel: string | null;
   last_event_at: number | null;
+  owner_user_id: string | null;
+  /** 1 when a person pinned it: the main chat of its project (`mainProjectConversation`). */
+  pinned: number;
 };
 
 /** Who a mission belongs to, as the UI shows it (TIM-0118). */
@@ -8295,7 +8298,7 @@ export const dbApi = {
     const linked = project ? `AND m.id IN (SELECT mission_id FROM project_conversations WHERE project = ?)` : '';
     return db.prepare(
       `WITH page AS (
-         SELECT m.id, m.agent_name, m.status, m.started_at, m.source_channel FROM missions m
+         SELECT m.id, m.agent_name, m.status, m.started_at, m.source_channel, m.owner_user_id, m.pinned FROM missions m
           WHERE m.agent_name = ? AND ${owner.sql} ${archive} ${linked}
           ORDER BY m.started_at DESC
           LIMIT ?
@@ -8649,6 +8652,13 @@ export const dbApi = {
   listProjectConversationIds(project: string): string[] {
     return (db.prepare(`SELECT mission_id FROM project_conversations WHERE project = ? ORDER BY linked_at DESC`)
       .all(project) as Array<{ mission_id: string }>).map((r) => r.mission_id);
+  },
+  /** The linked conversations that were replaced by another one (`context_conversation_moved`). */
+  listMovedProjectConversationIds(): string[] {
+    return (db.prepare(
+      `SELECT DISTINCT pc.mission_id FROM project_conversations pc
+        WHERE EXISTS (SELECT 1 FROM events e WHERE e.mission_id = pc.mission_id AND e.type = 'context_conversation_moved')`,
+    ).all() as Array<{ mission_id: string }>).map((r) => r.mission_id);
   },
   /** Projects a conversation is linked to (`project_conversations`), newest link first. */
   projectsOfConversation(missionId: string): string[] {

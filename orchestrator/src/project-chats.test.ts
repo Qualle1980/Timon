@@ -162,3 +162,45 @@ test('the click is refused to an anonymous caller, every token and another accou
   assert.equal((await call('PUT', `/api/missions/${chat(null)}/projects`, { user: owner.id }, body)).status, 200);
   assert.equal((await call('PUT', `/api/missions/${chat(ada.id, { agent: WORKER })}/projects`, { user: ada.id }, body)).status, 409);
 });
+
+const pc = await import('./project-conversations.js');
+
+async function latestOf(project: string, as: As): Promise<string | null> {
+  const r = await call('GET', `/api/missions/latest?agent=${GENERAL}&project=${project}`, as);
+  assert.equal(r.status, 200);
+  return r.body.mission?.id ?? null;
+}
+
+test('the main chat of a project: the pinned one, else the latest; not archived, and one per owner', async () => {
+  const pinned = chat(ada.id);
+  const older = chat(ada.id);
+  const newest = chat(ada.id);
+  const bobs = chat(bob.id);
+  const unowned = chat(null);
+  for (const id of [pinned, older, newest, bobs, unowned]) dbApi.linkProjectConversation('studio', id);
+  assert.equal(await latestOf('studio', { user: ada.id }), newest);
+  dbApi.setMissionPinned(pinned, true);
+  assert.equal(await latestOf('studio', { user: ada.id }), pinned, 'a pin beats newer activity');
+  assert.equal(await latestOf('studio', { user: bob.id }), bobs, 'the pin of one account is nothing to another');
+  assert.equal(await latestOf('studio', { user: owner.id }), null, 'a superadmin opens a chat of their own, never somebody else\'s');
+  dbApi.setMissionArchived(ada.id, pinned, true);
+  assert.equal(await latestOf('studio', { user: ada.id }), newest, 'an archived chat is not the main one');
+  // What a delivery asks, without a request.
+  const of = (id: string) => pc.mainProjectConversation('studio', { agent: GENERAL, viewer: null, ownerUserId: id })?.id;
+  assert.equal(of(ada.id), newest);
+  assert.equal(of(bob.id), bobs);
+  assert.equal(of(owner.id), undefined);
+});
+
+test('the successors of earlier handovers are linked once; one taken out afterwards stays out', async () => {
+  const [a, b, c] = [chat(ada.id), chat(ada.id), chat(ada.id)] as [string, string, string];
+  dbApi.insertEvent(a, 'context_conversation_moved', { to: b, reason: 'handoff_threshold' });
+  dbApi.insertEvent(b, 'context_conversation_moved', { to: c, reason: 'handoff_threshold' });
+  dbApi.linkProjectConversation('studio', a);
+  assert.equal(await latestOf('studio', { user: ada.id }), c, 'followed even before the links are filled in');
+  assert.equal(pc.linkPastSuccessors(), 2);
+  assert.deepEqual(dbApi.listProjectConversationIds('studio').sort(), [a, b, c].sort());
+  dbApi.unlinkProjectConversation('studio', c);
+  assert.equal(pc.linkPastSuccessors(), 0);
+  assert.equal(await latestOf('studio', { user: ada.id }), b, 'a successor taken out of the project is not opened for it');
+});

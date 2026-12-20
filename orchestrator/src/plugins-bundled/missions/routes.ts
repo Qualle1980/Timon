@@ -72,7 +72,7 @@ import { auditRequest, requestActor } from '../../users/audit-actor.js';
 import { conversionFormRefusal, conversionMissionOf, conversionToolCardRefusal } from '../../users/conversion-mission.js';
 import { rejectGeneralForm } from '../../general-guard.js';
 import { isGeneralConversation, notePersonTurn } from '../../general-conversation.js';
-import { followHandover, validProjectSlug } from '../../project-conversations.js';
+import { mainProjectConversation, validProjectSlug } from '../../project-conversations.js';
 import { GeneralBusyElsewhereError } from '../../general-busy-error.js';
 import { backfillTraceSpans, rebuildMissionSpans } from '../../trace-span-backfill.js';
 import { recordRequestDelivery } from '../../agent-request-replies.js';
@@ -1144,7 +1144,7 @@ export function registerRoutes(
     }
     const viewer = viewerFromRequest(req);
     const scope = scopedDb(viewer);
-    // A project asks for ITS last chat: only the conversations linked to it, by latest activity.
+    // A project asks for ITS main chat: only the conversations linked to it, the pinned one first.
     // The current-conversation pointer does not count there, and nothing else is offered instead.
     const projectQuery = req.query.project;
     if (projectQuery !== undefined) {
@@ -1152,15 +1152,8 @@ export function registerRoutes(
         res.status(400).json(apiError('project_invalid', 'expected ?project=SLUG'));
         return;
       }
-      const candidates = scope.listLatestMissionCandidates(agent, 2000, archiveOwner(req) ?? undefined, projectQuery);
-      const first = candidates[0];
-      const byId = new Map(candidates.map((c) => [c.id, c] as const));
-      const chosen = first
-        ? followHandover(first, (id) => byId.get(id) ?? (() => {
-            const row = scope.getMission(id);
-            return row ? { id: row.id, agent_name: row.agent_name, status: row.status, started_at: row.started_at, source_channel: row.source_channel ?? null, last_event_at: dbApi.lastEventAt(id) ?? null } : undefined;
-          })())
-        : undefined;
+      // A person gets a chat of their own; a caller without an account what it may read.
+      const chosen = mainProjectConversation(projectQuery, { agent, viewer, ownerUserId: archiveOwner(req) ?? undefined });
       res.json({
         mission: chosen
           ? {
