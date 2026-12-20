@@ -319,6 +319,9 @@
     "ui_document_to_answer": {
       "title": "Zu beantwortendes Dokument: {origin}"
     },
+    "browser_handoff": {
+      "title": "{agent} braucht dich im Browser"
+    },
     "secret_requested": {
       "title": "Geheimnis angefordert: {agent}"
     },

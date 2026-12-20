@@ -24,7 +24,8 @@ import { browserErrorBody, NativeBrowserError, type callNativeBrowser } from '..
 import { createNotification } from '../../notifications.js';
 import { canFileConversation } from '../../project-conversations.js';
 import { auditRequest } from '../../users/audit-actor.js';
-import { isPersonAuth, requireAuth } from '../../users/identity.js';
+import { isPersonAuth, requireAuth, viewerFromRequest } from '../../users/identity.js';
+import { scopedDb } from '../../users/scoped-db.js';
 import { sendDaemonRecap } from '../../wake.js';
 import { clearTypedSecrets, presentHandoffPage, type HandoffPageTiming } from './handoff-page.js';
 
@@ -89,7 +90,7 @@ export function registerBrowserHandoffRoutes(app: Router, deps: BrowserHandoffSe
     if (!missionId || !canFileConversation(missionId)) {
       throw new NativeBrowserError(apiError('general_only', 'only the General hands its browser to the person'), 403);
     }
-    const mission = dbApi.getMission(missionId);
+    const mission = scopedDb(viewerFromRequest(req)).getMission(missionId);
     const owner = mission?.owner_user_id ? dbApi.getUserById(mission.owner_user_id) : undefined;
     if (!mission || owner?.status !== 'active') {
       throw new NativeBrowserError(apiError('browser_handoff_no_owner', 'This conversation has no owner account to hand the browser to.'), 409);
@@ -146,7 +147,7 @@ export function registerBrowserHandoffRoutes(app: Router, deps: BrowserHandoffSe
 
   app.get('/api/native-browser/handoffs/open', handle((req) => {
     if (!isPersonAuth(req.auth) || !req.auth.user) return { handoff: null };
-    const mission = typeof req.query.mission === 'string' ? dbApi.getMission(req.query.mission) : undefined;
+    const mission = typeof req.query.mission === 'string' ? scopedDb(viewerFromRequest(req)).getMission(req.query.mission) : undefined;
     const row = mission?.browser_profile_id ? heldBrowserHandoff(mission.browser_profile_id) : null;
     return { handoff: row && row.mission_id === mission!.id && row.owner_user_id === req.auth.user.id ? browserHandoffView(row) : null };
   }));
