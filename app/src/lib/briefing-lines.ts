@@ -70,6 +70,14 @@ export function structuredLine(item: BriefingStructuredItem): BriefingLine {
         important: true,
         item,
       };
+    case 'job_match':
+      return {
+        text: t('cockpit.briefing.line.jobMatch', { title: item.title, company: item.company || t('cockpit.briefing.line.jobNoFirm'), score: item.score, fit: item.fit }),
+        important: false,
+        item,
+      };
+    case 'job_none':
+      return { text: t(`cockpit.briefing.line.jobNone.${item.reason}`), important: false, item };
     case 'workday_step': {
       // The daemon's detail is English; the briefing names the step and its state in the
       // interface language and keeps the detail only where something went wrong.
@@ -137,6 +145,7 @@ export function sectionLabel(key: string): string {
     case 'continue': return t('cockpit.briefing.section.continue');
     case 'unsaved': return t('cockpit.briefing.section.unsaved');
     case 'news': return t('cockpit.briefing.section.news');
+    case 'jobs': return t('cockpit.briefing.section.jobs');
     case 'workday': return t('cockpit.briefing.section.workday');
     case 'to_delete': return t('cockpit.briefing.section.toDelete');
     default: return key;

@@ -20,7 +20,7 @@ import {
   removeBriefingFromList,
   unseenBriefingForDay,
 } from '../../briefings-store.js';
-import { latestBriefing, localDay, runDailyBriefing } from '../../daily-briefing.js';
+import { latestBriefing, localDay, runDailyBriefing, sectionsFor } from '../../daily-briefing.js';
 import { settingBool } from '../../settings.js';
 import { isPersonAuth } from '../../users/identity.js';
 import { isNonSameOriginMutation } from '../http/auth.js';
@@ -31,28 +31,33 @@ function personOnly(req: Request, res: Response): boolean {
   return false;
 }
 
-function archivePayload(row: NonNullable<ReturnType<typeof getBriefingArchiveById>>) {
+/** The briefing without the sections that are another account's own (a job search). */
+function forReader<T extends { sections: Array<{ ownerUserId?: string }> } | null>(briefing: T, req: Request): T {
+  return briefing && { ...briefing, sections: sectionsFor(briefing.sections, req.auth?.user?.id ?? '') };
+}
+
+function archivePayload(row: NonNullable<ReturnType<typeof getBriefingArchiveById>>, req: Request) {
   return {
     id: row.id,
     day: row.day,
     createdAt: row.createdAt,
     seenAt: row.seenAt,
     removedFromListAt: row.removedFromListAt,
-    briefing: row.data,
+    briefing: forReader(row.data, req),
   };
 }
 
 export function registerBriefingRoutes(app: Router): void {
   app.get('/api/briefing', (req, res) => {
     if (!personOnly(req, res)) return;
-    res.json({ enabled: settingBool('TIMON_BRIEFING'), briefing: latestBriefing() });
+    res.json({ enabled: settingBool('TIMON_BRIEFING'), briefing: forReader(latestBriefing(), req) });
   });
 
   app.post('/api/briefing/run', async (req, res) => {
     if (!personOnly(req, res)) return;
     try {
       const made = await runDailyBriefing(Date.now(), { force: true });
-      res.json({ enabled: settingBool('TIMON_BRIEFING'), briefing: made ?? latestBriefing() });
+      res.json({ enabled: settingBool('TIMON_BRIEFING'), briefing: forReader(made ?? latestBriefing(), req) });
     } catch (err) {
       console.error(`[briefing] run failed: ${(err as Error).message}`);
       res.status(500).json(apiError('briefing_failed', 'the briefing could not be made'));
@@ -64,7 +69,7 @@ export function registerBriefingRoutes(app: Router): void {
     const row = unseenBriefingForDay(localDay(Date.now()));
     res.json({
       enabled: settingBool('TIMON_BRIEFING'),
-      briefing: row ? archivePayload(row) : null,
+      briefing: row ? archivePayload(row, req) : null,
     });
   });
 
@@ -73,7 +78,7 @@ export function registerBriefingRoutes(app: Router): void {
     const includeRemoved = req.query.includeRemoved === '1' || req.query.includeRemoved === 'true';
     const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : NaN;
     const limit = Number.isFinite(limitRaw) ? limitRaw : undefined;
-    res.json({ items: listBriefingArchive({ includeRemoved, limit }) });
+    res.json({ items: listBriefingArchive({ includeRemoved, limit, readerId: req.auth?.user?.id ?? '' }) });
   });
 
   app.get('/api/briefing/archive/:id', (req, res) => {
@@ -83,7 +88,7 @@ export function registerBriefingRoutes(app: Router): void {
       res.status(404).json(apiError('briefing_not_found', 'no briefing with that id'));
       return;
     }
-    res.json(archivePayload(row));
+    res.json(archivePayload(row, req));
   });
 
   app.post('/api/briefing/archive/:id/seen', (req, res) => {
@@ -97,7 +102,7 @@ export function registerBriefingRoutes(app: Router): void {
       res.status(404).json(apiError('briefing_not_found', 'no briefing with that id'));
       return;
     }
-    res.json(archivePayload(row));
+    res.json(archivePayload(row, req));
   });
 
   app.post('/api/briefing/archive/:id/remove', (req, res) => {
@@ -111,6 +116,6 @@ export function registerBriefingRoutes(app: Router): void {
       res.status(404).json(apiError('briefing_not_found', 'no briefing with that id'));
       return;
     }
-    res.json(archivePayload(row));
+    res.json(archivePayload(row, req));
   });
 }

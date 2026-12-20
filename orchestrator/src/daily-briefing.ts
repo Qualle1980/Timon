@@ -12,12 +12,13 @@
  *
  * Off by default (`TIMON_BRIEFING`): a person switches it on.
  */
-import { upsertBriefingArchive } from './briefings-store.js';
+import { updateBriefingArchive, upsertBriefingArchive } from './briefings-store.js';
 import { collectWorkdayBriefing, type WorkdayStructuredItem } from './briefing-workday.js';
 import { daemonMessage } from './daemon-message.js';
 import { db, dbApi } from './db.js';
 import { gitLog } from './git.js';
 import { unreadableRepos, upstreamReleases, validRepo, type UpstreamSearchError } from './general-upstream.js';
+import { jobsBriefing } from './jobs-briefing.js';
 import { createNotification } from './notifications.js';
 import { mainAgentName } from './main-agent.js';
 import { listPending } from './permissions.js';
@@ -43,7 +44,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'continue' | 'unsaved' | 'news' | 'workday' | 'to_delete';
+type LaterSectionKey = 'continue' | 'unsaved' | 'news' | 'jobs' | 'workday' | 'to_delete';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -67,6 +68,9 @@ export type BriefingStructuredItem =
   /** What the evening's review of release notes found worth looking at; `url` is the release page. */
   | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string; important?: boolean }
   | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
+  /** A new job advert that fits the person's facts (`@timon/jobs`), and the one line when there is none. */
+  | { type: 'job_match'; title: string; company: string; remote: 'full' | 'partial' | 'unknown'; score: number; fit: string; important?: boolean }
+  | { type: 'job_none'; reason: 'none' | 'pending' | 'unscored'; important?: boolean }
   | WorkdayStructuredItem;
 
 export type BriefingSection = {
@@ -80,7 +84,14 @@ export type BriefingSection = {
   /** Structured fields the UI translates when present. */
   structuredItems?: BriefingStructuredItem[];
   error?: string;
+  /** A section of one account's own data: the routes show it to nobody else (`sectionsFor`). */
+  ownerUserId?: string;
 };
+
+/** The sections `userId` may read: everything but another account's own. */
+export function sectionsFor<T extends { ownerUserId?: string }>(sections: readonly T[], userId: string): T[] {
+  return sections.filter((s) => s.ownerUserId === undefined || s.ownerUserId === userId);
+}
 
 export type Briefing = {
   /** Local calendar day, `YYYY-MM-DD`: one briefing per day. */
@@ -95,6 +106,7 @@ type SectionReading = {
   count: number;
   items: string[];
   structuredItems?: BriefingStructuredItem[];
+  ownerUserId?: string;
 };
 
 function cappedStructured(
@@ -296,7 +308,30 @@ export const defaultBriefingSources: BriefingSources = {
       structured: { type: 'news_proposal' as const, ...p },
     })));
   },
+  async jobs(_since, now) {
+    // What the search stored: the briefing itself reads no job board and calls no model.
+    const part = jobsBriefing(now);
+    if (!part) return null;
+    const { ownerUserId, jobs } = part;
+    if (jobs.length === 0) {
+      const reason = part.reason ?? 'none';
+      return { ownerUserId, count: 0, items: [NO_JOB_TEXT[reason]], structuredItems: [{ type: 'job_none', reason }] };
+    }
+    return {
+      ownerUserId,
+      ...cappedStructured(jobs.map((j) => ({
+        text: `${j.title} (${j.company || 'firm unknown'}), ${j.score} points: ${j.fit}`,
+        structured: { type: 'job_match' as const, ...j },
+      }))),
+    };
+  },
 };
+
+const NO_JOB_TEXT = {
+  none: 'nothing that fits',
+  pending: "today's job search has not run yet",
+  unscored: 'new adverts without points, see the job search',
+} as const;
 
 /** A step of the latest end-of-day run that ended after `since`; null when there is none to report. */
 export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | null {
@@ -307,7 +342,7 @@ export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | nul
 }
 
 const ORDER: BriefingSectionKey[] = [
-  'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'vault',
+  'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault',
   // `workday` and `to_delete` are filled after the other sources from the last end-of-day run.
 ];
 
@@ -318,15 +353,17 @@ export function briefingWatchList(): string[] {
   return [...new Set(repos)].slice(0, BRIEFING_WATCH_MAX);
 }
 
+async function readSection(key: BriefingSectionKey, since: number, now: number, sources: BriefingSources): Promise<BriefingSection | null> {
+  try {
+    const reading = await sources[key]?.(since, now);
+    return reading ? { key, ok: true, ...reading } : null;
+  } catch (err) {
+    return { key, ok: false, count: 0, items: [], error: (err as Error).message || 'unreadable' };
+  }
+}
+
 export async function collectBriefing(since: number, now: number, sources: BriefingSources = defaultBriefingSources): Promise<Briefing> {
-  const read = await Promise.all(ORDER.map(async (key): Promise<BriefingSection | null> => {
-    try {
-      const reading = await sources[key]?.(since, now);
-      return reading ? { key, ok: true, ...reading } : null;
-    } catch (err) {
-      return { key, ok: false, count: 0, items: [], error: (err as Error).message || 'unreadable' };
-    }
-  }));
+  const read = await Promise.all(ORDER.map((key) => readSection(key, since, now, sources)));
   const sections = read.filter((s): s is BriefingSection => s !== null);
   try {
     const evening = collectWorkdayBriefing(since);
@@ -358,7 +395,7 @@ export function latestBriefing(): Briefing | null {
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
-  continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes',
+  continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit',
   workday: 'end of day', to_delete: 'should be deleted',
 };
 
@@ -383,6 +420,25 @@ export function briefingSummary(b: Briefing): string {
 function summaryCount(b: Briefing, key: BriefingSectionKey): string | number {
   const section = summarySections(b).find((s) => s.key === key);
   return section?.ok ? section.count : '—';
+}
+
+/**
+ * Brings one section of today's briefing up to date, for a source that ends after the briefing was made. The rest
+ * of the briefing, whether it was seen and the notification stay as they are. False when today has none.
+ */
+export async function refreshBriefingSection(key: LaterSectionKey, now = Date.now()): Promise<boolean> {
+  const since = latestBriefing()?.since ?? now;
+  const section = await readSection(key, since, now, defaultBriefingSources);
+  return db.transaction(() => {
+    // Read again inside the write: a briefing made meanwhile must not be lost.
+    const briefing = latestBriefing();
+    if (!briefing || briefing.day !== localDay(now)) return false;
+    const sections = [...briefing.sections.filter((s) => s.key !== key), ...(section ? [section] : [])];
+    const next = { ...briefing, sections };
+    dbApi.setSetting(BRIEFING_LATEST_KEY, JSON.stringify(next));
+    updateBriefingArchive(next);
+    return true;
+  }).immediate();
 }
 
 let running = false;

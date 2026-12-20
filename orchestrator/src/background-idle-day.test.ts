@@ -60,6 +60,10 @@ const { watchLessons } = await import('./lessons.js');
 const { judgeFinishedJobs } = await import('./evaluation.js');
 const { runEveningNews, NEWS_LAST_LOOK_KEY } = await import('./upstream-news.js');
 const { recordRulesShown } = await import('./lesson-patterns.js');
+const { scoreNewJobs } = await import('./plugins-bundled/jobs/match.js');
+const { addJob } = await import('./plugins-bundled/jobs/store.js');
+const { defaultProfile } = await import('./plugins-bundled/jobs/types.js');
+const JOB_OWNER = dbApi.createUser({ email: 'idle@example.com', name: 'Idle', passwordHash: 'x', source: 'test' }).id;
 
 const IDLE_VAULT = mkdtempSync(join(tmpdir(), 'timon-idle-vault-'));
 const configure = (values: Record<string, string>): void => {
@@ -184,6 +188,13 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
     dbApi.setTaskInterrupted(failingTask, 'turn_budget', 'the build never finished');
     // The last step of the evaluator's sweep.
     await judgeFinishedJobs();
+    // The job search found a new advert: its points.
+    const found = Date.now();
+    addJob(JOB_OWNER, {
+      source: 'himalayas', sourceId: randomUUID(), title: 'AI Engineer', company: 'Example', location: '', countries: [], remoteHint: 'all',
+      workTime: 'full', url: 'https://example.com/job', text: 'You build things with agents.', postedAt: found, expiresAt: null,
+    }, 'full', found);
+    await scoreNewJobs(JOB_OWNER, { ...defaultProfile(), about: 'I build software with agents.' }, { stopped: () => false, now: () => found });
     // The evening's look at the release notes of a watched repository: one new release, no network.
     dbApi.deleteSetting(NEWS_LAST_LOOK_KEY);
     await runEveningNews({

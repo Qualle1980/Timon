@@ -32,6 +32,8 @@ export type StoredBriefing = {
     items: string[];
     structuredItems?: unknown[];
     error?: string;
+    /** Another account must not read the section (`sectionsFor`). */
+    ownerUserId?: string;
   }>;
 };
 
@@ -149,6 +151,11 @@ export function upsertBriefingArchive(briefing: StoredBriefing): BriefingArchive
   };
 }
 
+/** New content for the day's row; seen and removed stay as the person left them. */
+export function updateBriefingArchive(briefing: StoredBriefing): void {
+  db.prepare('UPDATE briefings SET data_json = ? WHERE day = ?').run(JSON.stringify(briefing), briefing.day);
+}
+
 export function getBriefingArchiveById(id: string): BriefingArchiveRow | null {
   const row = selectById.get(id) as Row | undefined;
   return row ? fromRow(row) : null;
@@ -160,7 +167,7 @@ export function getBriefingArchiveByDay(day: string): BriefingArchiveRow | null 
 }
 
 /** Newest first. `includeRemoved` keeps rows the person took out of the live list. */
-export function listBriefingArchive(opts: { includeRemoved?: boolean; limit?: number } = {}): BriefingListItem[] {
+export function listBriefingArchive(opts: { includeRemoved?: boolean; limit?: number; readerId?: string } = {}): BriefingListItem[] {
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
   const rows = selectList.all({
     includeRemoved: opts.includeRemoved ? 1 : 0,
@@ -174,7 +181,8 @@ export function listBriefingArchive(opts: { includeRemoved?: boolean; limit?: nu
       id: row.id,
       day: row.day,
       createdAt: row.created_at,
-      summary: briefingArchiveSummary(data),
+      // Another account's own section is not even counted for this reader.
+      summary: briefingArchiveSummary({ ...data, sections: data.sections.filter((s) => s.ownerUserId === undefined || s.ownerUserId === opts.readerId) }),
       seen: row.seen_at != null,
       removedFromList: row.removed_from_list_at != null,
     });
