@@ -123,6 +123,9 @@ export const BUNDLED_ICONS: Readonly<Record<string, string>> = Object.freeze({
   // A briefcase.
   '@timon/jobs':
     '<rect x="3.5" y="7.5" width="17" height="12" rx="2"/><path d="M9 7.5V6a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 6v1.5"/><path d="M3.5 12.5c5 2.2 12 2.2 17 0"/>',
+  // An envelope.
+  '@timon/mail':
+    '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7.5l8 6 8-6"/>',
   // An arrow rising out of a tray: a newer version to fetch.
   '@timon/updates':
     '<path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/>',

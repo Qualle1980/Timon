@@ -96,7 +96,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Modellaufrufe im Hintergrund",
-      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review, job_match). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
+      "description": "Kommagetrennte Grund-IDs, die ein Modell aufrufen dürfen, ohne dass in diesem Moment ein Mensch, ein Task oder eine Mission danach fragt (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review, job_match, mail_triage). Leer (Standard) = keine. Ein unlesbarer Wert erlaubt nichts. Der eigene Schalter jeder Funktion gilt weiterhin. Nur ein angemeldeter Mensch darf diese Einstellung ändern."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Ausweich-Backend (letzte Möglichkeit)",
@@ -746,6 +746,42 @@
     "DOT_MAIL_TO": {
       "label": "Adresse des Dot",
       "description": "Die eine Adresse, die die Bilder-Aufträge bekommt; sie muss auf @dotmail.com enden. Nur eine angemeldete Person kann sie ändern."
+    },
+    "MAIL_HOTMAIL_ENABLED": {
+      "label": "Hotmail lesen",
+      "description": "Liest den Posteingang deines Hotmail-/Outlook.com-Kontos, nur lesend, über den Microsoft-365-Mailserver im Ordner MAIL_HOTMAIL_MCP_DIR. Standardmäßig aus. Die Anmeldung machst du einmal selbst mit Hotmail-anmelden.cmd in diesem Ordner. Nur eine angemeldete Person kann es ändern."
+    },
+    "MAIL_HOTMAIL_MCP_DIR": {
+      "label": "Ordner des Microsoft-365-Mailservers",
+      "description": "Der Ordner mit node_modules/@softeria/ms-365-mcp-server und Hotmail-anmelden.cmd. Der Server läuft nur für die Dauer einer Abfrage. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_GMAIL_ENABLED": {
+      "label": "Gmail lesen",
+      "description": "Liest den Posteingang deines Gmail-Kontos über IMAP, nur lesend (nichts wird als gelesen markiert). Nur dieser Schalter erlaubt dem Post-Modul, das Geheimnis DOT_MAIL_APP_PASSWORD zu benutzen. Standardmäßig aus. Nur eine angemeldete Person kann es ändern."
+    },
+    "MAIL_GMAIL_ADDRESS": {
+      "label": "Gmail-Adresse zum Lesen",
+      "description": "Leer = die Adresse aus DOT_MAIL_FROM. Nur eine angemeldete Person kann sie ändern."
+    },
+    "MAIL_CONTACT_ENABLED": {
+      "label": "Kontakt-Adresse lesen",
+      "description": "Liest den Posteingang deiner eigenen Adresse über IMAP, nur lesend. Braucht Server, Port, Adresse und das Geheimnis MAIL_CONTACT_PASSWORD im Tresor. Standardmäßig aus. Nur eine angemeldete Person kann es ändern."
+    },
+    "MAIL_CONTACT_HOST": {
+      "label": "IMAP-Server der Kontakt-Adresse",
+      "description": "Der IMAP-Servername des Mail-Anbieters, zum Beispiel imap.example.org. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_CONTACT_PORT": {
+      "label": "IMAP-Port der Kontakt-Adresse",
+      "description": "Der verschlüsselte IMAP-Port, meist 993. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_CONTACT_ADDRESS": {
+      "label": "Kontakt-Adresse (Anmeldename)",
+      "description": "Die Adresse des Postfachs, zugleich der Anmeldename. Das Passwort ist das Geheimnis MAIL_CONTACT_PASSWORD im Tresor. Nur eine angemeldete Person kann sie ändern."
+    },
+    "MAIL_PYTHON": {
+      "label": "Python-Programm zum Lesen der Post",
+      "description": "Leer = python3, python oder py suchen. Der IMAP-Leser ist ein kleines Python-Programm nur mit der Standardbibliothek. Nur eine angemeldete Person kann es ändern."
     },
     "STUDIO_LIBRARY_DIR": {
       "label": "Studio: Ablage-Ordner für fertige Ergebnisse",

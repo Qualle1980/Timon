@@ -80,6 +80,7 @@ const ZONE_MODULE: Record<string, string> = {
   'nav.triggers': '@timon/triggers',
   'nav.dreams': '@timon/dreams',
   'nav.jobs': '@timon/jobs',
+  'nav.mail': '@timon/mail',
   'nav.memory': '@timon/memory',
   'nav.brain': '@timon/vault',
   'cockpit.dreams': '@timon/dreams',

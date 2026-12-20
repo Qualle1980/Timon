@@ -200,6 +200,7 @@
         "unsaved": "Not saved yet",
         "news": "Proposals from release notes",
         "jobs": "Jobs that fit",
+        "mail": "Mail",
         "workday": "End of day",
         "toDelete": "Should this go?"
       },
@@ -222,6 +223,10 @@
         "unsavedUnreadable": "{slug}: could not be read",
         "newsProposal": "{title} ({repo} {tag}, effort {effort}): {why}",
         "jobMatch": "{title} ({company}), {score} points: {fit}",
+        "mailAccount": "{account}: {recent, plural, =0 {nothing new} one {# new} other {# new}} in the last day, {important, plural, =0 {none important} other {# important}}",
+        "mailAccountProblem": "{account}: {state}",
+        "mailImportant": "{account}: {subject} ({from}){summary}",
+        "mailUnrated": "{count, plural, one {# message is} other {# messages are}} not rated yet.",
         "jobNoFirm": "firm not named",
         "jobNone": {
           "none": "Nothing that fits today.",
@@ -265,6 +270,7 @@
         "toDelete": "{count, plural, one {# item waits} other {# items wait}} to be deleted, see the card.",
         "news": "{count, plural, one {There is # piece of news.} other {There are # pieces of news.}}",
         "jobs": "{count, plural, one {# job fits you.} other {# jobs fit you.}}",
+        "mail": "{count, plural, one {# important e-mail.} other {# important e-mails.}}",
         "dreams": "{count, plural, one {# new idea} other {# new ideas}} from last night.",
         "backupFailed": "Careful: the backup failed.",
         "nothingOpen": "Nothing else is open."

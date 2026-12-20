@@ -67,7 +67,7 @@ export const API_AREAS = [
   'background-model-calls', 'backup', 'bots', 'briefing', 'browser', 'capabilities', 'chat', 'company', 'computer', 'devices', 'docker', 'doctor', 'dreams', 'evaluations', 'events', 'experience',
   'files', 'general', 'gemini-live', 'git', 'git-remote', 'global-instructions', 'gpt-live', 'graph', 'grepai', 'groups',
   'health', 'host', 'human', 'integrations', 'invitations', 'islands', 'jobs', 'kanban', 'layout', 'lessons', 'license', 'machines',
-  'maintenance', 'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'notifications',
+  'mail', 'maintenance', 'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'notifications',
   'onboarding', 'orchestrator', 'own-scratch-leftovers', 'partners', 'permissions', 'pipelines', 'places', 'plans', 'plugin-connections', 'plugins', 'prefs', 'previews', 'project-notices', 'project-todo',
   'projects', 'push', 'roles', 'routines', 'secrets', 'series', 'settings', 'setup', 'skill-attachments',
   'skill-weights', 'skills', 'stats', 'stop', 'stream', 'tasks', 'teams', 'telemetry', 'terminal', 'todo-outcomes',
@@ -159,7 +159,7 @@ export function causeOf(status: number, errorCode: string | null, errorText: str
  */
 export const PAGE_SECTIONS = [
   'home', 'activate', 'activity', 'agents', 'agents-grid', 'apps', 'bots', 'brain', 'briefings', 'capabilities', 'chat', 'confirm-email',
-  'dashboard', 'dreams', 'edit', 'events', 'general', 'groups', 'invite', 'islands', 'jobs', 'kanban', 'license', 'login', 'mcp',
+  'dashboard', 'dreams', 'edit', 'events', 'general', 'groups', 'invite', 'islands', 'jobs', 'kanban', 'license', 'login', 'mail', 'mcp',
   'memory', 'messages', 'missions', 'multichat', 'notifications', 'onboarding', 'pipelines', 'plugins', 'profile', 'projects',
   'remote', 'roles', 'secrets', 'settings', 'setup', 'skills', 'terminal', 'trace', 'users', 'workflows', 'plugin',
 ] as const;

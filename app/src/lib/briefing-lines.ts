@@ -83,6 +83,27 @@ export function structuredLine(item: BriefingStructuredItem): BriefingLine {
       };
     case 'job_none':
       return { text: t(`cockpit.briefing.line.jobNone.${item.reason}`), important: false, item };
+    case 'mail_account': {
+      const account = t(`mailPage.account.${item.account}`);
+      return {
+        text: item.state === 'ok'
+          ? t('cockpit.briefing.line.mailAccount', { account, recent: item.recent, important: item.importantCount })
+          : t('cockpit.briefing.line.mailAccountProblem', { account, state: t(`mailPage.state.${item.state === 'pending' ? 'pending' : item.state}`, { when: '', count: 0 }) }),
+        important: false,
+        item,
+      };
+    }
+    case 'mail_important':
+      return {
+        text: t('cockpit.briefing.line.mailImportant', {
+          account: t(`mailPage.account.${item.account}`), subject: item.subject || t('mailPage.noSubject'), from: item.from || t('mailPage.noSender'),
+          summary: item.summary ? `: ${item.summary}` : '',
+        }),
+        important: item.level >= 3,
+        item,
+      };
+    case 'mail_unrated':
+      return { text: t('cockpit.briefing.line.mailUnrated', { count: item.count }), important: false, item };
     case 'workday_step': {
       // The daemon's detail is English; the briefing names the step and its state in the
       // interface language and keeps the detail only where something went wrong.
@@ -152,6 +173,7 @@ export function sectionLabel(key: string): string {
     case 'unsaved': return t('cockpit.briefing.section.unsaved');
     case 'news': return t('cockpit.briefing.section.news');
     case 'jobs': return t('cockpit.briefing.section.jobs');
+    case 'mail': return t('cockpit.briefing.section.mail');
     case 'workday': return t('cockpit.briefing.section.workday');
     case 'to_delete': return t('cockpit.briefing.section.toDelete');
     default: return key;

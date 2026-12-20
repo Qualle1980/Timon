@@ -168,6 +168,10 @@
         "label": "Zustand",
         "description": "Prüft alle paar Minuten, ob im Hintergrund noch alles läuft (Neustarts, Speicherplatz, Sicherungen, Anmeldungen), und sagt es in einfachen Worten. Repariert nichts von selbst."
       },
+      "@timon/mail": {
+        "label": "E-Mails",
+        "description": "Liest deine Postfächer Hotmail, Gmail und Kontakt-Adresse, nur lesend, trennt Wichtiges vom Rest und zeigt es auf einer Seite und im Morgenbericht. Es sendet, löscht und verschiebt nichts."
+      },
       "@timon/jobs": {
         "label": "Jobsuche",
         "description": "Eine tägliche Suche auf drei kostenlosen Jobbörsen nach Stellen, die zu deinem Profil passen, bewertet anhand deiner eigenen Angaben, mit einer Zeile im Morgenbericht."

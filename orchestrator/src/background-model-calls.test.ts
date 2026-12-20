@@ -414,6 +414,7 @@ test('every production oneShotPrompt / librarian / closure caller is guarded or 
     join(srcRoot, 'librarian.ts'),
     join(srcRoot, 'wake.ts'),
     join(srcRoot, 'plugins-bundled', 'jobs', 'match.ts'),
+    join(srcRoot, 'plugins-bundled', 'mail', 'triage.ts'),
   ]);
 
   const missing: string[] = [];

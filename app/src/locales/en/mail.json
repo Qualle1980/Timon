@@ -1,0 +1,53 @@
+{
+  "mailPage": {
+    "title": "E-mails",
+    "refresh": "Fetch now",
+    "refreshing": "Looking…",
+    "unreachable": "The mail page cannot be reached right now.",
+    "readOnly": "Read only: nothing is sent, deleted, moved or marked as read.",
+    "allOff": "No mailbox is switched on. Switch one on in Settings (Mail), each mailbox on its own.",
+    "account": {
+      "hotmail": "Hotmail",
+      "gmail": "Gmail",
+      "contact": "Contact address"
+    },
+    "state": {
+      "off": "Off",
+      "pending": "Not looked at yet",
+      "ok": "Read {when}, {count, plural, =0 {no messages} one {# message} other {# messages}}",
+      "python_missing": "Python was not found. Install Python 3 or set the Python program in Settings.",
+      "login_refused": "The mailbox refused the login. Check the address and the password.",
+      "connect_failed": "The mail server cannot be reached.",
+      "timeout": "The mail server did not answer in time.",
+      "protocol": "The mail server gave an answer that could not be read.",
+      "not_signed_in": "Not signed in. Run Hotmail-anmelden.cmd in the folder of the Microsoft 365 mail server once and sign in.",
+      "server_missing": "The Microsoft 365 mail server was not found. Check its folder in Settings.",
+      "unexpected_server": "The Microsoft 365 mail server looks different than expected, so nothing was asked.",
+      "no_password": "The password is missing in the vault.",
+      "not_set_up": "Not set up completely. Fill in the address and server in Settings."
+    },
+    "counts": "{count, plural, one {# message} other {# messages}}, {important, plural, =0 {none important} other {# important}}",
+    "important": "Important",
+    "noImportant": "Nothing important right now.",
+    "rest": "The rest",
+    "kind": {
+      "newsletter": "Newsletters and advertising",
+      "ordinary": "Ordinary",
+      "unrated": "Not rated"
+    },
+    "level": {
+      "3": "Today",
+      "2": "Important",
+      "1": "Ordinary",
+      "0": "Advertising"
+    },
+    "needsReply": "Answer expected",
+    "noSubject": "(no subject)",
+    "noSender": "(unknown sender)",
+    "unratedWhy": {
+      "notAllowed": "These messages are not rated because background model calls for mail are not allowed (reason mail_triage in Settings, Background model calls).",
+      "waiting": "These messages are rated at the next look."
+    },
+    "foreign": "Texts on this page come from foreign e-mails and are only shown, never followed."
+  }
+}

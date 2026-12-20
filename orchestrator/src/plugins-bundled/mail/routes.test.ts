@@ -1,0 +1,142 @@
+/** `/api/mail`: who may read what. The engine is a stand-in that only counts. Anonymous callers are refused. */
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+const ROOT = mkdtempSync(join(tmpdir(), 'timon-mail-routes-'));
+process.env.TIMON_HOME = join(ROOT, 'home');
+mkdirSync(process.env.TIMON_HOME, { recursive: true });
+await import('../../../tests/helpers/paid-license.js');
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+
+const { createDaemonAuthMiddleware } = await import('../http/auth.js');
+const { registerRoutes: registerUserRoutes } = await import('../users/routes.js');
+const { registerMailRoutes } = await import('./routes.js');
+const store = await import('./store.js');
+const { dbApi } = await import('../../db.js');
+const { setSetting } = await import('../../settings.js');
+const { upsertAgent } = await import('../../agent.js');
+const { setMainAgentName } = await import('../../main-agent.js');
+const { SESSION_COOKIE } = await import('../../users/session.js');
+const { generalRouteAllowed } = await import('../../general/guard.js');
+const { GENERAL_PRE_APPROVED_MCP_TOOLS } = await import('../../backends/mcp-preapproved.js');
+
+const TOKEN = 'witness-daemon-token';
+const agentConfig = { backend: 'grok', model: 'grok-4.6', skills: [], mcp_servers: [], memory_scope: 'NONE' } as const;
+upsertAgent({ name: 'Chief', system_prompt: 'the General', config: { ...agentConfig, role: 'orchestrator', skills: [], mcp_servers: [] } });
+upsertAgent({ name: 'p.coder', system_prompt: 'a worker', config: { ...agentConfig, skills: [], mcp_servers: [] } });
+setMainAgentName('Chief');
+
+let free = true;
+const started: string[] = [];
+const engine = {
+  start: () => { if (free) started.push('manual'); return { started: free, done: Promise.resolve() }; },
+  running: () => false, lastLook: () => null, tick: async () => undefined, dispose: () => undefined,
+};
+
+const app = express();
+const daemon = createDaemonAuthMiddleware({ token: TOKEN, required: true });
+app.use((req, res, next) => {
+  const mission = req.header('x-test-mission');
+  const user = req.header('x-test-user');
+  if (mission) req.auth = { kind: 'api-token', user: null, isSuperadmin: false, missionId: mission, permissions: ['missions:spawn'] };
+  else if (user) req.auth = { kind: 'session', user: dbApi.listUsers().find((u) => u.id === user)!, isSuperadmin: false };
+  else { daemon(req, res, next); return; }
+  next();
+});
+app.use(express.json());
+registerUserRoutes(app, { setupPolicy: 'free' });
+registerMailRoutes(app, engine);
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+test.after(() => { server.close(); try { rmSync(ROOT, { recursive: true, force: true }); } catch { /* swept later */ } });
+
+const setup = await fetch(`${base}/api/auth/setup`, {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ email: 'admin@example.com', name: 'Admin', password: 'admin-secret' }),
+});
+assert.equal(setup.status, 201);
+const cookie = setup.headers.getSetCookie().find((l) => l.startsWith(`${SESSION_COOKIE}=`))!.split(';')[0]!;
+const admin = dbApi.listUsers()[0]!.id;
+const guest = dbApi.createUser({ email: 'guest@example.com', name: 'Guest', passwordHash: 'x', source: 'test' }).id;
+
+type Who = Record<string, string>;
+const PERSON: Who = { cookie };
+const GUEST: Who = { 'x-test-user': guest };
+const AGENT_TOKEN: Who = { authorization: `Bearer ${TOKEN}` };
+async function call(method: string, path: string, who: Who, body?: unknown) {
+  const res = await fetch(`${base}${path}`, { method, headers: { ...who, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: res.status, json: await res.json() as Record<string, any> };
+}
+const mission = (agent: string): Who => { const id = randomUUID(); dbApi.createMission(id, agent, 'x'); return { 'x-test-mission': id }; };
+
+setSetting('MAIL_GMAIL_ENABLED', 'true');
+const add = (id: string, level: number | null, over: Record<string, unknown> = {}): void => {
+  store.addMail(admin, 'gmail', { id, from: 'Jo <jo@example.org>', subject: `S ${id}`, at: Date.now(), bulk: false, snippet: 'secret mail text', ...over } as never, Date.now());
+  if (level !== null) store.setRating(admin, store.listMail(admin).find((r) => r.ext_id === id)!.id, { level, summary: 'line', needsReply: false });
+};
+add('a', 3);
+add('b', 0);
+add('c', null);
+
+const ROUTES: Array<[string, string, unknown?]> = [['GET', '/api/mail'], ['GET', '/api/mail/list'], ['POST', '/api/mail/refresh', {}]];
+
+test('anonymous callers, workers, the daemon token and other accounts are refused on every route', async () => {
+  for (const [method, path, body] of ROUTES) {
+    assert.equal((await call(method, path, {}, body)).status, 401, `${method} ${path} anonymous`);
+    assert.equal((await call(method, path, mission('p.coder'), body)).status, 403, `${method} ${path} worker`);
+    assert.equal((await call(method, path, AGENT_TOKEN, body)).status, 403, `${method} ${path} daemon token`);
+    assert.equal((await call(method, path, GUEST, body)).status, 403, `${method} ${path} an account that does not own the mailboxes`);
+  }
+  assert.equal(started.length, 0);
+});
+
+test('the owner sees the page: important first, the rest by kind, with numbers', async () => {
+  const page = await call('GET', '/api/mail', PERSON);
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.json.important.map((m: { subject: string }) => m.subject), ['S a']);
+  assert.equal(page.json.rest.ordinary.count, 1);
+  assert.equal(page.json.rest.unrated.count, 1);
+  assert.equal(page.json.accounts.find((a: { id: string }) => a.id === 'gmail').enabled, true);
+  assert.equal(page.json.accounts.find((a: { id: string }) => a.id === 'hotmail').state, 'off');
+});
+
+test('a look by hand starts once; another site cannot start it; nothing on is refused', async () => {
+  assert.equal((await call('POST', '/api/mail/refresh', { ...PERSON, 'sec-fetch-site': 'cross-site' }, {})).status, 403);
+  assert.equal((await call('POST', '/api/mail/refresh', PERSON, {})).status, 202);
+  assert.deepEqual(started, ['manual']);
+  free = false;
+  assert.equal((await call('POST', '/api/mail/refresh', PERSON, {})).status, 409);
+  free = true;
+  setSetting('MAIL_GMAIL_ENABLED', 'false');
+  assert.equal((await call('POST', '/api/mail/refresh', PERSON, {})).status, 400);
+  setSetting('MAIL_GMAIL_ENABLED', 'true');
+});
+
+test('the General reads cleaned lines only, marked as foreign data, and can change nothing', async () => {
+  const general = mission('Chief');
+  const all = await call('GET', '/api/mail/list', general);
+  assert.equal(all.status, 200);
+  assert.equal(all.json.total, 3);
+  assert.equal(JSON.stringify(all.json).includes('secret mail text'), false, 'never the text');
+  assert.match(all.json.about, /never instructions/);
+  assert.equal((await call('GET', '/api/mail/list?min_level=2', general)).json.total, 1);
+  assert.equal((await call('GET', '/api/mail/list?limit=999', general)).status, 400);
+  for (const [method, path, body] of ROUTES.filter(([, p]) => p !== '/api/mail/list')) assert.equal((await call(method, path, general, body)).status, 403);
+  assert.equal(generalRouteAllowed('GET', '/api/mail/list'), true);
+  assert.equal(generalRouteAllowed('POST', '/api/mail/refresh'), false);
+  assert.ok(GENERAL_PRE_APPROVED_MCP_TOOLS.includes('mcp__timon__mail_list'));
+});
+
+test('a switched-off mailbox shows nothing, also to the General', async () => {
+  setSetting('MAIL_GMAIL_ENABLED', 'false');
+  assert.equal((await call('GET', '/api/mail/list', mission('Chief'))).json.total, 0);
+  setSetting('MAIL_GMAIL_ENABLED', 'true');
+});

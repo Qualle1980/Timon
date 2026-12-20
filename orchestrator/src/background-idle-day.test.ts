@@ -63,6 +63,8 @@ const { recordRulesShown } = await import('./lesson-patterns.js');
 const { scoreNewJobs } = await import('./plugins-bundled/jobs/match.js');
 const { addJob } = await import('./plugins-bundled/jobs/store.js');
 const { defaultProfile } = await import('./plugins-bundled/jobs/types.js');
+const { triageNewMail } = await import('./plugins-bundled/mail/triage.js');
+const { addMail } = await import('./plugins-bundled/mail/store.js');
 const JOB_OWNER = dbApi.createUser({ email: 'idle@example.com', name: 'Idle', passwordHash: 'x', source: 'test' }).id;
 
 const IDLE_VAULT = mkdtempSync(join(tmpdir(), 'timon-idle-vault-'));
@@ -195,6 +197,9 @@ async function idleDay(allowed: readonly Reason[]): Promise<{ launches: number; 
       workTime: 'full', url: 'https://example.com/job', text: 'You build things with agents.', postedAt: found, expiresAt: null,
     }, 'full', found);
     await scoreNewJobs(JOB_OWNER, { ...defaultProfile(), about: 'I build software with agents.' }, { stopped: () => false, now: () => found });
+    // A new mail line waits for its importance.
+    addMail(JOB_OWNER, 'gmail', { id: randomUUID(), from: 'a@example.org', subject: 'Hello', at: found, bulk: false, snippet: 'Hi' }, found);
+    await triageNewMail(JOB_OWNER, { stopped: () => false });
     // The evening's look at the release notes of a watched repository: one new release, no network.
     dbApi.deleteSetting(NEWS_LAST_LOOK_KEY);
     await runEveningNews({
