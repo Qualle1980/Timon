@@ -292,3 +292,11 @@ test('the projects of one chat are read inside the caller\'s scope', async () =>
   assert.equal((await call('GET', path, { user: bob.id })).status, 404);
   assert.equal((await call('GET', path, {})).status, 401);
 });
+
+test('a chat Timon opened by itself can be filed, by a click and by the General in it', async () => {
+  const id = chat(ada.id, { channel: 'wake' });
+  assert.equal((await call('PUT', `/api/missions/${id}/projects`, { user: ada.id }, { project: 'studio', linked: true })).status, 200);
+  assert.equal((await call('POST', '/api/general/project-link', { user: ada.id, mission: id }, { project: 'salon' })).status, 200);
+  const worker = chat(ada.id, { channel: 'wake', agent: WORKER });
+  assert.equal((await call('POST', '/api/general/project-link', { user: ada.id, mission: worker }, { project: 'salon' })).status, 403);
+});

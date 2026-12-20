@@ -20,10 +20,9 @@ import { apiError } from '../../api-error.js';
 import { focusBoardAfterCreate } from '../../board-focus.js';
 import { dbApi } from '../../db.js';
 import { tokenMission } from '../../delegation-guard.js';
-import { isGeneralConversation } from '../../general-conversation.js';
 import { mainAgentName } from '../../main-agent.js';
 import { listProjects } from '../../projects.js';
-import { projectChats, setProjectConversation, validProjectSlug } from '../../project-conversations.js';
+import { canFileConversation, projectChats, setProjectConversation, validProjectSlug } from '../../project-conversations.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import { forbidden, isMissionAuth, isPersonAuth, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
@@ -38,8 +37,8 @@ function generalConversationOf(req: Request, res: Response): ReturnType<typeof t
   const auth = requireAuth(req, res);
   if (!auth) return null;
   const mission = isMissionAuth(auth) && auth.missionId ? tokenMission(req) : null;
-  // `isGeneralConversation`, not the agent's name: a task or sub-mission of the main agent is no chat.
-  if (!mission || !isGeneralConversation(mission.id)) {
+  // By the conversation, not the agent's name: a task or sub-mission of the main agent is no chat.
+  if (!mission || !canFileConversation(mission.id)) {
     res.status(403).json(apiError('general_only', 'only the General files its own conversation under a project'));
     return null;
   }
@@ -106,7 +105,7 @@ export function registerProjectChatRoutes(app: Router): void {
     const { project, linked } = body.data;
     // Only a conversation with the General belongs to a project by link: a worker's mission has
     // its project from its agent. An old link on anything else may still be taken away.
-    if (linked && !isGeneralConversation(mission.id)) {
+    if (linked && !canFileConversation(mission.id)) {
       res.status(409).json(apiError('not_a_conversation', 'only a conversation with the main agent can be filed under a project'));
       return;
     }

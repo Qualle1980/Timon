@@ -11,6 +11,7 @@ import type { Request } from 'express';
 import { dbApi, type LatestMissionCandidate } from './db.js';
 import { boardOwnerOfMainAgentRequest } from './board-focus.js';
 import { isGeneralConversation } from './general-conversation.js';
+import { mainConversationRow } from './general-permission-ceiling.js';
 import { mainAgentName } from './main-agent.js';
 import { listProjects } from './projects.js';
 import { bootStallMark } from './boot-stall-mark.js';
@@ -29,6 +30,17 @@ const SLUG_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Whether `slug` is shaped like a project slug. */
 export function validProjectSlug(slug: unknown): slug is string {
   return typeof slug === 'string' && SLUG_RE.test(slug);
+}
+
+/**
+ * Whether a chat may be filed under a project on request: a conversation with the General, and also
+ * one Timon opened by itself to wake it (`wake`), which the General never counts as the person's own
+ * chat but which holds their work all the same. Never a worker's mission, a task or a sub-mission.
+ */
+export function canFileConversation(missionId: string): boolean {
+  if (isGeneralConversation(missionId)) return true;
+  const mission = dbApi.getMission(missionId);
+  return mission?.source_channel === 'wake' && mainConversationRow({ ...mission, source_channel: null }, mainAgentName);
 }
 
 export type ProjectConversationChange =
