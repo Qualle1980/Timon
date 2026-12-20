@@ -288,8 +288,8 @@ export type ProjectChatScope = {
   agent: string;
   /** What the caller may read at all; null: an internal job. */
   viewer: DbViewer | null;
-  /** The account whose chats these are. Absent (the daemon token): everything `viewer` may read. */
-  ownerUserId?: string;
+  /** The account whose chats these are, null for chats without one. Absent (the daemon token): everything `viewer` may read. */
+  ownerUserId?: string | null;
   /** Also the chats without an owner that `viewer` may read: worth reading, never written on. */
   unowned?: boolean;
 };
@@ -300,8 +300,8 @@ const PROJECT_CHAT_WINDOW = 2_000;
 /** The chats of `project`, most recent activity first; those the account archived are left out. */
 export function projectConversations(project: string, scope: ProjectChatScope): LatestMissionCandidate[] {
   const { agent, viewer, ownerUserId, unowned } = scope;
-  const rows = dbApi.listLatestMissionCandidates(agent, viewer, PROJECT_CHAT_WINDOW, ownerUserId, project);
-  if (!ownerUserId) return rows;
+  const rows = dbApi.listLatestMissionCandidates(agent, viewer, PROJECT_CHAT_WINDOW, ownerUserId ?? undefined, project);
+  if (ownerUserId === undefined) return rows;
   return rows.filter((row) => row.owner_user_id === ownerUserId || (unowned === true && row.owner_user_id === null));
 }
 
@@ -325,7 +325,7 @@ export function mainProjectConversation(project: string, scope: ProjectChatScope
     const known = linked.get(id);
     if (known || !past) return known;
     const row = dbApi.getMission(id, scope.viewer);
-    if (!row || (scope.ownerUserId && row.owner_user_id !== scope.ownerUserId)) return undefined;
+    if (!row || (scope.ownerUserId !== undefined && row.owner_user_id !== scope.ownerUserId)) return undefined;
     if (dbApi.missionArchivedAt(scope.ownerUserId, id) !== null) return undefined;
     return {
       id: row.id, agent_name: row.agent_name, status: row.status, started_at: row.started_at,
@@ -333,4 +333,46 @@ export function mainProjectConversation(project: string, scope: ProjectChatScope
       owner_user_id: row.owner_user_id, pinned: row.pinned,
     };
   });
+}
+
+/** One chat of a project, as an agent or a person reads the list. */
+export type ProjectChatInfo = {
+  mission_id: string;
+  title: string;
+  started_at: string;
+  last_activity_at: string;
+  running: boolean;
+  /** The project's main chat for this owner. */
+  main: boolean;
+  /** The stored summary (`summary.ts`), cut; null when none was ever made. Nothing is generated here. */
+  summary: string | null;
+};
+
+export type ProjectChatList = { chats: ProjectChatInfo[]; total: number };
+
+const CHAT_TITLE_CHARS = 80;
+const CHAT_SUMMARY_CHARS = 600;
+
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}\u2026` : flat;
+}
+
+/** The chats of `project` with their names, most recent activity first, at most `limit`. */
+export function projectChats(project: string, scope: ProjectChatScope, limit: number): ProjectChatList {
+  const rows = projectConversations(project, scope);
+  const main = mainProjectConversation(project, scope)?.id;
+  const chats = rows.slice(0, limit).map((row) => {
+    const mission = dbApi.getMission(row.id, scope.viewer);
+    return {
+      mission_id: row.id,
+      title: oneLine(mission?.title || mission?.mission || row.id, CHAT_TITLE_CHARS),
+      started_at: new Date(row.started_at).toISOString(),
+      last_activity_at: new Date(row.last_event_at ?? row.started_at).toISOString(),
+      running: row.status === 'running',
+      main: row.id === main,
+      summary: mission?.summary ? oneLine(mission.summary, CHAT_SUMMARY_CHARS) : null,
+    };
+  });
+  return { chats, total: rows.length };
 }

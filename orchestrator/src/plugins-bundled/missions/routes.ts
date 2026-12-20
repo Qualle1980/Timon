@@ -1241,6 +1241,8 @@ export function registerRoutes(
       const agentFilter = typeof req.query.agent === 'string' ? req.query.agent : null;
       const projectFilter = typeof req.query.project === 'string' ? req.query.project : null;
       let agents: string[] | undefined;
+      // A project is the work of its agents and the chats filed under it.
+      const linkedProject = !agentFilter && projectFilter ? projectFilter : undefined;
       if (agentFilter) agents = [agentFilter];
       else if (projectFilter) {
         agents = listAgents().filter((a) => a.project === projectFilter).map((a) => a.name);
@@ -1249,7 +1251,7 @@ export function registerRoutes(
       const until = parseTimeBound(req.query.until as string | undefined);
       const archivedFor = archiveOwner(req);
       const hits = scopedDb(viewerFromRequest(req)).searchMissions({
-        q, agents, since: since ?? undefined, until: until ?? undefined, limit,
+        q, agents, linkedProject, since: since ?? undefined, until: until ?? undefined, limit,
       }).map((hit) => ({
         // An archived mission still answers a search; the list badges it for its archiver only.
         ...hit,

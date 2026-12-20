@@ -7,6 +7,9 @@
  * PUT /api/missions/:id/projects — auth: a signed-in person, for a conversation of their own (a
  * superadmin also for another one). Every token is refused: an agent has the route above.
  *
+ * GET /api/project-chats?project= — auth: any signed-in caller, for the chats of its own account: a
+ * person's, or those of the owner of the mission behind a token. It reads, it starts nothing.
+ *
  * The rules of the links themselves live in `project-conversations.ts`.
  */
 import type { Request, Response, Router } from 'express';
@@ -15,7 +18,9 @@ import { apiError } from '../../api-error.js';
 import { focusBoardAfterCreate } from '../../board-focus.js';
 import { tokenMission } from '../../delegation-guard.js';
 import { isGeneralConversation } from '../../general-conversation.js';
-import { setProjectConversation, validProjectSlug } from '../../project-conversations.js';
+import { mainAgentName } from '../../main-agent.js';
+import { listProjects } from '../../projects.js';
+import { projectChats, setProjectConversation, validProjectSlug } from '../../project-conversations.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import { forbidden, isMissionAuth, isPersonAuth, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
@@ -23,6 +28,7 @@ import { scopedDb } from '../../users/scoped-db.js';
 const SlugSchema = z.string().refine(validProjectSlug);
 const GeneralLinkSchema = z.strictObject({ project: SlugSchema, remove: z.boolean().default(false) });
 const PersonLinkSchema = z.strictObject({ project: SlugSchema, linked: z.boolean() });
+const ChatsQuerySchema = z.object({ project: SlugSchema, limit: z.coerce.number().int().min(1).max(100).default(30) });
 
 /** The General's own conversation behind the request, or null after a 401/403. */
 function generalConversationOf(req: Request, res: Response): ReturnType<typeof tokenMission> {
@@ -98,5 +104,28 @@ export function registerProjectChatRoutes(app: Router): void {
     }
     if (result.changed) auditRequest(req, linked ? 'mission.project_link' : 'mission.project_unlink', `${mission.id} ${project}`);
     res.json({ id: mission.id, project, linked, changed: result.changed, projects: result.projects });
+  });
+
+  app.get('/api/project-chats', (req, res) => {
+    const auth = requireAuth(req, res);
+    if (!auth) return;
+    const query = ChatsQuerySchema.safeParse({ project: req.query.project, limit: req.query.limit });
+    if (!query.success) {
+      res.status(400).json(apiError('project_chats_invalid', 'expected ?project=SLUG and an optional limit of 1 to 100'));
+      return;
+    }
+    const { project, limit } = query.data;
+    if (!listProjects().includes(project)) {
+      unknownProject(res, project);
+      return;
+    }
+    const asking = isMissionAuth(auth) && auth.missionId ? tokenMission(req) : null;
+    // Whose chats: a mission reads those of its own owner, also when that owner may read everybody's.
+    const ownerUserId = asking ? asking.owner_user_id : auth.user?.id;
+    const agent = mainAgentName();
+    const list = agent
+      ? projectChats(project, { agent, viewer: viewerFromRequest(req), ownerUserId, unowned: true }, limit)
+      : { chats: [], total: 0 };
+    res.json({ project, total: list.total, chats: list.chats.map((chat) => ({ ...chat, this_chat: chat.mission_id === asking?.id })) });
   });
 }

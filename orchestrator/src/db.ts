@@ -4514,6 +4514,18 @@ function missionListSql(whereSql: string, indexHint = ''): string {
 }
 const listMissionsStmt = db.prepare(missionListSql(''));
 /**
+ * What belongs to a project: the missions of its agents, and with `linkedProject` the conversations
+ * filed under it (`project_conversations`). Null when that is nothing at all. The caller still adds
+ * the owner filter: a link says where a chat belongs, never who may read it.
+ */
+function projectScopeSql(agents: readonly string[], linkedProject: string | undefined): { sql: string; params: string[] } | null {
+  const parts: string[] = [];
+  if (agents.length) parts.push(`m.agent_name IN (${agents.map(() => '?').join(', ')})`);
+  if (linkedProject) parts.push('m.id IN (SELECT mission_id FROM project_conversations WHERE project = ?)');
+  if (!parts.length) return null;
+  return { sql: `(${parts.join(' OR ')})`, params: [...agents, ...(linkedProject ? [linkedProject] : [])] };
+}
+/**
  * The SQL of one `listMissions` page, its LIMIT left as the last parameter.
  * Exported for the test that reads its query plan. `'all'` = no filter at all
  * (the prepared statement), `'none'` = an empty agent list.
@@ -8224,6 +8236,8 @@ export const dbApi = {
    */
   searchMissions(opts: {
     q: string; agents?: string[]; since?: number; until?: number; limit?: number;
+    /** With `agents`: also the conversations linked to this project (`project_conversations`). */
+    linkedProject?: string;
     viewer?: DbViewer | null;
   }): MissionSearchHit[] {
     const fts = toMissionFtsQuery(opts.q);
@@ -8232,9 +8246,10 @@ export const dbApi = {
     const where: string[] = ['f.text MATCH ?'];
     const params: unknown[] = [fts];
     if (opts.agents) {
-      if (!opts.agents.length) return [];
-      where.push(`m.agent_name IN (${opts.agents.map(() => '?').join(', ')})`);
-      params.push(...opts.agents);
+      const scope = projectScopeSql(opts.agents, opts.linkedProject);
+      if (!scope) return [];
+      where.push(scope.sql);
+      params.push(...scope.params);
     }
     if (typeof opts.since === 'number') { where.push('s.ts >= ?'); params.push(opts.since); }
     if (typeof opts.until === 'number') { where.push('s.ts <= ?'); params.push(opts.until); }
