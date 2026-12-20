@@ -147,17 +147,20 @@ export async function sendHotmailReply(options: HotmailSendOptions): Promise<Hot
     const login = await checkLogin(rpc);
     if (login) return { kind: 'failed', reason: login === 'not_signed_in' ? 'send_not_allowed' : login };
     written = true;
-    let answer: { text: string; isError: boolean };
+    let raw: unknown;
     try {
-      answer = await call(rpc, 'reply-mail-message', {
+      raw = await rpc.request('tools/call', { name: 'reply-mail-message', arguments: {
         messageId: options.id,
         body: { message: { toRecipients: [{ emailAddress: { address: options.to } }], body: { contentType: 'text', content: options.text } } },
-      });
+      } });
     } catch (error) {
       // A JSON-RPC error means the server refused the arguments before it did anything.
       if (error instanceof Failure && error.problem === 'protocol') return { kind: 'failed', reason: 'refused' };
       return { kind: 'unclear' };
     }
+    // The server did answer the call, only not in a readable way: the mail may have left.
+    let answer: { text: string; isError: boolean };
+    try { answer = textOf(raw); } catch { return { kind: 'unclear' }; }
     if (!answer.isError) return { kind: 'sent' };
     const why = classifyReplyError(answer.text);
     return why === 'unclear' ? { kind: 'unclear' } : { kind: 'failed', reason: why };

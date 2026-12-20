@@ -107,6 +107,7 @@ test('a clear refusal may be tried again; a server error, a hang and a crash aft
   assert.deepEqual(await send('reply_rpc_error'), { kind: 'failed', reason: 'refused' });
   assert.deepEqual(await send('reply_server_error'), { kind: 'unclear' });
   assert.deepEqual(await send('reply_crash'), { kind: 'unclear' });
+  assert.deepEqual(await send('reply_unreadable'), { kind: 'unclear' });
   let pid = 0;
   assert.deepEqual(await send('reply_hang', { limitMs: 1_500, onStart: (p) => { pid = p; } }), { kind: 'unclear' });
   assert.ok(await gone(pid));

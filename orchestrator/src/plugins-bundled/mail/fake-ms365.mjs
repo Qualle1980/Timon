@@ -1,7 +1,7 @@
 // french-ok-file: German mail text used as test samples (the reader must keep it as plain text)
 // A stand-in for the Microsoft 365 MCP server, for tests. Behaviour comes from the first argument:
 // ok | signed_out | hang | old_schema | headers_fail, and for the send: no_send_right | reply_refused | reply_server_error |
-// reply_hang | reply_crash | reply_rpc_error. The optional second argument is a file that gets one JSON line per
+// reply_hang | reply_crash | reply_rpc_error | reply_unreadable. The optional second argument is a file that gets one JSON line per
 // tools/call (name and arguments); nothing else is recorded and no network is ever reached.
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -40,6 +40,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     else if (name === 'reply-mail-message') {
       if (mode === 'reply_rpc_error') { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'bad params' } })}\n`); return; }
       if (mode === 'reply_hang') return;
+      if (mode === 'reply_unreadable') { reply(msg.id, { content: 'not a list' }); return; }
       if (mode === 'reply_crash') process.exit(1);
       if (mode === 'no_send_right') reply(msg.id, text('Error 403 Forbidden: ErrorAccessDenied, Access is denied. Check credentials and try again.', true));
       else if (mode === 'reply_refused') reply(msg.id, text('Error 400 ErrorInvalidRecipients', true));
