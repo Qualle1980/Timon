@@ -266,6 +266,52 @@ function noteBackupFailure(err: unknown): void {
   }
 }
 
+/** Attempts at one occurrence before it is given up until the next scheduled run. */
+export const BACKUP_MAX_ATTEMPTS = 5;
+const BACKUP_BACKOFF_BASE_MS = 60_000;
+const BACKUP_BACKOFF_MAX_MS = 15 * 60_000;
+
+/** Wait before the next attempt, after the `attempt`-th failure: 1, 2, 4, 8 minutes. */
+export function backupBackoffMs(attempt: number): number {
+  return Math.min(BACKUP_BACKOFF_MAX_MS, BACKUP_BACKOFF_BASE_MS * 2 ** Math.max(0, attempt - 1));
+}
+
+/**
+ * Retry state of the occurrence being attempted. In memory on purpose: a
+ * restart gets a fresh budget, the way a reboot does for anything else.
+ */
+let backupRetry: { occurrence: number; attempts: number; retryAt: number } | null = null;
+
+/** Test seam: the retry state of the occurrence being attempted (null = none). */
+export function backupRetryState(reset = false): { occurrence: number; attempts: number; retryAt: number } | null {
+  if (reset) backupRetry = null;
+  return backupRetry;
+}
+
+/** Local calendar day of the last successful backup; null: there was none. */
+function lastBackupDay(): string | null {
+  const at = dbApi.getRoutine(BACKUP_ROUTINE_ID)?.last_run_at;
+  if (!at) return null;
+  const d = new Date(at);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** The retries ran out: one alert per open card, with the cause and the last good backup. */
+function noteBackupGivenUp(err: unknown, attempts: number): void {
+  try {
+    const message = err instanceof Error ? err.message : String(err);
+    const last = lastBackupDay();
+    raiseBackupAlert(
+      'Nightly backup failed',
+      `Gave up after ${attempts} attempts; the next try is at the next scheduled run. Last error: ${message}. ${last ? `Last successful backup: ${last}.` : 'There is no successful backup yet.'}`,
+      last ? daemonMessage('backup_gave_up', { attempts, error: message, last }) : daemonMessage('backup_gave_up_first', { attempts, error: message }),
+    );
+  } catch (noteErr) {
+    console.error(`[routines] backup alert not raised: ${(noteErr as Error).message}`);
+  }
+}
+
 function noteBackupSuccess(): void {
   try {
     if (backupFailureCount() > 0) dbApi.deleteSetting(BACKUP_FAILURES_KEY);
@@ -410,8 +456,28 @@ export async function runNightlyBackup(when = new Date(), opts: { replace?: bool
 
 let backupReserved = false;
 
+function giveUpBackupOccurrence(occurrence: number, err: unknown, attempts: number): void {
+  try {
+    db.transaction(() => {
+      const current = dbApi.getRoutine(BACKUP_ROUTINE_ID);
+      if (current?.enabled !== 1 || current.next_run_at !== occurrence) return;
+      let nextAt: number;
+      try { nextAt = nextRunFromCron(current.cron_expr); }
+      catch { nextAt = Date.now() + 60_000; }
+      recordDelivery({ triggerId: BACKUP_ROUTINE_ID, status: 'error', reason: (err as Error).message });
+      // Not a successful run: last_run_at keeps the last good backup.
+      dbApi.updateRoutine(BACKUP_ROUTINE_ID, { next_run_at: nextAt });
+    }).immediate();
+  } catch (closeErr) {
+    console.error(`[routines] backup occurrence not closed: ${(closeErr as Error).message}`);
+  }
+  noteBackupFailure(err);
+  noteBackupGivenUp(err, attempts);
+}
+
 async function tickBackup(occurrence: number): Promise<void> {
   if (backupReserved) return;
+  if (backupRetry?.occurrence === occurrence && Date.now() < backupRetry.retryAt) return;
   backupReserved = true;
   try {
     const reply = await backupInChild(Date.now(), occurrence);
@@ -438,6 +504,7 @@ async function tickBackup(occurrence: number): Promise<void> {
       return true;
     }).immediate();
     if (!committed) return;
+    backupRetry = null;
     if (reply.state === 'failed') {
       noteBackupFailure(backupError(reply));
       console.error(`[routines] backup failed: ${reply.message}`);
@@ -446,8 +513,19 @@ async function tickBackup(occurrence: number): Promise<void> {
       console.log(`[routines] backup ${reply.recovered ? 'recovered ' : ''}${reply.out} (${reply.bytes} octets)`);
     }
   } catch (err) {
-    // A lost worker, invalid proof, or failed SQL commit must leave the occurrence due.
-    console.error(`[routines] backup not confirmed: ${(err as Error).message}`);
+    // A lost worker, invalid proof, or failed SQL commit leaves the occurrence
+    // due, but not forever: back off, and after a few attempts close it until
+    // the next scheduled run, with one alert.
+    const attempts = (backupRetry?.occurrence === occurrence ? backupRetry.attempts : 0) + 1;
+    if (attempts < BACKUP_MAX_ATTEMPTS) {
+      const wait = backupBackoffMs(attempts);
+      backupRetry = { occurrence, attempts, retryAt: Date.now() + wait };
+      console.error(`[routines] backup not confirmed (attempt ${attempts}/${BACKUP_MAX_ATTEMPTS}, retry in ${Math.round(wait / 1000)}s): ${(err as Error).message}`);
+    } else {
+      backupRetry = null;
+      console.error(`[routines] backup not confirmed, giving up until the next scheduled run (${attempts} attempts): ${(err as Error).message}`);
+      giveUpBackupOccurrence(occurrence, err, attempts);
+    }
   } finally {
     backupReserved = false;
   }

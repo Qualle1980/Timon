@@ -255,6 +255,14 @@
       "title": "Nightly backup failed {nights} nights in a row",
       "body": "Last error: {error}. No new backup has been written since the first of these failures."
     },
+    "backup_gave_up": {
+      "title": "Nightly backup failed",
+      "body": "Gave up after {attempts} attempts; the next try is at the next scheduled run. Last error: {error}. Last successful backup: {last}."
+    },
+    "backup_gave_up_first": {
+      "title": "Nightly backup failed",
+      "body": "Gave up after {attempts} attempts; the next try is at the next scheduled run. Last error: {error}. There is no successful backup yet."
+    },
     "backup_check_failed": {
       "title": "Backup check failed",
       "body": "The backup just made did not pass its check: {detail}. The archive and the older backups were kept; make a new backup and look at this one before relying on it."
