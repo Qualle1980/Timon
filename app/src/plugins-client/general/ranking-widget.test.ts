@@ -84,7 +84,7 @@ test('a group shows its figures, in the order the daemon gave', () => {
   assert.match(text, /Ø 81 points · good · 12 jobs/);
   assert.match(text, /Without rework: 9 of 12/);
   assert.match(text, /Whole run on average: 18 min/);
-  assert.match(text, /Cost on average: \$0\.40/);
+  assert.doesNotMatch(text, /\$|Cost/, 'no list price in an everyday view');
   assert.ok(text.indexOf('model-a') < text.indexOf('model-b'));
   assert.doesNotMatch(text, /Week by week/);
 });

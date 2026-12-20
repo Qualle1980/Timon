@@ -120,7 +120,9 @@ test('dimension lines show the measured figures', () => {
     dimensionLines(dimension({ key: 'ci', detail: { first: 'failure', last: 'success', redRounds: 1 } })),
     ['CI first red, at the end green', 'Red rounds: 1'],
   );
-  assert.deepEqual(dimensionLines(dimension({ key: 'cost', detail: { costUsd: 0.4, medianUsd: 0.2 } })), ['Cost: $0.40, usually $0.20']);
+  assert.deepEqual(dimensionLines(dimension({ key: 'cost', detail: { costUsd: 0.4, medianUsd: 0.2 } })), ['Consumption: 200% of the usual']);
+  assert.deepEqual(dimensionLines(dimension({ key: 'cost', detail: { costUsd: 0.4 } })), [], 'no figure without the usual one');
+  assert.equal(deductionSentence('cost', { costUsd: 0.3, medianUsd: 0.2 }), 'Biggest deduction: consumption 150% of the usual');
   assert.deepEqual(dimensionLines(dimension({ key: 'outcome', detail: { outcome: 'merged' } })), ['Result: merged']);
   assert.deepEqual(dimensionLines(dimension({ key: 'verdictHeld', detail: { verdict: 'pass' } })), ['First review: passed']);
 });

@@ -13,7 +13,7 @@ import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { t } from '@/lib/i18n';
 import { dateTimeFormat } from '@/lib/intl';
 import { useCallback, useEffect, useState } from 'react';
-import { costText, durationText, scoreWordText, type EvaluationRole } from './evaluation-view';
+import { durationText, scoreWordText, type EvaluationRole } from './evaluation-view';
 import {
   parseEvaluationRanking,
   parseEvaluationTrend,
@@ -40,7 +40,6 @@ function GroupRow({ role, group, minEvaluated }: { role: EvaluationRole; group: 
   const figures = [
     group.withoutRework ? t(`${E}.withoutRework`, { count: group.withoutRework.count, of: group.withoutRework.of }) : null,
     group.averageDurationMs !== null ? t(`${K}.duration`, { duration: durationText(group.averageDurationMs) }) : null,
-    group.averageCostUsd !== null ? t(`${K}.cost`, { cost: costText(group.averageCostUsd) }) : null,
   ].filter((line): line is string => line !== null);
   return (
     <li className="flex flex-col gap-0.5 rounded-xl bg-card/70 px-3 py-2 text-[12px]">

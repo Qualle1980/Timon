@@ -1,11 +1,12 @@
 'use client';
 
 /**
- * One line under an agent answer: provider, model used, tokens, cost when
- * known. Unknown figures stay a dash — never 0 or "$0.00".
+ * One line under an agent answer: provider, model used, tokens, and the cost
+ * of a provider paid by the piece. Unknown figures stay a dash — never 0 or "$0.00".
  */
 
 import React from 'react';
+import { paidPerUse, useBackendCatalog } from '@/lib/backends';
 import { t as i18n } from '@/lib/i18n';
 
 export type TurnUsageView = {
@@ -64,12 +65,6 @@ export function resultFigures(payload: Record<string, unknown>): { cost: number;
   };
 }
 
-/** What a `result` cost, as the daemon worked it out. One from before may carry a
- *  running total: unknown, like one without a figure. */
-export function resultCost(payload: Record<string, unknown>): number | null {
-  return turnUsageView(payload.timon_turn_usage)?.costUsd ?? null;
-}
-
 /** Figures of a mission: what its thread added up misses the turns nobody could
  *  attribute, the daemon's row may be older. Both are floors: the higher one. */
 export function missionFigures(
@@ -123,6 +118,11 @@ export function foldOrphanUsage<T extends UsageRow>(older: T[], current: T[]): {
 
 /** Compact footer painted under an agent bubble when the turn reported usage. */
 export function TurnUsageFooter({ usage }: { usage: TurnUsageView }) {
+  return <TurnUsageLine usage={usage} showCost={paidPerUse(useBackendCatalog(), usage.backend)} />;
+}
+
+/** The line itself. `showCost`: the provider is paid by the piece; on a plan the figure is no money spent. */
+export function TurnUsageLine({ usage, showCost }: { usage: TurnUsageView; showCost: boolean }) {
   const provider = usage.backend?.trim() || i18n('chatPage.turnUsage.unknownProvider');
   const model = usage.usedModel?.trim() || i18n('chatPage.turnUsage.unknownModel');
   const tokens = i18n('chatPage.turnUsage.tokens', {
@@ -140,8 +140,12 @@ export function TurnUsageFooter({ usage }: { usage: TurnUsageView }) {
       <span>{model}</span>
       <span aria-hidden="true">·</span>
       <span>{tokens}</span>
-      <span aria-hidden="true">·</span>
-      <span>{cost}</span>
+      {showCost && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span>{cost}</span>
+        </>
+      )}
     </div>
   );
 }

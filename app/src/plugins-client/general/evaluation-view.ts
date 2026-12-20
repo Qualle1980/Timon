@@ -338,8 +338,11 @@ export function durationText(ms: number): string {
   return t(`${K}.hoursMinutes`, { h: Math.floor(minutes / 60), m: minutes % 60 });
 }
 
-export function costText(usd: number): string {
-  return t(`${K}.cost`, { amount: usd.toFixed(2) });
+/** A job's cost as a whole percent of the usual one; null without both figures. No dollars: on a plan nobody pays them. */
+function costShare(f: Parameters<typeof num>[0]): number | null {
+  const cost = num(f, 'costUsd');
+  const median = num(f, 'medianUsd');
+  return cost !== null && median !== null && median > 0 ? Math.round((cost / median) * 100) : null;
 }
 
 /** Agreement share (0 to 1) as a whole percent, clamped. */
@@ -487,13 +490,8 @@ export function dimensionLines(dimension: Dimension, facts: Partial<ChainFacts> 
       break;
     }
     case 'cost': {
-      const cost = num(f, 'costUsd');
-      const median = num(f, 'medianUsd');
-      if (cost !== null && median !== null) {
-        lines.push(t(`${K}.line.costUsual`, { cost: costText(cost), usual: costText(median) }));
-      } else if (cost !== null) {
-        lines.push(t(`${K}.line.cost`, { cost: costText(cost) }));
-      }
+      const pct = costShare(f);
+      if (pct !== null) lines.push(t(`${K}.line.costShare`, { pct }));
       break;
     }
     case 'judgement': {
@@ -654,9 +652,8 @@ export function deductionSentence(key: DimensionKey | null, detail: DimensionDet
       break;
     }
     case 'cost': {
-      const cost = num(f, 'costUsd');
-      const median = num(f, 'medianUsd');
-      if (cost !== null && median !== null) what = t(`${K}.deduction.costly`, { cost: costText(cost), usual: costText(median) });
+      const pct = costShare(f);
+      if (pct !== null) what = t(`${K}.deduction.costlyShare`, { pct });
       break;
     }
     case 'judgement': {

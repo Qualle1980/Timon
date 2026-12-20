@@ -6,19 +6,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { paidPerUse, type BackendCatalog } from '@/lib/backends';
 import {
   attachTurnUsage,
   foldOrphanUsage,
   missionFigures,
   sumKnown,
-  resultCost,
   resultFigures,
-  TurnUsageFooter,
+  TurnUsageLine,
   turnUsageView,
 } from './turn-usage-footer';
 
 test('unknown cost and tokens render as dashes, never $0.00', () => {
-  const html = renderToStaticMarkup(createElement(TurnUsageFooter, {
+  const html = renderToStaticMarkup(createElement(TurnUsageLine, {
     usage: {
       backend: 'codex',
       usedModel: null,
@@ -26,6 +26,7 @@ test('unknown cost and tokens render as dashes, never $0.00', () => {
       outputTokens: null,
       costUsd: null,
     },
+    showCost: true,
   }));
   assert.match(html, /codex/);
   assert.match(html, /unknown model/i);
@@ -34,7 +35,7 @@ test('unknown cost and tokens render as dashes, never $0.00', () => {
 });
 
 test('known zero cost stays 0', () => {
-  const html = renderToStaticMarkup(createElement(TurnUsageFooter, {
+  const html = renderToStaticMarkup(createElement(TurnUsageLine, {
     usage: {
       backend: 'pi',
       usedModel: 'local',
@@ -42,9 +43,32 @@ test('known zero cost stays 0', () => {
       outputTokens: 0,
       costUsd: 0,
     },
+    showCost: true,
   }));
   assert.match(html, /\$0\.00/);
   assert.match(html, /local/);
+});
+
+test('on a plan the line names tokens and no dollar figure', () => {
+  const html = renderToStaticMarkup(createElement(TurnUsageLine, {
+    usage: { backend: 'claude', usedModel: 'opus', inputTokens: 1200, outputTokens: 40, costUsd: 0.42 },
+    showCost: false,
+  }));
+  assert.match(html, /1k/);
+  assert.doesNotMatch(html, /\$|0\.42/);
+});
+
+test('a backend is paid by the piece only when the person added it and it reports no plan quota', () => {
+  const cat = {
+    default: 'claude',
+    backends: [
+      { id: 'claude', label: 'Claude', models: [], defaultModel: null, accountUsage: true },
+      { id: 'own-key', label: 'Own', models: [], defaultModel: null, custom: true, accountUsage: false },
+      { id: 'own-plan', label: 'Plan', models: [], defaultModel: null, custom: true, accountUsage: true },
+      { id: 'cli', label: 'CLI', models: [], defaultModel: null },
+    ],
+  } as unknown as BackendCatalog;
+  assert.deepEqual(['claude', 'own-key', 'own-plan', 'cli', 'gone', null].map((b) => paidPerUse(cat, b)), [false, true, false, false, false, false]);
 });
 
 test('the view comes from the daemon alone: absent figures stay null', () => {
@@ -63,13 +87,6 @@ test('what a result adds to the conversation: its turn, else its report, nothing
   assert.deepEqual(resultFigures({ total_cost_usd: 3, usage, timon_echo: true }), { cost: 0, inT: 0, outT: 0 });
 });
 
-test('what a result cost, for the event views: its turn, else unknown', () => {
-  assert.equal(resultCost({ total_cost_usd: 0.3, timon_turn_usage: { cost_usd: 0.2 } }), 0.2);
-  assert.equal(resultCost({ total_cost_usd: 0.3, timon_turn_usage: { cost_usd: null } }), null);
-  assert.equal(resultCost({ total_cost_usd: 0.3 }), null, 'from before: may be a running total');
-  assert.equal(resultCost({}), null);
-});
-
 test('the mission shows the higher of what the thread added up and what the daemon counted', () => {
   const row = { total_cost_usd: 0.5, tokens_in: 100, tokens_out: 5 };
   assert.deepEqual(missionFigures({ cost: 0.1, tok: 20 }, row), { cost: 0.5, tokens: { in: 100, out: 5 } });
@@ -80,8 +97,9 @@ test('the mission shows the higher of what the thread added up and what the daem
 });
 
 test('a very small charge is not shown as zero', () => {
-  const html = renderToStaticMarkup(createElement(TurnUsageFooter, {
+  const html = renderToStaticMarkup(createElement(TurnUsageLine, {
     usage: { backend: 'pi', usedModel: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.00004 },
+    showCost: true,
   }));
   assert.match(html, /&lt;\$0\.0001/);
 });

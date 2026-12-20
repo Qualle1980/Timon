@@ -171,12 +171,12 @@ test('the preview row shows Open preview with label and time', async () => {
   }
 });
 
-test('with cost_usd the card shows the cost line', async () => {
+test('a known cost is not shown: the card names the tokens', async () => {
   const m = await mount(card({ cost: { costUsd: 0.42, tokens: 120_000 } }));
   try {
     const line = document.querySelector('[data-worker-job-cost]');
     assert.ok(line);
-    assert.match(line!.textContent ?? '', /\$0\.42/);
+    assert.doesNotMatch(line!.textContent ?? '', /\$|0\.42/);
     assert.match(line!.textContent ?? '', /120k/);
   } finally {
     await m.cleanup();

@@ -16,6 +16,7 @@ import {
 } from '@/lib/places';
 import { placesNow, refreshPlaces, usePlaces } from '@/lib/places-store';
 import { cn } from '@/lib/utils';
+import { usePlanQuota } from './plan-quota';
 import { costIsPartial, costLabel, useRecentCost } from './recent-cost';
 
 /** Grey free (nothing to look at), green working (pulsing unless the person asked for less motion),
@@ -192,6 +193,23 @@ function PlaceMarker({ place, now, wide = false }: { place: Place; now: number; 
   );
 }
 
+/** How much of the plan is used, beside the markers; the cost only where the provider has no plan quota. */
+function PlanQuotaLabel() {
+  const quota = usePlanQuota();
+  if (!quota) return null;
+  if (quota.kind === 'none') return <RecentCostLabel />;
+  if (quota.fiveHours === null && quota.week === null) return null;
+  return (
+    <span
+      className="flex shrink-0 items-center gap-2 self-center text-[11px] tabular-nums text-muted-foreground"
+      title={t('cockpit.places.quota.title', { backend: quota.backend })}
+    >
+      {quota.fiveHours !== null && <span>{t('cockpit.places.quota.fiveHours', { pct: quota.fiveHours })}</span>}
+      {quota.week !== null && <span>{t('cockpit.places.quota.week', { pct: quota.week })}</span>}
+    </span>
+  );
+}
+
 /** Today's and the week's cost beside the markers; nothing until a figure is known. */
 function RecentCostLabel() {
   const cost = useRecentCost();
@@ -223,7 +241,7 @@ export function PlacesWidget({ compact = false, handle, className }: WidgetProps
         <span className="flex shrink-0 items-center gap-1 self-center" role="group" aria-label={t('cockpit.places.title')}>
           {board?.places.map((p) => <PlaceMarker key={p.id} place={p} now={now} />)}
         </span>
-        <RecentCostLabel />
+        <PlanQuotaLabel />
         {handle}
       </>
     );

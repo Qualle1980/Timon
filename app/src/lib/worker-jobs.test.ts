@@ -3,7 +3,6 @@ import test from 'node:test';
 import { ALL_FILTER } from './kanban-filters';
 import {
   formatWorkerJobTokens,
-  formatWorkerJobUsd,
   missionRunStart,
   workerJobCards,
   workerJobCost,
@@ -159,7 +158,6 @@ test('cost_usd and tokens fill the cost line; subscription accounts keep tokens 
     workerJobCost(mission({ id: 'c', agent_name: 'coder', started_at: 1, tokens_in: 1200, tokens_out: 0 })),
     { costUsd: null, tokens: 1200 },
   );
-  assert.equal(formatWorkerJobUsd(0.42), '$0.42');
   assert.equal(formatWorkerJobTokens(120_000), '120k');
   const [card] = workerJobCards(
     [mission({ id: 'd', agent_name: 'coder', started_at: 1, cost_usd: 0.42, tokens_in: 100_000, tokens_out: 20_000 })],

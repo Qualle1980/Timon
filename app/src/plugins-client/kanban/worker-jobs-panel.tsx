@@ -32,7 +32,6 @@ import { sseOn } from '@/lib/sse-stream';
 import { cn } from '@/lib/utils';
 import {
   formatWorkerJobTokens,
-  formatWorkerJobUsd,
   workerJobCards,
   workerJobChatMission,
   workerJobOverdue,
@@ -525,12 +524,7 @@ export function WorkerJobCardRow({
 }
 
 function costLine(card: WorkerJobCard): string | null {
-  const cost = card.cost;
-  if (!cost) return null;
-  const usd = cost.costUsd != null ? formatWorkerJobUsd(cost.costUsd) : null;
-  const tokens = cost.tokens != null ? formatWorkerJobTokens(cost.tokens) : null;
-  if (usd && tokens) return t('workerJobs.costWithTokens', { cost: usd, tokens });
-  if (usd) return t('workerJobs.costOnly', { cost: usd });
-  if (tokens) return t('workerJobs.tokensOnly', { tokens });
-  return null;
+  // Tokens, not the dollar figure: workers run on plans, where it is a list price nobody pays.
+  const tokens = card.cost?.tokens;
+  return tokens != null ? t('workerJobs.tokensOnly', { tokens: formatWorkerJobTokens(tokens) }) : null;
 }

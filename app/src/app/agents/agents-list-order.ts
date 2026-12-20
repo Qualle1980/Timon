@@ -25,7 +25,8 @@ export type AgentListRow = {
   lastAction: string;
   /** Milliseconds; higher = more recent. Missing sorts after dated rows. */
   lastActivityAt: number;
-  cost: number;
+  /** Read and written by its last missions, together. */
+  tokens: number;
 };
 
 export type AgentListGroup = {

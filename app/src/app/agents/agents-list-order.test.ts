@@ -12,7 +12,7 @@ function row(partial: Partial<AgentListRow> & Pick<AgentListRow, 'name'>): Agent
     status: 'idle',
     lastAction: '—',
     lastActivityAt: 0,
-    cost: 0,
+    tokens: 0,
     ...partial,
   };
 }

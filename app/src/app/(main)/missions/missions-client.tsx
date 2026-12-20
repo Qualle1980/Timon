@@ -33,7 +33,7 @@ import { MissionOriginIcon } from '@/components/mission-origin-icon';
 import { MISSION_ORIGIN_FILTERS, isMissionOrigin, type MissionOrigin } from '@/lib/mission-origin';
 import { getLocale, t } from '@/lib/i18n';
 import { dateTimeFormat, numberFormat } from '@/lib/intl';
-import { resultCost, sumKnown } from '@/components/chat/turn-usage-footer';
+import { sumKnown, turnUsageView } from '@/components/chat/turn-usage-footer';
 import { chatHref } from '@/lib/chat-island-params';
 import { forgetChatMission } from '@/lib/chat-mission-cache';
 import { honestCount } from '@/lib/honest-count';
@@ -64,7 +64,6 @@ type RawMission = {
   event_count?: number;
   source_channel?: string;
   origin?: string;
-  total_cost_usd?: number;
   tokens_in?: number;
   tokens_out?: number;
   turn_active?: boolean;
@@ -86,8 +85,6 @@ type Row = {
   status: 'running' | 'done' | 'terminated' | 'failed' | 'queued' | 'backlog';
   startedAt: number;
   duration: number;
-  /** Null when the mission never reported a cost (show a dash, never $0.00). */
-  cost: number | null;
   tokIn: number | null;
   tokOut: number | null;
   events: number;
@@ -193,7 +190,6 @@ function shape(m: RawMission): Row {
     status: mapStatus(m.status, m.running),
     startedAt: m.started_at,
     duration: Math.max(0, dur),
-    cost: typeof m.total_cost_usd === 'number' ? m.total_cost_usd : null,
     tokIn: typeof m.tokens_in === 'number' ? m.tokens_in : null,
     tokOut: typeof m.tokens_out === 'number' ? m.tokens_out : null,
     events: m.event_count || 0,
@@ -204,15 +200,13 @@ function shape(m: RawMission): Row {
   };
 }
 
-type SortKey = 'started' | 'duration' | 'cost';
+type SortKey = 'started' | 'duration' | 'tokens';
 
 export function MissionsClient() {
   const locale = getLocale();
   const formats = useMemo(() => ({
     number: numberFormat(undefined, locale),
     compact: numberFormat({ notation: 'compact', maximumFractionDigits: 1 }, locale),
-    cost: numberFormat({ style: 'currency', currency: 'USD', minimumFractionDigits: 3, maximumFractionDigits: 3 }, locale),
-    totalCost: numberFormat({ style: 'currency', currency: 'USD' }, locale),
     percent: numberFormat({ style: 'percent', maximumFractionDigits: 0 }, locale),
     time: dateTimeFormat({ hour: '2-digit', minute: '2-digit' }, locale),
     dateTime: dateTimeFormat({ month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, locale),
@@ -413,13 +407,13 @@ export function MissionsClient() {
           ? a.startedAt
           : sort.key === 'duration'
             ? a.duration
-            : (a.cost ?? -1);
+            : (sumKnown([a.tokIn, a.tokOut]) ?? -1);
       const kb =
         sort.key === 'started'
           ? b.startedAt
           : sort.key === 'duration'
             ? b.duration
-            : (b.cost ?? -1);
+            : (sumKnown([b.tokIn, b.tokOut]) ?? -1);
       return (ka < kb ? -1 : ka > kb ? 1 : 0) * sort.dir;
     });
     return filtered;
@@ -435,7 +429,6 @@ export function MissionsClient() {
     const terminal = done + terminated + failed;
     return {
       count: missions.length,
-      cost: sumKnown(missions.map((m) => m.cost)),
       tok: sumKnown(missions.flatMap((m) => [m.tokIn, m.tokOut])),
       succ: terminal ? (done + terminated) / terminal : null,
       failed,
@@ -510,9 +503,8 @@ export function MissionsClient() {
       <p className="mt-1 text-[13px] text-muted-foreground">
         {t('missionsPage.description')}
       </p>
-      <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         <Stat label={t('missionsPage.title')} value={missionCountLabel(missionsLoaded, stats.count, (n) => formats.number.format(n))} />
-        <Stat label={t('missionsPage.stats.totalCost')} value={stats.cost !== null ? formats.totalCost.format(stats.cost) : '—'} unit="USD" />
         <Stat label={t('missionsPage.stats.tokens')} value={stats.tok !== null ? formats.compact.format(stats.tok) : '—'} unit={t('missionsPage.stats.inOut')} />
         <Stat
           label={t('missionsPage.stats.successRate')}
@@ -667,10 +659,9 @@ export function MissionsClient() {
               >
                 {t('missionsPage.table.duration')}
               </Th>
-              <Th onClick={() => toggleSort('cost')} active={sort.key === 'cost'} dir={sort.dir} right>
-                {t('missionsPage.table.cost')}
+              <Th onClick={() => toggleSort('tokens')} active={sort.key === 'tokens'} dir={sort.dir} right>
+                {t('missionsPage.table.tokens')}
               </Th>
-              <Th right>{t('missionsPage.table.tokens')}</Th>
               <Th>{t('missionsPage.filters.status')}</Th>
             </tr>
           </thead>
@@ -713,9 +704,6 @@ export function MissionsClient() {
                 </Td>
                 <Td right className="tabular-nums text-[12px]">
                   {fmtDur(m.duration, formats.number)}
-                </Td>
-                <Td right className="tabular-nums text-[12px]">
-                  {m.cost !== null ? formats.cost.format(m.cost) : '—'}
                 </Td>
                 <Td right className="tabular-nums text-[11.5px] text-muted-foreground">
                   <b className="font-medium text-foreground">{m.tokIn !== null ? formats.compact.format(m.tokIn) : '—'}</b>
@@ -843,8 +831,7 @@ export function MissionsClient() {
                 </div>
               )}
 
-              <div className="grid grid-cols-4 gap-2.5 px-5 pb-3.5">
-                <MiniKpi label={t('missionsPage.table.cost')} value={selected.cost !== null ? formats.cost.format(selected.cost) : '—'} />
+              <div className="grid grid-cols-3 gap-2.5 px-5 pb-3.5">
                 <MiniKpi label={t('missionsPage.detail.tokensIn')} value={selected.tokIn !== null ? formats.compact.format(selected.tokIn) : '—'} />
                 <MiniKpi label={t('missionsPage.detail.tokensOut')} value={selected.tokOut !== null ? formats.compact.format(selected.tokOut) : '—'} />
                 <MiniKpi label={t('missionsPage.detail.events')} value={formats.number.format(detailEvents.length || selected.events)} />
@@ -1092,7 +1079,7 @@ function eventTypeLabel(type: string): string {
   }
 }
 
-function summarizePayload(p: unknown, formatCost?: Intl.NumberFormat): string {
+function summarizePayload(p: unknown, formatTokens?: Intl.NumberFormat): string {
   if (!isPayloadRecord(p)) return '';
   if (p.type === 'assistant') {
     return assistantBlocks(p)
@@ -1100,32 +1087,31 @@ function summarizePayload(p: unknown, formatCost?: Intl.NumberFormat): string {
         if (b.type === 'text') return typeof b.text === 'string' ? b.text.slice(0, 200) : '';
         if (b.type === 'tool_use') {
           const name = typeof b.name === 'string' ? b.name : '';
-          return formatCost ? t('missionsPage.detail.toolUse', { name }) : 'tool_use(' + name + ')';
+          return formatTokens ? t('missionsPage.detail.toolUse', { name }) : 'tool_use(' + name + ')';
         }
         const type = typeof b.type === 'string' ? b.type : '';
-        return formatCost ? eventTypeLabel(type) : type;
+        return formatTokens ? eventTypeLabel(type) : type;
       })
       .join(' · ');
   }
   if (p.type === 'result') {
-    const cost = resultCost(p);
-    if (cost === null) {
-      return formatCost ? t('missionsPage.detail.resultUnknownCost') : 'result · cost=—';
-    }
-    return formatCost
-      ? t('missionsPage.detail.resultCost', { cost: formatCost.format(cost) })
-      : 'result · cost=$' + cost.toFixed(4);
+    const usage = turnUsageView(p.timon_turn_usage);
+    const figure = (n: number | null | undefined) => (n == null ? '—' : formatTokens ? formatTokens.format(n) : String(n));
+    const tokens = { in: figure(usage?.inputTokens), out: figure(usage?.outputTokens) };
+    return formatTokens
+      ? t('missionsPage.detail.resultTokens', tokens)
+      : `result · tokens=${tokens.in}/${tokens.out}`;
   }
   const type = typeof p.type === 'string' ? p.type : '';
   if (typeof p.subtype === 'string' && p.subtype) return type + ':' + p.subtype;
-  return formatCost ? eventTypeLabel(type) : type;
+  return formatTokens ? eventTypeLabel(type) : type;
 }
 
 function Timeline({ events }: { events: DetailEvent[] }) {
   const locale = getLocale();
   const formats = useMemo(() => ({
     time: dateTimeFormat({ hour: '2-digit', minute: '2-digit', second: '2-digit' }, locale),
-    cost: numberFormat({ style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 }, locale),
+    compact: numberFormat({ notation: 'compact', maximumFractionDigits: 1 }, locale),
   }), [locale]);
   if (!events.length) {
     return (
@@ -1163,7 +1149,7 @@ function Timeline({ events }: { events: DetailEvent[] }) {
             >
               {eventTypeLabel(e.type)}
             </span>
-            <span className="text-muted-foreground">{summarizePayload(e.payload, formats.cost)}</span>
+            <span className="text-muted-foreground">{summarizePayload(e.payload, formats.compact)}</span>
           </div>
         );
       })}

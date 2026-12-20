@@ -26,6 +26,7 @@ import { resolveHierarchy } from '@/lib/hierarchy';
 import { planDrop, type DropPlan } from '@/lib/hierarchy-drop';
 import { useProjectMeta } from '@/hooks/use-project-meta';
 import { t } from '@/lib/i18n';
+import { formatWorkerJobTokens } from '@/lib/worker-jobs';
 import { mainAgentOf, mainSeatCandidates } from '@/lib/main-agent';
 import { SlotRegion } from '@/lib/plugin-host/render';
 import { missionStatusLabel } from '@/lib/mission-status-label';
@@ -57,15 +58,15 @@ type MissionRow = {
   id: string;
   agent_name?: string;
   status?: string;
-  total_cost_usd?: number;
+  tokens_in?: number | null;
+  tokens_out?: number | null;
   created_at?: string | number;
   updated_at?: string | number;
   started_at?: string | number;
 };
 
-function formatCost(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '—';
-  return `$${n.toFixed(n >= 0.01 ? 2 : 4)}`;
+function tokensText(n: number): string {
+  return n > 0 ? t('workerJobs.tokensOnly', { tokens: formatWorkerJobTokens(n) }) : '—';
 }
 
 function missionTime(m: MissionRow): number {
@@ -104,7 +105,7 @@ export function AgentsListView() {
   const [missions, setMissions] = useState<MissionRow[]>([]);
 
   // The agents, their live state and the poles are small and answer at once:
-  // the list paints from them. The last 500 missions (cost, last action) are
+  // the list paints from them. The last 500 missions (tokens, last action) are
   // the heavy read: they come after, and are read again far less often, so the
   // page never waits ~10 s on them before showing a single row.
   const refresh = useCallback(async () => {
@@ -148,7 +149,7 @@ export function AgentsListView() {
     void refreshMissions();
     const timer = setInterval(() => { void refresh(); }, 5000);
     const missionTimer = setInterval(() => { void refreshMissions(); }, 30_000);
-    // A state change is a mission starting or ending: its cost and status move.
+    // A state change is a mission starting or ending: its tokens and status move.
     const stopState = onAgentStateEvent(() => { void refresh(); void refreshMissions(); });
     const onChanged = () => { void refresh(); };
     window.addEventListener(AGENTS_CHANGED_EVENT, onChanged);
@@ -175,7 +176,7 @@ export function AgentsListView() {
     return live.map((a) => {
       const mine = missionsByAgent.get(a.name) ?? [];
       const last = mine[0];
-      const cost = mine.reduce((sum, m) => sum + (m.total_cost_usd || 0), 0);
+      const tokens = mine.reduce((sum, m) => sum + (m.tokens_in || 0) + (m.tokens_out || 0), 0);
       const lastActivityAt = mine.reduce((max, m) => Math.max(max, missionTime(m)), 0);
       const state: ActiveState = activeByName.get(a.name)?.state ?? 'idle';
       const isMain = a.name === mainAgent || a.main === true;
@@ -197,7 +198,7 @@ export function AgentsListView() {
           ? t('agentsList.lastMission', { id: last.id.slice(0, 8), status: last.status ? missionStatusLabel(last.status) : '—' })
           : '—',
         lastActivityAt,
-        cost,
+        tokens,
       };
     });
   }, [live, activeByName, missions, poles, mainAgent]);
@@ -351,7 +352,7 @@ export function AgentsListView() {
                             </span>
                           </span>
                           <span className="hidden shrink-0 tabular-nums text-[11px] text-muted-foreground md:inline">
-                            {formatCost(agent.cost)}
+                            {tokensText(agent.tokens)}
                           </span>
                         </button>
                       </li>
