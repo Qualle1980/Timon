@@ -7,6 +7,7 @@ import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { announceProjectsChanged, PROJECTS_CHANGED_EVENT, useProjectMeta } from '@/hooks/use-project-meta';
+import { useMarkChatSeen, useProjectNotices } from '@/hooks/use-project-notices';
 import { apiErrorMessage } from '@/lib/api-error';
 import { BOARD_FOCUS_SSE_EVENT } from '@/lib/board-project';
 import { t } from '@/lib/i18n';
@@ -61,6 +62,8 @@ export function ChatProjectChip({ missionId, startProject }: { missionId: string
 
   const known = missionId !== null && filed?.missionId === missionId;
   const projects = missionId === null ? (startProject ? [startProject] : []) : known ? filed.projects : [];
+  // The chat on screen is looked at: what arrived in its projects is no longer new.
+  useMarkChatSeen(missionId, projects, useProjectNotices());
   const nameOf = (slug: string) => meta.get(slug)?.name || slug;
 
   const change = async (project: string, linked: boolean) => {

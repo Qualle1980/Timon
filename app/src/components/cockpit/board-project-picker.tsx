@@ -7,6 +7,9 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { boardRestoreHref, focusHref, newProjectHref, writeBoardFocus, writeBoardNewProject } from '@/lib/board-project';
+import { ProjectNoticeDot } from '@/components/project-notice-dot';
+import { useProjectNotices } from '@/hooks/use-project-notices';
+import { mergedNotice } from '@/lib/project-notices';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { openFreshGeneralChat, openProjectChat } from '@/lib/fresh-general-chat';
 import { sharedGet } from '@/lib/shared-read';
@@ -83,6 +86,10 @@ export function BoardProjectPicker({ focus, fresh = false }: { focus: string | n
     void openFreshGeneralChat();
   };
 
+  // Closed, the menu shows one dot for all the projects it hides; the one on the board has its own.
+  const notices = useProjectNotices();
+  const elsewhere = mergedNotice(notices, [focus]);
+
   // A focus the list does not know (a removed project, a hand-typed address)
   // is still named, so the picker never claims another project.
   const unknown = focus !== null && !projects.some((p) => p.slug === focus);
@@ -108,9 +115,16 @@ export function BoardProjectPicker({ focus, fresh = false }: { focus: string | n
             )}
           >
             <span className="truncate">{current}</span>
+            {focus !== null && <ProjectNoticeDot notice={notices.get(focus)} />}
             <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           </button>
         </DropdownMenuTrigger>
+        {elsewhere && (
+          <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground" data-board-elsewhere="">
+            <ProjectNoticeDot notice={elsewhere} />
+            <span aria-hidden className="max-md:hidden">{t('missionRail.noticeElsewhere')}</span>
+          </span>
+        )}
         {/* Only the list scrolls: "New project" stays in sight above it, however many projects there are. */}
         <DropdownMenuContent
           align="start"
@@ -131,6 +145,7 @@ export function BoardProjectPicker({ focus, fresh = false }: { focus: string | n
               {projects.map((p) => (
                 <DropdownMenuRadioItem key={p.slug} value={p.slug} className="py-2.5">
                   <span className="truncate">{p.name || p.slug}</span>
+                  <ProjectNoticeDot notice={notices.get(p.slug)} className="ml-auto" />
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>

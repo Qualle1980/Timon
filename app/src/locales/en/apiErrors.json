@@ -891,6 +891,7 @@
     "path_delete_invalid": "This deletion request is invalid: {detail}",
     "path_delete_failed": "The deletion could not be prepared.",
     "project_delete_invalid": "This project removal request is invalid.",
+    "project_seen_invalid": "This request to mark a project as seen is invalid.",
     "project_link_invalid": "This request to file a chat under a project is invalid.",
     "project_unknown": "There is no project “{project}”.",
     "project_chats_invalid": "This request for a project's chats is invalid.",

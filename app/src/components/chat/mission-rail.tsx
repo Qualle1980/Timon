@@ -19,6 +19,9 @@ import { mergeMissions, missionsOfProject, railSections, type RailSection } from
 import { BOARD_FOCUS_SSE_EVENT, useBoardScope } from '@/lib/board-project';
 import { sseOn } from '@/lib/sse-stream';
 import { PROJECTS_CHANGED_EVENT, useProjectMeta } from '@/hooks/use-project-meta';
+import { useProjectNotices } from '@/hooks/use-project-notices';
+import { mergedNotice } from '@/lib/project-notices';
+import { ProjectNoticeDot } from '@/components/project-notice-dot';
 import { STATE_VISUALS, type ActiveState } from '@/lib/agent-state';
 import { agentRoleKey, resolveRole } from '@/lib/roles';
 import { Slot } from '@/lib/plugin-host/render';
@@ -168,6 +171,7 @@ export function MissionRail({
   // project has its whole list in that project already, so only the main agent's is split.
   const board = useBoardScope();
   const projectMeta = useProjectMeta();
+  const notices = useProjectNotices();
   const projectName = (slug: string) => projectMeta.get(slug)?.name || slug;
   const byProject = archiveProject === null;
   const boardProject = byProject && board.kind === 'one' ? board.project : null;
@@ -648,6 +652,7 @@ export function MissionRail({
           )}
         >
           <span className="min-w-0 truncate">{label}</span>
+          {section.project !== null && <ProjectNoticeDot notice={notices.get(section.project)} />}
           {folded && section.working && <WorkingDot />}
           <span className="tabular-nums text-muted-foreground/70">{section.entries.length}</span>
           <ChevronDown aria-hidden className={cn('ml-auto size-3 shrink-0 transition-transform', folded && '-rotate-90', section.forced && 'opacity-0')} />
@@ -813,6 +818,7 @@ export function MissionRail({
             onClick={() => setAllChatsFor(scopeProject !== null ? boardProject : null)}
             className="max-w-[60%] shrink-0 truncate rounded-md bg-foreground/[0.06] px-2 py-0.5 font-medium text-foreground outline-none transition-colors hover:bg-foreground/[0.1] focus-visible:ring-2 focus-visible:ring-ring"
           >
+            {scopeProject !== null && <ProjectNoticeDot notice={mergedNotice(notices, [scopeProject])} className="mr-1.5 align-middle" />}
             {scopeProject !== null ? i18n('missionRail.showAllChats') : i18n('missionRail.showProjectChats', { project: projectName(boardProject) })}
           </button>
         </div>

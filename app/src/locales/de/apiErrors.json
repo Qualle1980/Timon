@@ -877,6 +877,7 @@
     "path_delete_invalid": "Diese Löschanfrage ist ungültig: {detail}",
     "path_delete_failed": "Das Löschen konnte nicht vorbereitet werden.",
     "project_delete_invalid": "Diese Anfrage zum Entfernen von Projekten ist ungültig.",
+    "project_seen_invalid": "Diese Anfrage, ein Projekt als gesehen zu markieren, ist ungültig.",
     "project_link_invalid": "Diese Anfrage zum Zuordnen eines Chats ist ungültig.",
     "project_unknown": "Das Projekt „{project}“ gibt es nicht.",
     "project_chats_invalid": "Diese Anfrage nach den Chats eines Projekts ist ungültig.",

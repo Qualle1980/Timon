@@ -811,6 +811,7 @@
     "path_delete_invalid": "Cette demande de suppression est invalide : {detail}",
     "path_delete_failed": "La suppression n'a pas pu être préparée.",
     "project_delete_invalid": "Cette demande de retrait de projets est invalide.",
+    "project_seen_invalid": "Cette demande pour marquer un projet comme vu est invalide.",
     "project_link_invalid": "Cette demande de classement d'un chat dans un projet est invalide.",
     "project_unknown": "Le projet {project} n'existe pas.",
     "project_chats_invalid": "Cette demande des chats d'un projet est invalide.",
