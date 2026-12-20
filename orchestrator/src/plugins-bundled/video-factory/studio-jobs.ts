@@ -102,6 +102,8 @@ const DOT_MAX_FAILURES = 12;
 const LONG_MS = 75 * 60_000;
 /** After this many failed resumes in a row a job is given up on (and the General is told). */
 export const MAX_FAILURES = 12;
+/** A failure that does not clear by itself within this many tries in a row is told once, hours before the job is given up. */
+export const TELL_FAILURES = 3;
 
 const clip = (text: string, n: number): string => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
@@ -255,9 +257,10 @@ export function createStudio(deps: StudioDeps) {
         job.phase = 'failed';
         touch(job);
         notify(job, 'failed', `STUDIO-JOB ${job.name}: given up`, `STUDIO-RESULT The studio job "${job.name}" failed ${job.failures} times in a row and is given up. Last error: ${why}. Tell the person.`);
-      } else if (/Kontingent|Startbild|Drehbuch/i.test(why)) {
-        // Only a problem that asks someone to act or to know (quota, start picture, screenplay) wakes the General, once
-        // per distinct text. Any other failure is retried on its own and shows in the job status (`error`).
+      } else if (job.failures === TELL_FAILURES || /Kontingent|Startbild|Drehbuch/i.test(why)) {
+        // A problem that asks someone to act or to know (quota, start picture, screenplay) wakes the General at once, once
+        // per distinct text. Any other failure is retried on its own and shows in the job status (`error`); it is told
+        // when it lasts, so that a broken setup is not silent until the job is given up.
         notify(job, `error:${why.slice(0, 60)}`, `STUDIO-JOB ${job.name}: problem`, `STUDIO-RESULT The studio job "${job.name}" has a problem: ${why}\nIt is tried again on its own; tell the person only if it needs them.`);
       }
       return;

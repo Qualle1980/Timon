@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 const ROOT = mkdtempSync(join(tmpdir(), 'timon-studio-'));
 process.env.TIMON_HOME = join(ROOT, 'home');
 mkdirSync(process.env.TIMON_HOME, { recursive: true });
-const { createStudio, MAX_FAILURES } = await import('./studio-jobs.js');
+const { createStudio, MAX_FAILURES, TELL_FAILURES } = await import('./studio-jobs.js');
 type StudioDeps = import('./studio-jobs.js').StudioDeps;
 // The runner's temp folder is swept by the launcher; a locked file here must not fail the run.
 test.after(() => { try { rmSync(ROOT, { recursive: true, force: true }); } catch { /* swept later */ } });
@@ -587,6 +587,12 @@ test('wake decisions: only something done, failed or needing someone wakes the G
   await s.tick();
   assert.equal(w.told.length, 0, 'a transient failure does not wake');
   assert.match(String(((await s.handle('status', 'lied-o4')).job as Record<string, unknown>).error), /Netzwerk/);
+  // One that lasts is told once, long before the job is given up.
+  for (let i = 2; i < TELL_FAILURES; i += 1) await s.tick();
+  assert.equal(w.told.length, 1, 'a lasting failure is told');
+  assert.match(w.told[0]!.body, /Netzwerk/);
+  await s.tick();
+  assert.equal(w.told.length, 1, 'and only once');
   // A job that waits for pictures with no order open must wake: nobody else would ever act.
   const w2 = world();
   const s2 = w2.make();
