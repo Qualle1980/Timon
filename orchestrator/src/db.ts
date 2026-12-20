@@ -1493,6 +1493,16 @@ db.exec(`CREATE TABLE IF NOT EXISTS project_conversations (
 )`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_project_conversations_mission ON project_conversations(mission_id)`);
 
+// The dot on a project: when something last arrived in its chat for this owner ('' = no account),
+// and when they last looked. Display only: no delivery ever waits for it.
+db.exec(`CREATE TABLE IF NOT EXISTS project_notice_state (
+  project TEXT NOT NULL,
+  owner_key TEXT NOT NULL,
+  noticed_at INTEGER NOT NULL DEFAULT 0,
+  seen_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project, owner_key)
+)`);
+
 // Phase M.1 — accounts and sessions. Additive: CREATE TABLE IF NOT EXISTS so a
 // database that already has everything else keeps working. `is_superadmin` is a
 // flag, not a role (`docs/MULTI-USER.md` §3). Sessions store a hash of the
@@ -8684,6 +8694,57 @@ export const dbApi = {
       `SELECT project FROM project_conversations WHERE mission_id = ? ORDER BY linked_at DESC`,
     ).all(missionId) as Array<{ project: string }>).map((r) => r.project);
   },
+  /** Something arrived in the project's chat (see `project_notice_state`). Returns whether the project turned unseen. */
+  noteProjectNotice(project: string, ownerUserId: string | null, at: number = Date.now()): boolean {
+    const owner = ownerUserId ?? '';
+    const before = db.prepare(`SELECT noticed_at, seen_at FROM project_notice_state WHERE project = ? AND owner_key = ?`)
+      .get(project, owner) as { noticed_at: number; seen_at: number } | undefined;
+    // Past what was seen, even within the same millisecond.
+    const noticed = Math.max(at, (before?.seen_at ?? 0) + 1);
+    db.prepare(
+      `INSERT INTO project_notice_state (project, owner_key, noticed_at) VALUES (?, ?, ?)
+       ON CONFLICT(project, owner_key) DO UPDATE SET noticed_at = excluded.noticed_at`,
+    ).run(project, owner, noticed);
+    return !before || before.noticed_at <= before.seen_at;
+  },
+  /** The owner looked at the project. Returns whether anything was unseen. */
+  markProjectSeen(project: string, ownerUserId: string | null): boolean {
+    return db.prepare(
+      `UPDATE project_notice_state SET seen_at = MAX(noticed_at, seen_at)
+        WHERE project = ? AND owner_key = ? AND noticed_at > seen_at`,
+    ).run(project, ownerUserId ?? '').changes > 0;
+  },
+  /** The projects with something this owner has not seen. */
+  listUnseenProjects(ownerUserId: string | null): string[] {
+    return (db.prepare(`SELECT project FROM project_notice_state WHERE owner_key = ? AND noticed_at > seen_at ORDER BY project`)
+      .all(ownerUserId ?? '') as Array<{ project: string }>).map((r) => r.project);
+  },
+  /** Names the conversation a pending message waits for, so that its age no longer expires it. Never an exchange of its own. */
+  pinPendingMessage(id: string, missionId: string): void {
+    db.prepare(
+      `UPDATE agent_messages SET to_mission = ? WHERE id = ? AND status = 'pending' AND kind NOT IN ('request', 'response')
+          AND (to_mission IS NULL OR NOT EXISTS (SELECT 1 FROM missions WHERE missions.id = agent_messages.to_mission))`,
+    ).run(missionId, id);
+  },
+  /** Whether the thread of `missionId` already holds the input that carried this message (its receipt). */
+  missionReadMessage(missionId: string, messageId: string): boolean {
+    return !!db.prepare(`SELECT 1 FROM events WHERE mission_id = ? AND type = 'user' AND instr(payload, ?) > 0 LIMIT 1`)
+      .get(missionId, `"${messageId}"`);
+  },
+  /** The messages the newest input of a mission carried; empty when a person wrote it. */
+  lastInputMessageIds(missionId: string): string[] {
+    const rows = db.prepare(`SELECT payload FROM events WHERE mission_id = ? AND type = 'user' ORDER BY id DESC LIMIT 200`)
+      .iterate(missionId) as Iterable<{ payload: string }>;
+    for (const row of rows) {
+      let p: { message?: { content?: unknown }; origin?: { message_ids?: unknown } };
+      try { p = JSON.parse(row.payload) as typeof p; } catch { continue; }
+      const content = p.message?.content;
+      if (Array.isArray(content) && content.every((b: { type?: unknown } | null) => b?.type === 'tool_result')) continue;
+      const ids = p.origin?.message_ids;
+      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    }
+    return [];
+  },
   /** Ids of the missions of `agent` with no task, parent or routine, after `afterId` (ordered), for the one-time backfill. */
   listPlainConversationIdsAfter(agent: string, afterId: string, limit: number): string[] {
     return (db.prepare(
@@ -10244,6 +10305,7 @@ export const dbApi = {
     // leave the project with no links.
     db.transaction(() => {
       db.prepare(`DELETE FROM project_conversations WHERE project = ?`).run(slug);
+      db.prepare(`DELETE FROM project_notice_state WHERE project = ?`).run(slug);
       db.prepare(`DELETE FROM projects WHERE slug = ?`).run(slug);
     })();
   },

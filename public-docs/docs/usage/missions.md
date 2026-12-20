@@ -96,6 +96,10 @@ While a project is chosen in the cockpit, the missions list shows the chats of t
 
 Choosing a project opens its main chat: the one you pinned, otherwise the one active last. An archived chat is never the main one.
 
+What comes back for a project (a worker finished, a task is blocked, a branch is ready to merge) goes into that project's main chat, even while you have another project's chat open, and the agent goes on working there. It works in one chat at a time: if it is busy in another one, the message waits until that turn ends. You always come first: write in any chat while a project is working on its own, and your message runs at once; the project goes on afterwards, where it was interrupted. A project without a usable chat, or whose chat you stopped, sends its messages to the chat you wrote in last. A worker's permission request also goes there, unless the project's own chat is working at that moment.
+
+A dot marks such a project, in the cockpit's project menu and in the missions list. It blinks while something in its chat is unseen, and stops once you open the chat. A dot with an exclamation mark stays until you have answered what waits there. The dot only informs: nothing waits for you to look.
+
 The agent can look into the other chats of the project: a new chat is told the titles and dates of the latest ones, and it searches them when you refer to earlier work. Filing a chat never changes who can read it.
 
 ## The name of a mission

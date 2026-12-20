@@ -170,6 +170,7 @@ import { derivePlaceBoard, generalReleaseDue, generalWorkdayWaitNeeded, type Pla
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation, isMainConversationOnly } from './general-conversation.js';
 import { GeneralBusyElsewhereError } from './general-busy-error.js';
+import { noteInterruptedDelivery } from './project-home.js';
 import { GENERAL_DETAILS_SKILL_ID, VAULT_NOTE_SECTIONS, chatShowMediaBullet, commandsBullet, timonBrowserBullet, uiRenderBullet } from './preamble-details.js';
 import { stallNoticeMs, stalledSince } from './mission-stall.js';
 import { noteStepEvent } from './mission-progress.js';
@@ -4527,7 +4528,15 @@ function noteGeneralSlotWait(missionId: string, waitMs: number): void {
  * a second handoff or compaction while one runs is `busy`, a person's new chat waits for it.
  * In memory on purpose: a daemon restart ends the move along with its processes.
  */
-type GeneralSuccession = { readonly agentName: string; readonly missions: Set<string>; readonly done: Promise<void> };
+type GeneralSuccession = {
+  readonly agentName: string;
+  readonly missions: Set<string>;
+  readonly done: Promise<void>;
+  /** Taken to deliver a return, not for a person (`claimGeneralForDelivery`). */
+  delivery?: boolean;
+  /** A person waits for this lock: a delivery still waiting for the slot gives up at once. */
+  personWaiting?: boolean;
+};
 const generalSuccessions = new Map<string, GeneralSuccession>();
 
 function successionKey(ownerUserId: string | null | undefined): string {
@@ -4617,18 +4626,20 @@ async function supersedeGeneralConversations(newId: string, opts: { refuseWhenBu
   const agentName = mission?.agent_name ?? '';
   let taken = takeSuccession(owner, agentName, [newId]);
   while (!taken) {
-    await generalSuccessions.get(successionKey(owner))?.done;
+    await waitForSuccession(owner);
     taken = takeSuccession(owner, agentName, [newId]);
   }
   try {
     const previous = otherGeneralConversations(owner, agentName, newId);
     // Checked under the lock before anything is stopped or pointed elsewhere.
     if (opts.refuseWhenBusy) throwIfWorking(previous);
+    const interrupted = previous.filter(worksUnattended).map((m) => m.id);
     dbApi.setCurrentMainConversation(owner, newId);
     for (const old of previous) {
       taken.succession.missions.add(old.id);
       backendSwitches.add(old.id);
       try {
+        if (interrupted.includes(old.id)) noteInterruptedDelivery(old.id);
         await stopForSuccession(old.id);
         closeMovedConversation(old.id, newId, { reason: 'person_new_chat' });
         announceConversationMove(owner, agentName, old.id, newId);
@@ -4660,8 +4671,31 @@ function generalConversationWorking(missionId: string): boolean {
   return running.has(missionId) ? missionNeedsWorkdayWait(missionId) : turnPreparing(missionId);
 }
 
+/**
+ * Whether this conversation works on a return of its project while the person's current one is
+ * another (`project-home.ts`): nobody watches it, so it gives way to the person instead of refusing them.
+ */
+function worksUnattended(m: MissionRow): boolean {
+  const current = dbApi.currentMainConversation(m.owner_user_id ?? null);
+  return !!current && current !== m.id && generalConversationWorking(m.id);
+}
+
+/** A General conversation of this owner that works unattended, null when there is none. */
+export function generalWorkingUnattended(ownerUserId: string | null, agentName: string): string | null {
+  return otherGeneralConversations(ownerUserId, agentName, '').find(worksUnattended)?.id ?? null;
+}
+
+/** Waits for the owner's move under way, for a person: a delivery that still waits for the slot hears of it. */
+async function waitForSuccession(owner: string | null): Promise<void> {
+  const succession = generalSuccessions.get(successionKey(owner));
+  if (!succession) return;
+  succession.personWaiting = true;
+  await succession.done;
+}
+
+/** Refuses a person when the conversation they last wrote into is working; one working unattended gives way. */
 function throwIfWorking(conversations: readonly MissionRow[]): void {
-  const busy = conversations.find((m) => generalConversationWorking(m.id));
+  const busy = conversations.find((m) => generalConversationWorking(m.id) && !worksUnattended(m));
   if (busy) throw new GeneralBusyElsewhereError(busy.id, busy.title ?? null);
 }
 
@@ -4670,7 +4704,7 @@ function throwIfWorking(conversations: readonly MissionRow[]): void {
  * new chat for a project checks before it is started.
  */
 export function generalBusyElsewhere(ownerUserId: string | null, agentName: string, exceptId = ''): { missionId: string; title: string | null } | null {
-  const busy = otherGeneralConversations(ownerUserId, agentName, exceptId).find((m) => generalConversationWorking(m.id));
+  const busy = otherGeneralConversations(ownerUserId, agentName, exceptId).find((m) => generalConversationWorking(m.id) && !worksUnattended(m));
   return busy ? { missionId: busy.id, title: busy.title ?? null } : null;
 }
 
@@ -4697,12 +4731,20 @@ export type ConversationClaim = {
  */
 export async function claimGeneralConversation(missionId: string): Promise<ConversationClaim | null> {
   const first = dbApi.getMission(missionId);
-  if (!first || generalStore.isGeneralMission(missionId) || !isGeneralConversation(missionId) || running.has(missionId)) return null;
+  if (!first || generalStore.isGeneralMission(missionId) || !isGeneralConversation(missionId)) return null;
   const owner = first.owner_user_id ?? null;
   const agentName = first.agent_name;
+  // A delivery to another chat is stopping this idle one right now: a message written into the
+  // ending process would be lost. It waits, then brings this conversation back.
+  const moving = generalSuccessions.get(successionKey(owner));
+  if (moving?.delivery && moving.missions.has(missionId)) await waitForSuccession(owner);
+  if (running.has(missionId)) {
+    personArrivals.set(missionId, Date.now());
+    return null;
+  }
   let taken = takeSuccession(owner, agentName, [missionId]);
   while (!taken) {
-    await generalSuccessions.get(successionKey(owner))?.done;
+    await waitForSuccession(owner);
     // Another message of this very chat won the move: it runs now, this one is a plain follow-up.
     if (running.has(missionId)) return null;
     taken = takeSuccession(owner, agentName, [missionId]);
@@ -4711,6 +4753,7 @@ export async function claimGeneralConversation(missionId: string): Promise<Conve
     if (running.has(missionId)) { taken.release(); return null; }
     const others = otherGeneralConversations(owner, agentName, missionId);
     throwIfWorking(others);
+    const interrupted = others.filter(worksUnattended).map((m) => m.id);
     const pointerBefore = dbApi.currentMainConversation(owner);
     // First, so everything routed from here on (returns, notices) already reaches this conversation.
     dbApi.setCurrentMainConversation(owner, missionId);
@@ -4718,6 +4761,7 @@ export async function claimGeneralConversation(missionId: string): Promise<Conve
       taken.succession.missions.add(old.id);
       backendSwitches.add(old.id);
       try {
+        if (interrupted.includes(old.id)) noteInterruptedDelivery(old.id);
         await stopForSuccession(old.id);
         pauseConversation(old.id);
       } finally {
@@ -4745,6 +4789,68 @@ export async function claimGeneralConversation(missionId: string): Promise<Conve
 }
 
 /**
+ * A person's message on its way into a conversation that runs: between the claim, which finds nothing
+ * to do, and the start of its turn the conversation still looks idle, and a delivery would stop it.
+ */
+const personArrivals = new Map<string, number>();
+const PERSON_ARRIVAL_MS = 10_000;
+
+function personArriving(missionId: string): boolean {
+  const at = personArrivals.get(missionId);
+  if (at === undefined) return false;
+  if (Date.now() - at < PERSON_ARRIVAL_MS) return true;
+  personArrivals.delete(missionId);
+  return false;
+}
+
+/** A return cannot have the General's place now: it is working elsewhere or moving. Nothing was changed. */
+export class GeneralPlaceTakenError extends Error {
+  constructor() {
+    super('the General is working in another conversation');
+    this.name = 'GeneralPlaceTakenError';
+  }
+}
+
+/**
+ * `claimGeneralConversation` for a return the wake loop delivers into `missionId` (null: nothing to
+ * claim). What differs from a person: nothing that works is ever cut, whoever started it
+ * (`GeneralPlaceTakenError`, the return waits); and the pointer stays where the person left it, so
+ * the chat they have open remains their current one. Other chats are only paused when idle.
+ */
+export async function claimGeneralForDelivery(missionId: string): Promise<{ release: () => void } | null> {
+  const mission = dbApi.getMission(missionId);
+  if (!mission || generalStore.isGeneralMission(missionId) || !isGeneralConversation(missionId) || running.has(missionId)) return null;
+  const owner = mission.owner_user_id ?? null;
+  const others = otherGeneralConversations(owner, mission.agent_name, missionId);
+  if (others.some((m) => generalConversationWorking(m.id) || personArriving(m.id))) throw new GeneralPlaceTakenError();
+  const taken = takeSuccession(owner, mission.agent_name, [missionId, ...others.map((m) => m.id)]);
+  if (!taken) throw new GeneralPlaceTakenError();
+  taken.succession.delivery = true;
+  try {
+    for (const old of others) {
+      backendSwitches.add(old.id);
+      try {
+        await stopForSuccession(old.id);
+        pauseConversation(old.id);
+      } finally {
+        backendSwitches.delete(old.id);
+      }
+    }
+  } catch (err) {
+    taken.release();
+    throw err;
+  }
+  continuationClaims.add(missionId);
+  return { release: () => { continuationClaims.delete(missionId); taken.release(); } };
+}
+
+/** Whether a person waits for the place a delivery into `missionId` is still trying to get. */
+function personWaitsFor(missionId: string): boolean {
+  for (const s of generalSuccessions.values()) if (s.delivery && s.personWaiting && s.missions.has(missionId)) return true;
+  return false;
+}
+
+/**
  * Tries a launch again while the General's slot still drains, for a conversation a person's
  * message carries back in (`claimGeneralConversation`). Any other launch runs once, as before.
  */
@@ -4756,7 +4862,7 @@ async function launchWaitingForGeneralSlot<T>(missionId: string, launch: () => P
     try {
       return await launch();
     } catch (err) {
-      if (!isLaunchWait(err) || stoppedByPerson(missionId) || Date.now() >= waitUntil) throw err;
+      if (!isLaunchWait(err) || stoppedByPerson(missionId) || personWaitsFor(missionId) || Date.now() >= waitUntil) throw err;
       // A failed slot is handed to nobody until it is reset: waiting it out helps no one.
       if (generalSlotFailed()) throw generalSlotFailedError();
       if (!waitNoted) {
