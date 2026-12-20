@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { extractNoteLinks, foldText, parseNoteMeta, resolveNoteLinks, utcToday } from './vault-note-meta.js';
+import { extractNoteLinks, foldText, lightStem, parseNoteMeta, planRelaxed, resolveNoteLinks, utcToday } from './vault-note-meta.js';
 
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-vault-meta-'));
 
@@ -248,4 +248,23 @@ test('parseNoteMeta marks a status: checkpoint note as a snapshot, and nothing e
   assert.equal(parseNoteMeta('a.md', '---\nstatus: verified\n---\nbody\n').checkpoint, false);
   assert.equal(parseNoteMeta('a.md', '---\ntype: checkpoint\n---\nbody\n').checkpoint, false);
   assert.equal(parseNoteMeta('a.md', 'status: checkpoint\n').checkpoint, false);
+});
+
+test('lightStem cuts one inflection ending and leaves identifiers alone', () => {
+  assert.equal(lightStem('deutschen'), 'deutsch');
+  assert.equal(lightStem('bestellungen'), 'bestellung');
+  assert.equal(lightStem('err4821'), null);
+  assert.equal(lightStem('haus'), null);
+});
+
+test('planRelaxed needs three content words and ignores rarity in a tiny corpus', () => {
+  const never = (): number => { throw new Error('no frequency needed'); };
+  assert.equal(planRelaxed([['alpha'], ['beta']], 500, 1000, never), null);
+  assert.equal(planRelaxed([['alpha'], ['the'], ['beta']], 500, 1000, never), null);
+  // Fewer than RARITY_MIN_DOCS notes: every content word stays informative, even a frequent one.
+  const tiny = planRelaxed([['alpha'], ['beta'], ['gamma']], 10, 1000, () => 9);
+  assert.deepEqual(tiny?.informative, [0, 1, 2]);
+  // In a larger corpus a word found in most notes is dropped from what a candidate must hold.
+  const big = planRelaxed([['alpha'], ['beta'], ['gamma']], 500, 1000, (words) => (words[0] === 'beta' ? 400 : 5));
+  assert.deepEqual(big?.informative, [0, 2]);
 });

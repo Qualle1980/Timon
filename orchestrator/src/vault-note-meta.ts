@@ -425,6 +425,165 @@ export function lexicalScore(fields: FoldedFields, groups: readonly (readonly st
   return total;
 }
 
+/**
+ * A corpus smaller than this has no usable word frequencies: with a handful of
+ * notes every word is "common", so rarity is not applied and every content
+ * word counts as it always did.
+ */
+export const RARITY_MIN_DOCS = 100;
+/** A word found in more than this share of the notes cannot tell the notes apart. */
+const COMMON_SHARE = 0.5;
+/** Share of the query's informative weight (the sum of their rarities) a note must hold to be a candidate. */
+const RELAXED_SHARE = 0.34;
+/** BM25 saturation and length normalisation, the usual constants. */
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+/** Counting more occurrences than this in one field adds nothing; it only costs time. */
+const COUNT_CAP = 12;
+/** A match on the cut stem counts less than a match on the word as asked. */
+const STEM_WEIGHT = 0.6;
+
+/** What a sentence-like query needs to be ranked by rarity. Built once per search from document frequencies. */
+export interface RelaxedPlan {
+  /** Content groups of the query (stop words removed, punctuation cut): the word as asked and its alternatives. */
+  content: (readonly string[])[];
+  /** The stems of each group's words ("deutsch" for "deutschen"); empty when nothing could be cut. */
+  stems: (readonly string[])[];
+  /** Inverse document frequency of each content group. */
+  idf: number[];
+  /** Positions in `content` of the words that can tell notes apart. */
+  informative: number[];
+  /** The informative weight (summed rarity) a candidate must hold. */
+  needed: number;
+  /** Mean note size in bytes; the length a note is measured against. */
+  avgSize: number;
+}
+
+/** A word as typed carries the punctuation around it ("Sprecher?"); the notes' words do not. */
+function bareTerm(term: string): string {
+  return term.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+}
+
+/** Inflection endings of German (and a few English) words, longest first. */
+const WORD_ENDINGS = ['ern', 'ung', 'en', 'er', 'es', 'em', 'st', 'e', 'n', 's', 't'] as const;
+const STEM_MIN = 4;
+
+/**
+ * The word without one inflection ending ("deutschen" to "deutsch"), so a
+ * question in one form finds a note in another. Null when nothing is left to cut.
+ * A word with a digit is an identifier or a version and is never cut.
+ */
+export function lightStem(word: string): string | null {
+  if (!/^[a-z]+$/.test(word)) return null;
+  for (const ending of WORD_ENDINGS) {
+    if (word.endsWith(ending) && word.length - ending.length >= STEM_MIN) return word.slice(0, -ending.length);
+  }
+  return null;
+}
+
+/** Content groups (punctuation cut) and, per group, the stems that are not already one of its words. */
+function queryContent(groups: readonly (readonly string[])[]): { content: (readonly string[])[]; stems: (readonly string[])[] } {
+  const content: (readonly string[])[] = [];
+  const stems: (readonly string[])[] = [];
+  for (const group of groups) {
+    const head = group[0];
+    if (!head || QUERY_STOPWORDS.has(head)) continue;
+    const bare = [...new Set(group.map(bareTerm).filter((term) => term.length > 0))];
+    if (bare.length === 0 || QUERY_STOPWORDS.has(bare[0]!)) continue;
+    const cut: string[] = [];
+    for (const term of bare) {
+      const stem = lightStem(term);
+      if (stem && !bare.includes(stem) && !cut.includes(stem)) cut.push(stem);
+    }
+    content.push(bare);
+    stems.push(cut);
+  }
+  return { content, stems };
+}
+
+/**
+ * Plan for a sentence-like query (three or more content words), or null when
+ * the query keeps the strict stages. Words found in most notes ("meine",
+ * "kannst") are not required of a candidate: a long dump holds them, a short
+ * fitting note often does not. They still add a little to the score.
+ * `dfOf` is the number of notes holding one group, given its words and stems.
+ */
+export function planRelaxed(
+  groups: readonly (readonly string[])[],
+  docs: number,
+  avgSize: number,
+  dfOf: (words: readonly string[]) => number,
+): RelaxedPlan | null {
+  const { content, stems } = queryContent(groups);
+  if (content.length < 3 || docs <= 0) return null;
+  const idf: number[] = [];
+  const informative: number[] = [];
+  const useRarity = docs >= RARITY_MIN_DOCS;
+  content.forEach((words, i) => {
+    const df = Math.min(docs, Math.max(0, dfOf([...words, ...stems[i]!])));
+    idf.push(Math.log(1 + (docs - df + 0.5) / (df + 0.5)));
+    if (!useRarity || df <= docs * COMMON_SHARE) informative.push(i);
+  });
+  if (informative.length === 0) return null;
+  let weight = 0;
+  for (const i of informative) weight += idf[i]!;
+  return { content, stems, idf, informative, needed: weight * RELAXED_SHARE, avgSize: avgSize > 0 ? avgSize : 1 };
+}
+
+/** The group's words and stems together, for matching. */
+export function relaxedWords(plan: RelaxedPlan, i: number): string[] {
+  return [...plan.content[i]!, ...plan.stems[i]!];
+}
+
+/** Occurrences of `needle`; with `wordStart` only where a word begins (a stem is a word's beginning, not its middle). */
+function countIn(haystack: string, needle: string, wordStart: boolean): number {
+  if (!needle) return 0;
+  let count = 0;
+  let from = 0;
+  while (count < COUNT_CAP) {
+    const at = haystack.indexOf(needle, from);
+    if (at < 0) break;
+    from = at + needle.length;
+    if (wordStart && at > 0 && /[a-z0-9]/.test(haystack[at - 1]!)) continue;
+    count += 1;
+  }
+  return count;
+}
+
+/** Whether a note holds enough of what distinguishes the query (anywhere inside a word). */
+export function relaxedCovers(fields: FoldedFields, plan: RelaxedPlan): boolean {
+  let weight = 0;
+  for (const i of plan.informative) {
+    if (groupOccurs(fields, relaxedWords(plan, i), 'substr')) weight += plan.idf[i]!;
+  }
+  return weight >= plan.needed;
+}
+
+/**
+ * BM25-style score of one note for a sentence-like query: each word counts by
+ * its rarity, repeats saturate, and a long note's body counts for less than a
+ * short one's (`size` against the mean); so do its headings, which grow with it.
+ * Title, tags and path are short by nature and keep their weight. Synonyms do
+ * not stack: the best alternative of a group counts, as in `lexicalScore`.
+ */
+export function relaxedScore(fields: FoldedFields, size: number, plan: RelaxedPlan): number {
+  const lengthNorm = 1 - BM25_B + BM25_B * (Math.max(size, 1) / plan.avgSize);
+  const saturate = (count: number, norm: number): number => (count * (BM25_K1 + 1)) / (count + BM25_K1 * norm);
+  const scoreOf = (term: string, wordStart: boolean): number => FIELD_WEIGHTS.title * saturate(countIn(fields.title, term, wordStart), 1)
+    + FIELD_WEIGHTS.tags * saturate(countIn(fields.tags, term, wordStart), 1)
+    + FIELD_WEIGHTS.path * saturate(countIn(fields.path, term, wordStart), 1)
+    + FIELD_WEIGHTS.headings * saturate(countIn(fields.headings, term, wordStart), lengthNorm)
+    + FIELD_WEIGHTS.body * saturate(countIn(fields.body, term, wordStart), lengthNorm);
+  let total = 0;
+  plan.content.forEach((group, i) => {
+    let best = 0;
+    for (const term of group) best = Math.max(best, scoreOf(term, false));
+    for (const stem of plan.stems[i]!) best = Math.max(best, STEM_WEIGHT * scoreOf(stem, true));
+    total += best * plan.idf[i]!;
+  });
+  return total;
+}
+
 export function foldedFieldsOf(rel: string, meta: NoteMeta): FoldedFields {
   return {
     title: foldText(meta.title),

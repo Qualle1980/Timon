@@ -32,6 +32,10 @@ import {
   groupOccurs,
   lexicalScore,
   parseNoteMeta,
+  planRelaxed,
+  relaxedCovers,
+  relaxedScore,
+  relaxedWords,
   resolveVaultLinks,
 } from './vault-note-meta.js';
 
@@ -43,6 +47,8 @@ export const VAULT_INDEX_SCHEMA = 3;
 export const VAULT_INDEX_NOTE_CAP = 20_000;
 
 const DEFAULT_MAX_NOTE_BYTES = 1_000_000;
+/** Notes the relaxed search ranks per query; the best of them by BM25, before the shared scorer. */
+const RELAXED_POOL = 400;
 const SYNC_GAP_MS = 2_000;
 const STAMP_WINDOW_MS = 3_000;
 const TIERS: ReadonlySet<string> = new Set(['observed', 'verified', 'confirmed', 'superseded']);
@@ -474,6 +480,11 @@ class VaultIndexImpl implements VaultIndex {
   query(q: IndexQuery): IndexCandidate[] {
     const limit = Math.max(0, Math.floor(Number(q.limit) || 0));
     if (limit === 0 || q.terms.length === 0) return [];
+    // A sentence is ranked by rarity over every note that holds most of its informative words. The
+    // strict stages below would let the first one with any hit win, and a huge note that holds every
+    // word of the sentence alone would hide the short note it is about.
+    const relaxed = this.searchRelaxed(q.terms, limit);
+    if (relaxed.length > 0) return relaxed;
     const stages: MatchStage[] = ['all-terms', 'prefix', 'substring', 'most-terms'];
     for (const stage of stages) {
       if (stage === 'most-terms' && mostTermsNeeded(contentGroups(q.terms).length) === null) continue;
@@ -829,6 +840,47 @@ class VaultIndexImpl implements VaultIndex {
       const lex = typeof row.lex === 'number' && row.lex > 0 ? row.lex : lexicalScore(rowFields(row), terms);
       return rowToCandidate(row, stage, lex);
     });
+  }
+
+  /**
+   * Sentence-like queries (three or more content words). Words are weighed by
+   * how few notes hold them, so the search needs the document frequency of
+   * each: one count per word, taken from the index. The candidates are the best
+   * notes of an OR over the informative words by FTS5's BM25, which already
+   * normalises for length; the shared scorer then ranks them like the scan does.
+   */
+  private searchRelaxed(terms: readonly (readonly string[])[], limit: number): IndexCandidate[] {
+    if (mostTermsNeeded(contentGroups(terms).length) === null) return [];
+    const db = this.handle();
+    const docs = this.countNotes(db);
+    const avg = db.prepare('SELECT avg(size) AS size FROM notes').get() as { size: number | null };
+    const frequency = (words: readonly string[]): number => {
+      const match = ftsMatch([words], 'prefix');
+      if (!match) return 0;
+      const row = db.prepare('SELECT count(*) AS n FROM notes_fts WHERE notes_fts MATCH ?').get(match) as { n: number };
+      return row.n;
+    };
+    const plan = planRelaxed(terms, docs, avg.size ?? 0, frequency);
+    if (!plan) return [];
+    const match = ftsMatch(plan.informative.map((i) => relaxedWords(plan, i)), 'prefix', ' OR ');
+    if (!match) return [];
+    const rows = db.prepare(`
+      SELECT n.id, n.rel, n.size, n.mtime_ms, n.sha256, n.title, n.tags, n.path_text, n.headings, n.body,
+             n.title_raw, n.claimed_tier, n.superseded, n.note_date, n.applies_to, n.note_type, n.has_evidence
+      FROM notes_fts
+      JOIN notes n ON n.id = notes_fts.rowid
+      WHERE notes_fts MATCH ?
+      ORDER BY bm25(notes_fts, 8.0, 5.0, 4.0, 3.0, 1.0) ASC, n.rel ASC
+      LIMIT ?
+    `).all(match, RELAXED_POOL) as NoteRow[];
+    const hits: IndexCandidate[] = [];
+    for (const row of rows) {
+      const fields = rowFields(row);
+      if (!relaxedCovers(fields, plan)) continue;
+      hits.push(rowToCandidate(row, 'most-terms', relaxedScore(fields, row.size, plan)));
+    }
+    hits.sort((a, b) => b.lex - a.lex || a.rel.localeCompare(b.rel));
+    return hits.slice(0, limit);
   }
 
   private searchSubstring(terms: readonly (readonly string[])[], limit: number): IndexCandidate[] {
@@ -1378,7 +1430,7 @@ function tidySidecars(file: string): void {
   }
 }
 
-function ftsMatch(groups: readonly (readonly string[])[], mode: 'phrase' | 'prefix'): string | null {
+function ftsMatch(groups: readonly (readonly string[])[], mode: 'phrase' | 'prefix', joiner = ' AND '): string | null {
   const parts: string[] = [];
   for (const group of groups) {
     const options: string[] = [];
@@ -1396,7 +1448,7 @@ function ftsMatch(groups: readonly (readonly string[])[], mode: 'phrase' | 'pref
     parts.push(options.length === 1 ? options[0]! : `(${options.join(' OR ')})`);
   }
   if (parts.length === 0) return null;
-  return parts.join(' AND ');
+  return parts.join(joiner);
 }
 
 function contentGroups(terms: readonly (readonly string[])[]): (readonly string[])[] {
