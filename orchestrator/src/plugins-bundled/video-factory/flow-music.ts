@@ -50,6 +50,8 @@ export type Song = {
   blockedSince: number | null;
   sent: string[];
   pending: { key: string; title: string; body: string } | null;
+  /** The General conversation that ordered the song: its notices go back there. Absent in older files. */
+  chat?: string | null;
 };
 
 type Store = { version: 1; songs: Song[] };
@@ -73,7 +75,7 @@ export type FlowDeps = {
   /** A person holds the control of this profile right now. */
   inUse: (profileId: string) => boolean;
   general: () => string | null;
-  tell: (general: string, title: string, body: string, job: string) => void;
+  tell: (general: string, title: string, body: string, job: string, chat?: string | null) => void;
   workdayHeld: () => boolean;
   log: (text: string) => void;
 };
@@ -87,7 +89,6 @@ const CONFIRM_MS = 60_000;
 const CARD_WAIT_MS = 15 * 60_000;
 const DOWNLOAD_WAIT_MS = 3 * 60_000;
 const DOWNLOAD_PROGRESS_EXTRA_MS = 3 * 60_000;
-const BLOCKED_NOTICE_MS = 20 * 60_000;
 const MAX_ATTEMPTS = 5;
 const LOGIN_RETRY_MS = 10 * 60_000;
 const ORDER_FILE = 'lied-auftrag.json';
@@ -160,7 +161,7 @@ export function createFlowMusic(deps: FlowDeps) {
       s.pending = null;
       // Marked before the wake: a crash in between loses one notice rather than telling twice.
       touch(s);
-      try { deps.tell(general, notice.title, notice.body, s.name); } catch (error) {
+      try { deps.tell(general, notice.title, notice.body, s.name, s.chat ?? null); } catch (error) {
         deps.log(`song notice for ${s.name} failed: ${(error as Error).message}`);
         s.sent = s.sent.filter((k) => k !== notice.key);
         s.pending = notice;
@@ -544,10 +545,7 @@ export function createFlowMusic(deps: FlowDeps) {
       s.blockedSince = s.blockedSince ?? deps.now();
       s.note = 'browser_in_use';
       touch(s);
-      if (deps.now() - s.blockedSince > BLOCKED_NOTICE_MS) {
-        queue(s, 'browser_in_use', `STUDIO-SONG ${s.name}: waiting for the browser`,
-          `STUDIO-RESULT The song "${s.name}" waits because a person has been using the browser profile "Flow Music" for a while. It goes on by itself when they are done. Nothing is lost.`);
-      }
+      // No wake: it goes on by itself when the person is done, and the song status says `browser_in_use`.
       return;
     }
     s.blockedSince = null;
@@ -604,7 +602,7 @@ export function createFlowMusic(deps: FlowDeps) {
     return { ok: true, order: parsed.data };
   }
 
-  async function order(ref: unknown): Promise<SongReply> {
+  async function order(ref: unknown, origin: string | null): Promise<SongReply> {
     const cfg = deps.settings();
     if (!cfg.enabled) return { status: 'not_enabled', reason: 'the setting FLOW_MUSIC_ENABLED is off' };
     if (!VOICE_NAME.test(cfg.voice)) return { status: 'not_set_up', reason: 'the setting FLOW_MUSIC_VOICE is empty or not a plain name' };
@@ -626,6 +624,7 @@ export function createFlowMusic(deps: FlowDeps) {
       old.note = null;
       old.downloadClickedAt = null;
       old.sent = old.sent.filter((k) => k !== 'failed');
+      if (!old.chat && origin) old.chat = origin;
       touch(old);
       void drive(old).catch((error: unknown) => deps.log(`song drive failed: ${(error as Error).message}`));
       return { status: 'download_again', name: old.name, hint: 'the song exists in Flow Music already; only the download is repeated, no new song is made. You are woken once.' };
@@ -639,7 +638,7 @@ export function createFlowMusic(deps: FlowDeps) {
     const song: Song = {
       name: o.name, titel: o.titel, orderedAt: deps.now(), updatedAt: deps.now(), phase: 'queued', step: null, note: null, attempts: 0,
       voice: cfg.voice, order: orderText(o, cfg.voice), sendingAt: null, sentAt: null, chatUrl: null, before: [], cardTitle: null,
-      downloadsBefore: [], downloadClickedAt: null, file: null, bytes: null, seconds: null, blockedSince: null, sent: [], pending: null,
+      downloadsBefore: [], downloadClickedAt: null, file: null, bytes: null, seconds: null, blockedSince: null, sent: [], pending: null, chat: origin,
     };
     store = { version: 1, songs: [...load().songs.filter((x) => x.name !== o.name), song].slice(-100) };
     save();
@@ -655,8 +654,8 @@ export function createFlowMusic(deps: FlowDeps) {
     return s ? { status: 'ok', song: brief(s) } : { status: 'unknown', hint: 'no such song was ordered through this tool' };
   }
 
-  async function handle(action: string, ref: unknown): Promise<SongReply> {
-    if (action === 'song') return await order(ref);
+  async function handle(action: string, ref: unknown, origin: string | null = null): Promise<SongReply> {
+    if (action === 'song') return await order(ref, origin);
     if (action === 'song_status') return await songStatus(ref);
     return { status: 'refused', reason: 'unknown action' };
   }

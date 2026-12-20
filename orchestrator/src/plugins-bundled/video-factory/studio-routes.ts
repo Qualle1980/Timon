@@ -20,10 +20,12 @@ import { auditRequest } from '../../users/audit-actor.js';
 import { requireAuth } from '../../users/identity.js';
 import { speechCaller } from '../gemini-live/speech-files-routes.js';
 import { dotMailConfig } from './dot-mail-config.js';
+import { tokenMission } from '../../delegation-guard.js';
 import { createDefaultFlowMusic, tellGeneral } from './flow-music-defaults.js';
+import { STUDIO_DIR_SETTING } from './studio-notice-target.js';
 import { createStudio, type Studio, type StudioDeps } from './studio-jobs.js';
 
-export const STUDIO_DIR_SETTING = 'STUDIO_DIR';
+export { STUDIO_DIR_SETTING };
 export const STUDIO_NODE_SETTING = 'STUDIO_NODE';
 export const STUDIO_RESUME_SETTING = 'STUDIO_RESUME_MINUTES';
 
@@ -95,7 +97,11 @@ export function registerStudioRoutes(router: Router, studio: () => Studio = shar
       res.status(400).json(apiError('studio_invalid', 'song needs a ref: the path of a lied-auftrag.json inside the studio folder'));
       return;
     }
-    const reply = await studio().handle(action, ref);
+    // The conversation that asks, from the request's own authentication (never from the body): the notices of the job
+    // go back to it. The command line has none.
+    const caller = speechCaller(req);
+    const origin = caller?.kind === 'general' ? tokenMission(req)?.id ?? null : null;
+    const reply = await studio().handle(action, ref, origin);
     // Only the action and the outcome: no path, no text of the screenplay.
     auditRequest(req, `studio.${action}`, reply.status);
     res.json(reply);

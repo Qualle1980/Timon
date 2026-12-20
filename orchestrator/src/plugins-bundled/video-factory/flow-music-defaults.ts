@@ -14,6 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { sendDaemonRecap } from '../../wake.js';
 import { isWorkdayEndDispatchHeld } from '../../workday-end-hold.js';
 import { createFlowMusic, type FlowDeps, type FlowMusic } from './flow-music.js';
+import { STUDIO_DIR_SETTING, studioNoticeTarget } from './studio-notice-target.js';
 
 export const STUDIO_LIBRARY_DIR_SETTING = 'STUDIO_LIBRARY_DIR';
 export const FLOW_MUSIC_ENABLED_SETTING = 'FLOW_MUSIC_ENABLED';
@@ -44,11 +45,19 @@ export function flowMusicProfile(owner: string | null = flowMusicOwner()): Brows
 }
 
 /**
- * Tells the General about a song or a studio job. The notice names its account: without one the wake opens a
- * conversation that belongs to nobody, and a person who writes on in it is refused (no project can be created).
+ * Tells the General about a song or a studio job, in the conversation that ordered it (`chat`), else in the studio
+ * project's newest conversation, else in the main one (see `studio-notice-target.ts`). The notice names the account of
+ * that conversation: `wake.ts` delivers only when agent and account of message and conversation agree, and without an
+ * account the wake opens a conversation that belongs to nobody (a person who writes on in it is refused).
  */
-export function tellGeneral(general: string, title: string, body: string, job: string): void {
-  sendDaemonRecap(general, title, body, { ownerUserId: flowMusicOwner(general), fields: { wake_reason: 'studio_job', job } });
+export function tellGeneral(general: string, title: string, body: string, job: string, chat?: string | null): void {
+  const seat = flowMusicOwner(general);
+  const target = studioNoticeTarget(general, chat ?? null, seat, settingStr(STUDIO_DIR_SETTING));
+  sendDaemonRecap(general, title, body, {
+    toMission: target?.missionId ?? null,
+    ownerUserId: target ? target.ownerUserId : seat,
+    fields: { wake_reason: 'studio_job', job },
+  });
 }
 
 export function defaultFlowDeps(studioDir: () => string): FlowDeps {

@@ -5014,6 +5014,17 @@ const setMissionDocumentedAtStmt = db.prepare(
 const countUserTurnsStmt = db.prepare(
   `SELECT COUNT(*) as n FROM events WHERE mission_id = ? AND type = 'user'`,
 );
+// A CLI echoes every tool result back as a `user` event: those are not messages, and a JSON string never holds an
+// unescaped `"type":"tool_result"`, so the filter cannot drop a message that merely quotes the words.
+const USER_MESSAGE_EVENTS = `mission_id = ? AND type = 'user' AND payload NOT LIKE '%"type":"tool_result"%'`;
+const listUserMessagePayloadsStmt = db.prepare(
+  `SELECT payload FROM events WHERE ${USER_MESSAGE_EVENTS} ORDER BY id ASC LIMIT ?`,
+);
+const listUntitledConversationIdsStmt = db.prepare(
+  `SELECT id FROM missions WHERE (title IS NULL OR TRIM(title) = '') AND title_source IS NULL
+      AND task_id IS NULL AND parent_mission_id IS NULL AND routine_id IS NULL AND workflow_run_id IS NULL
+      AND id > ? ORDER BY id LIMIT ?`,
+);
 const lastUserPayloadStmt = db.prepare(
   `SELECT payload FROM events WHERE mission_id = ? AND type = 'user' ORDER BY id DESC LIMIT 1`,
 );
@@ -9103,6 +9114,14 @@ export const dbApi = {
   },
   setMissionDocumentedAt(id: string, ts: number | null): void {
     setMissionDocumentedAtStmt.run(ts, id);
+  },
+  /** Raw payloads of a mission's first `user` events that are not tool results, oldest first. */
+  listUserMessagePayloads(missionId: string, limit: number): string[] {
+    return (listUserMessagePayloadsStmt.all(missionId, limit) as Array<{ payload: string }>).map((r) => r.payload);
+  },
+  /** Ids of the missions with no title and no task, parent, routine or workflow, after `afterId` (ordered): the title backfill. */
+  listUntitledConversationIdsAfter(afterId: string, limit: number): string[] {
+    return (listUntitledConversationIdsStmt.all(afterId, limit) as Array<{ id: string }>).map((r) => r.id);
   },
   countUserTurns(missionId: string): number {
     return (countUserTurnsStmt.get(missionId) as { n: number }).n;

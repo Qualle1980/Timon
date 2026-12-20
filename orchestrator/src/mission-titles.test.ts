@@ -27,7 +27,7 @@ const { bus } = await import('./bus.js');
 const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 setSetting('TIMON_BACKGROUND_MODEL_CALLS', 'mission_title');
 invalidateSettingsCache();
-const { generateMissionTitle, startMissionTitles, sanitizeTitle, missionTitleEligible, missionOnFirstTurn } = await import('./mission-titles.js');
+const { generateMissionTitle, startMissionTitles, sanitizeTitle, missionTitleEligible, missionInTitleWindow, missionHumanMessages } = await import('./mission-titles.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
 
 type TitleEvent = Extract<BusEvent, { kind: 'mission_title_changed' }>;
@@ -92,13 +92,14 @@ test('clearing a manual title clears its source too, but never re-arms the one-s
   assert.equal(oneShotCalls.length, 1);
 });
 
-test('a mission past its first turn never generates: an older conversation resumed pays nothing', async () => {
+test('a mission past its title window never generates: an older conversation resumed pays nothing', async () => {
   oneShotCalls.length = 0;
   const id = conversation();
-  // Two user messages already stored: the kickoff and a follow-up.
-  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'relis le README' } });
-  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'et le CHANGELOG' } });
-  assert.equal(missionOnFirstTurn(id), false);
+  // Four messages typed by the human: past the window of three.
+  for (const text of ['relis le README', 'et le CHANGELOG', 'puis le guide', 'et enfin la licence']) {
+    dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: text } });
+  }
+  assert.equal(missionInTitleWindow(id), false);
   const titles = startMissionTitles({ resolveLlm: LOCAL, oneShot: answering('Tard') });
   try {
     bus.publish({ kind: 'turn_complete', missionId: id });
@@ -108,13 +109,13 @@ test('a mission past its first turn never generates: an older conversation resum
   }
   assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Tard') }), 'skipped');
   assert.equal(oneShotCalls.length, 0, 'no one-shot');
-  // Not claimed either: the count only grows, and a later rule may still name it.
+  // Not claimed either: the count only grows, and a person may still name it.
   assert.deepEqual([dbApi.getMission(id)?.title, dbApi.getMission(id)?.title_generation], [null, 0]);
 
   // The kickoff alone is the first turn.
   const fresh = conversation();
   dbApi.insertEvent(fresh, 'user', { type: 'user', message: { role: 'user', content: 'relis le README' } });
-  assert.equal(missionOnFirstTurn(fresh), true);
+  assert.equal(missionInTitleWindow(fresh), true);
   assert.equal(await generateMissionTitle(fresh, { resolveLlm: LOCAL, oneShot: answering('Relecture') }), 'written');
 });
 
@@ -251,4 +252,24 @@ test('POST /api/missions/:id/title writes manual; empty clears; a non-string is 
   } finally {
     server.close();
   }
+});
+
+test('tool results echoed as user events are not messages: a first turn full of tool calls is still titled', async () => {
+  oneShotCalls.length = 0;
+  const id = conversation('Ouvre le projet et cherche le bug');
+  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'Ouvre le projet et cherche le bug' } });
+  for (let i = 0; i < 12; i += 1) {
+    dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${i}`, content: 'ok' }] } });
+  }
+  assert.deepEqual(missionHumanMessages(dbApi.getMission(id)!), ['Ouvre le projet et cherche le bug']);
+  assert.equal(missionInTitleWindow(id), true);
+  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Recherche du bug') }), 'written');
+  assert.equal(dbApi.getMission(id)?.title, 'Recherche du bug');
+});
+
+test('a message another agent or the daemon wrote is not the human\'s, and the kickoff of a wake is skipped', () => {
+  const id = conversation('digest');
+  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'from a helper' }, origin: { kind: 'agent', from: 'helper' } });
+  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'what the person typed' } });
+  assert.deepEqual(missionHumanMessages(dbApi.getMission(id)!), ['what the person typed']);
 });

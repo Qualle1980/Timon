@@ -53,6 +53,11 @@ export type StudioJob = {
   result: { video: string | null; checkOk: boolean | null; problems: string[] } | null;
   /** The order for start pictures mailed to the Dot, if there is one. */
   dot?: DotRequest | null;
+  /**
+   * The General conversation that ordered the job: its notices go back there. Absent in files written before this
+   * field existed; `request_pictures` and `resume` on such a job set it.
+   */
+  chat?: string | null;
   /** Notice keys already handed to the General: each one goes out once. */
   sent: string[];
   pending: StudioNotice | null;
@@ -72,7 +77,7 @@ export type StudioDeps = {
   /** Name of the General, or null while nobody holds the seat. */
   general: () => string | null;
   /** Writes the wake message to the General. */
-  tell: (general: string, title: string, body: string, job: string) => void;
+  tell: (general: string, title: string, body: string, job: string, chat?: string | null) => void;
   /** An end-of-workday run is on: no new work is started. */
   workdayHeld: () => boolean;
   /** Tells the end-of-workday run that an upload runs. */
@@ -97,6 +102,8 @@ const DOT_MAX_FAILURES = 12;
 const LONG_MS = 75 * 60_000;
 /** After this many failed resumes in a row a job is given up on (and the General is told). */
 export const MAX_FAILURES = 12;
+/** A failure that does not clear by itself within this many tries in a row is told once, hours before the job is given up. */
+export const TELL_FAILURES = 3;
 
 const clip = (text: string, n: number): string => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
@@ -131,6 +138,13 @@ export function createStudio(deps: StudioDeps) {
 
   const find = (name: string): StudioJob | undefined => load().jobs.find((j) => j.name === name);
 
+  /** A job with no known origin takes the conversation that now asks for it; one that has an origin keeps it. */
+  function adopt(job: StudioJob, origin: string | null): void {
+    if (!origin || job.chat) return;
+    job.chat = origin;
+    touch(job);
+  }
+
   function touch(job: StudioJob): void {
     job.updatedAt = deps.now();
     save();
@@ -155,7 +169,7 @@ export function createStudio(deps: StudioDeps) {
       job.pending = null;
       // Marked before the wake: a crash in between loses one notice rather than telling twice.
       touch(job);
-      try { deps.tell(general, notice.title, notice.body, job.name); } catch (error) {
+      try { deps.tell(general, notice.title, notice.body, job.name, job.chat ?? null); } catch (error) {
         deps.log(`studio notice for ${job.name} failed: ${(error as Error).message}`);
         job.sent = job.sent.filter((k) => k !== notice.key);
         job.pending = notice;
@@ -243,8 +257,10 @@ export function createStudio(deps: StudioDeps) {
         job.phase = 'failed';
         touch(job);
         notify(job, 'failed', `STUDIO-JOB ${job.name}: given up`, `STUDIO-RESULT The studio job "${job.name}" failed ${job.failures} times in a row and is given up. Last error: ${why}. Tell the person.`);
-      } else if (job.failures === 1 || /Kontingent|Startbild|Drehbuch/i.test(why)) {
-        // One notice per distinct problem, not one per retry.
+      } else if (job.failures === TELL_FAILURES || /Kontingent|Startbild|Drehbuch/i.test(why)) {
+        // A problem that asks someone to act or to know (quota, start picture, screenplay) wakes the General at once, once
+        // per distinct text. Any other failure is retried on its own and shows in the job status (`error`); it is told
+        // when it lasts, so that a broken setup is not silent until the job is given up.
         notify(job, `error:${why.slice(0, 60)}`, `STUDIO-JOB ${job.name}: problem`, `STUDIO-RESULT The studio job "${job.name}" has a problem: ${why}\nIt is tried again on its own; tell the person only if it needs them.`);
       }
       return;
@@ -257,6 +273,7 @@ export function createStudio(deps: StudioDeps) {
     const dotOpen = !!job.dot && (job.dot.closed === null || job.dot.closed === 'complete');
     if (state?.schritt === 'wartet_auf_bilder' && !dotOpen) {
       const canOrder = deps.dotMail().enabled;
+      // No order is open: this wake is the one that makes the General act (order the pictures or tell the person).
       notify(job, `pictures:${missing.length}`, `STUDIO-JOB ${job.name}: waiting for pictures`,
         `STUDIO-RESULT The studio job "${job.name}" waits for ${missing.length} start picture(s) and starts by itself once they lie there:\n${missing.slice(0, 12).join('\n')}\nTell the person which pictures are missing now, not tomorrow.`
         + (canOrder ? '\nIf the job has a picture order (bilder-auftrag.json), you can have the Dot paint them: studio_job request_pictures with the job name.' : ''));
@@ -304,7 +321,7 @@ export function createStudio(deps: StudioDeps) {
     } finally { release(); }
   }
 
-  async function submit(ref: unknown): Promise<StudioReply> {
+  async function submit(ref: unknown, origin: string | null): Promise<StudioReply> {
     const s = studio();
     if (!s.ok) return { status: 'not_set_up', reason: s.reason };
     const target = resolveStudioRef(ref, s, true);
@@ -324,7 +341,7 @@ export function createStudio(deps: StudioDeps) {
     if (old?.phase === 'done') { release(); return { status: 'already_done', name, job: brief(old), hint: 'use another name in the screenplay for a new run' }; }
     const job: StudioJob = {
       name, drehbuch: target.file, submittedAt: deps.now(), updatedAt: deps.now(), phase: 'submitting', schritt: null, note: null,
-      failures: 0, lastError: null, missingPictures: [], result: null, sent: [], pending: null,
+      failures: 0, lastError: null, missingPictures: [], result: null, sent: [], pending: null, chat: origin,
     };
     const jobs = load().jobs.filter((j) => j.name !== name);
     store = { version: 1, jobs: [...jobs, job].slice(-100) };
@@ -374,7 +391,7 @@ export function createStudio(deps: StudioDeps) {
   }
 
   /** Moves open jobs now (the General asked); the answer of each comes as a notice. */
-  async function resume(ref: unknown): Promise<StudioReply> {
+  async function resume(ref: unknown, origin: string | null): Promise<StudioReply> {
     const s = studio();
     if (!s.ok) return { status: 'not_set_up', reason: s.reason };
     let only: string | undefined;
@@ -383,6 +400,7 @@ export function createStudio(deps: StudioDeps) {
       if (!target.ok) return { status: 'refused', reason: target.reason };
       only = target.name ?? undefined;
       if (!only || !find(only)) return { status: 'unknown', hint: 'no such job was submitted through this tool' };
+      adopt(find(only)!, origin);
     }
     if (openJobs(only).length === 0) return { status: 'nothing_open' };
     if (busy) return busyReply();
@@ -437,7 +455,7 @@ export function createStudio(deps: StudioDeps) {
     return dotOpenJobs().length > 0 && dotProblem(deps.dotMail()) === null;
   }
 
-  async function requestPictures(ref: unknown): Promise<StudioReply> {
+  async function requestPictures(ref: unknown, origin: string | null): Promise<StudioReply> {
     const s = studio();
     if (!s.ok) return { status: 'not_set_up', reason: s.reason };
     const cfg = deps.dotMail();
@@ -448,6 +466,7 @@ export function createStudio(deps: StudioDeps) {
     if (!target.name) return { status: 'refused', reason: 'a job name is needed, not a path' };
     const job = find(target.name);
     if (!job) return { status: 'unknown', hint: 'no such job was submitted through this tool' };
+    adopt(job, origin);
     if (job.phase !== 'open') return { status: 'refused', reason: 'the job is not open' };
     if (job.dot && job.dot.closed !== 'login') return { status: 'already_requested', job: brief(job) };
     if (job.schritt !== 'wartet_auf_bilder') return { status: 'not_waiting_for_pictures', step: job.schritt, hint: 'only a job that waits for start pictures can order them' };
@@ -510,8 +529,9 @@ export function createStudio(deps: StudioDeps) {
     d.of = Number(j.von) || d.of;
     if (j.alle_da === true) {
       d.closed = 'complete';
+      // Progress, not news: the job goes on by itself and wakes the General when it is done. The state shows in the
+      // job status (`pictures_from_dot.state: complete`).
       touch(job);
-      notify(job, 'dot:complete', `STUDIO-JOB ${job.name}: all pictures from the Dot are there`, `STUDIO-RESULT All ${d.of} start pictures for the studio job "${job.name}" came from the Dot and lie in place. The job goes on by itself (package, upload, Kaggle start). Tell the person in one sentence.`);
       return;
     }
     touch(job);
@@ -559,17 +579,17 @@ export function createStudio(deps: StudioDeps) {
     return looked;
   }
 
-  async function handle(action: string, ref: unknown): Promise<StudioReply> {
+  async function handle(action: string, ref: unknown, origin: string | null = null): Promise<StudioReply> {
     switch (action) {
       case 'check': return await check(ref);
-      case 'submit': return await submit(ref);
+      case 'submit': return await submit(ref, origin);
       case 'status': return await status(ref);
       case 'list': return await list();
-      case 'resume': return await resume(ref);
-      case 'request_pictures': return await requestPictures(ref);
+      case 'resume': return await resume(ref, origin);
+      case 'request_pictures': return await requestPictures(ref, origin);
       case 'song':
       case 'song_status':
-        return deps.songs ? await deps.songs.handle(action, ref) : { status: 'not_set_up', reason: 'the song driver is not available' };
+        return deps.songs ? await deps.songs.handle(action, ref, origin) : { status: 'not_set_up', reason: 'the song driver is not available' };
       default: return { status: 'refused', reason: 'unknown action' };
     }
   }

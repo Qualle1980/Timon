@@ -15,6 +15,7 @@ import { registerRoutes } from './routes.js';
 import { startPermissionExpiry } from '../../permissions.js';
 import { startStdioBridgeLifecycle } from '../../mcp-stdio-bridges.js';
 import { startMissionTitles } from '../../mission-titles.js';
+import { armMissionTitleBackfill } from '../../mission-title-backfill.js';
 import { startEgressProxy } from '../../egress/service.js';
 import { registerEgressRoutes } from '../../egress/routes.js';
 import { registerFenceGrantRoutes } from './fence-grant-routes.js';
@@ -62,6 +63,8 @@ export function apply(ctx: Context): void {
   // A conversation opened by hand gets a short title at the end of its first
   // turn (TODO #358); automated missions never do. Off the turn's path.
   ctx.effect(() => startMissionTitles().stop);
+  // Once, late: chats that were left without a title get their first words, no model call.
+  ctx.effect(() => armMissionTitleBackfill());
 
   // Successful worker missions feed the duration ledger for Jobs-card forecasts.
   ctx.effect(() => watchMissionDurations());
