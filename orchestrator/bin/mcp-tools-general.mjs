@@ -334,9 +334,8 @@ export const handlers = {
     return await call('POST', '/api/general/project-link', pick(args, ['project', 'remove']));
   },
   async project_chats(args, { call }) {
-    const query = new URLSearchParams({ project: String(args.project ?? '') });
-    if (args.limit !== undefined) query.set('limit', String(args.limit));
-    return await call('GET', `/api/project-chats?${query.toString()}`);
+    const limit = args.limit === undefined ? '' : `?limit=${encodeURIComponent(String(args.limit))}`;
+    return await call('GET', `/api/projects/${encodeURIComponent(String(args.project ?? ''))}/chats${limit}`);
   },
   async speech_files(args, { call }) {
     return await call('POST', '/api/gemini-live/speech-files', pick(args, ['dir', 'pieces', 'voice', 'style', 'replace', 'start']));

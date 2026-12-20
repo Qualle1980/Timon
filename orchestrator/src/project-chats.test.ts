@@ -231,17 +231,17 @@ test('project_chats lists the owner\'s chats with title, dates, main chat and st
   for (const id of [main, side, bobs, unowned]) dbApi.linkProjectConversation('studio', id);
   dbApi.setMissionPinned(main, true);
   db.prepare(`UPDATE missions SET summary = ? WHERE id = ?`).run('The lips\nlag behind.', side);
-  const r = await call('GET', '/api/project-chats?project=studio', { user: ada.id, mission: side });
+  const r = await call('GET', '/api/projects/studio/chats', { user: ada.id, mission: side });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.chats.map((c: any) => [c.mission_id, c.title, c.main, c.this_chat, c.summary]), [ // eslint-disable-line @typescript-eslint/no-explicit-any
     [side, 'Lips', false, true, 'The lips lag behind.'],
     [main, 'Studio plan', true, false, null],
   ]);
-  const root = await call('GET', '/api/project-chats?project=studio', { user: owner.id });
+  const root = await call('GET', '/api/projects/studio/chats', { user: owner.id });
   assert.deepEqual(root.body.chats.map((c: { title: string }) => c.title), ['Music'], 'a superadmin: their own and the unowned ones, not another account\'s');
-  assert.equal((await call('GET', '/api/project-chats?project=studio', {})).status, 401);
-  assert.equal((await call('GET', '/api/project-chats?project=nope', { user: ada.id })).status, 404);
-  assert.equal((await call('GET', '/api/project-chats?project=a%20b', { user: ada.id })).status, 400);
+  assert.equal((await call('GET', '/api/projects/studio/chats', {})).status, 401);
+  assert.equal((await call('GET', '/api/projects/nope/chats', { user: ada.id })).status, 404);
+  assert.equal((await call('GET', '/api/projects/a%20b/chats', { user: ada.id })).status, 400);
 });
 
 test('the block of a new project chat names at most 8 siblings, stays small, and a title cannot break out of it', async () => {

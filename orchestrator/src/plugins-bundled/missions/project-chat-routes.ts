@@ -9,7 +9,7 @@
  *
  * GET /api/missions/:id/projects — auth: any signed-in caller that may read the conversation.
  *
- * GET /api/project-chats?project= — auth: any signed-in caller, for the chats of its own account: a
+ * GET /api/projects/:slug/chats — auth: any signed-in caller, for the chats of its own account: a
  * person's, or those of the owner of the mission behind a token. It reads, it starts nothing.
  *
  * The rules of the links themselves live in `project-conversations.ts`.
@@ -118,12 +118,12 @@ export function registerProjectChatRoutes(app: Router): void {
     res.json({ id: mission.id, project, linked, changed: result.changed, projects: result.projects });
   });
 
-  app.get('/api/project-chats', (req, res) => {
+  app.get('/api/projects/:slug/chats', (req, res) => {
     const auth = requireAuth(req, res);
     if (!auth) return;
-    const query = ChatsQuerySchema.safeParse({ project: req.query.project, limit: req.query.limit });
+    const query = ChatsQuerySchema.safeParse({ project: req.params.slug, limit: req.query.limit });
     if (!query.success) {
-      res.status(400).json(apiError('project_chats_invalid', 'expected ?project=SLUG and an optional limit of 1 to 100'));
+      res.status(400).json(apiError('project_chats_invalid', 'expected a project slug and an optional limit of 1 to 100'));
       return;
     }
     const { project, limit } = query.data;
