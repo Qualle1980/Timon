@@ -393,6 +393,21 @@ The browser can also sit **next to the conversation**, in an island of its own, 
 
 Docked, the window's inner edge also resizes from the keyboard: focus it with **Tab**, then use the left and right arrow keys (Shift for bigger steps), **Home** and **End** for the narrowest and widest.
 
+### When the General needs you in the browser
+
+When a page wants a sign-in, or a confirmation only you may give, the General puts a card in the conversation: what you are needed for, and the site. **Open browser** shows its browser over the page you are on, the cockpit included, at the right page. Sign in yourself, then click **Done**, in the strip above the page or on the card. The window closes, the page stays open for the General, and it goes on in the same conversation.
+
+- For a sign-in, the page is reloaded before you type, so nothing that was placed on it earlier is left.
+- From **Open browser** to **Done**, every browser command of an agent is refused on that browser profile. Other profiles are not affected.
+- **Done** empties password, code and card number fields that are still filled in. After it, the General works in the signed-in session, like you would.
+- Closing the window instead of clicking **Done** leaves the card as it is: open it again, or click **Done** there. If you do not come back, agents may use the browser again after ten minutes, once those fields are emptied. An open window keeps them out for four hours at most. A card waits seven days.
+
+This protects what you type from Timon's agents. It does not protect it from other programs that run under your account on the same computer.
+
+### Tabs
+
+When the browser starts, it reopens up to six pages, without blank pages and addresses of the computer itself. Your sign-ins do not depend on open tabs. A profile holds 24 tabs; one more closes the tab used longest ago.
+
 ### Copy and paste
 
 Click the page, then use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** (**⌘C**, **⌘X**, **⌘V** on a Mac) to move text between the page and your device. These keys need no permission: your browser never asks for access to the clipboard. Only text is transferred.
