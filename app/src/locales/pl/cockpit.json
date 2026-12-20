@@ -75,6 +75,30 @@
         "askGeneral": "Zapytaj Generała",
         "dismiss": "Odrzuć"
       }
+    },
+    "briefing": {
+      "morning": {
+        "open": "Poranny briefing z {day}, nieprzeczytany",
+        "collapse": "Zwiń"
+      }
+    },
+    "places": {
+      "quota": {
+        "fiveHours": "5 godz. {pct}%",
+        "week": "Tydzień {pct}%",
+        "title": "Wykorzystana część planu ({backend}): okno 5 godzin i tydzień."
+      }
+    },
+    "evaluation": {
+      "line": {
+        "costShare": "Zużycie: {pct}% zwykłego"
+      },
+      "deduction": {
+        "costlyShare": "zużycie {pct}% zwykłego"
+      }
+    },
+    "pendingApprovals": {
+      "why": "Dlaczego pytamy: {reason}"
     }
   }
 }

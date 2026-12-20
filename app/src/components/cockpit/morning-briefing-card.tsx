@@ -1,11 +1,12 @@
 'use client';
 
 /**
- * One big morning briefing card: shown only at the first app start of a day
- * when today's archive row is still unseen. Replaces the small end-of-workday
- * MorningReport. Read aloud via speechSynthesis; "should be deleted" can move
+ * The morning briefing, while today's archive row is still unseen: one line
+ * under the cockpit's header, which leaves the board in sight, and the big card
+ * once the person opens it. Replaces the small end-of-workday MorningReport. Read aloud via speechSynthesis; "should be deleted" can move
  * leftovers to the Recycle Bin through /api/ui/own-scratch-leftovers/trash.
  */
+import { ChevronDown, Sunrise } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
@@ -90,6 +91,8 @@ function LineView({ line }: { line: BriefingLine }): ReactElement {
 
 export function MorningBriefingCard(): ReactElement | null {
   const [row, setRow] = useState<ArchiveBriefing | null>(null);
+  // Folded on every opening: the briefing must not cover the board unasked.
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   // Shown in the fixed footer, so it is seen without scrolling the list.
   const [trashStatus, setTrashStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
@@ -224,6 +227,24 @@ export function MorningBriefingCard(): ReactElement | null {
 
   if (!row) return null;
 
+  if (!open) {
+    return (
+      <div className="flex min-w-0 shrink-0 px-2 md:px-3">
+        <button
+          type="button"
+          aria-expanded={false}
+          onClick={() => setOpen(true)}
+          className="flex min-w-0 items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1 text-xs font-medium text-foreground outline-none hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="morning-briefing-line"
+        >
+          <Sunrise className="size-3.5 shrink-0" aria-hidden />
+          <span className="truncate">{t('cockpit.briefing.morning.open', { day: row.day })}</span>
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className={BOX_CLASS} data-testid="morning-briefing-card" role="dialog" aria-labelledby="morning-briefing-title">
       <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
@@ -233,9 +254,14 @@ export function MorningBriefingCard(): ReactElement | null {
           </h2>
           <p className="text-sm text-muted-foreground">{t('cockpit.briefing.morning.day', { day: row.day })}</p>
         </div>
-        <Link href="/briefings" className="text-sm text-primary underline-offset-2 hover:underline">
-          {t('cockpit.briefing.morning.archiveLink')}
-        </Link>
+        <div className="flex items-center gap-3">
+          <Link href="/briefings" className="text-sm text-primary underline-offset-2 hover:underline">
+            {t('cockpit.briefing.morning.archiveLink')}
+          </Link>
+          <Button type="button" variant="ghost" size="sm" autoFocus onClick={() => { speech.stop(); setOpen(false); }} data-testid="briefing-collapse">
+            {t('cockpit.briefing.morning.collapse')}
+          </Button>
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">

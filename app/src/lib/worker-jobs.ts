@@ -181,12 +181,6 @@ export function workerJobCost(m: WorkerJobMission): WorkerJobCost | null {
   return { costUsd, tokens };
 }
 
-/** Short USD label for a Jobs card (`$0.42`); null when there is no dollar figure. */
-export function formatWorkerJobUsd(costUsd: number): string {
-  if (costUsd > 0 && costUsd < 0.0001) return '<$0.0001';
-  return `$${costUsd.toFixed(costUsd >= 0.01 || costUsd === 0 ? 2 : 4)}`;
-}
-
 /** Short token count for a Jobs card (`120k`); null when tokens were not reported. */
 export function formatWorkerJobTokens(tokens: number): string {
   return formatTokens(Math.max(0, Math.floor(tokens)));

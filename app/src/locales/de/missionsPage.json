@@ -24,7 +24,6 @@
       "compactHoursMinutes": "{hours}Std.{minutes}min"
     },
     "stats": {
-      "totalCost": "Gesamtkosten",
       "tokens": "Verbrauchte Token",
       "inOut": "ein / aus",
       "successRate": "Erfolgsquote",
@@ -53,7 +52,6 @@
       "title": "Titel",
       "started": "Gestartet",
       "duration": "Dauer",
-      "cost": "Kosten",
       "tokens": "Token (ein/aus)"
     },
     "eventType": {
@@ -78,11 +76,10 @@
       "logs": "Logs",
       "trace": "Ablauf",
       "toolUse": "Tool-Aufruf ({name})",
-      "resultCost": "Ergebnis · Kosten={cost}",
-      "resultUnknownCost": "Ergebnis · Kosten=—",
       "noTrace": "Noch kein Ablauf aufgezeichnet.",
       "noOutput": "Für diese Mission wurde keine Assistentenausgabe aufgezeichnet.",
-      "noLogs": "Keine Roh-Logs aufgezeichnet."
+      "noLogs": "Keine Roh-Logs aufgezeichnet.",
+      "resultTokens": "Ergebnis · Token {in} / {out}"
     },
     "dashboard": {
       "activeMissions": "Aktive Missionen",

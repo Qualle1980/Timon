@@ -75,6 +75,30 @@
         "askGeneral": "장군에게 요청",
         "dismiss": "닫기"
       }
+    },
+    "briefing": {
+      "morning": {
+        "open": "{day} 아침 브리핑, 읽지 않음",
+        "collapse": "접기"
+      }
+    },
+    "places": {
+      "quota": {
+        "fiveHours": "5시간 {pct}%",
+        "week": "주간 {pct}%",
+        "title": "요금제 사용률({backend}): 5시간 구간과 한 주."
+      }
+    },
+    "evaluation": {
+      "line": {
+        "costShare": "사용량: 평소의 {pct}%"
+      },
+      "deduction": {
+        "costlyShare": "사용량이 평소의 {pct}%"
+      }
+    },
+    "pendingApprovals": {
+      "why": "확인을 요청하는 이유: {reason}"
     }
   }
 }

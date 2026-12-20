@@ -49,8 +49,8 @@ export type GaugeInfo = {
 
 /** The General's own limit, set from its ring (`lib/general-context-window.ts`). */
 export type LimitControl = {
-  /** The configured limit, null while it loads. */
-  tokens: number | null;
+  /** The configured limit; null when there is none, undefined while it loads. */
+  tokens: number | null | undefined;
   saving: boolean;
   /** Saves a parsed value; false = the daemon refused it. */
   save: (tokens: number) => Promise<boolean>;
@@ -149,7 +149,7 @@ function GaugeDetails({ info }: { info: GaugeInfo }) {
 export function GeneralLimitField({ control, thresholdPct = 80 }: { control: LimitControl; thresholdPct?: number }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const shown = draft ?? (control.tokens !== null ? formatContextWindow(control.tokens) : '');
+  const shown = draft ?? (control.tokens != null ? formatContextWindow(control.tokens) : '');
   const submit = async () => {
     if (draft === null) return;
     const tokens = parseGeneralContextWindow(draft);

@@ -19,7 +19,7 @@
  */
 
 import { ChatLink } from '@/components/chat/chat-link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   CloudUpload,
   Eye,
@@ -62,6 +62,9 @@ import { grepaiRowView, type GrepaiApi } from './grepai-availability';
 import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './types';
 import { GREPAI_STALE_AFTER_MS, humanAge } from './types';
 import { apiErrorMessage } from '@/lib/api-error';
+
+/** What keeps its own click inside a card. */
+const OWN_TARGET = 'a[href],button,input,select,textarea,label,summary,[role="button"],[role="link"]';
 
 export type ProjectCardProps = {
   project: Project;
@@ -328,6 +331,16 @@ export function ProjectCard({
   const mainState = main ? stateByAgent.get(main.name) : undefined;
   const openLabel = t('agentsGrid.openProjectChat', { name: project.name || project.slug });
   const openChat = () => openProjectChat(project.slug, boardStorage());
+  // A click on the bare card opens the chat too. A mouse shortcut only: the logo and the name are the real
+  // buttons for the keyboard and screen readers. Whatever a click must reach itself keeps it, and a click in
+  // a dialog of this card arrives here through React although it lies outside the card.
+  const openFromCard = (e: MouseEvent<HTMLElement>) => {
+    if (e.defaultPrevented || !(e.target instanceof Element) || !e.currentTarget.contains(e.target)) return;
+    if (e.target.closest(OWN_TARGET)) return;
+    // The end of a text selection is no click on the card.
+    if (window.getSelection()?.isCollapsed === false) return;
+    openChat();
+  };
 
   async function grepaiAct(action: 'start' | 'stop' | 'init') {
     setBusy(`grepai:${action}`);
@@ -420,10 +433,11 @@ export function ProjectCard({
   return (
     <article
       ref={articleRef}
+      onClick={openFromCard}
       aria-current={current ? 'true' : undefined}
       data-current-project={current ? '' : undefined}
       className={cn(
-        'group relative flex flex-col gap-2.5 rounded-xl border border-border/60 bg-card/70 p-3.5 shadow-lg backdrop-blur transition-colors hover:border-primary/40',
+        'group relative flex cursor-pointer flex-col gap-2.5 rounded-xl border border-border/60 bg-card/70 p-3.5 shadow-lg backdrop-blur transition-colors hover:border-primary/40',
         // Dashes alone: a reduced opacity made hidden cards unreadable, while they
         // are shown precisely to be read again.
         hidden && 'border-dashed border-border',

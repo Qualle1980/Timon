@@ -190,6 +190,17 @@ test('a dream pass names each phase, the project basis and what it skipped', () 
   assert.equal(describeDreamOutcome(o(phase(), phase(), { stoppedEarly: true })).state, 'timeout');
 });
 
+test('the reason of an idea ends at a sentence, or at least at a whole word', async () => {
+  const { endAtSentence } = await import('./dreaming.js');
+  assert.equal(endAtSentence('  Short.  ', 50), 'Short.');
+  assert.equal(endAtSentence('First sentence here. Second one is far too long', 30), 'First sentence here.');
+  assert.equal(endAtSentence('Version 4.5 of app.ts brings many useful things', 20), 'Version 4.5 of…');
+  assert.equal(endAtSentence('Yes. Then a very long clause that never finds its end', 30), 'Yes. Then a very long clause…');
+  const exact = 'Fits exactly here.';
+  assert.equal(endAtSentence(`${exact} More`, exact.length), exact);
+  assert.ok(endAtSentence('x'.repeat(50), 20).length <= 20);
+});
+
 // ── the memory pass ───────────────────────────────────────────────────────────────
 
 test('memory: nothing allowed means no call, a refusal and a skipped step', async () => {

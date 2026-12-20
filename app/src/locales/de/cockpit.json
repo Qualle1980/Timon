@@ -65,6 +65,11 @@
         "busyWaiting": "Der Platz des Generals ist von einem anderen Gespräch belegt, das noch auf seine Worker wartet.",
         "open": "Öffnen",
         "dismiss": "Schließen"
+      },
+      "quota": {
+        "fiveHours": "5 Std. {pct} %",
+        "week": "Woche {pct} %",
+        "title": "Verbrauchter Anteil deines Abos ({backend}): 5-Stunden-Fenster und Woche."
       }
     },
     "common": {
@@ -262,7 +267,9 @@
           "failed": "Nicht verschoben, fehlgeschlagen: {detail}",
           "changed": "Nicht verschoben, hat sich seit dem Abend geändert: {detail}",
           "unknown": "Nicht verschoben, keine Antwort für diesen Eintrag."
-        }
+        },
+        "open": "Morgen-Briefing vom {day}, ungelesen",
+        "collapse": "Einklappen"
       },
       "archive": {
         "title": "Briefings",
@@ -336,7 +343,6 @@
       "plans": "{count, plural, one {# Plan} other {# Pläne}}",
       "tooLittle": "zu wenig Daten (ab {min})",
       "duration": "Dauer ganzer Lauf im Schnitt: {duration}",
-      "cost": "Kosten im Schnitt: {cost}",
       "unknownAgent": "Agent unbekannt",
       "unknownModel": "Modell unbekannt",
       "trend": "Verlauf nach Wochen",
@@ -421,7 +427,6 @@
       "seconds": "{n} s",
       "minutes": "{n} min",
       "hoursMinutes": "{h} h {m} min",
-      "cost": "{amount} $",
       "word": {
         "good": "gut",
         "medium": "mittel",
@@ -480,8 +485,6 @@
         "durationUsual": "Dauer ganzer Lauf: {duration}, üblich {usual}",
         "duration": "Dauer ganzer Lauf: {duration}",
         "samples": "Vergleichsläufe: {n}",
-        "costUsual": "Kosten: {cost}, üblich {usual}",
-        "cost": "Kosten: {cost}",
         "criteria": "Abnahmekriterien erfüllt: {met} von {total}",
         "verdict": "Erstes Review: {verdict}",
         "steps": "Pakete erledigt: {done} von {total}",
@@ -499,7 +502,8 @@
         "concurrency": "Minuten mit Helfern: 0 → {idle}, 1 → {one}, 2 → {two}, 3+ → {many}",
         "firstBuilder": "Dauer bis zum ersten Builder: {duration}",
         "firstBuilderUsual": "Dauer bis zum ersten Builder: {duration}, üblich {usual}",
-        "toolErrors": "Werkzeugfehler: {n}"
+        "toolErrors": "Werkzeugfehler: {n}",
+        "costShare": "Verbrauch: {pct} % des Üblichen"
       },
       "deduction": {
         "sentence": "Größter Abzug: {what}",
@@ -511,7 +515,6 @@
         "ciRedFirst": "CI erst rot, dann grün",
         "corrections": "{count, plural, one {# Korrektur von dir} other {# Korrekturen von dir}}",
         "slow": "Dauer ganzer Lauf {duration}, üblich {usual}",
-        "costly": "Kosten {cost}, üblich {usual}",
         "judgedFailure": "laut Modell nicht erfüllt",
         "criteria": "Abnahmekriterien erfüllt: {met} von {total}",
         "verdictUnreadable": "Urteil nicht lesbar",
@@ -520,7 +523,8 @@
         "planCorrections": "{count, plural, one {# Änderung am Plan} other {# Änderungen am Plan}}",
         "context": "Kontext bis {n}k Token",
         "failedHelpers": "{count, plural, one {# gescheiterter Helfer} other {# gescheiterte Helfer}}",
-        "toolErrors": "{count, plural, one {# Werkzeugfehler} other {# Werkzeugfehler}}"
+        "toolErrors": "{count, plural, one {# Werkzeugfehler} other {# Werkzeugfehler}}",
+        "costlyShare": "Verbrauch {pct} % des Üblichen"
       }
     }
   }

@@ -142,6 +142,24 @@ function priority(r: ProjectRow): number {
   return Math.round(((r.revenue_potential ?? 0) * (r.progress ?? 0)) / 100);
 }
 
+const RATIONALE_MAX = 1200;
+
+/**
+ * The text within `max` characters, ended where a reader would end it: at the last finished sentence,
+ * or at the last whole word with an ellipsis when no sentence ends in the second half.
+ */
+export function endAtSentence(text: string, max: number): string {
+  const whole = text.trim();
+  if (whole.length <= max) return whole;
+  let end = 0;
+  // A stop ends a sentence only before a blank: "4.5" and "app.ts" are no end.
+  for (const m of whole.slice(0, max + 1).matchAll(/[.!?…]["'\u00bb\u201d)\]]*(?=\s)/g)) end = m.index + m[0].length;
+  if (end >= max / 2) return whole.slice(0, end);
+  const cut = whole.slice(0, max);
+  const blank = cut.search(/\s\S*$/);
+  return `${(blank > 0 ? cut.slice(0, blank) : cut.slice(0, max - 1)).trimEnd()}…`;
+}
+
 function parseCands(out: string, max: number): Cand[] {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(out);
   const body = (fenced ? fenced[1]! : out).trim();
@@ -160,7 +178,7 @@ function parseCands(out: string, max: number): Cand[] {
     out2.push({
       title: title.slice(0, 160),
       body: text.slice(0, 1200),
-      rationale: typeof o.rationale === 'string' ? o.rationale.trim().slice(0, 400) : undefined,
+      rationale: typeof o.rationale === 'string' ? endAtSentence(o.rationale, RATIONALE_MAX) : undefined,
       effort: typeof o.effort === 'string' && /^[SML]$/i.test(o.effort.trim()) ? o.effort.trim().toUpperCase() : undefined,
       conviction: typeof o.conviction === 'number' ? Math.max(0, Math.min(100, Math.round(o.conviction))) : undefined,
       sources: Array.isArray(o.sources) ? (o.sources.filter((u) => typeof u === 'string') as string[]).slice(0, 6) : undefined,

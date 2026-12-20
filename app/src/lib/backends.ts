@@ -617,6 +617,16 @@ export function hasAccountUsage(cat: BackendCatalog, backend: BackendName): bool
   return cat.backends.find((b) => b.id === backend)?.accountUsage === true;
 }
 
+/**
+ * Is a turn on `backend` really paid by the piece: a provider the person added with their own key, which
+ * draws on no plan. Only then does a dollar figure mean money; on a plan it is a list price nobody pays.
+ * False for an unknown backend and while the catalogue loads.
+ */
+export function paidPerUse(cat: BackendCatalog, backend: string | null | undefined): boolean {
+  const entry = cat.backends.find((b) => b.id === backend);
+  return entry?.custom === true && entry.accountUsage !== true;
+}
+
 /** Does cutting a turn on this backend leave the conversation resumable?
  *  False while the catalogue is not loaded, and false for an unknown backend:
  *  STOP then warns that the stop is final, the only harmless default of the

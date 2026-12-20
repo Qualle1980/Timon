@@ -20,7 +20,15 @@ export type MemoryProposal = {
   change: (Target & { tier?: string; status?: string; intoText?: string | null }) | null;
   /** The rule changed since the proposal: it can only be rejected. */
   stale: boolean;
+  /** Why the adviser left this rule to the person; absent from an older daemon, null when it gave no reason. */
+  adviserReason?: string | null;
+  adviserReasonDe?: string | null;
 };
+
+/** The adviser's reason for asking: its German wording when it wrote one, as the cards show the German text. */
+export function adviserReasonOf(p: Pick<MemoryProposal, 'adviserReason' | 'adviserReasonDe'>): string | null {
+  return p.adviserReasonDe || p.adviserReason || null;
+}
 
 /** By id: a global, role or agent proposal has no project to address it by. */
 export function decisionUrl(p: Pick<MemoryProposal, 'id'>): string {

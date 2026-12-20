@@ -9,7 +9,7 @@ import { NewMissionMenu, type NewMissionOptions } from './new-mission-menu';
 import type { Agent, MissionSummary } from './chat-types';
 import { formatNumber, formatRelativeTime } from '@/lib/intl';
 import { t } from '@/lib/i18n';
-import { backendLabel, useBackendCatalog, type BackendName } from '@/lib/backends';
+import { backendLabel, paidPerUse, useBackendCatalog, type BackendName } from '@/lib/backends';
 
 /**
  * The current mission's sheet — extracted verbatim from `MissionInfoPanel`.
@@ -72,7 +72,7 @@ export function MissionCard({
             </span>
           </>
         )}
-        {mergedCost != null && (
+        {mergedCost != null && paidPerUse(catalog, backend) && (
           <>
             <span className="text-muted-foreground">{t('chatSurface.missionCard.cost')}</span>
             <span className="tabular-nums text-[11px]">

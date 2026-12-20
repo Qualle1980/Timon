@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { acceptedLine, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
+import { acceptedLine, adviserReasonOf, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 const base: MemoryProposal = {
   id: 7, text: 'new', rationale: null, scope: 'global', slug: null, agent: null, role: null,
@@ -39,6 +39,12 @@ test('each proposal says what accepting it does', () => {
   assert.equal(new Set(texts).size, texts.length);
   assert.ok(texts.every((x) => x && !x.includes('memoryPage.')), texts.join('\n'));
   assert.equal(texts[6], 'Changes whom it reaches: Everyone · Changes the level: core');
+});
+
+test('a card says why the adviser asks: its German wording, else the English one, else nothing', () => {
+  assert.equal(adviserReasonOf({ adviserReason: 'concerns money', adviserReasonDe: 'betrifft Geld' }), 'betrifft Geld');
+  assert.equal(adviserReasonOf({ adviserReason: 'concerns money', adviserReasonDe: null }), 'concerns money');
+  assert.equal(adviserReasonOf({}), null);
 });
 
 test('an accepted card is said to be promoted only when it is a new rule', () => {

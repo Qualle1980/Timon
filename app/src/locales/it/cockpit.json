@@ -75,6 +75,30 @@
         "askGeneral": "Chiedi al Generale",
         "dismiss": "Ignora"
       }
+    },
+    "briefing": {
+      "morning": {
+        "open": "Briefing mattutino del {day}, non letto",
+        "collapse": "Comprimi"
+      }
+    },
+    "places": {
+      "quota": {
+        "fiveHours": "5 h {pct}%",
+        "week": "Settimana {pct}%",
+        "title": "Quota usata del tuo piano ({backend}): finestra di 5 ore e settimana."
+      }
+    },
+    "evaluation": {
+      "line": {
+        "costShare": "Consumo: {pct}% del solito"
+      },
+      "deduction": {
+        "costlyShare": "consumo al {pct}% del solito"
+      }
+    },
+    "pendingApprovals": {
+      "why": "Perché ti viene chiesto: {reason}"
     }
   }
 }

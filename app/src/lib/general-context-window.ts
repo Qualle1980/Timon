@@ -90,8 +90,8 @@ export function generalHandoffStatusOf(input: {
 }
 
 export type GeneralContextWindow = {
-  /** The configured limit; null while loading, when unreadable, or off this chat. */
-  tokens: number | null;
+  /** The configured limit; null when the daemon names none or off this chat, undefined until it is known. */
+  tokens: number | null | undefined;
   /** The handoff threshold in percent of the limit; the daemon's default until the answer comes. */
   thresholdPct: number;
   saving: boolean;
@@ -99,20 +99,40 @@ export type GeneralContextWindow = {
   save: (tokens: number) => Promise<boolean>;
 };
 
+/**
+ * What the ring measures against. The General's chat: its configured limit, never above the model's own
+ * window. While that limit is not known it is null, not the model's window: the same chat showed 400k in
+ * one view and 1M in another whose read had not come back.
+ */
+export function contextLimitShown(general: boolean, modelWindow: number | null, limit: number | null | undefined): number | null {
+  if (!general || limit === null) return modelWindow;
+  if (limit === undefined) return null;
+  return modelWindow ? Math.min(modelWindow, limit) : limit;
+}
+
+/** The last answer, shared by every open chat of the General, so that all of them show one figure. */
+let lastRead: { tokens: number | null; thresholdPct: number } | null = null;
+
 /** Reads (and writes) the limit, only for the General's chat: other chats ask nothing. */
 export function useGeneralContextWindow(enabled: boolean): GeneralContextWindow {
-  const [tokens, setTokens] = useState<number | null>(null);
-  const [thresholdPct, setThresholdPct] = useState(GENERAL_HANDOFF_THRESHOLD_DEFAULT_PCT);
+  const [tokens, setTokens] = useState<number | null | undefined>(enabled ? lastRead?.tokens : null);
+  const [thresholdPct, setThresholdPct] = useState(lastRead?.thresholdPct ?? GENERAL_HANDOFF_THRESHOLD_DEFAULT_PCT);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (!enabled) { setTokens(null); return; }
+    setTokens(lastRead?.tokens);
     let live = true;
     let lastRefreshAt = 0;
 
     const apply = (body: unknown) => {
-      if (!live) return;
-      setTokens(generalContextWindowOf(body));
-      setThresholdPct(generalHandoffThresholdOf(body) ?? GENERAL_HANDOFF_THRESHOLD_DEFAULT_PCT);
+      // A failed read says nothing about the limit: the last known figure stays.
+      if (!live || body === null) return;
+      lastRead = {
+        tokens: generalContextWindowOf(body),
+        thresholdPct: generalHandoffThresholdOf(body) ?? GENERAL_HANDOFF_THRESHOLD_DEFAULT_PCT,
+      };
+      setTokens(lastRead.tokens);
+      setThresholdPct(lastRead.thresholdPct);
     };
 
     const refresh = () => {
@@ -120,7 +140,7 @@ export function useGeneralContextWindow(enabled: boolean): GeneralContextWindow 
       void fetch('/api/ui/settings', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((body: unknown) => { apply(body); })
-        .catch(() => { if (live) setTokens(null); });
+        .catch(() => { /* the last known figure stays */ });
     };
 
     refresh();
@@ -156,6 +176,7 @@ export function useGeneralContextWindow(enabled: boolean): GeneralContextWindow 
         body: JSON.stringify({ key: GENERAL_CONTEXT_WINDOW_SETTING, value: String(value) }),
       });
       if (r.ok) {
+        if (lastRead) lastRead = { ...lastRead, tokens: value };
         setTokens(value);
         announceSettingsChanged(GENERAL_CONTEXT_WINDOW_SETTING);
       }

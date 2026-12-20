@@ -65,6 +65,11 @@
         "busyWaiting": "The General's place is held by another conversation that is still waiting on its workers.",
         "open": "Open it",
         "dismiss": "Dismiss"
+      },
+      "quota": {
+        "fiveHours": "5 h {pct}%",
+        "week": "Week {pct}%",
+        "title": "Used share of your plan ({backend}): the 5-hour window and the week."
       }
     },
     "common": { "loading": "Loading…" },
@@ -257,7 +262,9 @@
           "failed": "Not moved, failed: {detail}",
           "changed": "Not moved, it changed since the evening: {detail}",
           "unknown": "Not moved, no answer for this item."
-        }
+        },
+        "open": "Morning briefing of {day}, unread",
+        "collapse": "Collapse"
       },
       "archive": {
         "title": "Briefings",
@@ -331,7 +338,6 @@
       "plans": "{count, plural, one {# plan} other {# plans}}",
       "tooLittle": "too little data (from {min})",
       "duration": "Whole run on average: {duration}",
-      "cost": "Cost on average: {cost}",
       "unknownAgent": "Unknown agent",
       "unknownModel": "Unknown model",
       "trend": "Week by week",
@@ -416,7 +422,6 @@
       "seconds": "{n} s",
       "minutes": "{n} min",
       "hoursMinutes": "{h} h {m} min",
-      "cost": "${amount}",
       "word": {
         "good": "good",
         "medium": "medium",
@@ -475,8 +480,6 @@
         "durationUsual": "Whole run: {duration}, usually {usual}",
         "duration": "Whole run: {duration}",
         "samples": "Compared runs: {n}",
-        "costUsual": "Cost: {cost}, usually {usual}",
-        "cost": "Cost: {cost}",
         "criteria": "Acceptance criteria met: {met} of {total}",
         "verdict": "First review: {verdict}",
         "steps": "Packages done: {done} of {total}",
@@ -494,7 +497,8 @@
         "concurrency": "Minutes with helpers: 0 → {idle}, 1 → {one}, 2 → {two}, 3+ → {many}",
         "firstBuilder": "Until the first builder: {duration}",
         "firstBuilderUsual": "Until the first builder: {duration}, usually {usual}",
-        "toolErrors": "Tool errors: {n}"
+        "toolErrors": "Tool errors: {n}",
+        "costShare": "Consumption: {pct}% of the usual"
       },
       "deduction": {
         "sentence": "Biggest deduction: {what}",
@@ -506,7 +510,6 @@
         "ciRedFirst": "CI red first, then green",
         "corrections": "{count, plural, one {# correction from you} other {# corrections from you}}",
         "slow": "whole run {duration}, usually {usual}",
-        "costly": "cost {cost}, usually {usual}",
         "judgedFailure": "not done, says the model",
         "criteria": "acceptance criteria met: {met} of {total}",
         "verdictUnreadable": "verdict not readable",
@@ -515,7 +518,8 @@
         "planCorrections": "{count, plural, one {# change to the plan} other {# changes to the plan}}",
         "context": "context up to {n}k tokens",
         "failedHelpers": "{count, plural, one {# failed helper} other {# failed helpers}}",
-        "toolErrors": "{count, plural, one {# tool error} other {# tool errors}}"
+        "toolErrors": "{count, plural, one {# tool error} other {# tool errors}}",
+        "costlyShare": "consumption {pct}% of the usual"
       }
     }
   }

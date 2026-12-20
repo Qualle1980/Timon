@@ -532,4 +532,4 @@ When the provider answers that a **model is at capacity** (codex: "Selected mode
 
 The model catalogue and quota reset times come from the active backend. A missing usage probe is **unknown usage**, not a zero-percent gauge. A provider that does not report a reset time cannot give Timon an exact reopening promise.
 
-Each finished turn keeps its own usage (provider, model used, tokens, cost). A figure the provider did not report stays blank under the answer and in the mission totals — never shown as 0 or $0.00. Known zeros stay 0.
+Each finished turn keeps its own usage (provider, model used, tokens, cost). A figure the provider did not report stays blank under the answer and in the mission totals — never shown as 0 or $0.00. Known zeros stay 0. The cost is shown only for a provider you pay per use with your own key; on a plan the line shows tokens.
