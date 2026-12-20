@@ -14,7 +14,11 @@ import { ActiveAgentAvatar, useAgentIdentities } from '@/components/agent-avatar
 import { useWidgetEditing } from '@/components/widget-host/widget-host';
 import { useStoredLayout } from '@/hooks/use-stored-layout';
 import { MISSION_RAIL_DISPLAY_SCOPE, missionRailDisplayChanged, readMissionRailDisplay, writeMissionRailDisplay, type MissionRailDisplay } from '@/lib/mission-rail-display';
-import { buildMissionRail } from '@/lib/mission-rail-groups';
+import { buildMissionRail, type RailEntry } from '@/lib/mission-rail-groups';
+import { mergeMissions, missionsOfProject, railSections, type RailSection } from '@/lib/mission-rail-projects';
+import { BOARD_FOCUS_SSE_EVENT, useBoardScope } from '@/lib/board-project';
+import { sseOn } from '@/lib/sse-stream';
+import { PROJECTS_CHANGED_EVENT, useProjectMeta } from '@/hooks/use-project-meta';
 import { STATE_VISUALS, type ActiveState } from '@/lib/agent-state';
 import { agentRoleKey, resolveRole } from '@/lib/roles';
 import { Slot } from '@/lib/plugin-host/render';
@@ -160,6 +164,48 @@ export function MissionRail({
     void loadArchived();
   }, [archives, loadArchived]);
 
+  // The cockpit's project: the list shows its chats, and all of them on demand. An agent of a
+  // project has its whole list in that project already, so only the main agent's is split.
+  const board = useBoardScope();
+  const projectMeta = useProjectMeta();
+  const projectName = (slug: string) => projectMeta.get(slug)?.name || slug;
+  const byProject = archiveProject === null;
+  const boardProject = byProject && board.kind === 'one' ? board.project : null;
+  /** The project whose filter the person lifted; picking another one filters again. */
+  const [allChatsFor, setAllChatsFor] = useState<string | null>(null);
+  const scopeProject = boardProject !== null && allChatsFor !== boardProject ? boardProject : null;
+  // The chat's own list stops at the agent's newest missions: an older chat of the project is
+  // read through the project, or it would be missing from the one list that promises it.
+  const [projectRows, setProjectRows] = useState<{ project: string; rows: MissionSummary[] } | null>(null);
+  useEffect(() => {
+    if (scopeProject === null) return;
+    let alive = true;
+    const read = async () => {
+      try {
+        const qs = new URLSearchParams({ limit: '300', project: scopeProject });
+        const r = await fetch(`/api/ui/missions?${qs}`, { cache: 'no-store' });
+        if (!r.ok) return;
+        const body = await r.json() as { missions?: unknown };
+        const rows = Array.isArray(body.missions) ? body.missions as MissionSummary[] : [];
+        if (alive) setProjectRows({ project: scopeProject, rows });
+      } catch {
+        // The chat's own list still shows the recent ones.
+      }
+    };
+    void read();
+    // Old chats change when they are filed or taken out, not with every poll of the recent ones.
+    const again = () => { void read(); };
+    const off = sseOn(BOARD_FOCUS_SSE_EVENT, again);
+    window.addEventListener(PROJECTS_CHANGED_EVENT, again);
+    return () => {
+      alive = false;
+      off();
+      window.removeEventListener(PROJECTS_CHANGED_EVENT, again);
+    };
+  }, [scopeProject]);
+  /** Sections flipped away from how they start; per window, not stored. */
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(() => new Set());
+
   // The role is the agent's field, never its name's suffix (AGENTS.md): the
   // identity's role once the agents are read, the row's own copy until then.
   const roleOf = useCallback(
@@ -169,11 +215,16 @@ export function MissionRail({
   // "Automated missions" off = the historical `mineOnly` (TODO #284): an origin
   // filter, not an owner one (TIM-0118).
   const listed = useMemo(() => {
-    if (archives) return (archivedRows ?? []).filter((m) => justArchived[m.id] !== false);
-    return missions
+    const ofProject = (rows: readonly MissionSummary[]) => (scopeProject === null ? [...rows] : missionsOfProject(rows, scopeProject));
+    if (archives) return ofProject((archivedRows ?? []).filter((m) => justArchived[m.id] !== false));
+    // Only the chats of that read: the project's agents keep their own lists.
+    const older = projectRows !== null && projectRows.project === scopeProject
+      ? projectRows.rows.filter((m) => m.conversation_projects?.includes(projectRows.project))
+      : [];
+    return ofProject(mergeMissions(missions, older))
       .map((m) => (m.id in justArchived ? { ...m, archived: justArchived[m.id] } : m))
       .filter((m) => m.archived !== true);
-  }, [archives, archivedRows, missions, justArchived]);
+  }, [archives, archivedRows, missions, justArchived, scopeProject, projectRows]);
   const rail = useMemo(
     () => buildMissionRail(listed, {
       group: groupByOrchestrator,
@@ -185,6 +236,10 @@ export function MissionRail({
     [listed, groupByOrchestrator, mineOnly, currentMissionId, roleOf, roleFilter],
   );
   const { activeRole } = rail;
+  const sections = useMemo(
+    () => (byProject && scopeProject === null ? railSections(rail.entries, currentMissionId) : null),
+    [byProject, scopeProject, rail.entries, currentMissionId],
+  );
   const roleLabel = (role: string) => (role === OTHER_ROLE ? i18n('missionRail.otherRole') : resolveRole(role)?.label ?? role);
   const filterChanged = activeRole !== 'all' || archives || missionRailDisplayChanged(display);
 
@@ -489,6 +544,16 @@ export function MissionRail({
                     #{shortTaskId}
                   </span>
                 )}
+                {/* Listed once, under one project: the others are named on the row. */}
+                {byProject && (m.conversation_projects?.length ?? 0) > 1 && (() => {
+                  const shown = scopeProject ?? m.conversation_projects![0]!;
+                  const others = m.conversation_projects!.filter((p) => p !== shown).map(projectName);
+                  return (
+                    <span className="shrink-0" data-also-in="" title={i18n('missionRail.alsoIn', { projects: others.join(', ') })}>
+                      +{others.length}
+                    </span>
+                  );
+                })()}
                 <span className="shrink-0 whitespace-nowrap" title={formatDateTime(lastTs)} suppressHydrationWarning>
                   {formatRelativeTime(lastTs)}
                 </span>
@@ -538,6 +603,56 @@ export function MissionRail({
             {killing === m.id ? <span className="size-3 animate-spin rounded-full border border-destructive/60 border-t-transparent" /> : <Square className="size-3 fill-current" />}
           </button>
         )}
+      </div>
+    );
+  }
+
+  /** A flat row, or a group head with its children. */
+  function renderEntry({ mission: head, children, context }: RailEntry<MissionSummary>) {
+    if (children.length === 0) return renderRow(head);
+    const forced = children.some((c) => c.id === currentMissionId);
+    const folded = !forced && expandSubagents === toggled.has(head.id);
+    const childWorking = children.some((c) => (c.id === currentMissionId ? thinking : c.turn_active));
+    // `contents`: the group draws no box of its own, so a sticky
+    // child is bound by the scrolling list, not by its group's box.
+    // The island is painted by the child rows themselves.
+    return (
+      <div key={head.id} data-mission-group={head.id} className="contents">
+        {renderRow(head, { count: children.length, folded, forced, childWorking: !!childWorking, context })}
+        {!folded && children.map((c, i) => renderRow(c, undefined, { first: i === 0, last: i === children.length - 1 }))}
+      </div>
+    );
+  }
+
+  /** The chats of one project, of none, or those Timon opened by itself, under a heading that folds. */
+  function renderSection(section: RailSection<MissionSummary>, index: number) {
+    const folded = !section.forced && section.startsFolded !== flipped.has(section.key);
+    const label = section.project !== null
+      ? projectName(section.project)
+      : i18n(section.kind === 'automatic' ? 'missionRail.automaticChats' : 'missionRail.noProject');
+    return (
+      <div key={section.key} data-mission-section={section.key} className="contents">
+        <button
+          type="button"
+          aria-expanded={!folded}
+          // The open chat, or one waiting for an answer, is never folded away.
+          disabled={section.forced}
+          onClick={() => setFlipped((prev) => {
+            const next = new Set(prev);
+            if (!next.delete(section.key)) next.add(section.key);
+            return next;
+          })}
+          className={cn(
+            'flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] font-medium text-muted-foreground outline-none transition-colors enabled:hover:bg-muted/60 enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default',
+            index > 0 && 'mt-2',
+          )}
+        >
+          <span className="min-w-0 truncate">{label}</span>
+          {folded && section.working && <WorkingDot />}
+          <span className="tabular-nums text-muted-foreground/70">{section.entries.length}</span>
+          <ChevronDown aria-hidden className={cn('ml-auto size-3 shrink-0 transition-transform', folded && '-rotate-90', section.forced && 'opacity-0')} />
+        </button>
+        {!folded && section.entries.map(renderEntry)}
       </div>
     );
   }
@@ -686,6 +801,22 @@ export function MissionRail({
           onCancel={() => setArchiveAsk(null)}
         />
       )}
+      {/* Which project the list is cut to, and the way to every chat: a filter nobody sees reads as lost chats. */}
+      {boardProject !== null && search.phase === 'idle' && (
+        <div className="flex shrink-0 items-center gap-2 px-3 pt-1 text-[11px] text-muted-foreground" data-mission-project-scope={scopeProject ?? ''}>
+          <span className="min-w-0 flex-1 truncate">
+            {scopeProject !== null ? i18n('missionRail.projectScope', { project: projectName(scopeProject) }) : i18n('missionRail.showAllChats')}
+          </span>
+          <button
+            type="button"
+            data-mission-project-toggle=""
+            onClick={() => setAllChatsFor(scopeProject !== null ? boardProject : null)}
+            className="max-w-[60%] shrink-0 truncate rounded-md bg-foreground/[0.06] px-2 py-0.5 font-medium text-foreground outline-none transition-colors hover:bg-foreground/[0.1] focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {scopeProject !== null ? i18n('missionRail.showAllChats') : i18n('missionRail.showProjectChats', { project: projectName(boardProject) })}
+          </button>
+        </div>
+      )}
       <div className="flex-1 overflow-auto px-1.5 py-1.5">
         {search.phase !== 'idle' ? (
           <MissionSearchResults
@@ -698,28 +829,16 @@ export function MissionRail({
           <div className="px-2 py-3 text-[11.5px] text-muted-foreground/70">
             {archives
               ? i18n(archivedRows === null ? 'missionRail.archivesLoading' : 'missionRail.noArchives')
-              : missions.length === 0
-                ? i18n(loading ? 'missionRail.loading' : 'missionRail.noMissions')
-                : rail.total === 0
-                  ? i18n('missionOrigin.noneByHand')
-                  : i18n('chatPage.noMissionForRole', { role: roleLabel(activeRole) })}
+              : scopeProject !== null && listed.length === 0 && !loading
+                ? i18n('missionRail.noProjectChats')
+                : missions.length === 0
+                  ? i18n(loading ? 'missionRail.loading' : 'missionRail.noMissions')
+                  : rail.total === 0
+                    ? i18n('missionOrigin.noneByHand')
+                    : i18n('chatPage.noMissionForRole', { role: roleLabel(activeRole) })}
           </div>
         ) : (
-          rail.entries.map(({ mission: head, children, context }) => {
-            if (children.length === 0) return renderRow(head);
-            const forced = children.some((c) => c.id === currentMissionId);
-            const folded = !forced && expandSubagents === toggled.has(head.id);
-            const childWorking = children.some((c) => (c.id === currentMissionId ? thinking : c.turn_active));
-            // `contents`: the group draws no box of its own, so a sticky
-            // child is bound by the scrolling list, not by its group's box.
-            // The island is painted by the child rows themselves.
-            return (
-              <div key={head.id} data-mission-group={head.id} className="contents">
-                {renderRow(head, { count: children.length, folded, forced, childWorking: !!childWorking, context })}
-                {!folded && children.map((c, i) => renderRow(c, undefined, { first: i === 0, last: i === children.length - 1 }))}
-              </div>
-            );
-          })
+          sections ? sections.map(renderSection) : rail.entries.map(renderEntry)
         )}
       </div>
     </div>
