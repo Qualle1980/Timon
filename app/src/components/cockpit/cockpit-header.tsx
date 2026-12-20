@@ -18,7 +18,7 @@ import { WorkdayEndControls } from './workday-end-panel';
  * (`lib/board-project.ts`); the bare cockpit returns to the last pick.
  * `?newproject=1` is the "New project" state (the project does not exist yet).
  * The Feierabend control sits next to the project line when configured.
- * The morning briefing overlay opens once a day when today's briefing is unseen.
+ * An unread morning briefing is one line here; the card opens over the board on a click.
  */
 export function CockpitHeader() {
   const params = useSearchParams();
