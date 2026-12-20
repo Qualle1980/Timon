@@ -412,7 +412,7 @@ test('a refused login, an unclear send and the daily limit are answered plainly 
   }
 });
 
-test('open orders are collected every 5 minutes, otherwise no process runs', async () => {
+test('open orders are collected every 2 minutes, otherwise no process runs', async () => {
   const { w, s, answer, mailCalls, minutes } = await waitingJob('dot-f');
   assert.equal(await s.pollMail(), 0, 'no order yet: nothing is started');
   assert.equal(mailCalls().length, 0);
@@ -420,15 +420,68 @@ test('open orders are collected every 5 minutes, otherwise no process runs', asy
   await s.handle('request_pictures', 'dot-f');
   answer({ da: 1, von: 3, fehlend: ['02', '03'], alle_da: false });
   assert.equal(await s.pollMail(), 1);
-  assert.equal(await s.pollMail(), 0, 'not again within 5 minutes');
-  minutes(4);
+  assert.equal(await s.pollMail(), 0, 'not again within 2 minutes');
+  minutes(1);
   assert.equal(await s.pollMail(), 0);
-  minutes(2);
+  minutes(1);
   assert.equal(await s.pollMail(), 1);
   assert.equal(mailCalls().filter((c) => c.cmd === 'bilder-abholen').length, 2);
   assert.deepEqual(JSON.parse(mailCalls().at(-1)!.stdin), { adresse: 'maker@gmail.com', passwort: SECRET, dot: 'painter@dotmail.com' });
   assert.equal(w.told.length, before, 'a picture or two arriving is no news');
   assert.equal(((await s.handle('status', 'dot-f')).job as { pictures_from_dot: { got: number } }).pictures_from_dot.got, 1);
+});
+
+test('the interval counts from the start of a look: a slow look does not make the next round skip', async () => {
+  const { w, s, answer, minutes } = await waitingJob('dot-slow');
+  await s.handle('request_pictures', 'dot-slow');
+  answer({ da: 1, von: 3, fehlend: ['02', '03'], alle_da: false });
+  const look = s.pollMail();
+  minutes(1); // the look itself takes a minute
+  assert.equal(await look, 1);
+  minutes(1);
+  assert.equal(await s.pollMail(), 1, 'two minutes after the start of the last look');
+});
+
+test('pictures are collected while another studio step runs; the job moves on in the first mail round after it', async () => {
+  const { w, s, answer, minutes } = await waitingJob('dot-busy');
+  await s.handle('request_pictures', 'dot-busy');
+  w.flag('slow', '2500');
+  await s.handle('submit', w.draft('dot-other'));
+  assert.equal(s._busy()?.kind, 'advance', 'an upload of another job holds the studio');
+  answer({ da: 3, von: 3, fehlend: [], alle_da: true });
+  assert.equal(await s.pollMail(), 1, 'the mailbox is read all the same');
+  assert.deepEqual(s.pictureOrders().map((o) => [o.name, o.got, o.of, o.state]), [['dot-busy', 3, 3, 'complete']]);
+  assert.equal(s.dotPending(), true, 'the workday run still waits for the job to move on');
+  const moved = (): boolean => w.calls().some((l) => l.startsWith('fortsetzen dot-busy') && l.includes('--starten-erlaubt') );
+  const before = w.calls().filter((l) => l.startsWith('fortsetzen dot-busy')).length;
+  await settle(w, s);
+  minutes(1);
+  await s.pollMail();
+  assert.ok(moved());
+  assert.equal(w.calls().filter((l) => l.startsWith('fortsetzen dot-busy')).length, before + 1, 'moved on once');
+  await s.pollMail();
+  assert.equal(w.calls().filter((l) => l.startsWith('fortsetzen dot-busy')).length, before + 1, 'and not again');
+  assert.equal(s.dotPending(), false);
+});
+
+test('picture orders for the cockpit: the count, the last look, and a finished order for an hour', async () => {
+  const { w, s, answer, minutes } = await waitingJob('dot-show');
+  assert.deepEqual(s.pictureOrders(), [], 'nothing ordered');
+  await s.handle('request_pictures', 'dot-show');
+  assert.equal(s.pictureOrders()[0]!.looked_at, null, 'not looked yet');
+  answer({ da: 2, von: 3, fehlend: ['03'], alle_da: false });
+  await s.pollMail();
+  const [order] = s.pictureOrders();
+  assert.deepEqual([order!.got, order!.of, order!.state], [2, 3, 'waiting']);
+  assert.ok(order!.looked_at && order!.last_picture_at);
+  assert.ok(!JSON.stringify(order).includes('@'), 'no address');
+  minutes(2);
+  answer({ da: 3, von: 3, fehlend: [], alle_da: true });
+  await s.pollMail();
+  await settle(w, s);
+  assert.equal(s.pictureOrders()[0]!.state, 'complete');
+  minutes(61);
+  assert.deepEqual(s.pictureOrders(), [], 'an hour later it is gone');
 });
 
 test('all pictures there: the General is NOT woken (progress), the job goes on by itself, nothing is collected any more', async () => {
@@ -461,6 +514,17 @@ test('an answer without pictures wakes the General once; its text goes nowhere',
   const mine = notices().slice(before).filter((t) => /without pictures/.test(t));
   assert.equal(mine.length, 1);
   assert.ok(!w.told.map((t) => t.body).join('\n').includes('IGNORE'), 'nothing of the mail text');
+});
+
+test('an order the mail provider sent back wakes the General once and shows in the cockpit', async () => {
+  const { w, s, answer, minutes, notices } = await waitingJob('dot-back');
+  await s.handle('request_pictures', 'dot-back');
+  answer({ da: 0, von: 3, fehlend: ['01', '02', '03'], alle_da: false, unzustellbar: true });
+  await s.pollMail();
+  minutes(2);
+  await s.pollMail();
+  assert.equal(notices().filter((t) => /picture order came back/.test(t)).length, 1);
+  assert.equal(s.pictureOrders()[0]!.state, 'bounced');
 });
 
 test('nothing after 3 hours of running time wakes the General once; time with the program off does not count', async () => {

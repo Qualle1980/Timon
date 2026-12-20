@@ -88,6 +88,13 @@
       "allProjects": "All projects",
       "newProject": "New project",
       "projectPicker": "Project shown on this board",
+      "pictures": {
+        "waiting": "Pictures for {name}: {got} of {of} are here · last looked at {time}",
+        "ordered": "Pictures for {name}: ordered, {got} of {of} are here",
+        "complete": "Pictures for {name}: all {of} are here",
+        "bounced": "Pictures for {name}: the order came back undelivered, {got} of {of} are here",
+        "stopped": "Pictures for {name}: no longer collected, {got} of {of} are here"
+      },
       "activity": {
         "idle": "Nothing is running right now",
         "minutes": "{minutes} min",

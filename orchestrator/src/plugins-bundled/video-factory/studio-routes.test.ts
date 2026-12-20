@@ -38,6 +38,7 @@ setMainAgentName('Jarvis');
 const asked: { action: string; ref: unknown; origin?: string | null }[] = [];
 const fakeStudio = {
   handle: async (action: string, ref: unknown, origin?: string | null) => { asked.push({ action, ref, origin }); return { status: 'ok' }; },
+  pictureOrders: () => [{ name: 'film', got: 10, of: 15, state: 'waiting', ordered_at: 1, looked_at: 2, last_picture_at: 2 }],
 } as unknown as import('./studio-jobs.js').Studio;
 
 const app = express();
@@ -133,4 +134,14 @@ test('the ordering conversation comes from the mission token only, never from th
   assert.equal((await post({ action: 'submit', ref: 'x1', origin: 'someone-else' }, { mission: chat })).status, 400);
   await post({ action: 'status', ref: 'lied-1' });
   assert.equal(asked.at(-1)?.origin ?? null, null, 'the daemon token names no conversation');
+});
+
+test('picture orders: refused to an anonymous caller, answered with counts to a caller who may see the studio', async () => {
+  const anonymous = await fetch(`${base}/api/video-factory/picture-orders`);
+  assert.equal(anonymous.status, 401);
+  const ok = await fetch(`${base}/api/video-factory/picture-orders`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(((await ok.json()) as { orders: { got: number; of: number }[] }).orders.map((o) => [o.got, o.of]), [[10, 15]]);
+  const mission = await fetch(`${base}/api/video-factory/picture-orders`, { headers: { 'x-test-mission': 'some-mission' } });
+  assert.equal(mission.status, 403, 'a mission without the permission');
 });

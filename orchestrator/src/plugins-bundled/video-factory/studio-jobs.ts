@@ -36,6 +36,12 @@ export type DotRequest = {
   /** Why no more mail rounds are made for this order (null = still open). */
   closed: null | 'complete' | 'login' | 'expired' | 'failed';
   failures: number;
+  /** When the number of pictures last went up. Absent in files written before this field existed. */
+  lastGotAt?: number | null;
+  /** The mail provider sent the order back: it never reached the Dot. */
+  bounced?: boolean;
+  /** All pictures are there, but the studio was busy: the job is still to be moved on. */
+  moveOn?: boolean;
 };
 
 export type StudioJob = {
@@ -88,8 +94,8 @@ export type StudioDeps = {
 };
 
 const SHORT_MS = 5 * 60_000;
-/** Mail rounds while an order is open. */
-export const MAIL_POLL_MS = 5 * 60_000;
+/** Mail rounds while an order is open, from the start of one look to the start of the next. */
+export const MAIL_POLL_MS = 2 * 60_000;
 /** The General is told once when nothing has come after this much running time. */
 export const DOT_WAIT_MS = 3 * 3600_000;
 /** After this much running time the order is no longer collected (the General was told long before). */
@@ -97,8 +103,10 @@ const DOT_EXPIRE_MS = 48 * 3600_000;
 /** A longer pause between two successful looks (PC off, no network) does not count as waiting time. */
 const DOT_GAP_MS = 20 * 60_000;
 const MAIL_STEP_MS = 4 * 60_000;
-/** After this many failed mail rounds in a row the order is given up on (and the General is told). */
-const DOT_MAX_FAILURES = 12;
+/** After this many failed mail rounds in a row (about an hour) the order is given up on (and the General is told). */
+const DOT_MAX_FAILURES = 30;
+/** How long a finished picture order is still shown in the cockpit. */
+const DOT_SHOW_MS = 60 * 60_000;
 const LONG_MS = 75 * 60_000;
 /** After this many failed resumes in a row a job is given up on (and the General is told). */
 export const MAX_FAILURES = 12;
@@ -107,11 +115,20 @@ export const TELL_FAILURES = 3;
 
 const clip = (text: string, n: number): string => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
+/** One picture order as the cockpit shows it. */
+export type PictureOrder = {
+  name: string; got: number; of: number; state: 'waiting' | 'bounced' | 'complete' | 'login' | 'expired' | 'failed';
+  ordered_at: number; looked_at: number | null; last_picture_at: number | null;
+};
+
 export type StudioReply = Record<string, unknown> & { status: string };
 
 export function createStudio(deps: StudioDeps) {
   let store: Store | null = null;
   let busy: { kind: string; since: number; pid: number | null } | null = null;
+  // The mail has a slot of its own: an upload takes up to 75 minutes, and pictures that arrive meanwhile must not wait
+  // for it. The studio locks per job, so a mail step and a step of another job never touch the same files.
+  let mailBusy = false;
   let disposed = false;
 
   function load(): Store {
@@ -199,6 +216,13 @@ export function createStudio(deps: StudioDeps) {
     };
   }
 
+  /** Takes the mail slot, or null while a mail step runs. */
+  function takeMail(): (() => void) | null {
+    if (mailBusy) return null;
+    mailBusy = true;
+    return () => { mailBusy = false; };
+  }
+
   const busyReply = (): StudioReply => ({ status: 'busy', running: busy?.kind ?? null, minutes: busy ? Math.round((deps.now() - busy.since) / 60_000) : 0,
     hint: 'one studio step runs at a time; try again later' });
 
@@ -208,7 +232,7 @@ export function createStudio(deps: StudioDeps) {
       ...(job.missingPictures.length ? { missing_pictures: job.missingPictures.slice(0, 12) } : {}),
       ...(job.result ? { video: job.result.video, check_ok: job.result.checkOk, problems: job.result.problems.slice(0, 5) } : {}),
       ...(job.lastError ? { error: job.lastError } : {}),
-      ...(job.dot ? { pictures_from_dot: { got: job.dot.got, of: job.dot.of, state: job.dot.closed ?? 'waiting', ordered_minutes_ago: Math.round((deps.now() - job.dot.requestedAt) / 60_000) } } : {}),
+      ...(job.dot ? { pictures_from_dot: { got: job.dot.got, of: job.dot.of, state: job.dot.closed ?? (job.dot.bounced ? 'bounced' : 'waiting'), ordered_minutes_ago: Math.round((deps.now() - job.dot.requestedAt) / 60_000) } } : {}),
       since_minutes: Math.round((deps.now() - job.submittedAt) / 60_000),
     };
   }
@@ -283,6 +307,7 @@ export function createStudio(deps: StudioDeps) {
 
   /** Prepares (once) and moves a job as far as possible; starts the Kaggle run when the job is ready. */
   async function advance(job: StudioJob, s: Extract<StudioDir, { ok: true }>): Promise<void> {
+    if (job.dot?.moveOn) { job.dot.moveOn = false; touch(job); }
     try {
       const known = await run(s, 'status', [job.name], SHORT_MS, 'advance');
       if (known.json?.ok !== true) {
@@ -450,8 +475,12 @@ export function createStudio(deps: StudioDeps) {
 
   const dotOpenJobs = (): StudioJob[] => openJobs().filter((j) => j.dot && j.dot.closed === null);
 
-  /** An order at the Dot is open and the mail link is usable: the end-of-workday run may wait for the pictures. */
+  /**
+   * An order at the Dot is open and the mail link is usable, or its pictures are there and the job is still to be moved
+   * on: the end-of-workday run may wait.
+   */
   function dotPending(): boolean {
+    if (openJobs().some((j) => j.dot?.moveOn)) return true;
     return dotOpenJobs().length > 0 && dotProblem(deps.dotMail()) === null;
   }
 
@@ -470,20 +499,21 @@ export function createStudio(deps: StudioDeps) {
     if (job.phase !== 'open') return { status: 'refused', reason: 'the job is not open' };
     if (job.dot && job.dot.closed !== 'login') return { status: 'already_requested', job: brief(job) };
     if (job.schritt !== 'wartet_auf_bilder') return { status: 'not_waiting_for_pictures', step: job.schritt, hint: 'only a job that waits for start pictures can order them' };
-    const release = take('mail');
-    if (!release) return busyReply();
+    const release = takeMail();
+    if (!release) return { status: 'busy', running: 'mail', hint: 'the mailbox is being read; try again in a minute' };
     try {
       const r = await run(s, 'bilder-anfordern', [job.name], MAIL_STEP_MS, 'mail', loginOf(cfg));
       const j = r.json;
       if (r.spawnError || r.timedOut || !j) return { status: 'failed', reason: r.timedOut ? 'time limit' : 'the studio gave no answer' };
       if (j.ok === true) {
         const now = deps.now();
-        job.dot = { requestedAt: now, lastPollAt: null, lastOkAt: now, liveMs: 0, got: Number(j.da) || 0, of: Number(j.von) || 0, closed: null, failures: 0 };
+        job.dot = { requestedAt: now, lastPollAt: null, lastOkAt: now, liveMs: 0, got: Number(j.da) || 0, of: Number(j.von) || 0, closed: null, failures: 0, lastGotAt: null };
         job.sent = job.sent.filter((k) => !k.startsWith('dot:'));
         touch(job);
         return { status: 'requested', job: brief(job), hint: 'the order is in the mail; the replies are collected every few minutes while the program runs, and you are woken once: all pictures there, the Dot answers without pictures, nothing after 3 hours, or the login refused' };
       }
       const code = String(j.code ?? 'failed');
+      if (code === 'besetzt') return { status: 'busy', running: job.name, hint: 'another step of this job is running; nothing was sent, try again in a minute' };
       if (code === 'anmeldung_abgelehnt') return { status: 'login_refused', hint: 'Gmail refused the login: the person must check DOT_MAIL_FROM and the secret DOT_MAIL_APP_PASSWORD; nothing was sent' };
       if (code === 'unklar_ob_gesendet') return { status: 'unclear', hint: 'a mail may or may not have gone out; it is NOT sent again. Ask the person to look in the Gmail sent folder' };
       if (code === 'tageslimit') return { status: 'daily_limit', hint: 'the daily limit of mails to the Dot is used up' };
@@ -505,7 +535,6 @@ export function createStudio(deps: StudioDeps) {
     if (!d) return;
     const j = r.json;
     const now = deps.now();
-    d.lastPollAt = now;
     const code = typeof j?.code === 'string' ? j.code : '';
     if (r.spawnError || r.timedOut || !j || (j.ok === false && code !== 'anmeldung_abgelehnt' && code !== 'besetzt')) {
       d.failures += 1;
@@ -525,16 +554,23 @@ export function createStudio(deps: StudioDeps) {
     }
     d.failures = 0;
     dotTime(d, now);
-    d.got = Number(j.da) || 0;
+    const got = Number(j.da) || 0;
+    if (got > d.got) d.lastGotAt = now;
+    d.got = got;
     d.of = Number(j.von) || d.of;
     if (j.alle_da === true) {
       d.closed = 'complete';
+      d.moveOn = true;
       // Progress, not news: the job goes on by itself and wakes the General when it is done. The state shows in the
       // job status (`pictures_from_dot.state: complete`).
       touch(job);
       return;
     }
+    d.bounced = j.unzustellbar === true;
     touch(job);
+    if (d.bounced) {
+      notify(job, 'dot:bounced', `STUDIO-JOB ${job.name}: the picture order came back`, `STUDIO-RESULT The mail with the picture order of the studio job "${job.name}" could not be delivered to the Dot (the mail provider sent it back); ${d.got} of ${d.of} pictures are there. Waiting will not help. Tell the person; a likely reason is a mail that is too large.`);
+    }
     if (Number(j.antworten_ohne_bilder) > 0) {
       notify(job, 'dot:no-pictures', `STUDIO-JOB ${job.name}: the Dot answered without pictures`, `STUDIO-RESULT The Dot answered the picture order of the studio job "${job.name}" without a usable picture (${d.got} of ${d.of} are there). The text of the answer is not passed on. Tell the person; they can look at the mailbox.`);
     }
@@ -545,15 +581,36 @@ export function createStudio(deps: StudioDeps) {
   }
 
   /**
+   * Moves the jobs on whose pictures are all there, once each. While another studio step runs they wait for the next
+   * mail round, not for the slow resume round.
+   */
+  async function moveOnWithPictures(): Promise<void> {
+    for (const job of openJobs().filter((j) => j.dot?.moveOn)) {
+      if (disposed) return;
+      const s = studio();
+      if (!s.ok) return;
+      const release = take('advance');
+      if (!release) return;
+      try { await advance(job, s); } finally { release(); }
+    }
+  }
+
+  /**
    * One mail round: collects the replies of every open picture order (read only) and, when all pictures are there,
-   * moves the job on at once. Does nothing (no process) without an open order, while a studio process runs, and during an
-   * end-of-workday run unless that run asks (`force`). Returns how many orders were looked at.
+   * moves the job on at once. Does nothing (no process) without an open order, while the mailbox is being read, and during
+   * an end-of-workday run unless that run asks (`force`). Returns how many orders were looked at.
    */
   async function pollMail(opts: { force?: boolean } = {}): Promise<number> {
     if (disposed) return 0;
-    const jobs = dotOpenJobs();
-    if (jobs.length === 0 || busy) return 0;
     if (!opts.force && deps.workdayHeld()) return 0;
+    const looked = await collectPictures(opts);
+    await moveOnWithPictures();
+    return looked;
+  }
+
+  async function collectPictures(opts: { force?: boolean }): Promise<number> {
+    const jobs = dotOpenJobs();
+    if (jobs.length === 0 || mailBusy) return 0;
     const s = studio();
     if (!s.ok) return 0;
     const cfg = deps.dotMail();
@@ -562,21 +619,29 @@ export function createStudio(deps: StudioDeps) {
     for (const job of jobs) {
       if (job.dot?.closed !== null || disposed) continue;
       if (!opts.force && job.dot.lastPollAt !== null && deps.now() - job.dot.lastPollAt < MAIL_POLL_MS - 10_000) continue;
-      const release = take('mail');
+      const release = takeMail();
       if (!release) break;
+      // Counted from the start of the look: counted from its end, every second round came a moment too early and was skipped.
+      job.dot.lastPollAt = deps.now();
       let r: StudioRun;
       try { r = await run(s, 'bilder-abholen', [job.name], MAIL_STEP_MS, 'mail', loginOf(cfg)); } finally { release(); }
       looked += 1;
       absorbMail(job, r);
-      // No await between taking the slot back and the checks: the end-of-workday run sees the upload at once.
-      if (job.dot?.closed === 'complete' && !disposed) {
-        const advanceSlot = take('advance');
-        if (advanceSlot) {
-          try { await advance(job, s); } finally { advanceSlot(); }
-        }
-      }
     }
     return looked;
+  }
+
+  /** What the cockpit shows of the picture orders: the open ones, and a finished one for an hour. Names and counts only. */
+  function pictureOrders(): PictureOrder[] {
+    const now = deps.now();
+    return load().jobs.flatMap((job) => {
+      const d = job.dot;
+      if (!d || job.phase === 'failed') return [];
+      const recent = d.closed === 'complete' && now - (d.lastGotAt ?? d.lastOkAt) < DOT_SHOW_MS;
+      const stopped = job.phase === 'open' && (d.closed === 'login' || d.closed === 'failed' || d.closed === 'expired');
+      if (d.closed !== null && !recent && !stopped) return [];
+      return [{ name: job.name, got: d.got, of: d.of, state: d.closed ?? (d.bounced ? 'bounced' : 'waiting'), ordered_at: d.requestedAt, looked_at: d.lastPollAt, last_picture_at: d.lastGotAt ?? null }];
+    });
   }
 
   async function handle(action: string, ref: unknown, origin: string | null = null): Promise<StudioReply> {
@@ -595,7 +660,7 @@ export function createStudio(deps: StudioDeps) {
   }
 
   return {
-    handle, tick, flush, load, pollMail, dotPending,
+    handle, tick, flush, load, pollMail, dotPending, pictureOrders,
     /** One look at the open song (Flow Music); starts no browser call without one. */
     songTick: async (): Promise<void> => { await deps.songs?.tick(); },
     openCount: () => openJobs().length,
