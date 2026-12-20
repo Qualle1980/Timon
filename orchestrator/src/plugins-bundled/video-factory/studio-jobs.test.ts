@@ -412,6 +412,25 @@ test('a refused login, an unclear send and the daily limit are answered plainly 
   }
 });
 
+test('what the health list reads: no order, one being collected, one given up, and one given up long ago', async () => {
+  const { w, s, answer, minutes } = await waitingJob('dot-health');
+  assert.deepEqual(s.dotHealth(), { enabled: true, ready: true, lastOkAt: null, stopped: 0 });
+  await s.handle('request_pictures', 'dot-health');
+  const ordered = s.dotHealth().lastOkAt!;
+  answer({ da: 1, von: 3, fehlend: ['02', '03'], alle_da: false });
+  minutes(3);
+  await s.pollMail();
+  assert.ok(s.dotHealth().lastOkAt! >= ordered + 3 * 60_000, 'a look that worked moves it on');
+  w.flag('mail-fail', JSON.stringify({ ok: false, code: 'anmeldung_abgelehnt', fehler: 'refused' }));
+  minutes(3);
+  await s.pollMail();
+  assert.deepEqual([s.dotHealth().stopped, s.dotHealth().lastOkAt], [1, null]);
+  minutes(8 * 24 * 60);
+  assert.equal(s.dotHealth().stopped, 0);
+  w.state.dot = { ...LOGIN, password: null };
+  assert.equal(s.dotHealth().ready, false);
+});
+
 test('open orders are collected every 2 minutes, otherwise no process runs', async () => {
   const { w, s, answer, mailCalls, minutes } = await waitingJob('dot-f');
   assert.equal(await s.pollMail(), 0, 'no order yet: nothing is started');

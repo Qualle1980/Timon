@@ -23,6 +23,19 @@ export type StudioDotHooks = {
   pending: () => boolean;
   /** Collects the mailbox now (and moves the job on when all pictures are there). Never throws. */
   poll: () => Promise<void>;
+  /** For the health list: whether the mailbox is read while an order is open. */
+  health: () => StudioDotHealth;
+};
+
+export type StudioDotHealth = {
+  /** The person switched the mail link on. */
+  enabled: boolean;
+  /** Addresses and password are there. */
+  ready: boolean;
+  /** When the mailbox was last read for an order that is open now; null: none is open. */
+  lastOkAt: number | null;
+  /** Recent orders that are no longer collected because the sign-in or the program failed. */
+  stopped: number;
 };
 
 let dotHooks: StudioDotHooks | null = null;
@@ -33,6 +46,11 @@ export function setStudioDotHooks(hooks: StudioDotHooks | null): void {
 
 export function studioDotPending(): boolean {
   return dotHooks?.pending() ?? false;
+}
+
+/** Null: the video studio is not running. */
+export function studioDotHealth(): StudioDotHealth | null {
+  return dotHooks?.health() ?? null;
 }
 
 export async function studioDotPoll(): Promise<void> {

@@ -54,6 +54,7 @@ export function sharedStudio(): Studio {
     // The end-of-workday run may wait for an open picture order and asks for a collection now and then.
     setStudioDotHooks({
       pending: () => studio.dotPending(),
+      health: () => studio.dotHealth(),
       poll: async () => { try { await studio.pollMail({ force: true }); } catch (error) { console.warn(`[studio] mail round failed: ${(error as Error).message}`); } },
     });
   }
