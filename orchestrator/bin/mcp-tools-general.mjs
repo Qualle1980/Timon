@@ -292,8 +292,6 @@ export const GENERAL_READ_TOOLS = Object.freeze([
   'vault_search',
   // The redacted export of any mission of the General's owner (a GET; the daemon checks the owner).
   'mission_export',
-  // The adverts the job search of the General's owner found (a GET).
-  'job_list',
 ]);
 
 /**
