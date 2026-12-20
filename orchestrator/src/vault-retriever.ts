@@ -25,6 +25,9 @@ import {
   groupOccurs,
   lexicalScore,
   parseNoteMeta,
+  planRelaxed,
+  relaxedCovers,
+  relaxedScore,
 } from './vault-note-meta.js';
 import {
   type IndexCandidate,
@@ -365,7 +368,7 @@ class Retriever implements VaultRetriever {
   private scanResult(q: string, limit: number, opts: VaultSearchOptions | undefined, degraded: boolean): VaultSearchResultV2 {
     const terms = termGroups(q, this.deps.synonyms);
     const notes = this.readCorpus(terms);
-    const won = pickStage(notes, terms);
+    const won = relaxedPick(notes, terms) ?? pickStage(notes, terms);
     return this.finish(q, 'scan', degraded, won.stage, capRows(won.rows), terms, limit, opts);
   }
 
@@ -1288,6 +1291,29 @@ function pickStage(notes: readonly Prepared[], terms: Groups): { stage: MatchSta
     if (rows.length > 0) return { stage, rows: rows.slice() };
   }
   return { stage: null, rows: [] };
+}
+
+/**
+ * The scan's counterpart of the index's relaxed search: a sentence-like query is
+ * ranked by rarity over every note holding most of its informative words, the
+ * way `VaultIndex.query` does. Null leaves the strict stages in charge.
+ */
+function relaxedPick(notes: readonly Prepared[], terms: Groups): { stage: MatchStage | null; rows: Prepared[] } | null {
+  if (mostTermsNeeded(contentGroups(terms).length) === null || notes.length === 0) return null;
+  let total = 0;
+  for (const note of notes) total += note.text?.length ?? 0;
+  const plan = planRelaxed(terms, notes.length, total / notes.length, (words) => {
+    let df = 0;
+    for (const note of notes) if (groupOccurs(note.fields, words, 'substr')) df += 1;
+    return df;
+  });
+  if (!plan) return null;
+  const rows: Prepared[] = [];
+  for (const note of notes) {
+    if (!relaxedCovers(note.fields, plan)) continue;
+    rows.push({ ...note, lex: relaxedScore(note.fields, note.text?.length ?? 0, plan) });
+  }
+  return rows.length > 0 ? { stage: 'most-terms', rows } : null;
 }
 
 function capRows(rows: Prepared[]): Prepared[] {

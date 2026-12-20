@@ -1087,3 +1087,74 @@ function percentile(values: number[], p: number): number {
   const at = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
   return sorted[at] ?? 0;
 }
+
+/**
+ * A vault big enough for word frequencies to mean something: 120 short notes, most of them
+ * holding a common filler word, and one very long note that holds every word of the question.
+ */
+function writeSentenceVault(root: string): void {
+  for (let i = 0; i < 120; i++) {
+    const filler = i % 3 === 0 ? '' : 'kannst ';
+    writeNote(root, `filler/f${i}.md`, `# Filler ${i}\n${filler}note number${i} about topic${i} and widget${i}\n`);
+  }
+  writeNote(root, 'notes/zeppelin-order.md', '# Zeppelin Marmelade Bestellung\nDie Bestellung wird storniert, sobald die Marmelade verbucht ist.\n');
+  const dump = Array.from({ length: 400 }, (_, i) => `Chat ${i}: kannst du die Zeppelin Marmelade Bestellung stornieren? Ja, kannst du.`).join('\n');
+  writeNote(root, 'dump/chat-log.md', `# Chat log\n${dump}\n`);
+}
+
+test('a long note holding every word does not hide the short note a sentence is about', () => {
+  const root = rootDir();
+  writeSentenceVault(root);
+  for (const variant of ['scan', 'index'] as const) {
+    const { retriever } = openRetriever(root, variant);
+    try {
+      const result = retriever.search('Kannst du die Zeppelin Marmelade Bestellung stornieren?');
+      assert.equal(result.hits[0]?.path, 'notes/zeppelin-order.md', `${variant}: ${result.hits.map((h) => h.path).join(', ')}`);
+    } finally {
+      retriever.close();
+    }
+  }
+});
+
+test('a sentence in another word form finds the note, and punctuation does not hide a word', () => {
+  const root = rootDir();
+  writeSentenceVault(root);
+  for (const variant of ['scan', 'index'] as const) {
+    const { retriever } = openRetriever(root, variant);
+    try {
+      // "Bestellungen" and "stornieren?" are not the words the note uses; their stems are.
+      const result = retriever.search('Wie werden Zeppelin Marmelade Bestellungen stornieren?');
+      assert.equal(result.hits[0]?.path, 'notes/zeppelin-order.md', `${variant}: ${result.hits.map((h) => h.path).join(', ')}`);
+    } finally {
+      retriever.close();
+    }
+  }
+});
+
+test('a sentence of words no note holds still finds nothing', () => {
+  const root = rootDir();
+  writeSentenceVault(root);
+  for (const variant of ['scan', 'index'] as const) {
+    const { retriever } = openRetriever(root, variant);
+    try {
+      assert.equal(retriever.search('Xylophon Quarantaene Zebrastreifen Hubschrauberlandeplatz').hits.length, 0);
+    } finally {
+      retriever.close();
+    }
+  }
+});
+
+test('an exact identifier inside a sentence still finds its note first', () => {
+  const root = rootDir();
+  writeSentenceVault(root);
+  writeNote(root, 'notes/err.md', '# Fehler\nDer Code ERR-48213 meldet einen Timeout beim Export.\n');
+  for (const variant of ['scan', 'index'] as const) {
+    const { retriever } = openRetriever(root, variant);
+    try {
+      const result = retriever.search('Was bedeutet der Code ERR-48213 beim Export?');
+      assert.equal(result.hits[0]?.path, 'notes/err.md', `${variant}: ${result.hits.map((h) => h.path).join(', ')}`);
+    } finally {
+      retriever.close();
+    }
+  }
+});
