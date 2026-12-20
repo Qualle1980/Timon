@@ -480,6 +480,9 @@ test('a leftover the adviser finds possibly valuable is handed to the person', a
   assert.equal(result.result!.asked, 1);
   const entry = listOwnScratchLeftovers({}, { context: () => ctxFor(cwd), resolveWorkDir: () => cwd, now }).forgotten[0]!;
   assert.equal(A.leftoverAdviserView(entry, now()), 'ask');
+  const asked = result.result!.askedEntries.filter((e) => e.kind === 'leftover');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0]!.path, entry.path, 'the real absolute path travels with the question, never a guess from the name');
 });
 
 test('the adviser reads one list and reviews all its batches, protecting registered project files', async () => {

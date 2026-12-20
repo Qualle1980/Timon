@@ -104,3 +104,31 @@ test('collectWorkdayBriefing returns null when there is no finished run in range
   assert.equal(workday, null);
   assert.equal(toDelete, null);
 });
+
+test('the path of a leftover the adviser asked about survives the stored run and reaches the to_delete item', () => {
+  const path = process.platform === 'win32' ? 'D:\\w\\cache\\tmp\\keep-me.csv' : '/w/cache/tmp/keep-me.csv';
+  const run = createWorkdayRun({ probe: true, startedAt: new Date('2026-12-19T18:00:00').toISOString(), deadlineAt: new Date('2026-12-19T20:00:00').toISOString() });
+  const step = run.steps.find((x) => x.id === 'adviser')!;
+  step.state = 'done';
+  step.detail = 'leftovers decided';
+  step.startedAt = run.startedAt;
+  step.endedAt = '2026-12-19T18:30:00.000Z';
+  step.result = {
+    adviser: {
+      rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
+      leftovers: { trashed: 0, left: 0, asked: 1, unchecked: 0 },
+      ideas: { dropped: 0, kept: 0 },
+      asked: 1,
+      waitingRules: 0,
+      entries: [],
+      askedEntries: [{ kind: 'leftover', decision: 'ask', label: 'keep-me.csv', reason: 'maybe theirs', labelDe: 'keep-me.csv', reasonDe: 'Koennte dir gehoeren.', path }],
+    },
+  };
+  run.state = 'ready';
+  run.endedAt = '2026-12-19T18:40:00.000Z';
+  saveWorkdayRun(run);
+  const { toDelete } = collectWorkdayBriefing(Date.parse('2026-12-19T00:00:00Z'));
+  const item = toDelete?.structuredItems.find((i) => i.type === 'workday_to_delete');
+  assert.ok(item && item.type === 'workday_to_delete');
+  assert.equal(item.path, path);
+});

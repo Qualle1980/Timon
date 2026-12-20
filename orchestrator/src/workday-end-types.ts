@@ -85,6 +85,8 @@ export type AdviserStepEntry = {
   labelDe?: string | undefined;
   reasonDe?: string | undefined;
   proposalId?: number;
+  /** Absolute path of an asked leftover; the morning card moves exactly this entry. */
+  path?: string;
 };
 
 export type AdviserStepSummary = {

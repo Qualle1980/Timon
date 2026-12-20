@@ -172,7 +172,7 @@
         "unsaved": "Noch nicht gesichert",
         "news": "Nützliche Neuerungen",
         "workday": "Feierabend",
-        "toDelete": "Sollte gelöscht werden"
+        "toDelete": "Soll das weg?"
       },
       "line": {
         "missionStatus": "{count} {status}",
@@ -237,8 +237,16 @@
         "seen": "Gelesen",
         "remove": "Aus der Liste entfernen",
         "trashOk": "OK — in den Papierkorb",
-        "trashNoPath": "Diese Einträge haben noch keinen Pfad; öffne „Braucht dich“ oder warte auf den nächsten Feierabend-Lauf.",
-        "trashFailed": "Die Reste konnten nicht in den Papierkorb verschoben werden."
+        "trashNoPath": "Kein Speicherort gemerkt, von hier nicht verschiebbar.",
+        "trashFailed": "Die Reste konnten nicht in den Papierkorb verschoben werden.",
+        "trashDone": "{count, plural, one {# Eintrag liegt jetzt im Papierkorb.} other {# Einträge liegen jetzt im Papierkorb.}}",
+        "trashPartial": "{moved, plural, =0 {Nichts verschoben} one {# Eintrag verschoben} other {# Einträge verschoben}}, {failed, plural, one {# blieb} other {# blieben}} stehen. Der Grund steht an der Zeile.",
+        "trashRow": {
+          "refused": "Nicht verschoben, abgelehnt: {detail}",
+          "failed": "Nicht verschoben, fehlgeschlagen: {detail}",
+          "changed": "Nicht verschoben, hat sich seit dem Abend geändert: {detail}",
+          "unknown": "Nicht verschoben, keine Antwort für diesen Eintrag."
+        }
       },
       "archive": {
         "title": "Briefings",

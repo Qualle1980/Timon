@@ -12,12 +12,12 @@ import { Button } from '@/components/ui/button';
 import {
   MORNING_SECTION_KEYS,
   toDeleteItems,
-  trashPathsOf,
   type ArchiveBriefing,
   type BriefingStructuredItem,
 } from '@/lib/briefing';
 import { sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
 import { briefingSpokenSummary } from '@/lib/briefing-spoken';
+import { applyTrashResults, trashablePath, type TrashProblem } from '@/lib/briefing-trash';
 import { t } from '@/lib/i18n';
 import { useBriefingSpeech } from '@/lib/use-briefing-speech';
 
@@ -27,27 +27,46 @@ type UnseenReply = { enabled: boolean; briefing: ArchiveBriefing | null };
 
 function DeleteRow({
   item,
+  path,
   selected,
+  problem,
   onToggle,
 }: {
   item: Extract<BriefingStructuredItem, { type: 'workday_to_delete' }>;
+  /** The stored real path; null when the item has none, then it cannot be moved from here. */
+  path: string | null;
   selected: boolean;
+  problem: TrashProblem | undefined;
   onToggle: () => void;
 }): ReactElement {
   const name = item.labelDe || item.name;
   const reason = item.reasonDe || item.reason;
   return (
-    <label className="flex cursor-pointer items-start gap-2 rounded-xl bg-card/80 px-3 py-2">
+    <label
+      className={`flex items-start gap-2 rounded-xl bg-card/80 px-3 py-2 ${path ? 'cursor-pointer' : 'opacity-80'}`}
+      data-testid="briefing-delete-row"
+    >
       <input
         type="checkbox"
         className="mt-1 size-4 accent-primary"
-        checked={selected}
+        checked={path !== null && selected}
+        disabled={path === null}
         onChange={onToggle}
         data-testid="briefing-delete-item"
       />
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold">{name}</span>
         {reason ? <span className="block text-xs text-muted-foreground">{reason}</span> : null}
+        {path === null ? (
+          <span className="block text-xs text-muted-foreground" data-testid="briefing-delete-nopath">
+            {t('cockpit.briefing.morning.trashNoPath')}
+          </span>
+        ) : null}
+        {problem ? (
+          <span className="block text-xs text-destructive" role="alert" data-testid="briefing-delete-problem">
+            {t(`cockpit.briefing.morning.trashRow.${problem.kind}`, { detail: problem.detail })}
+          </span>
+        ) : null}
       </span>
     </label>
   );
@@ -72,14 +91,24 @@ function LineView({ line }: { line: BriefingLine }): ReactElement {
 export function MorningBriefingCard(): ReactElement | null {
   const [row, setRow] = useState<ArchiveBriefing | null>(null);
   const [busy, setBusy] = useState(false);
-  const [trashError, setTrashError] = useState<string | null>(null);
-  const deleteItems = useMemo(() => (row ? toDeleteItems(row.briefing) : []), [row]);
+  // Shown in the fixed footer, so it is seen without scrolling the list.
+  const [trashStatus, setTrashStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const allDeleteItems = useMemo(() => (row ? toDeleteItems(row.briefing) : []), [row]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [moved, setMoved] = useState<Set<string>>(() => new Set());
+  const [problems, setProblems] = useState<Record<string, TrashProblem>>({});
+  const deleteItems = useMemo(
+    () => allDeleteItems.filter((i) => !moved.has(trashablePath(i) ?? '')),
+    [allDeleteItems, moved],
+  );
 
+  // These are questions of the adviser ("might belong to you"), not a verdict:
+  // nothing is ticked until the person ticks it.
   useEffect(() => {
-    const paths = trashPathsOf(deleteItems);
-    setSelected(new Set(paths.length > 0 ? paths : deleteItems.map((i) => i.name)));
-  }, [deleteItems]);
+    setSelected(new Set());
+    setMoved(new Set());
+    setProblems({});
+  }, [allDeleteItems]);
 
   const load = useCallback(async () => {
     try {
@@ -155,13 +184,10 @@ export function MorningBriefingCard(): ReactElement | null {
   }
 
   async function trashSelected(): Promise<void> {
-    const paths = [...selected].filter((p) => p.includes('\\') || p.includes('/'));
-    if (paths.length === 0) {
-      setTrashError(t('cockpit.briefing.morning.trashNoPath'));
-      return;
-    }
+    const paths = [...selected];
+    if (paths.length === 0) return;
     setBusy(true);
-    setTrashError(null);
+    setTrashStatus(null);
     try {
       const res = await fetch('/api/ui/own-scratch-leftovers/trash', {
         method: 'POST',
@@ -169,12 +195,28 @@ export function MorningBriefingCard(): ReactElement | null {
         body: JSON.stringify({ paths }),
       });
       if (!res.ok) {
-        setTrashError(t('cockpit.briefing.morning.trashFailed'));
+        setTrashStatus({ kind: 'error', text: t('cockpit.briefing.morning.trashFailed') });
         return;
       }
-      setSelected(new Set());
+      const outcome = applyTrashResults(paths, await res.json().catch(() => null));
+      setMoved((prev) => new Set([...prev, ...outcome.moved]));
+      setProblems((prev) => {
+        const next = { ...prev };
+        for (const p of paths) delete next[p];
+        return { ...next, ...outcome.problems };
+      });
+      setSelected((prev) => new Set([...prev].filter((p) => outcome.problems[p])));
+      const failed = Object.keys(outcome.problems).length;
+      if (failed === 0) {
+        setTrashStatus({ kind: 'ok', text: t('cockpit.briefing.morning.trashDone', { count: outcome.moved.length }) });
+      } else {
+        setTrashStatus({
+          kind: 'error',
+          text: t('cockpit.briefing.morning.trashPartial', { moved: outcome.moved.length, failed }),
+        });
+      }
     } catch {
-      setTrashError(t('cockpit.briefing.morning.trashFailed'));
+      setTrashStatus({ kind: 'error', text: t('cockpit.briefing.morning.trashFailed') });
     } finally {
       setBusy(false);
     }
@@ -214,17 +256,20 @@ export function MorningBriefingCard(): ReactElement | null {
             <h3 className="mb-2 text-sm font-semibold">{t('cockpit.briefing.section.toDelete')}</h3>
             <div className="space-y-2">
               {deleteItems.map((item) => {
-                const key = item.path || item.name;
+                const path = trashablePath(item);
                 return (
                   <DeleteRow
-                    key={key}
+                    key={path ?? `name:${item.name}`}
                     item={item}
-                    selected={selected.has(key)}
+                    path={path}
+                    selected={path !== null && selected.has(path)}
+                    problem={path !== null ? problems[path] : undefined}
                     onToggle={() => {
+                      if (path === null) return;
                       setSelected((prev) => {
                         const next = new Set(prev);
-                        if (next.has(key)) next.delete(key);
-                        else next.add(key);
+                        if (next.has(path)) next.delete(path);
+                        else next.add(path);
                         return next;
                       });
                     }}
@@ -243,10 +288,19 @@ export function MorningBriefingCard(): ReactElement | null {
                 {t('cockpit.briefing.morning.trashOk')}
               </Button>
             </div>
-            {trashError ? <p className="mt-2 text-sm text-destructive" role="alert">{trashError}</p> : null}
           </section>
         ) : null}
       </div>
+
+      {trashStatus ? (
+        <p
+          className={`mt-3 shrink-0 rounded-xl px-3 py-2 text-sm ${trashStatus.kind === 'ok' ? 'bg-primary/10 text-foreground' : 'bg-destructive/10 text-destructive'}`}
+          role={trashStatus.kind === 'ok' ? 'status' : 'alert'}
+          data-testid="briefing-trash-status"
+        >
+          {trashStatus.text}
+        </p>
+      ) : null}
 
       <div className="mt-4 flex shrink-0 flex-wrap gap-2">
         {speech.supported ? (
