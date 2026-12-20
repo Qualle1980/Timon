@@ -50,7 +50,10 @@ test('a healthy install: eight checks, the beat first, green', async () => {
   assert.equal(engine.latest(), a);
 });
 
-test('a check that throws or hangs is unknown, holds up nothing, and is not asked again while it hangs', async () => {
+test('a check that throws or hangs is unknown, holds up nothing, and is not asked again while it hangs', async (t) => {
+  // The engine's time limit does not keep the process alive, and here nothing else does.
+  const alive = setInterval(() => undefined, 1_000);
+  t.after(() => clearInterval(alive));
   let asked = 0;
   const engine = createHealthEngine(deps({
     limitMs: 50, disk: () => { asked += 1; return new Promise(() => undefined); },
