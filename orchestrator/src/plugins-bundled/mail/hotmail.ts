@@ -58,10 +58,10 @@ function session(child: ReturnType<typeof startChild>, deadline: number) {
   let total = 0;
   let next = 1;
   const waiting = new Map<number | string, { ok: (value: unknown) => void; fail: (error: Failure) => void }>();
-  child.proc.stdout.on('data', (chunk: Buffer) => {
+  child.proc.stdout.on('data', (chunk: string) => {
     total += chunk.length;
     if (total > OUT_CAP) { for (const w of waiting.values()) w.fail(new Failure('protocol')); waiting.clear(); child.stop(); return; }
-    buffer += chunk.toString('utf8');
+    buffer += chunk;
     let at: number;
     while ((at = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, at).trim();
@@ -141,7 +141,7 @@ export async function readHotmail(options: HotmailOptions): Promise<FetchResult>
     const login = tools.find((t) => t.name === 'verify-login');
     const folder = tools.find((t) => t.name === 'list-mail-folder-messages');
     const props = folder?.inputSchema?.properties ?? {};
-    if (!login || !folder || !('mailFolderId' in props) || !('$select' in props) || !('$top' in props)) return { ok: false, problem: 'unexpected_server' };
+    if (!login || !folder || !('mailFolderId' in props) || !('select' in props) || !('top' in props)) return { ok: false, problem: 'unexpected_server' };
 
     const status = Login.safeParse(safeJson(textOf(await rpc.request('tools/call', { name: 'verify-login', arguments: {} })).text));
     if (!status.success) return { ok: false, problem: 'protocol' };
@@ -151,8 +151,8 @@ export async function readHotmail(options: HotmailOptions): Promise<FetchResult>
     const ask = async (select: string[]) => textOf(await rpc.request('tools/call', {
       name: 'list-mail-folder-messages',
       arguments: {
-        mailFolderId: 'inbox', $top: options.limit, $select: select,
-        $filter: `receivedDateTime ge ${since}`, $orderby: ['receivedDateTime desc'],
+        mailFolderId: 'inbox', top: options.limit, select,
+        filter: `receivedDateTime ge ${since}`, orderby: ['receivedDateTime desc'],
       },
     }));
     const base = ['id', 'subject', 'from', 'receivedDateTime', 'bodyPreview'];

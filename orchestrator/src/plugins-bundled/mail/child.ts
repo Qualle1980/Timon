@@ -32,6 +32,8 @@ export function startChild(command: string, args: string[], options: { cwd?: str
   proc.stdin.on('error', () => undefined);
   proc.stdout.on('error', () => undefined);
   proc.stderr.on('error', () => undefined);
+  // Decoded as a stream: a letter of several bytes may arrive split over two chunks.
+  proc.stdout.setEncoding('utf8');
   let stopped = false;
   return {
     proc,

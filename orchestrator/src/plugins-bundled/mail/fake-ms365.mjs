@@ -17,14 +17,14 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (mode === 'hang' && msg.method === 'tools/list') return;
   if (msg.method === 'initialize') reply(msg.id, { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '0' } });
   else if (msg.method === 'tools/list') {
-    const folderProps = mode === 'old_schema' ? { top: {} } : { mailFolderId: {}, $top: {}, $select: {}, $filter: {}, $orderby: {} };
+    const folderProps = mode === 'old_schema' ? { top: {} } : { mailFolderId: {}, top: {}, select: {}, filter: {}, orderby: {} };
     reply(msg.id, { tools: [{ name: 'verify-login', inputSchema: { type: 'object', properties: {} } }, { name: 'list-mail-folder-messages', inputSchema: { type: 'object', properties: folderProps } }] });
   } else if (msg.method === 'tools/call') {
     const { name, arguments: args } = msg.params;
     if (name === 'verify-login') reply(msg.id, text(mode === 'signed_out' ? { success: false, message: 'Not logged in' } : { success: true, message: 'Login successful' }));
     else if (name === 'list-mail-folder-messages') {
-      if (mode === 'headers_fail' && args.$select.includes('internetMessageHeaders')) { reply(msg.id, text({ error: 'bad select' }, true)); return; }
-      const withHeaders = args.$select.includes('internetMessageHeaders');
+      if (mode === 'headers_fail' && args.select.includes('internetMessageHeaders')) { reply(msg.id, text({ error: 'bad select' }, true)); return; }
+      const withHeaders = args.select.includes('internetMessageHeaders');
       reply(msg.id, text({ value: mails.map((m) => (withHeaders ? m : { ...m, internetMessageHeaders: undefined })) }));
     } else reply(msg.id, text({ error: 'unknown tool' }, true));
   }

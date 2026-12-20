@@ -36,7 +36,7 @@ function attempt(python: string, request: ImapRequest, limitMs: number, program:
     const finish = (value: Attempt): void => { if (settled) return; settled = true; clearTimeout(timer); child.stop(); done(value); };
     const timer = setTimeout(() => finish({ kind: 'answer', result: { ok: false, problem: 'timeout' } }), limitMs);
     timer.unref();
-    child.proc.stdout.on('data', (chunk: Buffer) => { if (out.length < OUT_CAP) out += chunk.toString('utf8'); else outFull = true; });
+    child.proc.stdout.on('data', (chunk: string) => { if (out.length < OUT_CAP) out += chunk; else outFull = true; });
     child.proc.on('error', () => finish({ kind: 'no_program' }));
     child.proc.on('close', () => {
       let parsed: z.infer<typeof Answer> | null = null;
