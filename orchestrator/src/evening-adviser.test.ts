@@ -528,6 +528,29 @@ test('weak ideas may be dropped, the rest kept; an idea is never adopted or star
   assert.equal(A.parseIdeaAnswer('{"decisions":[{"id":"d1","decision":"adopt"}]}'), null);
 });
 
+test('an idea nobody chose within a week leaves the queue, unasked and not deleted; newer, chosen, put off and owned ones stay', async () => {
+  const idea = (title: string, days: number, owner: string | null = null): number => {
+    const id = dbApi.insertDreamProposal({ kind: 'improve', project: 'shop', title, body: 'b', ownerUserId: owner });
+    db.prepare(`UPDATE dream_proposals SET created_at = ? WHERE id = ?`).run(now() - days * DAY, id);
+    return id;
+  };
+  const old = idea('Old idea', A.IDEA_KEPT_DAYS + 1);
+  const fresh = idea('Fresh idea', A.IDEA_KEPT_DAYS - 1);
+  const chosen = idea('Chosen idea', 30);
+  dbApi.decideDream(chosen, 'accepted');
+  const later = idea('Later idea', 30);
+  dbApi.decideDream(later, 'snoozed', now() - DAY);
+  const owned = idea('Someone else\'s idea', 30, 'user-2');
+  const { asked, result } = await evening(() => 'keep');
+  assert.equal(dbApi.getDreamProposal(old)!.status, 'rejected', 'the row stays, in the refused list');
+  assert.deepEqual([fresh, chosen, later, owned].map((id) => dbApi.getDreamProposal(id)!.status), ['pending', 'accepted', 'snoozed', 'pending']);
+  assert.equal(result.result!.ideas.dropped, 1);
+  assert.ok(asked.every((a) => !a.message.includes(`[d${old}]`)), 'the model is not asked about it');
+  const row = db.prepare(`SELECT reason, reason_de FROM adviser_decisions WHERE kind = 'idea' AND subject = ?`).get(String(old)) as { reason: string; reason_de: string };
+  assert.match(row.reason, /not chosen within 7 days/);
+  assert.match(row.reason_de, /7 Tagen/);
+});
+
 /* ---------------- the step ---------------- */
 
 test('nothing waiting is a skipped step, and every decision is on record with its time and model', async () => {

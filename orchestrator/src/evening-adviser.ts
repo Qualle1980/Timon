@@ -16,7 +16,8 @@
  *     forgotten, i.e. under the very rules `path_delete` has. Each entry is looked at again right
  *     before it moves, then moved to the Recycle Bin by `carryOut` (never deleted for good), and
  *     the disk must show it gone. The model never names a path: it answers for an id of this run.
- *  3. ideas of the dreaming (`dream_proposals`): drop or keep. It never adopts or starts one.
+ *  3. ideas of the dreaming (`dream_proposals`): drop or keep. It never adopts or starts one. An idea
+ *     nobody chose within `IDEA_KEPT_DAYS` is refused without asking the model; its row stays.
  *
  * What no answer can change: the text of a rule, a path, a person's own words, the number of new core
  * rules a day, a rule the person took back, a decision on anything delicate. An invalid answer, an
@@ -37,6 +38,7 @@ import { listOwnScratchLeftovers, RECENT_MAX_MS, type OwnScratchEntry, type OwnS
 import { compareKey, inspectPath, isWithin, pathApiFor } from './path-delete-rules.js';
 import { listProjects } from './projects.js';
 import { loadConfig } from './agent.js';
+import { closeDreamsCardIfDone } from './dreaming.js';
 import { directiveShaped } from './playbook.js';
 import { redactText } from './secrets/redact.js';
 import { settingBool, settingInt, settingStr } from './settings.js';
@@ -50,6 +52,8 @@ export const CORE_RULES_PER_DAY = 3;
 export const RULE_BATCH_MAX = 40;
 export const LEFTOVER_BATCH_MAX = 60;
 export const IDEA_BATCH_MAX = 30;
+/** An idea still waiting after this many days was passed over: it leaves the queue. */
+export const IDEA_KEPT_DAYS = 7;
 /** Questions a day at most, whatever waits: the batches are the units. */
 export const CALLS_PER_DAY = 12;
 
@@ -894,8 +898,28 @@ function ideaQuestion(waiting: readonly DreamProposalRow[], earlier: readonly st
   ].join('\n');
 }
 
+const LAPSED_REASON = `not chosen within ${IDEA_KEPT_DAYS} days`;
+const LAPSED_REASON_DE = `In ${IDEA_KEPT_DAYS} Tagen nicht ausgew\u00e4hlt.`;
+
+/** Refuses the ideas that waited too long. One the person put off (`snoozed`) was chosen for later and stays. */
+function lapseIdeas(ctx: RunCtx): void {
+  const oldest = ctx.deps.now() - IDEA_KEPT_DAYS * 86_400_000;
+  for (const d of dbApi.listDreamProposals({ status: 'pending', limit: 1000 })) {
+    if ((d.owner_user_id ?? null) !== null || d.created_at >= oldest) continue;
+    if (ctx.hooks.stopped()) return;
+    dbApi.decideDream(d.id, 'rejected');
+    const label = oneLine(d.title, 160);
+    record(ctx, 'idea', String(d.id), 'drop', LAPSED_REASON, { label, reasonDe: LAPSED_REASON_DE });
+    ctx.result.ideas.dropped += 1;
+    note(ctx, { kind: 'idea', decision: 'drop', label, reason: LAPSED_REASON, reasonDe: LAPSED_REASON_DE });
+  }
+  // Nothing left to review: the note that points at the queue is done with.
+  closeDreamsCardIfDone();
+}
+
 async function reviewIdeas(ctx: RunCtx): Promise<void> {
   const subjectOf = (d: DreamProposalRow): string => String(d.id);
+  lapseIdeas(ctx);
   const waiting = dbApi.listDreamProposals({ status: 'pending', limit: 200 })
     .filter((d) => (d.owner_user_id ?? null) === null)
     .filter((d) => scanForSecrets(`${d.title}\n${d.body}`).length === 0)
