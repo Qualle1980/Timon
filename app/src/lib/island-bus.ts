@@ -164,6 +164,9 @@ function subscribe(listener: () => void): () => void {
 const read = () => snapshot;
 const readServer = () => EMPTY;
 
+/** The workspace on screen right now, for a gesture outside a render. */
+export const readIslandBus = read;
+
 export function useIslandBus(): IslandBusSnapshot {
   return useSyncExternalStore(subscribe, read, readServer);
 }

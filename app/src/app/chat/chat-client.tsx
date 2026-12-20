@@ -111,6 +111,11 @@ import { scriptChangedOf, scriptPreviewsOf, type ScriptPreview } from '@/lib/scr
 import { ScriptChangedNotice, ScriptPreviewList } from '@/components/chat/script-preview-list';
 import { scopeOfView, type TerminalScope } from '@/lib/terminal-web';
 import { CommandRequestCard } from '@/components/chat/command-request-card';
+import { BrowserHandoffCard } from '@/components/chat/browser-handoff-card';
+import {
+  applyBrowserHandoffResolution, BROWSER_HANDOFF_EVENT, BROWSER_HANDOFF_RESOLVED_EVENT, parseBrowserHandoff, parseBrowserHandoffResolution,
+  type BrowserHandoffView,
+} from '@/lib/browser-handoffs';
 import { ChatSecretRequestSlot } from '@/components/chat/secret-request-card';
 import {
   applySecretRequestResolution,
@@ -527,7 +532,7 @@ type CommittedChat = {
 
 type Msg = {
   id: string;
-  role: 'user' | 'agent' | 'permission' | 'command' | 'proposal' | 'notice' | 'avatar' | 'ui' | 'secret' | 'fence';
+  role: 'user' | 'agent' | 'permission' | 'command' | 'proposal' | 'notice' | 'avatar' | 'ui' | 'secret' | 'handoff' | 'fence';
   tag?: 'mission' | 'routine';
   /** Set when the `user` turn was injected by an agent or the daemon: the
    *  bubble then shows that sender, on the agent side, not "you". */
@@ -619,6 +624,8 @@ type Msg = {
   uiDocument?: UiDocumentBlock;
   /** A secret the agent asks the user for (role === 'secret'). Never a value. */
   secretRequest?: SecretRequestView;
+  /** The agent needs the person in its browser (role === 'handoff'). */
+  handoff?: BrowserHandoffView;
   /** A path the mission fence refused, with a folder the daemon offers to open (role === 'fence'). */
   fenceGrant?: FenceGrantView;
   /** The picture the main agent asks for in its setup conversation (role === 'avatar'). */
@@ -3505,7 +3512,7 @@ export function ChatClient({
     if (!target) return;
     // A card older than the mounted window has no node to scroll to yet:
     // widen the window first, this effect runs again once it is mounted.
-    const index = messages.findIndex((m) => m.perm?.request_id === target || m.cmd?.id === target || m.proposal?.id === target || m.secretRequest?.id === target || m.fenceGrant?.id === target);
+    const index = messages.findIndex((m) => m.perm?.request_id === target || m.cmd?.id === target || m.proposal?.id === target || m.secretRequest?.id === target || m.handoff?.id === target || m.fenceGrant?.id === target);
     // Older than the loaded history: read back until it is in, page by page
     // (each page lands in `messages`, which runs this effect again).
     if (index < 0 && hasOlderHistory) {
@@ -4472,6 +4479,23 @@ export function ChatClient({
       const resolution = parseSecretRequestResolution(payload);
       if (!resolution) return;
       setMessages((m) => m.map((x) => (x.secretRequest?.id === resolution.id ? { ...x, secretRequest: applySecretRequestResolution(x.secretRequest, resolution) } : x)));
+      refreshRailLive();
+      return;
+    }
+    // The agent asks the person into its browser (`browser_handoff`).
+    if (meta.type === BROWSER_HANDOFF_EVENT) {
+      const handoff = parseBrowserHandoff(payload);
+      if (!handoff) return;
+      setMessages((m) => (m.some((x) => x.handoff?.id === handoff.id)
+        ? m
+        : [...m, { id: 'handoff:' + handoff.id, role: 'handoff', t: fmtTimeAt(meta.timestamp), content: '', handoff }]));
+      refreshRailLive();
+      return;
+    }
+    if (meta.type === BROWSER_HANDOFF_RESOLVED_EVENT) {
+      const resolution = parseBrowserHandoffResolution(payload);
+      if (!resolution) return;
+      setMessages((m) => m.map((x) => (x.handoff?.id === resolution.id ? { ...x, handoff: applyBrowserHandoffResolution(x.handoff, resolution) } : x)));
       refreshRailLive();
       return;
     }
@@ -6930,7 +6954,7 @@ export function ChatClient({
                   agentName={agent.name}
                   accent={accentColor}
                   highlighted={Boolean(
-                    highlightedPermId && (m.perm?.request_id ?? m.cmd?.id ?? m.proposal?.id ?? m.secretRequest?.id ?? m.fenceGrant?.id) === highlightedPermId,
+                    highlightedPermId && (m.perm?.request_id ?? m.cmd?.id ?? m.proposal?.id ?? m.secretRequest?.id ?? m.handoff?.id ?? m.fenceGrant?.id) === highlightedPermId,
                   )}
                   terminalScope={terminalScope}
                   iconUrl={avatarIconUrl}
@@ -7841,6 +7865,22 @@ function MessageBody({
         {compact ? null : <BubbleAvatar color={accent} iconUrl={iconUrl} fallback={iconFallback} roleKey={roleKey} agent={agentName} />}
         <div className="flex min-w-0 flex-col gap-1">
           <ChatSecretRequestSlot request={msg.secretRequest} highlighted={highlighted} />
+          <span className="text-[10.5px] tabular-nums text-muted-foreground/60">{msg.t}</span>
+        </div>
+      </div>
+    );
+  }
+  if (msg.role === 'handoff' && msg.handoff) {
+    return (
+      <div
+        // Same columns as the bubbles above and below, avatar gutter included.
+        className={cn('grid w-full min-w-0 grid-cols-1 items-start gap-3 scroll-mt-24', !compact && 'sm:grid-cols-[34px_minmax(0,1fr)_34px]')}
+        // The deep-link of a notification looks for this attribute, as for a permission card.
+        data-perm-id={msg.handoff.id}
+      >
+        {compact ? null : <BubbleAvatar color={accent} iconUrl={iconUrl} fallback={iconFallback} roleKey={roleKey} agent={agentName} />}
+        <div className="flex min-w-0 flex-col gap-1">
+          <BrowserHandoffCard handoff={msg.handoff} highlighted={highlighted} />
           <span className="text-[10.5px] tabular-nums text-muted-foreground/60">{msg.t}</span>
         </div>
       </div>

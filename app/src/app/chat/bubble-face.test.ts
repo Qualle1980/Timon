@@ -13,6 +13,7 @@ test('the card that waits is the live bubble, wherever it sits', () => {
   const card: BubbleMsg = { id: 'q', role: 'permission', perm: { state: 'pending' } };
   assert.equal(liveBubbleOf([agent('a1'), card, agent('a2'), user('u1')], true), 'q', 'over the bubble being written too');
   assert.equal(isPendingCard({ id: 's', role: 'secret', secretRequest: { status: 'pending' } }), true);
+  assert.equal(isPendingCard({ id: 'h', role: 'handoff', handoff: { status: 'pending' } }), true);
   assert.equal(isPendingCard({ id: 'p', role: 'permission', perm: { state: 'allowed' } }), false, 'an answered card waits no more');
 });
 

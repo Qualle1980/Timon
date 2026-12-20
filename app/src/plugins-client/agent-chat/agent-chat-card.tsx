@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import dynamic from 'next/dynamic';
+import { usePathname } from 'next/navigation';
 import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
 import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
@@ -13,6 +14,7 @@ import {
   BOARD_VIEW, boardFocus, boardIsNew, newProjectChatIsBlank, readBoardFocus, readBoardNewProjectBase, useBoardScope, writeBoardNewProjectBase,
 } from '@/lib/board-project';
 import { fetchLatestMission } from '@/lib/latest-mission';
+import { usePublishedConversation } from '@/lib/browser-panel-bus';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -212,6 +214,11 @@ export function AgentChatCard({
   // (New project, another project's chat) the chat shown before is no longer the one on screen.
   const chatKey = `${agent}:${blank.turn}`;
   const [onScreen, setOnScreen] = useState<{ key: string; missionId: string | null } | null>(null);
+  // The browser button of the cockpit opens the browser of this conversation. One card speaks: the
+  // General's. The chat page publishes its own.
+  const pathname = usePathname();
+  usePublishedConversation(isMainCard && !held && pathname !== '/chat' && !pathname?.startsWith('/chat/')
+    ? { agent, missionId: onScreen?.key === chatKey ? onScreen.missionId : null } : null);
   useEffect(() => {
     if (!isMainCard) return;
     const open = (project: string | null) => {

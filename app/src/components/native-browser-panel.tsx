@@ -5,6 +5,7 @@ import { AlertTriangle, AppWindow, ArrowLeft, ArrowRight, ClipboardPaste, Copy, 
 import { useWorkspaceLayout } from '@/components/workspace-layout-provider';
 import { useChatConversation } from '@/lib/browser-panel-bus';
 import { DESKTOP_RES } from '@/lib/browser-display';
+import { onBrowserHandoffChanged } from '@/lib/browser-handoffs';
 import { desktopBridge } from '@/lib/desktop';
 import { activeMachineId } from '@/lib/machines/machine-storage';
 import { LOCAL_MACHINE_ID } from '@/lib/machines/machine-id';
@@ -17,6 +18,7 @@ import { browserInputQueue, type RemoteInput } from '@/lib/native-browser-input'
 import { useBrowserMedia } from '@/hooks/use-browser-media';
 import { BrowserRemoteSurface } from '@/components/browser-remote-surface';
 import { BrowserCredentials } from '@/components/browser-credentials';
+import { BrowserHandoffBar } from '@/components/browser-handoff-bar';
 import { BrowserChromeSignin, chromeSigninReport, type ChromeSigninReason, type ChromeSigninStatus } from '@/components/browser-chrome-signin';
 import { EMPTY_TAB_TRAIL, googleSigninPlan, isGoogleAccountsPage, isGoogleSigninRejected, noteUserTab, trackBrowserTabs, type GoogleSigninPlan } from '@/lib/google-signin';
 import { BrowserPrompts } from '@/components/browser-prompts';
@@ -26,34 +28,13 @@ import { slotEntry } from '@/lib/plugin-host/slots';
 import { useIslandGesture } from '@/lib/island-drag';
 import { useNativeViewsCovered } from '@/lib/native-view-cover';
 
+export { useNativeBrowserCapability } from '@/hooks/use-native-browser-capability';
 export { BROWSER_ISLAND_KEY, BROWSER_ISLAND_TYPE, NativeBrowserPanel } from './native-browser-opener';
-import { apiErrorMessage, apiErrorMessageOrNull } from '@/lib/api-error';
+import { apiErrorMessage } from '@/lib/api-error';
 
 const button = 'rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40';
 const menuButton = 'flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-muted disabled:opacity-40';
 const field = 'min-w-0 rounded-md border border-input bg-background px-2 py-1.5 text-xs';
-
-/** Whether this daemon offers the native browser; asked again by `retry`. */
-export function useNativeBrowserCapability(): { available: boolean; error: string | null; retry: () => void } {
-  const [provider, setProvider] = useState<'checking' | 'native'>('checking');
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setError(null);
-    void nativeBrowserRequest<{ available: boolean; reason?: string; refusal?: unknown }>('capabilities', undefined, controller.signal)
-      .then((value) => {
-        if (controller.signal.aborted) return;
-        if (value.available) setProvider('native');
-        // The coded refusal says who should run the browser here (the app, or a server's browser host) in the reader's language.
-        else { setProvider('checking'); setError(apiErrorMessageOrNull(value.refusal) || value.reason || t('browserPanel.native.unavailable')); }
-      })
-      .catch((err) => { if (!controller.signal.aborted) setError((err as Error).message); });
-    return () => controller.abort();
-  }, [attempt]);
-  const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  return { available: provider === 'native', error, retry };
-}
 
 export type BrowserDisplay = 'auto' | 'desktop' | 'mobile';
 
@@ -94,6 +75,8 @@ export function NativeBrowserView({ agent, mission, visible, available, capabili
   // It changes neither the agent nor the mission, and ends when another conversation is shown.
   const [ownView, setOwnView] = useState<{ binding: string; id: string } | null>(null);
   const ownProfileId = ownView?.binding === bindingKey ? ownView.id : null;
+  // Asked into the conversation's browser: that is the one to show.
+  useEffect(() => (mission ? onBrowserHandoffChanged(mission, () => setOwnView(null)) : undefined), [mission]);
   const [assignedProfile, setAssignedProfile] = useState<BrowserProfile | null>(null);
   const assigned = ownProfileId ? assignedProfile : profile;
   const ownProfiles = openableProfiles(profiles, assigned?.id ?? null);
@@ -507,6 +490,8 @@ export function NativeBrowserView({ agent, mission, visible, available, capabili
     {(signinNotice || profile && status?.running && refusedUrl && drawer !== 'chromeSignin') && <div data-browser-chrome="signin" className="flex min-h-8 shrink-0 items-center gap-2 bg-muted px-2.5 py-1 text-xs">
       {signinNotice ? <span role="status" className="min-w-0 flex-1">{signinNotice}</span> : <><LogIn className="size-3.5 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1">{t('browserPanel.native.googleSigninBanner')}</span><button type="button" className="shrink-0 rounded px-2 py-0.5 font-medium hover:bg-background disabled:opacity-40" disabled={!controlled} onClick={openChromeSignin}>{t('browserPanel.native.chromeSignin')}</button></>}
     </div>}
+    {/* Not over a profile the person opened for themselves: the request is about the conversation's. */}
+    {available && !ownProfileId && <BrowserHandoffBar agent={agent} mission={mission} visible={visible} onError={setError} />}
     <BrowserRemoteSurface surface={surface} video={video} overlay={overlay} controlled={controlled} blocked={modal || !screenshotMode && media.phase !== 'live'} running={!!status?.running} viewport={status?.width && status?.height ? { width: status.width, height: status.height } : viewport} screenshot={shot} useScreenshot={screenshotMode} dragTouch={dragTouch} sendInput={sendInput} onClipboard={(action) => { if (action.kind === 'paste') void pasteText(action.text); else void copySelection(action.kind === 'cut'); }}>
       {(busy || !available && !capabilityError || !overlay && !screenshotMode && media.phase === 'connecting') && <div className="pointer-events-none absolute inset-0 grid place-items-center text-white/70"><Loader2 className="size-6 animate-spin" /></div>}
       {!busy && available && !profile && !error && <div className="absolute inset-0 grid place-items-center p-8 text-center text-xs text-white/70">{t('browserPanel.native.noAccessHint')}</div>}

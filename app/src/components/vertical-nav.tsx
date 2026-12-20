@@ -45,7 +45,7 @@ import { useLayoutSeed, useSeededNavScope } from '@/components/layout-seeds';
 import { useColorScheme } from '@/components/theme-provider';
 import { cn } from '@/lib/utils';
 import { BrandLogo } from '@/components/brand-logo';
-import { toggleBrowserPanel } from '@/lib/browser-panel-bus';
+import { toggleBrowserPanel, useBrowserPanelOffered } from '@/lib/browser-panel-bus';
 import { InstanceBadge, useInstance } from '@/components/instance-provider';
 import { NavChromeProvider, useNavExpandedHolds } from '@/components/nav-link';
 import { ChromeCorners } from '@/components/chrome-corners';
@@ -87,6 +87,7 @@ export function VerticalNav({
   onMobileClose?: () => void;
 } = {}) {
   const pathname = usePathname();
+  const browserOffered = useBrowserPanelOffered(pathname);
   const instance = useInstance();
   const { scheme: resolvedTheme, setScheme: setTheme } = useColorScheme();
   const { key, owner, previousOwner } = useWorkspaceLayout();
@@ -360,7 +361,7 @@ export function VerticalNav({
 
         {/* The browser toggle and theme toggle live here on mobile: the
             header doesn't have the width to carry them plus the hamburger. */}
-        {pathname === '/chat' && <button
+        {browserOffered && <button
           type="button"
           onClick={() => {
             closeRef.current?.();

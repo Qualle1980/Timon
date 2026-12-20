@@ -32,7 +32,7 @@
     "openUrl": "{url} を開く",
     "projectBrowser": "プロジェクトのブラウザー",
     "browserRunning": "実行中 · CDP{port}",
-    "browserStopped": "停止中 — エージェントは使用できません",
+    "browserStopped": "オフ",
     "startProjectBrowser": "プロジェクトのブラウザーを起動 (永続プロファイル)",
     "stopBrowser": "ブラウザーを停止 (プロファイルとセッションは保持されます)",
     "openBrowserDesktop": "ブラウザーのデスクトップを開く — {url}",

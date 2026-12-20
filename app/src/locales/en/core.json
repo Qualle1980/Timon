@@ -4455,6 +4455,24 @@
       "failed": "The proposal could not be answered. Try again."
     }
   },
+  "browserHandoff": {
+    "title": "{agent} needs you in the browser",
+    "site": "Page: {site}",
+    "open": "Open browser",
+    "done": "Done",
+    "hint": {
+      "sign_in": "You sign in yourself. Until you click Done, no agent can see or use this browser.",
+      "confirm": "Until you click Done, no agent can see or use this browser."
+    },
+    "bar": "It is your turn. No agent is in here until you click Done.",
+    "noWindow": "The browser cannot open on this page. Open the chat page and try again.",
+    "state": {
+      "done": "Done",
+      "withdrawn": "No longer needed",
+      "replaced": "Replaced by a newer request",
+      "expired": "Expired"
+    }
+  },
   "secretRequest": {
     "title": "{agent} asks for {name}",
     "lifetime": {

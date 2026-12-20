@@ -32,7 +32,7 @@
     "openUrl": "Abrir {url}",
     "projectBrowser": "Navegador do projeto",
     "browserRunning": "em execução · CDP{port}",
-    "browserStopped": "parado — os agentes não têm um",
+    "browserStopped": "desligado",
     "startProjectBrowser": "Iniciar o navegador do projeto (perfil persistente)",
     "stopBrowser": "Parar o navegador (o perfil e as sessões são mantidos)",
     "openBrowserDesktop": "Abrir a área de trabalho do navegador — {url}",

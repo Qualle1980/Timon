@@ -23,15 +23,17 @@ export type BubbleMsg = {
   proposal?: { status?: string } | null;
   avatarRequest?: { state?: string } | null;
   secretRequest?: { status?: string } | null;
+  handoff?: { status?: string } | null;
 };
 
 /** The roles drawn on the agent's side, with its avatar. */
-const AGENT_SIDE: ReadonlySet<string> = new Set(['agent', 'permission', 'command', 'proposal', 'avatar', 'ui', 'secret']);
+const AGENT_SIDE: ReadonlySet<string> = new Set(['agent', 'permission', 'command', 'proposal', 'avatar', 'ui', 'secret', 'handoff']);
 
 /** A card that waits for the person's answer — what `awaitingUser` counts. */
 export function isPendingCard(m: BubbleMsg): boolean {
   return m.perm?.state === 'pending' || m.cmd?.status === 'pending' || m.proposal?.status === 'pending'
-    || m.avatarRequest?.state === 'pending' || m.secretRequest?.status === 'pending';
+    || m.avatarRequest?.state === 'pending' || m.secretRequest?.status === 'pending'
+    || m.handoff?.status === 'pending';
 }
 
 /** The id of the one live bubble, or `null` when the agent has none on screen. */

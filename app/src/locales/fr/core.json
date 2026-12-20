@@ -4455,6 +4455,24 @@
       "failed": "La proposition n'a pas pu recevoir de réponse. Réessayez."
     }
   },
+  "browserHandoff": {
+    "title": "{agent} a besoin de vous dans le navigateur",
+    "site": "Page : {site}",
+    "open": "Ouvrir le navigateur",
+    "done": "Terminé",
+    "hint": {
+      "sign_in": "Vous vous connectez vous-même. Tant que vous n'avez pas cliqué sur Terminé, aucun agent ne voit ni n'utilise ce navigateur.",
+      "confirm": "Tant que vous n'avez pas cliqué sur Terminé, aucun agent ne voit ni n'utilise ce navigateur."
+    },
+    "bar": "À vous de jouer. Aucun agent n'est ici tant que vous n'avez pas cliqué sur Terminé.",
+    "noWindow": "Le navigateur ne peut pas s'ouvrir sur cette page. Ouvrez la page de conversation et réessayez.",
+    "state": {
+      "done": "Terminé",
+      "withdrawn": "Plus nécessaire",
+      "replaced": "Remplacée par une demande plus récente",
+      "expired": "Expirée"
+    }
+  },
   "secretRequest": {
     "title": "{agent} demande {name}",
     "lifetime": {

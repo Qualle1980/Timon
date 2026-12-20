@@ -4307,6 +4307,24 @@
       "failed": "Nie udało się odpowiedzieć na propozycję. Spróbuj ponownie."
     }
   },
+  "browserHandoff": {
+    "title": "{agent} potrzebuje cię w przeglądarce",
+    "site": "Strona: {site}",
+    "open": "Otwórz przeglądarkę",
+    "done": "Gotowe",
+    "hint": {
+      "sign_in": "Logujesz się osobiście. Dopóki nie klikniesz Gotowe, żaden agent nie widzi ani nie używa tej przeglądarki.",
+      "confirm": "Dopóki nie klikniesz Gotowe, żaden agent nie widzi ani nie używa tej przeglądarki."
+    },
+    "bar": "Twoja kolej. Dopóki nie klikniesz Gotowe, nie ma tu żadnego agenta.",
+    "noWindow": "Na tej stronie nie można otworzyć przeglądarki. Otwórz stronę czatu i spróbuj ponownie.",
+    "state": {
+      "done": "Gotowe",
+      "withdrawn": "Już niepotrzebne",
+      "replaced": "Zastąpione nowszą prośbą",
+      "expired": "Wygasło"
+    }
+  },
   "secretRequest": {
     "title": "{agent} prosi o {name}",
     "lifetime": {
