@@ -134,3 +134,31 @@ test('a worker, a task of the main agent, a person, the daemon token and an anon
   assert.equal((await call('POST', '/api/general/project-link', {}, body)).status, 401);
   assert.deepEqual(dbApi.listProjectConversationIds('studio'), []);
 });
+
+test('a person files their own chat with a click and takes it out again', async () => {
+  const id = chat(ada.id);
+  const put = (project: string, linked: boolean) => call('PUT', `/api/missions/${id}/projects`, { user: ada.id }, { project, linked });
+  assert.deepEqual((await put('studio', true)).body, { id, project: 'studio', linked: true, changed: true, projects: ['studio'] });
+  assert.equal((await put('studio', true)).body.changed, false);
+  assert.deepEqual([...(await put('salon', true)).body.projects].sort(), ['salon', 'studio']);
+  assert.deepEqual((await put('studio', false)).body.projects, ['salon']);
+  assert.equal((await put('nope', true)).status, 404);
+  assert.equal((await put('nope', false)).status, 404);
+  assert.equal((await call('PUT', `/api/missions/${id}/projects`, { user: ada.id }, { project: 'studio' })).status, 400);
+  assert.deepEqual(dbApi.projectsOfConversation(id), ['salon']);
+});
+
+test('the click is refused to an anonymous caller, every token and another account; a superadmin may', async () => {
+  const id = chat(ada.id);
+  const body = { project: 'studio', linked: true };
+  const path = `/api/missions/${id}/projects`;
+  assert.equal((await call('PUT', path, {}, body)).status, 401);
+  assert.equal((await call('PUT', path, { user: 'daemon' }, body)).status, 403);
+  assert.equal((await call('PUT', path, { user: ada.id, mission: id }, body)).status, 403);
+  assert.equal((await call('PUT', path, { user: bob.id }, body)).status, 404, 'another account does not learn that the chat exists');
+  assert.deepEqual(dbApi.projectsOfConversation(id), []);
+  assert.equal((await call('PUT', path, { user: owner.id }, body)).status, 200);
+  // A chat without an owner (from before accounts) is the superadmin's to file.
+  assert.equal((await call('PUT', `/api/missions/${chat(null)}/projects`, { user: owner.id }, body)).status, 200);
+  assert.equal((await call('PUT', `/api/missions/${chat(ada.id, { agent: WORKER })}/projects`, { user: ada.id }, body)).status, 409);
+});
