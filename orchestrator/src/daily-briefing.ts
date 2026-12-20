@@ -14,11 +14,13 @@
  */
 import { updateBriefingArchive, upsertBriefingArchive } from './briefings-store.js';
 import { collectWorkdayBriefing, type WorkdayStructuredItem } from './briefing-workday.js';
-import { daemonMessage } from './daemon-message.js';
+import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { db, dbApi } from './db.js';
 import { gitLog } from './git.js';
 import { unreadableRepos, upstreamReleases, validRepo, type UpstreamSearchError } from './general-upstream.js';
-import { jobsBriefing } from './jobs-briefing.js';
+import { healthBriefing, healthSummary } from './health-briefing.js';
+import type { HealthCheckId, HealthReport, HealthStatus } from './health/types.js';
+import { jobsBriefing, seatOwner } from './jobs-briefing.js';
 import { createNotification } from './notifications.js';
 import { mainAgentName } from './main-agent.js';
 import { listPending } from './permissions.js';
@@ -44,7 +46,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'continue' | 'unsaved' | 'news' | 'jobs' | 'workday' | 'to_delete';
+type LaterSectionKey = 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'workday' | 'to_delete';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -55,6 +57,9 @@ export const BRIEFING_WATCH_MAX = 10;
  * keeps the English prose for one release so older clients still render.
  */
 export type BriefingStructuredItem =
+  /** The health list (`@timon/health`): one line for the whole, then only what is yellow or red. */
+  | { type: 'health_summary'; worst: HealthReport['worst']; measured: number; wrong: number; unknown: number; important?: boolean }
+  | { type: 'health_check'; id: HealthCheckId; status: HealthStatus; text: string; message: DaemonMessage; action?: { text: string; message: DaemonMessage }; important?: boolean }
   | { type: 'mission_status'; count: number; status: string }
   | { type: 'mission_ended'; status: string; name: string }
   | { type: 'project_activity'; slug: string; commits: string; subject: string }
@@ -154,6 +159,27 @@ function endedWhileIdle(m: { id: string; agent_name: string; status: string }): 
 }
 
 export const defaultBriefingSources: BriefingSources = {
+  async health() {
+    const report = await healthBriefing();
+    const owner = seatOwner();
+    // About the install: only for its operator, as on `/api/admin/health`.
+    if (!report || !owner) return null;
+    const { text, ...counts } = healthSummary(report);
+    const wrong = report.checks.filter((c) => c.status === 'red' || c.status === 'yellow')
+      .sort((a, b) => Number(b.status === 'red') - Number(a.status === 'red'));
+    // Not capped: there are eight checks at most, and hiding the worst news is the one thing this must not do.
+    return {
+      count: wrong.length,
+      items: [text, ...wrong.map((c) => (c.action ? `${c.text} ${c.action.text}` : c.text))],
+      structuredItems: [
+        { type: 'health_summary', worst: report.worst, ...counts },
+        ...wrong.map(({ id, status, text: line, message, action }) => ({
+          type: 'health_check' as const, id, status, text: line, message, ...(action ? { action } : {}), important: status === 'red',
+        })),
+      ],
+      ownerUserId: owner,
+    };
+  },
   async approvals() {
     const cards = listPending().map((p) => ({
       text: p.tool_name,
@@ -342,7 +368,7 @@ export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | nul
 }
 
 const ORDER: BriefingSectionKey[] = [
-  'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault',
+  'health', 'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault',
   // `workday` and `to_delete` are filled after the other sources from the last end-of-day run.
 ];
 
@@ -395,7 +421,7 @@ export function latestBriefing(): Briefing | null {
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
-  continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit',
+  health: 'state of Timon', continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit',
   workday: 'end of day', to_delete: 'should be deleted',
 };
 

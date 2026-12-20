@@ -164,6 +164,10 @@
         "label": "General",
         "description": "One conversation that plans with you: the General turns a goal into a plan, shows it for your decision and follows the work it starts."
       },
+      "@timon/health": {
+        "label": "State of Timon",
+        "description": "Checks every few minutes whether everything behind the scenes still works (restarts, space, backups, sign-ins) and says so in plain words. It repairs nothing by itself."
+      },
       "@timon/jobs": {
         "label": "Jobs",
         "description": "A daily search of three free job boards for the jobs that fit your profile, scored against your own facts, with a line in the morning briefing."

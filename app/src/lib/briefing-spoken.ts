@@ -35,6 +35,10 @@ export function briefingSpokenSummary(
   const items = allItems(sections);
   const parts: string[] = [t('cockpit.briefing.spoken.greeting')];
 
+  // Timon itself: only when something is wrong.
+  const unwell = items.filter((i) => i.type === 'health_check').length;
+  if (unwell > 0) parts.push(t('cockpit.briefing.spoken.health', { count: unwell }));
+
   // Evening run.
   const steps = items.filter((i): i is Extract<BriefingStructuredItem, { type: 'workday_step' }> => i.type === 'workday_step');
   const failed = steps.filter((s) => s.state === 'failed' || s.state === 'timeout');

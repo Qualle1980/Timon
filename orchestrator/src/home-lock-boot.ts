@@ -7,6 +7,7 @@
  */
 import { HOME_HELD_EXIT_CODE, HomeHeldError, HomeLockError, holdHomeLock, recordServiceHeldOut, releaseHomeLock } from './home-lock.js';
 import { TIMON_HOME } from './paths.js';
+import { recordRefusedStart } from './start-journal.js';
 
 try {
   holdHomeLock(TIMON_HOME);
@@ -18,6 +19,7 @@ try {
   if (!(error instanceof HomeHeldError)) throw error;
   console.error(`[timon] ${error.message}`);
   recordServiceHeldOut(TIMON_HOME);
+  recordRefusedStart(TIMON_HOME);
   process.exit(HOME_HELD_EXIT_CODE);
 }
 process.on('exit', () => releaseHomeLock(TIMON_HOME));

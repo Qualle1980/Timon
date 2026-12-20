@@ -105,6 +105,26 @@
         "bounced": "Fotos für {name}: Bestellung kam als unzustellbar zurück, {got} von {of} da",
         "stopped": "Fotos für {name}: werden nicht mehr abgeholt, {got} von {of} da"
       },
+      "health": {
+        "title": "Zustand",
+        "green": "Alles in Ordnung",
+        "yellow": "Einen Blick wert",
+        "red": "Braucht jetzt einen Blick",
+        "unknown": "Nicht alles ließ sich messen",
+        "off": "Nicht in Gebrauch",
+        "checkedAt": "Geprüft um {time}",
+        "show": "Zustand von Timon: {state}. Liste zeigen",
+        "check": {
+          "restarts": "Neustarts",
+          "stall": "Reaktion",
+          "disk": "Speicherplatz",
+          "memory": "Arbeitsspeicher",
+          "backup": "Sicherung",
+          "workday": "Feierabend",
+          "signin": "Anmeldungen",
+          "dot": "Bilder-Postfach"
+        }
+      },
       "activity": {
         "idle": "Gerade läuft nichts",
         "minutes": "{minutes} min",
@@ -177,6 +197,7 @@
         "approvals": "Wartet auf dich",
         "blocked": "Blockierte Aufgaben",
         "missions": "Beendete Missionen",
+        "health": "Zustand",
         "projects": "Aktive Projekte (5 Tage)",
         "upstream": "Neue Versionen",
         "vault": "Neue Vault-Notizen",
@@ -188,6 +209,9 @@
         "toDelete": "Soll das weg?"
       },
       "line": {
+        "healthOk": "Alles in Ordnung ({count, plural, one {# Prüfung} other {# Prüfungen}})",
+        "healthUnknown": "Nichts Auffälliges gefunden ({count, plural, one {# Prüfung} other {# Prüfungen}}), {unknown} nicht messbar",
+        "healthWrong": "{wrong, plural, one {# Prüfung ist} other {# Prüfungen sind}} auffällig",
         "missionStatus": "{count} {status}",
         "missionEnded": "{status}: {name}",
         "projectActivity": "{slug}: {commits} Commit(s), zuletzt „{subject}“",
@@ -231,6 +255,7 @@
         "copyText": "Bitte sieh dir diesen Vorschlag aus den Release-Notizen von {repo} {tag} an: {title}. {why} Quelle: {url}"
       },
       "spoken": {
+        "health": "Timon braucht einen Blick: {count, plural, one {Eine Prüfung ist} other {# Prüfungen sind}} auffällig.",
         "greeting": "Guten Morgen, Boss.",
         "eveningDone": "Gestern Abend ist alles erledigt.",
         "eveningFailed": "Gestern Abend ist nicht alles gelaufen: {steps}.",

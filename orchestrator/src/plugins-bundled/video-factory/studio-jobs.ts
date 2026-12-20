@@ -13,6 +13,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { StudioDotHealth } from '../../studio-hold.js';
 import type { FlowMusic } from './flow-music.js';
 import { JOB_NAME, resolveStudioDir, resolveStudioRef, runStudio, type StudioDir, type StudioRun } from './studio-process.js';
 
@@ -484,6 +485,23 @@ export function createStudio(deps: StudioDeps) {
     return dotOpenJobs().length > 0 && dotProblem(deps.dotMail()) === null;
   }
 
+  /** An order given up longer ago than this is the person's decision by now, not news. */
+  const DOT_STOPPED_SHOW_MS = 7 * 86_400_000;
+
+  /** What the health list reads: states and times only, no name and no address. */
+  function dotHealth(): StudioDotHealth {
+    const cfg = deps.dotMail();
+    const open = dotOpenJobs();
+    const stopped = openJobs().filter((j) => (j.dot?.closed === 'login' || j.dot?.closed === 'failed')
+      && deps.now() - (j.dot.lastPollAt ?? j.dot.requestedAt) < DOT_STOPPED_SHOW_MS);
+    return {
+      enabled: cfg.enabled,
+      ready: dotProblem(cfg) === null,
+      lastOkAt: open.length > 0 ? Math.max(...open.map((j) => j.dot!.lastOkAt)) : null,
+      stopped: stopped.length,
+    };
+  }
+
   async function requestPictures(ref: unknown, origin: string | null): Promise<StudioReply> {
     const s = studio();
     if (!s.ok) return { status: 'not_set_up', reason: s.reason };
@@ -660,7 +678,7 @@ export function createStudio(deps: StudioDeps) {
   }
 
   return {
-    handle, tick, flush, load, pollMail, dotPending, pictureOrders,
+    handle, tick, flush, load, pollMail, dotPending, dotHealth, pictureOrders,
     /** One look at the open song (Flow Music); starts no browser call without one. */
     songTick: async (): Promise<void> => { await deps.songs?.tick(); },
     openCount: () => openJobs().length,

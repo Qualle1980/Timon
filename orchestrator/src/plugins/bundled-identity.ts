@@ -204,6 +204,7 @@ export const BUNDLED_IDENTITY: Readonly<Record<string, BundledIdentity>> = Objec
   '@timon/routines': page('/routines'),
   '@timon/workflows': identity(['widget', 'page'], { route: '/workflows', slots: ['nav.item', 'cockpit.widget'] }),
   '@timon/dreams': identity(['widget', 'page'], { slots: ['nav.item', 'cockpit.widget'], route: '/dreams' }),
+  '@timon/health': identity('behavior'),
   '@timon/jobs': identity('page', { slots: ['nav.item'], route: '/jobs' }),
   '@timon/agent-chat': widget(),
   '@timon/resources-guard': identity('behavior'),

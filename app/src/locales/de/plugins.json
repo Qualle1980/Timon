@@ -164,6 +164,10 @@
         "label": "General",
         "description": "Eine Unterhaltung, die mit dir plant: Der General macht aus einem Ziel einen Plan, legt ihn dir zur Entscheidung vor und verfolgt die Arbeit, die er startet."
       },
+      "@timon/health": {
+        "label": "Zustand",
+        "description": "Prüft alle paar Minuten, ob im Hintergrund noch alles läuft (Neustarts, Speicherplatz, Sicherungen, Anmeldungen), und sagt es in einfachen Worten. Repariert nichts von selbst."
+      },
       "@timon/jobs": {
         "label": "Jobsuche",
         "description": "Eine tägliche Suche auf drei kostenlosen Jobbörsen nach Stellen, die zu deinem Profil passen, bewertet anhand deiner eigenen Angaben, mit einer Zeile im Morgenbericht."

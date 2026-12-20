@@ -100,6 +100,26 @@
         "bounced": "Pictures for {name}: the order came back undelivered, {got} of {of} are here",
         "stopped": "Pictures for {name}: no longer collected, {got} of {of} are here"
       },
+      "health": {
+        "title": "State",
+        "green": "Everything is fine",
+        "yellow": "Worth a look",
+        "red": "Needs a look now",
+        "unknown": "Not everything could be measured",
+        "off": "Not in use",
+        "checkedAt": "Checked at {time}",
+        "show": "State of Timon: {state}. Show the list",
+        "check": {
+          "restarts": "Restarts",
+          "stall": "Response",
+          "disk": "Disk space",
+          "memory": "Memory",
+          "backup": "Backup",
+          "workday": "End of day",
+          "signin": "Sign-ins",
+          "dot": "Picture mailbox"
+        }
+      },
       "activity": {
         "idle": "Nothing is running right now",
         "minutes": "{minutes} min",
@@ -172,6 +192,7 @@
         "approvals": "Waiting for you",
         "blocked": "Blocked tasks",
         "missions": "Missions ended",
+        "health": "State of Timon",
         "projects": "Active projects (5 days)",
         "upstream": "New releases",
         "vault": "New vault notes",
@@ -183,6 +204,9 @@
         "toDelete": "Should this go?"
       },
       "line": {
+        "healthOk": "Everything is fine ({count, plural, one {# check} other {# checks}})",
+        "healthUnknown": "Nothing wrong found ({count, plural, one {# check} other {# checks}}), {unknown} could not be measured",
+        "healthWrong": "{wrong, plural, one {# check needs} other {# checks need}} a look",
         "missionStatus": "{count} {status}",
         "missionEnded": "{status}: {name}",
         "projectActivity": "{slug}: {commits} commit(s), last \"{subject}\"",
@@ -226,6 +250,7 @@
         "copyText": "Please look at this proposal from the release notes of {repo} {tag}: {title}. {why} Source: {url}"
       },
       "spoken": {
+        "health": "Timon needs a look: {count, plural, one {one check is} other {# checks are}} not fine.",
         "greeting": "Good morning, boss.",
         "eveningDone": "Last evening everything is done.",
         "eveningFailed": "Last evening not everything ran: {steps}.",

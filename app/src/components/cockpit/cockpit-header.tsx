@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import { BOARD_VIEW, boardFocus, boardIsNew } from '@/lib/board-project';
 import { BoardProjectPicker, useRestoreBoardFocus } from './board-project-picker';
 import { BoardActivityLine } from './board-activity-line';
+import { BoardHealth } from './board-health';
 import { BoardPictureOrders } from './board-picture-orders';
 import { MorningBriefingCard } from './morning-briefing-card';
 import { WorkdayEndControls } from './workday-end-panel';
@@ -17,6 +18,7 @@ import { WorkdayEndControls } from './workday-end-panel';
  * `?focus=<slug>` points the whole board at one project
  * (`lib/board-project.ts`); the bare cockpit returns to the last pick.
  * `?newproject=1` is the "New project" state (the project does not exist yet).
+ * The state of Timon itself is one coloured dot with its list behind it.
  * The Feierabend control sits next to the project line when configured.
  * An unread morning briefing is one line here; the card opens over the board on a click.
  */
@@ -27,9 +29,10 @@ export function CockpitHeader() {
   useRestoreBoardFocus(focus, true, fresh);
   return (
     <>
-      <div className="flex min-w-0 shrink-0 items-center">
+      <div className="relative flex min-w-0 shrink-0 items-center">
         <BoardProjectPicker focus={focus} fresh={fresh} />
         <BoardActivityLine />
+        <BoardHealth />
         <WorkdayEndControls />
       </div>
       <BoardPictureOrders />

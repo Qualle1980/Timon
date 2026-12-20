@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactElement } from 're
 import { Button } from '@/components/ui/button';
 import {
   MORNING_SECTION_KEYS,
+  sectionCountText,
   toDeleteItems,
   type ArchiveBriefing,
   type BriefingStructuredItem,
@@ -270,7 +271,7 @@ export function MorningBriefingCard(): ReactElement | null {
             <div className="mb-1 flex items-center gap-2">
               <h3 className="min-w-0 flex-1 text-sm font-medium">{sectionLabel(key)}</h3>
               <span className="text-xs tabular-nums text-muted-foreground">
-                {section.ok ? String(section.count) : t('cockpit.briefing.notAvailable')}
+                {sectionCountText(section, t('cockpit.briefing.notAvailable'))}
               </span>
             </div>
             {lines.map((line, i) => <LineView key={i} line={line} />)}

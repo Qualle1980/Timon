@@ -353,6 +353,11 @@ export function listUnfinishedWorkdayRuns(): WorkdayRun[] {
 
 const selectRecent = db.prepare(`SELECT * FROM workday_end_runs ORDER BY started_at DESC LIMIT ?`);
 
+/** The last runs, newest first. */
+export function listRecentWorkdayRuns(limit: number): WorkdayRun[] {
+  return (selectRecent.all(limit) as Row[]).map(fromRow);
+}
+
 /** The news proposals of the last runs, newest first: what the evening review already said (the person's reaction is not stored). */
 export function recentNewsProposals(runs = 14): NewsProposal[] {
   const out: NewsProposal[] = [];

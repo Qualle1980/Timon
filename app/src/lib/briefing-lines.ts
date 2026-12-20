@@ -4,6 +4,7 @@
 import { t } from '@/lib/i18n';
 import { missionStatusLabel } from '@/lib/mission-status-label';
 import type { BriefingSection, BriefingStructuredItem } from '@/lib/briefing';
+import { healthCheckLine, healthSummaryLine } from '@/lib/health';
 import { STATE_LABEL, STEP_LABEL, type WorkdayStep, type WorkdayStepId } from '@/lib/workday-end';
 
 export type BriefingLine = {
@@ -23,6 +24,10 @@ function effortLabel(effort: string): string {
 export function structuredLine(item: BriefingStructuredItem): BriefingLine {
   const important = item.important === true;
   switch (item.type) {
+    case 'health_summary':
+      return { text: healthSummaryLine(item), important: false, item };
+    case 'health_check':
+      return { text: healthCheckLine(item), important, item };
     case 'mission_status':
       return { text: t('cockpit.briefing.line.missionStatus', { count: item.count, status: missionStatusLabel(item.status) }), important, item };
     case 'mission_ended':
@@ -136,6 +141,7 @@ export function sectionLines(section: BriefingSection): BriefingLine[] {
 
 export function sectionLabel(key: string): string {
   switch (key) {
+    case 'health': return t('cockpit.briefing.section.health');
     case 'approvals': return t('cockpit.briefing.section.approvals');
     case 'blocked': return t('cockpit.briefing.section.blocked');
     case 'missions': return t('cockpit.briefing.section.missions');
