@@ -3199,6 +3199,8 @@ export type ActiveMissionRow = Pick<
  */
 export type MissionListPage = {
   taskId?: string;
+  /** With an agent list: also the conversations linked to this project (`project_conversations`). */
+  linkedProject?: string;
   before?: { startedAt: number; id: string };
   /**
    * What to do with the missions `archivedFor` archived: `hide` (default)
@@ -4539,12 +4541,13 @@ export function missionListQuery(
 ): { sql: string; params: unknown[] } | 'all' | 'none' {
   const owner = ownerSql(viewer, 'missions', 'm.owner_user_id');
   const scoped = owner.sql !== '1=1';
-  const { taskId, before, archivedFor } = page;
+  const { taskId, before, archivedFor, linkedProject } = page;
   const archived = page.archived ?? 'hide';
   if (archived === 'only' && !archivedFor) return 'none';
   const archiveFiltered = Boolean(archivedFor) && archived !== 'include';
   if (!agentNames && !status && !scoped && !origin && taskId === undefined && !before && !archiveFiltered) return 'all';
-  if (agentNames && agentNames.length === 0) return 'none';
+  const project = agentNames ? projectScopeSql(agentNames, linkedProject) : null;
+  if (agentNames && !project) return 'none';
   // missing: `/api/missions?status=running` returned the N latest missions of ALL
   // statuses, in silence. An agent diagnosing
   // cap saturation read 100 "running" missions
@@ -4552,9 +4555,9 @@ export function missionListQuery(
   // error.
   const where: string[] = [];
   const params: unknown[] = [];
-  if (agentNames) {
-    where.push(`m.agent_name IN (${agentNames.map(() => '?').join(', ')})`);
-    params.push(...agentNames);
+  if (project) {
+    where.push(project.sql);
+    params.push(...project.params);
   }
   if (status) {
     where.push('m.status = ?');

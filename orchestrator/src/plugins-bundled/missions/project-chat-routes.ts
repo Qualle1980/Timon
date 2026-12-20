@@ -7,6 +7,8 @@
  * PUT /api/missions/:id/projects — auth: a signed-in person, for a conversation of their own (a
  * superadmin also for another one). Every token is refused: an agent has the route above.
  *
+ * GET /api/missions/:id/projects — auth: any signed-in caller that may read the conversation.
+ *
  * GET /api/project-chats?project= — auth: any signed-in caller, for the chats of its own account: a
  * person's, or those of the owner of the mission behind a token. It reads, it starts nothing.
  *
@@ -16,6 +18,7 @@ import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { apiError } from '../../api-error.js';
 import { focusBoardAfterCreate } from '../../board-focus.js';
+import { dbApi } from '../../db.js';
 import { tokenMission } from '../../delegation-guard.js';
 import { isGeneralConversation } from '../../general-conversation.js';
 import { mainAgentName } from '../../main-agent.js';
@@ -66,6 +69,16 @@ export function registerProjectChatRoutes(app: Router): void {
     // The board follows, as it does for a project the General creates: the person sees the chat there.
     if (!remove) focusBoardAfterCreate(req, project);
     res.json({ project, linked: !remove, changed: result.changed, projects: result.projects });
+  });
+
+  app.get('/api/missions/:id/projects', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    const mission = scopedDb(viewerFromRequest(req)).getMission(req.params.id);
+    if (!mission) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    res.json({ id: mission.id, projects: dbApi.projectsOfConversation(mission.id) });
   });
 
   app.put('/api/missions/:id/projects', (req, res) => {

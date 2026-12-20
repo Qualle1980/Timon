@@ -916,9 +916,12 @@ export function registerRoutes(
     }
     const { limit, task_id: taskFilter, before, archived } = query.data;
     const archivedFor = archiveOwner(req) ?? undefined;
-    const page = { taskId: taskFilter, before, archived, archivedFor };
     const projectFilter = typeof req.query.project === 'string' ? req.query.project : null;
     const agentFilter = typeof req.query.agent === 'string' ? req.query.agent : null;
+    // A project is the work of its agents and the conversations filed under it: without the second
+    // half, a project whose work is a chat with the General looked empty.
+    const linkedProject = !agentFilter && projectFilter ? projectFilter : undefined;
+    const page = { taskId: taskFilter, before, archived, archivedFor, linkedProject };
     // Statuses actually represented by the `missions.status` column. REJECT an
     // unknown value instead of filtering it silently: an empty list is
     // indistinguishable from an idle system, while a 400 explains the problem.

@@ -261,3 +261,34 @@ test('the block of a new project chat names at most 8 siblings, stays small, and
   // About 800 tokens at 2.5 characters each: ids are dense, so this counts on the safe side.
   assert.ok(text.length <= 2_000, `${text.length} characters`);
 });
+
+test('the missions list of a project holds the chats filed under it, once, next to its agents\' missions', async () => {
+  upsertAgent({ name: 'studio.coder', system_prompt: 'x',
+    config: { cwd: process.env.TIMON_HOME, backend: 'claude', project: 'studio', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
+  const work = chat(ada.id, { agent: 'studio.coder' });
+  const mine = chat(ada.id); const both = chat(ada.id); const loose = chat(ada.id); const bobs = chat(bob.id);
+  for (const id of [mine, both, bobs]) dbApi.linkProjectConversation('studio', id);
+  dbApi.linkProjectConversation('salon', both);
+  const list = async (query: string, as: As): Promise<string[]> => {
+    const r = await call('GET', `/api/missions?limit=50&${query}`, as);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return (r.body.missions as Array<{ id: string }>).map((m) => m.id);
+  };
+  assert.deepEqual(await list('project=studio', { user: ada.id }), [both, mine, work]);
+  assert.deepEqual(await list('project=salon', { user: ada.id }), [both], 'a project without agents still shows its chats');
+  assert.deepEqual(await list('project=nope', { user: ada.id }), [], 'nothing linked, no agent: nothing, never everything');
+  assert.ok(!(await list('project=studio', { user: ada.id })).includes(loose));
+  assert.deepEqual(await list('project=studio', { user: bob.id }), [bobs], 'a link gives no access');
+  dbApi.setMissionArchived(ada.id, mine, true);
+  assert.deepEqual(await list('project=studio', { user: ada.id }), [both, work]);
+  assert.deepEqual(await list('project=studio&archived=only', { user: ada.id }), [mine]);
+});
+
+test('the projects of one chat are read inside the caller\'s scope', async () => {
+  const id = chat(ada.id);
+  dbApi.linkProjectConversation('studio', id);
+  const path = `/api/missions/${id}/projects`;
+  assert.deepEqual((await call('GET', path, { user: ada.id })).body, { id, projects: ['studio'] });
+  assert.equal((await call('GET', path, { user: bob.id })).status, 404);
+  assert.equal((await call('GET', path, {})).status, 401);
+});
