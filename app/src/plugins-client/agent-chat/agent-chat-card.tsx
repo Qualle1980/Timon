@@ -18,6 +18,7 @@ import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { AgentAdd } from './agent-add';
 import { AgentShortcuts } from './agent-shortcuts';
+import { ChatProjectChip } from './chat-project-chip';
 import { AgentContextMenu, useChangeAvatar, type AgentMenuTarget } from './agent-context-menu';
 import { DuplicateAgentDialog } from '@/components/duplicate-agent-dialog';
 import { CustomizeAgentDialog } from './customize-agent-dialog';
@@ -206,6 +207,11 @@ export function AgentChatCard({
   // the state (the project does not exist yet).
   const board = useBoardScope();
   const boardProject = board.kind === 'one' ? board.project : null;
+  const startProject = showsMainAgent ? boardProject ?? (blank.active ? blank.project : null) : null;
+  // The chat on screen, for its project chip. Kept with the mount it came from: after a remount
+  // (New project, another project's chat) the chat shown before is no longer the one on screen.
+  const chatKey = `${agent}:${blank.turn}`;
+  const [onScreen, setOnScreen] = useState<{ key: string; missionId: string | null } | null>(null);
   useEffect(() => {
     if (!isMainCard) return;
     const open = (project: string | null) => {
@@ -274,6 +280,10 @@ export function AgentChatCard({
           />
         </div>
 
+        {showsMainAgent && !held && (
+          <ChatProjectChip missionId={onScreen?.key === chatKey ? onScreen.missionId : null} startProject={startProject} />
+        )}
+
         {/* `key` forces a full remount on agent change: without it the
             internal state (mission, messages, stream) would leak from one
             agent to the next. */}
@@ -283,11 +293,12 @@ export function AgentChatCard({
               <p role="status" data-chat-holding="" className="p-4 text-sm text-muted-foreground">{t('common.loading')}</p>
             ) : (
               <ChatClient
-                key={`${agent}:${blank.turn}`}
+                key={chatKey}
                 forcedAgent={agent}
                 initialFresh={blank.active}
                 openProject={openProject}
-                startProject={showsMainAgent ? boardProject ?? (blank.active ? blank.project : null) : null}
+                startProject={startProject}
+                onMissionChange={(missionId) => setOnScreen({ key: chatKey, missionId })}
                 compact
                 chromeComplet
               />

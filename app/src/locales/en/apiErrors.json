@@ -897,6 +897,10 @@
     "path_delete_invalid": "This deletion request is invalid: {detail}",
     "path_delete_failed": "The deletion could not be prepared.",
     "project_delete_invalid": "This project removal request is invalid.",
+    "project_link_invalid": "This request to file a chat under a project is invalid.",
+    "project_unknown": "There is no project “{project}”.",
+    "project_chats_invalid": "This request for a project's chats is invalid.",
+    "not_a_conversation": "Only a conversation with the main agent can be filed under a project.",
     "project_delete_failed": "The project removal could not be prepared.",
     "own_scratch_list_failed": "The leftover list could not be built.",
     "own_scratch_notice_not_found": "No leftover notice to dismiss."

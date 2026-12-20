@@ -4126,7 +4126,19 @@
     "forked": "Utworzono rozwidlenie",
     "forkFailed": "Nie udało się rozwidlić misji",
     "forkedFrom": "Rozwidlono z „{title}”",
-    "forkedFromHidden": "Rozwidlono z innej rozmowy"
+    "forkedFromHidden": "Rozwidlono z innej rozmowy",
+    "chatProject": "Projekt tego czatu",
+    "noProject": "Bez projektu",
+    "projectOfNewChat": "Pierwsza wiadomość przypisze ten czat do {project}",
+    "projectLinked": "Czat przypisano do {project}",
+    "projectUnlinked": "Czat usunięto z {project}",
+    "projectChangeFailed": "Projekt tego czatu nie został zmieniony: {error}",
+    "projectScope": "Czaty projektu {project}",
+    "showAllChats": "Wszystkie czaty",
+    "showProjectChats": "Tylko {project}",
+    "noProjectChats": "W tym projekcie nie ma jeszcze czatu.",
+    "automaticChats": "Uruchomione automatycznie",
+    "alsoIn": "Także w {projects}"
   },
   "setupChat": {
     "escape": {

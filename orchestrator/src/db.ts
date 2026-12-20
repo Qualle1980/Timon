@@ -3199,6 +3199,8 @@ export type ActiveMissionRow = Pick<
  */
 export type MissionListPage = {
   taskId?: string;
+  /** With an agent list: also the conversations linked to this project (`project_conversations`). */
+  linkedProject?: string;
   before?: { startedAt: number; id: string };
   /**
    * What to do with the missions `archivedFor` archived: `hide` (default)
@@ -3239,6 +3241,9 @@ export type LatestMissionCandidate = {
   started_at: number;
   source_channel: string | null;
   last_event_at: number | null;
+  owner_user_id: string | null;
+  /** 1 when a person pinned it: the main chat of its project (`mainProjectConversation`). */
+  pinned: number;
 };
 
 /** Who a mission belongs to, as the UI shows it (TIM-0118). */
@@ -4511,6 +4516,18 @@ function missionListSql(whereSql: string, indexHint = ''): string {
 }
 const listMissionsStmt = db.prepare(missionListSql(''));
 /**
+ * What belongs to a project: the missions of its agents, and with `linkedProject` the conversations
+ * filed under it (`project_conversations`). Null when that is nothing at all. The caller still adds
+ * the owner filter: a link says where a chat belongs, never who may read it.
+ */
+function projectScopeSql(agents: readonly string[], linkedProject: string | undefined): { sql: string; params: string[] } | null {
+  const parts: string[] = [];
+  if (agents.length) parts.push(`m.agent_name IN (${agents.map(() => '?').join(', ')})`);
+  if (linkedProject) parts.push('m.id IN (SELECT mission_id FROM project_conversations WHERE project = ?)');
+  if (!parts.length) return null;
+  return { sql: `(${parts.join(' OR ')})`, params: [...agents, ...(linkedProject ? [linkedProject] : [])] };
+}
+/**
  * The SQL of one `listMissions` page, its LIMIT left as the last parameter.
  * Exported for the test that reads its query plan. `'all'` = no filter at all
  * (the prepared statement), `'none'` = an empty agent list.
@@ -4524,12 +4541,13 @@ export function missionListQuery(
 ): { sql: string; params: unknown[] } | 'all' | 'none' {
   const owner = ownerSql(viewer, 'missions', 'm.owner_user_id');
   const scoped = owner.sql !== '1=1';
-  const { taskId, before, archivedFor } = page;
+  const { taskId, before, archivedFor, linkedProject } = page;
   const archived = page.archived ?? 'hide';
   if (archived === 'only' && !archivedFor) return 'none';
   const archiveFiltered = Boolean(archivedFor) && archived !== 'include';
   if (!agentNames && !status && !scoped && !origin && taskId === undefined && !before && !archiveFiltered) return 'all';
-  if (agentNames && agentNames.length === 0) return 'none';
+  const project = agentNames ? projectScopeSql(agentNames, linkedProject) : null;
+  if (agentNames && !project) return 'none';
   // missing: `/api/missions?status=running` returned the N latest missions of ALL
   // statuses, in silence. An agent diagnosing
   // cap saturation read 100 "running" missions
@@ -4537,9 +4555,9 @@ export function missionListQuery(
   // error.
   const where: string[] = [];
   const params: unknown[] = [];
-  if (agentNames) {
-    where.push(`m.agent_name IN (${agentNames.map(() => '?').join(', ')})`);
-    params.push(...agentNames);
+  if (project) {
+    where.push(project.sql);
+    params.push(...project.params);
   }
   if (status) {
     where.push('m.status = ?');
@@ -8221,6 +8239,8 @@ export const dbApi = {
    */
   searchMissions(opts: {
     q: string; agents?: string[]; since?: number; until?: number; limit?: number;
+    /** With `agents`: also the conversations linked to this project (`project_conversations`). */
+    linkedProject?: string;
     viewer?: DbViewer | null;
   }): MissionSearchHit[] {
     const fts = toMissionFtsQuery(opts.q);
@@ -8229,9 +8249,10 @@ export const dbApi = {
     const where: string[] = ['f.text MATCH ?'];
     const params: unknown[] = [fts];
     if (opts.agents) {
-      if (!opts.agents.length) return [];
-      where.push(`m.agent_name IN (${opts.agents.map(() => '?').join(', ')})`);
-      params.push(...opts.agents);
+      const scope = projectScopeSql(opts.agents, opts.linkedProject);
+      if (!scope) return [];
+      where.push(scope.sql);
+      params.push(...scope.params);
     }
     if (typeof opts.since === 'number') { where.push('s.ts >= ?'); params.push(opts.since); }
     if (typeof opts.until === 'number') { where.push('s.ts <= ?'); params.push(opts.until); }
@@ -8295,7 +8316,7 @@ export const dbApi = {
     const linked = project ? `AND m.id IN (SELECT mission_id FROM project_conversations WHERE project = ?)` : '';
     return db.prepare(
       `WITH page AS (
-         SELECT m.id, m.agent_name, m.status, m.started_at, m.source_channel FROM missions m
+         SELECT m.id, m.agent_name, m.status, m.started_at, m.source_channel, m.owner_user_id, m.pinned FROM missions m
           WHERE m.agent_name = ? AND ${owner.sql} ${archive} ${linked}
           ORDER BY m.started_at DESC
           LIMIT ?
@@ -8635,15 +8656,27 @@ export const dbApi = {
     ).get(missionId) as { payload: string } | undefined;
     return row?.payload ?? null;
   },
-  /** Links a conversation to a project (idempotent). See the `project_conversations` table. */
-  linkProjectConversation(project: string, missionId: string, at: number = Date.now()): void {
-    db.prepare(`INSERT OR IGNORE INTO project_conversations (project, mission_id, linked_at) VALUES (?, ?, ?)`)
-      .run(project, missionId, at);
+  /** Links a conversation to a project (idempotent). Returns whether the link is new. See the `project_conversations` table. */
+  linkProjectConversation(project: string, missionId: string, at: number = Date.now()): boolean {
+    return db.prepare(`INSERT OR IGNORE INTO project_conversations (project, mission_id, linked_at) VALUES (?, ?, ?)`)
+      .run(project, missionId, at).changes > 0;
+  },
+  /** Takes a conversation out of a project; the conversation itself stays. Returns whether it was linked. */
+  unlinkProjectConversation(project: string, missionId: string): boolean {
+    return db.prepare(`DELETE FROM project_conversations WHERE project = ? AND mission_id = ?`)
+      .run(project, missionId).changes > 0;
   },
   /** The conversations linked to `project`, newest link first. */
   listProjectConversationIds(project: string): string[] {
     return (db.prepare(`SELECT mission_id FROM project_conversations WHERE project = ? ORDER BY linked_at DESC`)
       .all(project) as Array<{ mission_id: string }>).map((r) => r.mission_id);
+  },
+  /** The linked conversations that were replaced by another one (`context_conversation_moved`). */
+  listMovedProjectConversationIds(): string[] {
+    return (db.prepare(
+      `SELECT DISTINCT pc.mission_id FROM project_conversations pc
+        WHERE EXISTS (SELECT 1 FROM events e WHERE e.mission_id = pc.mission_id AND e.type = 'context_conversation_moved')`,
+    ).all() as Array<{ mission_id: string }>).map((r) => r.mission_id);
   },
   /** Projects a conversation is linked to (`project_conversations`), newest link first. */
   projectsOfConversation(missionId: string): string[] {

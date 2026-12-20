@@ -4126,7 +4126,19 @@
     "forked": "フォークを作成しました",
     "forkFailed": "ミッションをフォークできませんでした",
     "forkedFrom": "「{title}」からのフォーク",
-    "forkedFromHidden": "別の会話からのフォーク"
+    "forkedFromHidden": "別の会話からのフォーク",
+    "chatProject": "このチャットのプロジェクト",
+    "noProject": "プロジェクトなし",
+    "projectOfNewChat": "最初のメッセージでこのチャットは {project} に入ります",
+    "projectLinked": "チャットを {project} に追加しました",
+    "projectUnlinked": "チャットを {project} から外しました",
+    "projectChangeFailed": "このチャットのプロジェクトは変更されませんでした: {error}",
+    "projectScope": "{project} のチャット",
+    "showAllChats": "すべてのチャット",
+    "showProjectChats": "{project} のみ",
+    "noProjectChats": "このプロジェクトにはまだチャットがありません。",
+    "automaticChats": "自動で開始",
+    "alsoIn": "{projects} にも所属"
   },
   "setupChat": {
     "escape": {

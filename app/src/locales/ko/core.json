@@ -4126,7 +4126,19 @@
     "forked": "포크를 만들었습니다",
     "forkFailed": "미션을 포크하지 못했습니다",
     "forkedFrom": "“{title}”에서 포크함",
-    "forkedFromHidden": "다른 대화에서 포크함"
+    "forkedFromHidden": "다른 대화에서 포크함",
+    "chatProject": "이 채팅의 프로젝트",
+    "noProject": "프로젝트 없음",
+    "projectOfNewChat": "첫 메시지를 보내면 이 채팅이 {project}에 추가됩니다",
+    "projectLinked": "채팅을 {project}에 추가했습니다",
+    "projectUnlinked": "채팅을 {project}에서 제외했습니다",
+    "projectChangeFailed": "이 채팅의 프로젝트를 변경하지 못했습니다: {error}",
+    "projectScope": "{project}의 채팅",
+    "showAllChats": "모든 채팅",
+    "showProjectChats": "{project}만",
+    "noProjectChats": "이 프로젝트에는 아직 채팅이 없습니다.",
+    "automaticChats": "자동으로 시작됨",
+    "alsoIn": "{projects}에도 있음"
   },
   "setupChat": {
     "escape": {

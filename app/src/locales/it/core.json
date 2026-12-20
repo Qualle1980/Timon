@@ -4126,7 +4126,19 @@
     "forked": "Diramazione creata",
     "forkFailed": "Impossibile diramare la missione",
     "forkedFrom": "Diramata da “{title}”",
-    "forkedFromHidden": "Diramata da un'altra conversazione"
+    "forkedFromHidden": "Diramata da un'altra conversazione",
+    "chatProject": "Progetto di questa chat",
+    "noProject": "Nessun progetto",
+    "projectOfNewChat": "Il tuo primo messaggio assegna questa chat a {project}",
+    "projectLinked": "Chat assegnata a {project}",
+    "projectUnlinked": "Chat rimossa da {project}",
+    "projectChangeFailed": "Il progetto di questa chat non è stato modificato: {error}",
+    "projectScope": "Chat di {project}",
+    "showAllChats": "Tutte le chat",
+    "showProjectChats": "Solo {project}",
+    "noProjectChats": "Ancora nessuna chat in questo progetto.",
+    "automaticChats": "Avviate automaticamente",
+    "alsoIn": "Anche in {projects}"
   },
   "setupChat": {
     "escape": {

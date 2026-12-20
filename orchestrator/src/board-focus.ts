@@ -20,7 +20,7 @@ export function boardOwnerOfMainAgentRequest(req: Request): string | null {
   return mission.owner_user_id;
 }
 
-/** Points the owner's board at `project`. Never throws: the creation it follows already succeeded. */
+/** Points the owner's board at `project`. Never throws: the creation or link it follows already succeeded. */
 export function focusBoardAfterCreate(req: Request, project: string): void {
   try {
     const owner = boardOwnerOfMainAgentRequest(req);

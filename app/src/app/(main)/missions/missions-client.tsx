@@ -40,6 +40,7 @@ import { honestCount } from '@/lib/honest-count';
 import { archiveMissions, finishedMissionIds, restoreMissions } from '@/lib/mission-archive';
 import { mainAgentOf } from '@/lib/main-agent';
 import { useBoardPick } from '@/lib/board-project';
+import { missionInProject, missionProjectChoices, NO_PROJECT } from '@/lib/missions-project-filter';
 import { useProjectMeta } from '@/hooks/use-project-meta';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 
@@ -72,9 +73,12 @@ type RawMission = {
   interrupted_reason?: string | null;
   pending_messages?: number;
   open_deliveries?: number;
+  conversation_projects?: readonly string[] | null;
 };
 
 type Row = {
+  /** The projects a chat with the main agent is filed under; an agent's mission has its agent's project. */
+  projects: readonly string[];
   id: string;
   fullId: string;
   title: string;
@@ -196,6 +200,7 @@ function shape(m: RawMission): Row {
     running: !!m.running,
     origin: isMissionOrigin(m.origin) ? m.origin : null,
     item: toMissionItem(m),
+    projects: m.conversation_projects ?? [],
   };
 }
 
@@ -249,10 +254,15 @@ export function MissionsClient() {
   // conversations are a small share of the latest 200 missions.
   const originRef = useRef(filters.origin);
   originRef.current = filters.origin;
+  // So does the project: among the latest 200 missions of everything, a quiet project had none.
+  const projectRef = useRef(filters.project);
+  projectRef.current = filters.project;
   const fetchAll = useCallback(async () => {
     const origin = originRef.current;
+    const project = projectRef.current;
     const qs = new URLSearchParams({ limit: '200' });
     if (origin !== 'all') qs.set('origin', origin);
+    if (project !== 'all' && project !== NO_PROJECT) qs.set('project', project);
     try {
       const [mr, ar] = await Promise.all([
         fetch(`/api/ui/missions?${qs}`, { cache: 'no-store' }).then((r) =>
@@ -263,7 +273,7 @@ export function MissionsClient() {
         ),
       ]);
       // A poll started before the filter changed must not overwrite its result.
-      if (origin !== originRef.current) return;
+      if (origin !== originRef.current || project !== projectRef.current) return;
       const shaped = (mr.missions || []).map((m: RawMission) => shape(m));
       setMissions(shaped);
       setAgents(ar.agents || []);
@@ -277,7 +287,7 @@ export function MissionsClient() {
     fetchAll();
     const id = setInterval(fetchAll, 3000);
     return () => clearInterval(id);
-  }, [fetchAll, filters.origin]);
+  }, [fetchAll, filters.origin, filters.project]);
 
   const missionsRef = useRef(missions);
   missionsRef.current = missions;
@@ -364,18 +374,21 @@ export function MissionsClient() {
     return m;
   }, [agents]);
 
-  const projects = useMemo(() => {
-    const set = new Set<string>();
-    for (const a of agents) if (a.project) set.add(a.project);
-    return [...set].sort();
-  }, [agents]);
+  // Every project, also one without an agent of its own: its work is a chat with the main agent.
+  // The filter in effect is always among them, so the field never stands empty over a short list.
+  const projectName = useCallback((slug: string) => projectMeta.get(slug)?.name || slug, [projectMeta]);
+  const projects = useMemo(
+    () => missionProjectChoices([...projectMeta.keys()], agents.map((a) => a.project), filters.project)
+      .sort((a, b) => projectName(a).localeCompare(projectName(b))),
+    [agents, projectMeta, filters.project, projectName],
+  );
 
   // A project that no longer exists falls back to all projects, once both lists have answered.
   useEffect(() => {
     const p = filters.project;
-    if (p === 'all' || p === '__none__' || projectMeta.size === 0 || agents.length === 0) return;
-    if (!projectMeta.has(p) && !projects.includes(p)) setFilters((f) => ({ ...f, project: 'all' }));
-  }, [filters.project, projectMeta, projects, agents.length]);
+    if (p === 'all' || p === NO_PROJECT || projectMeta.size === 0 || agents.length === 0) return;
+    if (!projectMeta.has(p) && !agents.some((a) => a.project === p)) setFilters((f) => ({ ...f, project: 'all' }));
+  }, [filters.project, projectMeta, agents]);
 
   const rows = useMemo(() => {
     const f = filters;
@@ -383,11 +396,7 @@ export function MissionsClient() {
     const filtered = missions.filter((m) => {
       if (f.agent !== 'all' && m.agent !== f.agent) return false;
       if (f.status !== 'all' && m.status !== f.status) return false;
-      if (f.project !== 'all') {
-        const p = agentProject.get(m.agent) ?? null;
-        const wanted = f.project === '__none__' ? null : f.project;
-        if (p !== wanted) return false;
-      }
+      if (!missionInProject(f.project, agentProject.get(m.agent), m.projects)) return false;
       if (q) {
         if (
           !m.title.toLowerCase().includes(q) &&
@@ -414,7 +423,7 @@ export function MissionsClient() {
       return (ka < kb ? -1 : ka > kb ? 1 : 0) * sort.dir;
     });
     return filtered;
-  }, [missions, filters, sort]);
+  }, [missions, filters, sort, agentProject]);
 
   const stats = useMemo(() => {
     const done = missions.filter((m) => m.status === 'done').length;
@@ -538,17 +547,24 @@ export function MissionsClient() {
             value={filters.project}
             onValueChange={(v) => setFilters((f) => ({ ...f, project: v }))}
           >
-            <SelectTrigger className="h-7 border-0 bg-transparent px-1 text-[12.5px] focus:ring-0 focus:ring-offset-0">
+            <SelectTrigger
+              data-missions-project-filter={filters.project}
+              // The cockpit's pick sets it without a click here: in effect, it has to catch the eye.
+              className={cn(
+                'h-7 border-0 bg-transparent px-1 text-[12.5px] focus:ring-0 focus:ring-offset-0',
+                filters.project !== 'all' && 'rounded-md bg-primary/15 px-2 font-semibold',
+              )}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('missionsPage.filters.all')}</SelectItem>
               {projects.map((p) => (
                 <SelectItem key={p} value={p}>
-                  {p}
+                  {projectName(p)}
                 </SelectItem>
               ))}
-              <SelectItem value="__none__">{t('missionsPage.filters.noProject')}</SelectItem>
+              <SelectItem value={NO_PROJECT}>{t('missionsPage.filters.noProject')}</SelectItem>
             </SelectContent>
           </Select>
         </FilterField>
@@ -686,7 +702,7 @@ export function MissionsClient() {
                     />
                     {m.agent}
                     <ProjectBadge
-                      project={agentProject.get(m.agent) ?? null}
+                      project={agentProject.get(m.agent) ?? m.projects[0] ?? null}
                       size="xs"
                       withIcon={false}
                     />
@@ -742,7 +758,7 @@ export function MissionsClient() {
                   <span className="text-muted-foreground/40">·</span>
                   <span>{selected.agent}</span>
                   <ProjectBadge
-                    project={agentProject.get(selected.agent) ?? null}
+                    project={agentProject.get(selected.agent) ?? selected.projects[0] ?? null}
                     size="xs"
                   />
                   <span className="text-muted-foreground/40">·</span>

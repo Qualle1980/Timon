@@ -4648,7 +4648,19 @@
     "forked": "Abzweigung erstellt",
     "forkFailed": "Die Mission konnte nicht abgezweigt werden",
     "forkedFrom": "Abgezweigt von „{title}“",
-    "forkedFromHidden": "Abgezweigt von einem anderen Gespräch"
+    "forkedFromHidden": "Abgezweigt von einem anderen Gespräch",
+    "chatProject": "Projekt dieses Chats",
+    "noProject": "Kein Projekt",
+    "projectOfNewChat": "Mit deiner ersten Nachricht gehört dieser Chat zu {project}",
+    "projectLinked": "Chat gehört jetzt zu {project}",
+    "projectUnlinked": "Chat gehört nicht mehr zu {project}",
+    "projectChangeFailed": "Das Projekt dieses Chats wurde nicht geändert: {error}",
+    "projectScope": "Chats von {project}",
+    "showAllChats": "Alle Chats",
+    "showProjectChats": "Nur {project}",
+    "noProjectChats": "In diesem Projekt gibt es noch keinen Chat.",
+    "automaticChats": "Automatisch gestartet",
+    "alsoIn": "Auch in {projects}"
   },
   "missionRemoval": {
     "archiveTitle": "Diese Mission archivieren?",

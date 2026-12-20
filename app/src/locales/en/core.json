@@ -4241,7 +4241,19 @@
     "forked": "Fork created",
     "forkFailed": "Could not fork the mission",
     "forkedFrom": "Forked from “{title}”",
-    "forkedFromHidden": "Forked from another conversation"
+    "forkedFromHidden": "Forked from another conversation",
+    "chatProject": "Project of this chat",
+    "noProject": "No project",
+    "projectOfNewChat": "Your first message files this chat under {project}",
+    "projectLinked": "Chat filed under {project}",
+    "projectUnlinked": "Chat taken out of {project}",
+    "projectChangeFailed": "The project of this chat was not changed: {error}",
+    "projectScope": "Chats of {project}",
+    "showAllChats": "All chats",
+    "showProjectChats": "Only {project}",
+    "noProjectChats": "No chat in this project yet.",
+    "automaticChats": "Started automatically",
+    "alsoIn": "Also in {projects}"
   },
   "missionRemoval": {
     "archiveTitle": "Archive this mission?",

@@ -82,6 +82,22 @@ To take a mission out of your list without stopping or deleting it, right-click 
 
 `task_id` keeps the missions of one Kanban task, for example `GET /api/missions?task_id=<task id>`, and combines with `agent`, `project`, `status`, `origin` and `before`. Like every filter, it only returns the missions your account can see.
 
+## Chats of a project
+
+A chat with your main agent can belong to one or more projects. There are three ways to file it:
+
+- open the chat for a project, from the cockpit's project menu or the Projects page, or let the agent create the project in it;
+- tell the agent in your own words, for example "this belongs to the shop project";
+- click the project label above the chat in the cockpit, and tick or untick a project. This costs no turn of the agent.
+
+The label names the project of the chat on screen. In a new chat nobody has written in, it names the project your first message will file it under, or says that there is none.
+
+While a project is chosen in the cockpit, the missions list shows the chats of that project; **All chats** next to it shows every one, and the button beside it brings the project back. With no project chosen, the list is grouped by project, followed by the chats without one. A chat that belongs to several projects stands once, with a `+1` that names the others. Chats Timon opened by itself to deliver a result sit at the end, folded, until you file them.
+
+Choosing a project opens its main chat: the one you pinned, otherwise the one active last. An archived chat is never the main one.
+
+The agent can look into the other chats of the project: a new chat is told the titles and dates of the latest ones, and it searches them when you refer to earlier work. Filing a chat never changes who can read it.
+
 ## The name of a mission
 
 The lists name a mission by its title: the one you typed (**Rename** in the chat list's right-click menu), the one its launcher gave it (a Kanban task's title, a workflow node, `timon spawn --title "Short name"` or the `title` of `mission_spawn`), or the one Timon generates at the end of the first reply of a conversation you opened. Without any, the first line of the message is shown. Which model writes the generated titles, and whether they are generated at all, is chosen in [Settings → Missions](settings.md#conversation-titles).
