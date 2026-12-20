@@ -43,6 +43,7 @@ const sidebars: SidebarsConfig = {
         "usage/computer-use",
         "usage/html-cards",
         "usage/kanban",
+        "usage/job-search",
         "usage/pull-requests",
         "usage/triggers",
         "usage/workflows",
