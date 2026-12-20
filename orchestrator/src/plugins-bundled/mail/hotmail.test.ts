@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hotmailArgs, readHotmail } from './hotmail.js';
-import { readHotmailMessage } from './hotmail-actions.js';
+import { readFileSync } from 'node:fs';
+import { readHotmailMessage, sendHotmailReply } from './hotmail-actions.js';
 
 const FAKE = resolve(import.meta.dirname, 'fake-ms365.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'timon-hotmail-'));
@@ -79,4 +80,39 @@ test('only the send starts the server without --read-only, and then with only tw
   const send = hotmailArgs('x', 'send');
   assert.ok(!send.includes('--read-only') && !send.includes('--preset'));
   assert.equal(send[send.indexOf('--enabled-tools') + 1], '^(verify-login|reply-mail-message)$');
+});
+
+const send = (mode: string, extra: { limitMs?: number; onStart?: (pid: number) => void; log?: string } = {}) =>
+  sendHotmailReply({ dir, id: 'AAA1', to: 'jo@example.org', text: 'Ja, Dienstag.\nGruss', command: process.execPath, args: [FAKE, mode, ...(extra.log ? [extra.log] : [])], ...extra });
+
+test('the answer goes with the recipient the person saw, as text, and calls only the reply tool', async () => {
+  const log = join(dir, 'send-calls.jsonl');
+  let pid = 0;
+  assert.deepEqual(await send('ok', { log, onStart: (p) => { pid = p; } }), { kind: 'sent' });
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { name: string; arguments: any });
+  assert.deepEqual(calls.map((c) => c.name), ['verify-login', 'reply-mail-message']);
+  assert.equal(calls[1]!.arguments.messageId, 'AAA1');
+  assert.deepEqual(calls[1]!.arguments.body.message.toRecipients, [{ emailAddress: { address: 'jo@example.org' } }]);
+  assert.deepEqual(calls[1]!.arguments.body.message.body, { contentType: 'text', content: 'Ja, Dienstag.\nGruss' });
+  assert.ok(await gone(pid));
+});
+
+test('a sign-in without the right to send is its own answer, before and after the call', async () => {
+  assert.deepEqual(await send('no_send_right'), { kind: 'failed', reason: 'send_not_allowed' });
+  assert.deepEqual(await send('signed_out'), { kind: 'failed', reason: 'send_not_allowed' });
+});
+
+test('a clear refusal may be tried again; a server error, a hang and a crash after the call are unclear', async () => {
+  assert.deepEqual(await send('reply_refused'), { kind: 'failed', reason: 'refused' });
+  assert.deepEqual(await send('reply_rpc_error'), { kind: 'failed', reason: 'refused' });
+  assert.deepEqual(await send('reply_server_error'), { kind: 'unclear' });
+  assert.deepEqual(await send('reply_crash'), { kind: 'unclear' });
+  let pid = 0;
+  assert.deepEqual(await send('reply_hang', { limitMs: 1_500, onStart: (p) => { pid = p; } }), { kind: 'unclear' });
+  assert.ok(await gone(pid));
+});
+
+test('a server that hangs before the reply was written is a clear failure', async () => {
+  assert.deepEqual(await send('hang', { limitMs: 1_500 }), { kind: 'failed', reason: 'timeout' });
+  assert.deepEqual(await send('old_schema'), { kind: 'failed', reason: 'unexpected_server' });
 });

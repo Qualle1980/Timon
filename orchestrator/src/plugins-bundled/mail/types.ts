@@ -51,3 +51,12 @@ export type OriginalResult =
 
 /** Most characters of one message text that `mail_read` returns. */
 export const READ_TEXT_MAX = 20_000;
+
+/** Why a send was refused, always before the server accepted the message. `send_not_allowed`: the Hotmail sign-in has no right to send. */
+export type SendFailure = AccountProblem | 'send_not_allowed' | 'refused' | 'recipient_refused' | 'bad_input';
+
+/** What came of one send. `unclear`: the message may or may not have left; it is never sent again by itself. */
+export type SendOutcome = { kind: 'sent' } | { kind: 'failed'; reason: SendFailure } | { kind: 'unclear' };
+
+/** Most characters of an answer. */
+export const REPLY_TEXT_MAX = 5_000;

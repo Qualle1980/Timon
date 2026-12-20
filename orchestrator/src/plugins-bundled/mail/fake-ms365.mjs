@@ -27,7 +27,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       { name: 'list-mail-folder-messages', inputSchema: { type: 'object', properties: folderProps } },
       { name: 'get-mail-message', inputSchema: { type: 'object', properties: mode === 'old_schema' ? {} : { messageId: {}, select: {} } } },
       { name: 'read-mail-text', inputSchema: { type: 'object', properties: { messageIds: {}, maxChars: {} } } },
-      { name: 'reply-mail-message', inputSchema: { type: 'object', properties: { messageId: {}, body: {} } } },
+      { name: 'reply-mail-message', inputSchema: { type: 'object', properties: mode === 'old_schema' ? {} : { messageId: {}, body: {} } } },
     ] });
   } else if (msg.method === 'tools/call') {
     const { name, arguments: args } = msg.params;
