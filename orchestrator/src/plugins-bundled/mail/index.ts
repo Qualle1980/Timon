@@ -1,7 +1,7 @@
 /**
  * Module `@timon/mail`: the person's mail, read only. It looks at up to three mailboxes (Hotmail through the Microsoft
  * 365 mail server, Gmail and a contact address over IMAP), keeps one cleaned line per message for 30 days, sorts
- * newsletters by their headers and the rest with one small model call without tools (only with the reason
+ * newsletters by their headers and all of it with one small model call without tools (only with the reason
  * `mail_triage` allowed), and shows the result on the page `/mail` and in the daily briefing. Every mailbox has its own
  * switch and all are off by default. It sends, deletes, moves and marks nothing.
  */

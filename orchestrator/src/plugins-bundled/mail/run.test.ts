@@ -71,7 +71,7 @@ test('only the accounts that are on are read; the others stay off', async () => 
   assert.equal(store.listMail(OWNER).length, 2);
 });
 
-test('the same message twice is one line; newsletters are sorted by rule without the model', async () => {
+test('the same message twice is one line; a newsletter counts as advertising until the model has looked', async () => {
   let asked = 0;
   const d = deps({ contact: true }, { contact: { ok: true, messages: [mail('1'), mail('2', { bulk: true })] } }, { ask: async () => { asked += 1; return '[]'; } });
   await look(d);
@@ -83,6 +83,18 @@ test('the same message twice is one line; newsletters are sorted by rule without
   assert.equal(asked, 1 + 1, 'one batch call per look, never one per message');
   assert.match(buildTriagePrompt([rows.find((r) => r.ext_id === '1')!]), /Subject 1/);
   assert.doesNotMatch(buildTriagePrompt([rows.find((r) => r.ext_id === '1')!]), /Subject 2/);
+});
+
+test('an answer to an application that carries an unsubscribe link still becomes important', async () => {
+  allow('mail_triage');
+  let prompt = '';
+  const messages = [mail('portal', { bulk: true, at: now }), mail('jo')];
+  await look(deps({ hotmail: true }, { hotmail: { ok: true, messages } }, { ask: async (_s, user) => { prompt = user; return '[{"id":"m2","level":3,"line":"Einladung zum Gespr\u00e4ch.","reply":true}]'; } }));
+  // Personal mail comes first, whatever is newer, and the newsletter is named as one.
+  assert.match(prompt, /<mail id="m1">[\s\S]*Subject jo[\s\S]*<mail id="m2">[\s\S]*Subject portal\nSent as: newsletter/);
+  const portal = store.listMail(OWNER).find((r) => r.ext_id === 'portal')!;
+  assert.deepEqual([portal.level, portal.rated_by], [3, 'model']);
+  assert.deepEqual(mailPage(OWNER).important.map((m) => m.subject), ['Subject portal']);
 });
 
 test('problems are their own states and keep what was read before', async () => {

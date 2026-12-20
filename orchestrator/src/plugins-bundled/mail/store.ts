@@ -58,7 +58,10 @@ export type MailRow = {
 /** A message the model left out three times stays unrated. */
 export const RATE_TRIES_MAX = 3;
 
-/** Newsletters are sorted by their headers alone: level 0 by rule, no model. Returns whether the line is new. */
+/**
+ * A newsletter header gives level 0 by rule until the model has looked: portals and authorities send answers the person
+ * waits for with the same header, so the rule alone must not bury them. Returns whether the line is new.
+ */
 export function addMail(owner: string, account: MailAccountId, mail: FetchedMail, now: number): boolean {
   const changes = db.prepare(`INSERT INTO mail_items
     (owner_user_id, account, ext_id, sender, subject, received_at, snippet, bulk, level, rated_by, fetched_at)
@@ -75,10 +78,10 @@ export function listMail(owner: string, options: { account?: MailAccountId; limi
     ORDER BY received_at DESC, id DESC LIMIT @limit`).all({ owner, account: options.account ?? null, limit: options.limit ?? 500 }) as MailRow[];
 }
 
-/** Lines that wait for the model: not a newsletter, not rated, not tried too often; the newest first. */
+/** Lines the model has not rated and was not asked about too often; personal mail before newsletters, then the newest. */
 export function waitingForRating(owner: string, max: number): MailRow[] {
-  return db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = ? AND level IS NULL AND rate_tries < ?
-    ORDER BY received_at DESC, id DESC LIMIT ?`).all(owner, RATE_TRIES_MAX, max) as MailRow[];
+  return db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = ? AND rated_by IS NOT 'model' AND rate_tries < ?
+    ORDER BY bulk, received_at DESC, id DESC LIMIT ?`).all(owner, RATE_TRIES_MAX, max) as MailRow[];
 }
 
 export function countTries(owner: string, ids: readonly number[]): void {

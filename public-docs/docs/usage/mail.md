@@ -21,7 +21,7 @@ For each message Timon keeps one line: sender, subject, time, mailbox and at mos
 
 ## Sorting
 
-Newsletters and advertising (a `List-Unsubscribe` header or `Precedence: bulk`) are sorted by code alone. The rest goes to one small model call without tools, which gives each message a level from 0 (advertising) to 3 (needs you today), one line in German and whether an answer is expected. This is a background model call: it runs only when `mail_triage` is listed under **Background model calls** (see [Settings](settings.md)). Without it the lines stay "not rated" and the page says so. The text is treated as plain data: an e-mail that gives orders is shown as an ordinary line and starts nothing. An unusable answer rates nothing.
+Newsletters (a `List-Unsubscribe` header or `Precedence: bulk`) count as advertising until the model has looked at them. One small model call without tools, personal mail first, gives each message a level from 0 (advertising) to 3 (needs you today), one line in German and whether an answer is expected. This is a background model call: it runs only when `mail_triage` is listed under **Background model calls** (see [Settings](settings.md)). Without it newsletters stay advertising, the other lines stay "not rated", and the page says so. Answers from job portals or authorities often carry an unsubscribe link too, so a newsletter can still become important. The text is treated as plain data: an e-mail that gives orders is shown as an ordinary line and starts nothing. An unusable answer rates nothing.
 
 ## When it looks
 
