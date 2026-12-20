@@ -304,6 +304,8 @@ export type ProjectChatScope = {
   ownerUserId?: string | null;
   /** Also the chats without an owner that `viewer` may read: worth reading, never written on. */
   unowned?: boolean;
+  /** Only these chats count as the project's: a delivery leaves out those Timon opened to wake the General. */
+  only?: (missionId: string) => boolean;
 };
 
 /** More linked chats than this and the oldest are left out. */
@@ -311,8 +313,9 @@ const PROJECT_CHAT_WINDOW = 2_000;
 
 /** The chats of `project`, most recent activity first; those the account archived are left out. */
 export function projectConversations(project: string, scope: ProjectChatScope): LatestMissionCandidate[] {
-  const { agent, viewer, ownerUserId, unowned } = scope;
-  const rows = dbApi.listLatestMissionCandidates(agent, viewer, PROJECT_CHAT_WINDOW, ownerUserId ?? undefined, project);
+  const { agent, viewer, ownerUserId, unowned, only } = scope;
+  const listed = dbApi.listLatestMissionCandidates(agent, viewer, PROJECT_CHAT_WINDOW, ownerUserId ?? undefined, project);
+  const rows = only ? listed.filter((row) => only(row.id)) : listed;
   if (ownerUserId === undefined) return rows;
   return rows.filter((row) => row.owner_user_id === ownerUserId || (unowned === true && row.owner_user_id === null));
 }
@@ -338,6 +341,7 @@ export function mainProjectConversation(project: string, scope: ProjectChatScope
     if (known || !past) return known;
     const row = dbApi.getMission(id, scope.viewer);
     if (!row || (scope.ownerUserId !== undefined && row.owner_user_id !== scope.ownerUserId)) return undefined;
+    if (scope.only && !scope.only(id)) return undefined;
     if (dbApi.missionArchivedAt(scope.ownerUserId, id) !== null) return undefined;
     return {
       id: row.id, agent_name: row.agent_name, status: row.status, started_at: row.started_at,

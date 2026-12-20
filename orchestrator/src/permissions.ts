@@ -55,6 +55,7 @@ import { personOnlyReason } from './general/person-only.js';
 import { browserNavigation, envelopeAllows } from './general/task-envelope.js';
 import { config } from './config/load.js';
 import { mainAgentName } from './main-agent.js';
+import { projectHomeOfMission } from './project-home.js';
 import { WAKE_SENDER } from './user-origin.js';
 import { loadConfig } from './agent-config.js';
 import {
@@ -1136,6 +1137,13 @@ export type GeneralDecision = { ok: true } | {
   message: string;
 };
 
+/** The missions with a card only the person can answer now: none that still waits for the General. */
+export function missionsWaitingForPerson(): string[] {
+  const out = new Set<string>();
+  for (const p of PENDING.values()) if (!p.general || p.forwarded) out.add(p.mission_id);
+  return [...out];
+}
+
 /** What the General may answer a worker's request with (`permission_decide`). */
 export type GeneralDecisionKind = 'allow' | 'deny' | 'ask_person' | 'answer';
 
@@ -1161,8 +1169,11 @@ export function decideAsGeneral(
   // mission of the main agent standing in for it (live test 5, 2026-12-08). Nothing noted yet
   // (a fresh install): no conversation is known to be replaced. A P13 General mission is no
   // conversation the pointer replaces: its instance answers for it.
+  // The main chat of the worker's own project counts as current for that project: its returns wake
+  // it there, and a worker it waits for must not depend on a chat that has no turn meanwhile.
   const current = dbApi.currentMainConversation(caller.owner_user_id ?? null);
-  if (current && current !== callerMissionId && !generalStore.isGeneralMission(callerMissionId)) {
+  if (current && current !== callerMissionId && !generalStore.isGeneralMission(callerMissionId)
+    && projectHomeOfMission(p.mission_id)?.missionId !== callerMissionId) {
     return { ok: false, status: 403, code: 'general_superseded', message: 'only the current General conversation decides a worker\'s permission request' };
   }
   if (callerMissionId === p.mission_id) {

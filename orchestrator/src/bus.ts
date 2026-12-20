@@ -256,6 +256,8 @@ export type BusEvent =
   // The project the owner's cockpit board shows, set by the main agent when it creates one: the
   // owner's browsers only, global stream. Not a navigation: a browser elsewhere only remembers it.
   | { kind: 'board_focus'; ownerUserId: string; project: string }
+  // What the dot of a project shows changed (`project-notices.ts`): the owner's browsers only, global stream.
+  | { kind: 'project_notices'; ownerUserId: string; project: string }
   // The General's conversation moved to a new one (its handoff, a compaction, or a new chat the
   // person opened): the owner's browsers follow it, global stream only. A conversation with no
   // account reads the same move from the old mission's own `context_conversation_moved` event.
