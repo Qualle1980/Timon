@@ -14,13 +14,16 @@ import { Tile } from '@/components/tile';
 import type { WidgetProps } from '@/components/widget-host/widget-props';
 import { boardFilter, useBoardScope } from '@/lib/board-project';
 import { t } from '@/lib/i18n';
+import { sectionCountText, type BriefingStructuredItem } from '@/lib/briefing';
+import { healthCheckLine, healthSummaryLine } from '@/lib/health';
 import { missionStatusLabel } from '@/lib/mission-status-label';
 import { sseOn } from '@/lib/sse-stream';
 import { useCallback, useEffect, useState } from 'react';
 
-type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault' | 'continue' | 'unsaved' | 'news' | 'jobs';
+type SectionKey = 'health' | 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault' | 'continue' | 'unsaved' | 'news' | 'jobs';
 
 type StructuredItem =
+  | Extract<BriefingStructuredItem, { type: 'health_summary' | 'health_check' }>
   | { type: 'mission_status'; count: number; status: string }
   | { type: 'mission_ended'; status: string; name: string }
   | { type: 'project_activity'; slug: string; commits: string; subject: string }
@@ -53,10 +56,11 @@ export type Reply = { enabled: boolean; briefing: Briefing | null };
  * briefing said 3 while nothing waited any more): what waits is read there,
  * live, and the briefing keeps what happened.
  */
-const SECTION_KEYS: readonly SectionKey[] = ['continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault'];
+const SECTION_KEYS: readonly SectionKey[] = ['health', 'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault'];
 
 function sectionLabel(key: SectionKey): string {
   switch (key) {
+    case 'health': return t('cockpit.briefing.section.health');
     case 'approvals': return t('cockpit.briefing.section.approvals');
     case 'blocked': return t('cockpit.briefing.section.blocked');
     case 'missions': return t('cockpit.briefing.section.missions');
@@ -75,6 +79,10 @@ export function sectionLines(section: Section): string[] {
   if (section.structuredItems && section.structuredItems.length > 0) {
     return section.structuredItems.map((item) => {
       switch (item.type) {
+        case 'health_summary':
+          return healthSummaryLine(item);
+        case 'health_check':
+          return healthCheckLine(item);
         case 'mission_status':
           return t('cockpit.briefing.line.missionStatus', { count: item.count, status: missionStatusLabel(item.status) });
         case 'mission_ended':
@@ -235,7 +243,7 @@ export function BriefingWidget({ handle, className }: WidgetProps) {
                 <div className="flex items-center gap-2">
                   <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{sectionLabel(key)}</span>
                   <span className="flex-none text-[11px] tabular-nums text-muted-foreground">
-                    {section.ok ? String(section.count) : t('cockpit.briefing.notAvailable')}
+                    {sectionCountText(section, t('cockpit.briefing.notAvailable'))}
                   </span>
                 </div>
                 {sectionLines(section).map((item, i) => (

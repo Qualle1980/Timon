@@ -24,6 +24,7 @@ test('the header shows the picker, then the activity line, and returns to the la
   // "New project" in the address is not "no pick": it must not be sent back to the last project.
   assert.match(header, /const fresh = boardIsNew\(params\)/);
   assert.match(header, /useRestoreBoardFocus\(focus, true, fresh\)/);
+  assert.ok(header.indexOf('<BoardHealth />') > header.indexOf('<BoardActivityLine />'), 'the state of Timon follows what runs');
   assert.match(header, /<WorkdayEndControls \/>/);
   assert.match(header, /<MorningBriefingCard \/>/);
 });

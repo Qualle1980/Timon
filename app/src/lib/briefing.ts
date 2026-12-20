@@ -4,6 +4,8 @@
  */
 
 export type BriefingStructuredItem =
+  | { type: 'health_summary'; worst: string; measured: number; wrong: number; unknown: number; important?: boolean }
+  | { type: 'health_check'; id: string; status: string; text: string; message?: unknown; action?: { text: string; message?: unknown }; important?: boolean }
   | { type: 'mission_status'; count: number; status: string; important?: boolean }
   | { type: 'mission_ended'; status: string; name: string; important?: boolean }
   | { type: 'project_activity'; slug: string; commits: string; subject: string; important?: boolean }
@@ -35,7 +37,7 @@ export type BriefingStructuredItem =
 
 export type BriefingSectionKey =
   | 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault'
-  | 'continue' | 'unsaved' | 'news' | 'jobs' | 'workday' | 'to_delete';
+  | 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'workday' | 'to_delete';
 
 export type BriefingSection = {
   key: BriefingSectionKey | string;
@@ -73,8 +75,14 @@ export type ArchiveListItem = {
 
 /** Sections shown on the morning card (live inbox stays out). */
 export const MORNING_SECTION_KEYS: readonly string[] = [
-  'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault', 'workday', 'to_delete',
+  'health', 'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault', 'workday', 'to_delete',
 ];
+
+/** The figure beside a section's title. The state of Timon has none: its first line says it, and "0" would read as nothing checked. */
+export function sectionCountText(section: Pick<BriefingSection, 'key' | 'ok' | 'count'>, unavailable: string): string {
+  if (!section.ok) return unavailable;
+  return section.key === 'health' ? '' : String(section.count);
+}
 
 export function sectionByKey(briefing: Briefing, key: string): BriefingSection | undefined {
   return briefing.sections.find((s) => s.key === key);
