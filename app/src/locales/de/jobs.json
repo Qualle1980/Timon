@@ -1,0 +1,97 @@
+{
+  "jobsPage": {
+    "title": "Jobs",
+    "searchNow": "Jetzt suchen",
+    "searchingShort": "Sucht …",
+    "searching": "Die Suche läuft. Das dauert ein paar Minuten, du kannst die Seite verlassen.",
+    "neverRun": "Noch keine Suche.",
+    "lastRun": "Letzte Suche {when}, {count, plural, =0 {nichts Neues} one {# neue Stelle} other {# neue Stellen}}.",
+    "runStopped": "Sie wurde vorzeitig beendet.",
+    "deferred": "{count, plural, one {# Anzeige wird} other {# Anzeigen werden}} beim nächsten Mal gelesen.",
+    "off": "Die tägliche Suche ist aus. Fülle das Suchprofil aus und schalte sie dort ein.",
+    "unreachable": "Die Jobsuche ist gerade nicht erreichbar.",
+    "all": "Alle Stellen",
+    "empty": "Hier ist nichts.",
+    "more": "{count, plural, one {# weitere zeigen} other {Mehr zeigen (noch #)}}",
+    "openAt": "Bei {source} öffnen",
+    "duplicateHint": "Wahrscheinlich dieselbe Stelle auf mehreren Börsen.",
+    "companyUnknown": "Firma nicht genannt",
+    "expired": "Diese Anzeige ist nicht mehr online.",
+    "fit": "Passt, weil:",
+    "drawback": "Haken:",
+    "years": "{count, plural, one {Verlangt # Jahr Berufserfahrung} other {Verlangt # Jahre Berufserfahrung}}",
+    "score": "{score} Punkte",
+    "noScore": "ohne Punkte",
+    "scoreHint": "0 bis 100, gemessen an dem, was du über dich geschrieben hast",
+    "appliedOn": "Beworben am",
+    "note": "Notiz",
+    "noteAdd": "Notiz hinzufügen",
+    "noteEdit": "Notiz ändern",
+    "remote": {
+      "full": "ganz im Homeoffice",
+      "partial": "teilweise Homeoffice",
+      "unknown": "Homeoffice: unklar"
+    },
+    "workTime": {
+      "any": "Egal",
+      "full": "Vollzeit",
+      "part": "Teilzeit",
+      "both": "Voll- oder Teilzeit"
+    },
+    "status": {
+      "new": "Neu",
+      "saved": "Gemerkt",
+      "applied": "Beworben",
+      "rejected": "Abgelehnt",
+      "hidden": "Ausgeblendet"
+    },
+    "action": {
+      "new": "Zurück zu Neu",
+      "saved": "Merken",
+      "applied": "Beworben",
+      "rejected": "Absage bekommen",
+      "hidden": "Ausblenden"
+    },
+    "best": {
+      "title": "Die besten neuen Stellen",
+      "off": "Die Suche ist aus.",
+      "searching": "Die Suche läuft gerade.",
+      "notYet": "Die erste Suche läuft einige Minuten nach dem nächsten Start oder mit „Jetzt suchen“.",
+      "noPoints": "Es gibt neue Stellen ohne Punkte. Du findest sie unten in der Liste.",
+      "failed": "Bei der letzten Suche war keine Stellenbörse lesbar.",
+      "none": "Heute nichts Passendes."
+    },
+    "noPoints": {
+      "notAllowed": "Neue Stellen bekommen keine Punkte: Der Modellaufruf ist nicht erlaubt. Ergänze job_match in den Einstellungen unter „Modellaufrufe im Hintergrund“.",
+      "noProfile": "Neue Stellen bekommen keine Punkte: Schreibe zuerst im Suchprofil etwas über dich.",
+      "failed": "Das Bewerten ist beim letzten Mal fehlgeschlagen. Bei der nächsten Suche wird es erneut versucht."
+    },
+    "source": {
+      "ok": "{name}: {count, plural, one {# Anzeige} other {# Anzeigen}}",
+      "partial": "{name}: {count, plural, one {# Anzeige} other {# Anzeigen}}, nicht alles lesbar ({reason})",
+      "failed": "{name}: nicht lesbar ({reason})",
+      "skipped": "{name}: nicht für dein Land",
+      "notReachable": "nicht erreichbar",
+      "timeout": "keine Antwort in der Zeit"
+    },
+    "profile": {
+      "title": "Suchprofil",
+      "saved": "Suchprofil gespeichert.",
+      "enabled": "Täglich suchen",
+      "enabledHint": "Einmal am Tag, einige Minuten nach dem Start von Timon.",
+      "about": "Über mich",
+      "aboutHint": "Nur Fakten: was du kannst, was du gemacht hast, was du suchst und was du nicht willst. Neue Stellen werden an diesem Text gemessen; er geht an das Modell und an keine Stellenbörse.",
+      "terms": "Suchwörter",
+      "termsHint": "Eins pro Zeile, höchstens 12. Sie werden an die Stellenbörsen geschickt.",
+      "exclude": "Ausschlusswörter",
+      "excludeHint": "Eins pro Zeile. Eine Stelle mit einem davon im Titel oder Firmennamen wird weggelassen.",
+      "remoteOnly": "Nur ganz im Homeoffice",
+      "remoteOnlyHint": "Stellen mit teilweisem Homeoffice werden weggelassen. Unklare bleiben und sind so beschriftet.",
+      "workTime": "Arbeitszeit",
+      "languages": "Sprache der Anzeige",
+      "languagesHint": "Nichts angekreuzt heißt: egal.",
+      "countries": "Wo du wohnst",
+      "countriesHint": "Länderkürzel mit zwei Buchstaben, höchstens 3, zum Beispiel DE, AT. Leer heißt: egal."
+    }
+  }
+}

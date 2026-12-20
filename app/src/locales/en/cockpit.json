@@ -173,6 +173,7 @@
         "continue": "Continue",
         "unsaved": "Not saved yet",
         "news": "Proposals from release notes",
+        "jobs": "Jobs that fit",
         "workday": "End of day",
         "toDelete": "Should this go?"
       },
@@ -191,6 +192,13 @@
         "unsavedNoRemote": "{slug}: {files, plural, one {# file} other {# files}} not committed, no remote",
         "unsavedUnreadable": "{slug}: could not be read",
         "newsProposal": "{title} ({repo} {tag}, effort {effort}): {why}",
+        "jobMatch": "{title} ({company}), {score} points: {fit}",
+        "jobNoFirm": "firm not named",
+        "jobNone": {
+          "none": "Nothing that fits today.",
+          "pending": "Today's job search has not run yet.",
+          "unscored": "New adverts have no points yet, see the job search."
+        },
         "workdayStep": "{id}: {detail}",
       "workdayStepState": "{step}: {state}",
       "workdayStepFailed": "{step}: {state} ({detail})",
@@ -226,6 +234,7 @@
         "approvals": "{count, plural, one {# approval is} other {# approvals are}} waiting for you",
         "toDelete": "{count, plural, one {# item waits} other {# items wait}} to be deleted, see the card.",
         "news": "{count, plural, one {There is # piece of news.} other {There are # pieces of news.}}",
+        "jobs": "{count, plural, one {# job fits you.} other {# jobs fit you.}}",
         "dreams": "{count, plural, one {# new idea} other {# new ideas}} from last night.",
         "backupFailed": "Careful: the backup failed.",
         "nothingOpen": "Nothing else is open."

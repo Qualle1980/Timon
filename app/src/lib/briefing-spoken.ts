@@ -86,6 +86,8 @@ export function briefingSpokenSummary(
     if (i.type === 'news_proposal' || i.type === 'workday_news') newsKeys.add(`${i.repo}|${i.tag}|${i.title}`);
   }
   if (newsKeys.size > 0) parts.push(t('cockpit.briefing.spoken.news', { count: newsKeys.size }));
+  const jobs = items.filter((i) => i.type === 'job_match').length;
+  if (jobs > 0) parts.push(t('cockpit.briefing.spoken.jobs', { count: jobs }));
   const dreams = items.filter((i) => i.type === 'workday_dream').length;
   if (dreams > 0) parts.push(t('cockpit.briefing.spoken.dreams', { count: dreams }));
 

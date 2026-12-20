@@ -178,6 +178,7 @@
         "continue": "Weitermachen",
         "unsaved": "Noch nicht gesichert",
         "news": "Nützliche Neuerungen",
+        "jobs": "Passende Stellen",
         "workday": "Feierabend",
         "toDelete": "Soll das weg?"
       },
@@ -196,6 +197,13 @@
         "unsavedNoRemote": "{slug}: liegt nur auf diesem PC, {files, plural, one {# geänderte Datei} other {# geänderte Dateien}} noch nicht in Git gespeichert",
         "unsavedUnreadable": "{slug}: konnte nicht gelesen werden",
         "newsProposal": "{title} ({repo} {tag}, Aufwand {effort}): {why}",
+        "jobMatch": "{title} ({company}), {score} Punkte: {fit}",
+        "jobNoFirm": "Firma nicht genannt",
+        "jobNone": {
+          "none": "Heute nichts, das passt.",
+          "pending": "Die heutige Jobsuche ist noch nicht gelaufen.",
+          "unscored": "Neue Anzeigen haben noch keine Punkte, siehe Jobsuche."
+        },
         "workdayStep": "{id}: {detail}",
       "workdayStepState": "{step}: {state}",
       "workdayStepFailed": "{step}: {state} ({detail})",
@@ -231,6 +239,7 @@
         "approvals": "{count, plural, one {# Freigabe wartet} other {# Freigaben warten}} auf dich",
         "toDelete": "{count, plural, one {# Sache wartet} other {# Sachen warten}} aufs Löschen, steht auf der Karte.",
         "news": "{count, plural, one {Es gibt # Neuigkeit.} other {Es gibt # Neuigkeiten.}}",
+        "jobs": "{count, plural, one {Eine Stelle passt zu dir.} other {# Stellen passen zu dir.}}",
         "dreams": "{count, plural, one {# neue Idee} other {# neue Ideen}} von heute Nacht.",
         "backupFailed": "Achtung: die Sicherung ist fehlgeschlagen.",
         "nothingOpen": "Sonst ist nichts offen."
