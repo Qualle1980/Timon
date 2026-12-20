@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import { BOARD_VIEW, boardFocus, boardIsNew } from '@/lib/board-project';
 import { BoardProjectPicker, useRestoreBoardFocus } from './board-project-picker';
 import { BoardActivityLine } from './board-activity-line';
+import { BoardPictureOrders } from './board-picture-orders';
 import { MorningBriefingCard } from './morning-briefing-card';
 import { WorkdayEndControls } from './workday-end-panel';
 
@@ -31,6 +32,7 @@ export function CockpitHeader() {
         <BoardActivityLine />
         <WorkdayEndControls />
       </div>
+      <BoardPictureOrders />
       <MorningBriefingCard />
     </>
   );

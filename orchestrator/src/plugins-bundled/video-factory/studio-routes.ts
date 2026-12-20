@@ -17,7 +17,7 @@ import { settingNum, settingStr } from '../../settings.js';
 import { setStudioDotHooks, setStudioUploadRunning } from '../../studio-hold.js';
 import { isWorkdayEndDispatchHeld } from '../../workday-end-hold.js';
 import { auditRequest } from '../../users/audit-actor.js';
-import { requireAuth } from '../../users/identity.js';
+import { rejectUnlessAny, requireAuth } from '../../users/identity.js';
 import { speechCaller } from '../gemini-live/speech-files-routes.js';
 import { dotMailConfig } from './dot-mail-config.js';
 import { tokenMission } from '../../delegation-guard.js';
@@ -63,8 +63,8 @@ export function sharedStudio(): Studio {
 /** Every minute: one look at the open song, if there is one (nothing otherwise). */
 export const SONG_ROUND_MS = 60_000;
 
-/** Every five minutes while a picture order is open (the round itself starts nothing otherwise). */
-export const MAIL_ROUND_MS = 5 * 60_000;
+/** The beat that asks whether a look at the mailbox is due (`MAIL_POLL_MS`); without an open picture order it starts nothing. */
+export const MAIL_ROUND_MS = 60_000;
 
 export function resumeEveryMs(): number {
   const minutes = settingNum(STUDIO_RESUME_SETTING);
@@ -77,6 +77,12 @@ const Body = z.strictObject({
 });
 
 export function registerStudioRoutes(router: Router, studio: () => Studio = sharedStudio): void {
+  // The cockpit's line "10 of 15 pictures": names and counts of the picture orders, nothing of a mail or a path.
+  router.get('/api/video-factory/picture-orders', (req: Request, res: Response) => {
+    if (!requireAuth(req, res)) return;
+    if (rejectUnlessAny(req, res, ['projects:manage', 'widget:video-factory', 'plugin:@timon/video-factory'])) return;
+    res.json({ orders: studio().pictureOrders() });
+  });
   router.post('/api/video-factory/studio-jobs', async (req: Request, res: Response) => {
     if (!requireAuth(req, res)) return;
     if (!speechCaller(req)) {

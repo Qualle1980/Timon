@@ -93,6 +93,13 @@
       "allProjects": "Alle Projekte",
       "newProject": "Neues Projekt",
       "projectPicker": "Projekt, das dieses Board zeigt",
+      "pictures": {
+        "waiting": "Fotos für {name}: {got} von {of} da · zuletzt nachgesehen {time}",
+        "ordered": "Fotos für {name}: bestellt, {got} von {of} da",
+        "complete": "Fotos für {name}: alle {of} da",
+        "bounced": "Fotos für {name}: Bestellung kam als unzustellbar zurück, {got} von {of} da",
+        "stopped": "Fotos für {name}: werden nicht mehr abgeholt, {got} von {of} da"
+      },
       "activity": {
         "idle": "Gerade läuft nichts",
         "minutes": "{minutes} min",
