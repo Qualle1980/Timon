@@ -75,6 +75,30 @@
         "askGeneral": "ジェネラルに頼む",
         "dismiss": "閉じる"
       }
+    },
+    "briefing": {
+      "morning": {
+        "open": "{day}の朝のブリーフィング（未読）",
+        "collapse": "折りたたむ"
+      }
+    },
+    "places": {
+      "quota": {
+        "fiveHours": "5時間 {pct}%",
+        "week": "週 {pct}%",
+        "title": "プランの使用率（{backend}）：5時間枠と1週間。"
+      }
+    },
+    "evaluation": {
+      "line": {
+        "costShare": "消費量：通常の{pct}%"
+      },
+      "deduction": {
+        "costlyShare": "消費量が通常の{pct}%"
+      }
+    },
+    "pendingApprovals": {
+      "why": "確認をお願いする理由：{reason}"
     }
   }
 }

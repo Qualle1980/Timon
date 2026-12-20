@@ -75,6 +75,30 @@
         "askGeneral": "Vraag de Generaal",
         "dismiss": "Sluiten"
       }
+    },
+    "briefing": {
+      "morning": {
+        "open": "Ochtendbriefing van {day}, ongelezen",
+        "collapse": "Inklappen"
+      }
+    },
+    "places": {
+      "quota": {
+        "fiveHours": "5 u {pct}%",
+        "week": "Week {pct}%",
+        "title": "Gebruikt deel van je abonnement ({backend}): het venster van 5 uur en de week."
+      }
+    },
+    "evaluation": {
+      "line": {
+        "costShare": "Verbruik: {pct}% van normaal"
+      },
+      "deduction": {
+        "costlyShare": "verbruik {pct}% van normaal"
+      }
+    },
+    "pendingApprovals": {
+      "why": "Waarom je dit gevraagd wordt: {reason}"
     }
   }
 }

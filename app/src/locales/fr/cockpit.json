@@ -65,6 +65,11 @@
         "busyWaiting": "La place du Général est occupée par une autre conversation qui attend encore ses workers.",
         "open": "L'ouvrir",
         "dismiss": "Fermer"
+      },
+      "quota": {
+        "fiveHours": "5 h {pct} %",
+        "week": "Semaine {pct} %",
+        "title": "Part utilisée de votre abonnement ({backend}) : fenêtre de 5 heures et semaine."
       }
     },
     "common": { "loading": "chargement…" },
@@ -95,6 +100,7 @@
       }
     },
     "pendingApprovals": {
+      "why": "Pourquoi on vous demande : {reason}",
       "title": "En attente de vous",
       "none": "Aucune carte d’autorisation ni règle de mémoire ne vous attend",
       "coveredByNeedsYou": "Les cartes d’autorisation et les règles de mémoire sont listées dans « Attend votre réponse ».",
@@ -184,6 +190,10 @@
         "copy": "Copier pour le Général",
         "copied": "Copié",
         "copyText": "Merci d’examiner cette proposition issue des notes de version de {repo} {tag} : {title}. {why} Source : {url}"
+      },
+      "morning": {
+        "open": "Briefing du matin du {day}, non lu",
+        "collapse": "Replier"
       }
     },
     "lessons": {
@@ -291,7 +301,6 @@
       "seconds": "{n} s",
       "minutes": "{n} min",
       "hoursMinutes": "{h} h {m} min",
-      "cost": "{amount} $",
       "word": {
         "good": "bon",
         "medium": "moyen",
@@ -346,8 +355,6 @@
         "durationUsual": "Durée du passage complet : {duration}, habituellement {usual}",
         "duration": "Durée du passage complet : {duration}",
         "samples": "Passages comparés : {n}",
-        "costUsual": "Coût : {cost}, habituellement {usual}",
-        "cost": "Coût : {cost}",
         "verdict": "Première relecture : {verdict}",
         "helperCalls": "Appels d'assistants : {n}",
         "failedHelpers": "Assistants en échec : {n}",
@@ -355,7 +362,8 @@
         "firstBuilder": "Jusqu'au premier builder : {duration}",
         "firstBuilderUsual": "Jusqu'au premier builder : {duration}, habituellement {usual}",
         "toolErrors": "Erreurs d'outil : {n}",
-        "contextPeak": "Plus grand contexte : {n}k jetons (points complets jusqu'à 100k)"
+        "contextPeak": "Plus grand contexte : {n}k jetons (points complets jusqu'à 100k)",
+        "costShare": "Consommation : {pct} % de l’habituel"
       },
       "deduction": {
         "sentence": "Plus grosse déduction : {what}",
@@ -367,13 +375,13 @@
         "ciRedFirst": "CI d'abord rouge, puis vert",
         "corrections": "{count, plural, one {# correction de votre part} other {# corrections de votre part}}",
         "slow": "passage complet {duration}, habituellement {usual}",
-        "costly": "coût {cost}, habituellement {usual}",
         "verdictUnreadable": "verdict illisible",
         "verdictBroke": "verdict non confirmé",
         "failedHelpers": "{count, plural, one {# assistant en échec} other {# assistants en échec}}",
         "toolErrors": "{count, plural, one {# erreur d'outil} other {# erreurs d'outil}}",
         "context": "contexte jusqu'à {n}k jetons",
-        "judgedFailure": "non terminé, selon le modèle"
+        "judgedFailure": "non terminé, selon le modèle",
+        "costlyShare": "consommation à {pct} % de l’habituel"
       }
     }
   }

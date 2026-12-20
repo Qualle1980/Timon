@@ -75,6 +75,30 @@
         "askGeneral": "Preguntar al General",
         "dismiss": "Descartar"
       }
+    },
+    "briefing": {
+      "morning": {
+        "open": "Informe matinal del {day}, sin leer",
+        "collapse": "Contraer"
+      }
+    },
+    "places": {
+      "quota": {
+        "fiveHours": "5 h {pct} %",
+        "week": "Semana {pct} %",
+        "title": "Parte usada de tu plan ({backend}): ventana de 5 horas y semana."
+      }
+    },
+    "evaluation": {
+      "line": {
+        "costShare": "Consumo: {pct} % de lo habitual"
+      },
+      "deduction": {
+        "costlyShare": "consumo del {pct} % de lo habitual"
+      }
+    },
+    "pendingApprovals": {
+      "why": "Por qué se te pregunta: {reason}"
     }
   }
 }

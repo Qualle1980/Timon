@@ -32,8 +32,6 @@ export type WaitingRule = MemoryProposal & {
   ts: string;
   /** German rendering of `text`; absent from an older daemon. */
   textDe?: string | null;
-  /** German reason the adviser left this rule to the person; absent from an older daemon. */
-  adviserReasonDe?: string | null;
 };
 
 export type PendingPermissions = {

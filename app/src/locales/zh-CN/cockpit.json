@@ -70,6 +70,30 @@
         "askGeneral": "请将军处理",
         "dismiss": "忽略"
       }
+    },
+    "briefing": {
+      "morning": {
+        "open": "{day} 早间简报，未读",
+        "collapse": "收起"
+      }
+    },
+    "places": {
+      "quota": {
+        "fiveHours": "5 小时 {pct}%",
+        "week": "每周 {pct}%",
+        "title": "套餐已用比例（{backend}）：5 小时窗口和每周。"
+      }
+    },
+    "evaluation": {
+      "line": {
+        "costShare": "消耗：平时的 {pct}%"
+      },
+      "deduction": {
+        "costlyShare": "消耗为平时的 {pct}%"
+      }
+    },
+    "pendingApprovals": {
+      "why": "为什么询问你：{reason}"
     }
   }
 }

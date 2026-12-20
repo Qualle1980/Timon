@@ -30,7 +30,7 @@ import { cn } from '@/lib/utils';
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { pendingRuleProposalRows } from '@/lib/pending-rule-proposals';
-import { proposalAudience } from '../memory/proposal-view';
+import { adviserReasonOf, proposalAudience } from '../memory/proposal-view';
 import { usePendingPermissions, useRuleProposals, type WaitingRule } from './waiting-reads';
 
 export function PendingApprovalsWidget({ handle, className }: WidgetProps) {
@@ -130,7 +130,7 @@ export function RuleProposalRow({ p, now, onDecide }: { p: WaitingRule & { since
     try { await onDecide(action); } finally { setBusy(false); }
   };
   const text = p.textDe || p.text;
-  const reason = p.adviserReasonDe || null;
+  const reason = adviserReasonOf(p);
   return (
     <li className="rounded-xl border border-border/60 bg-card/70 px-3 py-2" data-rule-proposal={p.id}>
       <button

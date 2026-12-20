@@ -24,7 +24,6 @@
       "compactHoursMinutes": "{hours}小时{minutes}分"
     },
     "stats": {
-      "totalCost": "总费用",
       "tokens": "Token 消耗",
       "inOut": "输入 / 输出",
       "successRate": "成功率",
@@ -53,7 +52,6 @@
       "title": "标题",
       "started": "开始时间",
       "duration": "持续时间",
-      "cost": "费用",
       "tokens": "Token（输入/输出）"
     },
     "eventType": {
@@ -78,11 +76,10 @@
       "logs": "日志",
       "trace": "追踪",
       "toolUse": "工具调用（{name}）",
-      "resultCost": "结果 · 费用={cost}",
-      "resultUnknownCost": "结果 · 费用=—",
       "noTrace": "暂无追踪记录。",
       "noOutput": "此任务会话暂无助手输出记录。",
-      "noLogs": "暂无原始日志记录。"
+      "noLogs": "暂无原始日志记录。",
+      "resultTokens": "结果 · Token {in} / {out}"
     },
     "dashboard": {
       "activeMissions": "运行中的任务会话",

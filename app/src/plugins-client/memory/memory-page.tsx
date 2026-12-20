@@ -19,7 +19,7 @@ import { formatDateTime, formatRelativeTime } from '@/lib/intl';
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
 import { ACTION_CLASS, actionLabel, missingTextKey, runLabels } from './audit-labels';
 import { AdviserAdopted, AdviserAsksBadge, useAdviserMemory } from './adviser-section';
-import { acceptedLine, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
+import { acceptedLine, adviserReasonOf, decisionUrl, proposalAudience, proposalChange, targetLine, type MemoryProposal } from './proposal-view';
 
 /* ───────── types ───────── */
 type Kind = 'decision' | 'pitfall' | 'preference';
@@ -372,6 +372,7 @@ function ProposalRow({ p, adviserAsks, onAccept, onReject }: { p: Proposal; advi
   const wrap = (fn: () => void) => async () => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
   const change = proposalChange(p);
   const target = targetLine(p);
+  const reason = adviserReasonOf(p);
   return (
     <li className="rounded-lg border border-border bg-card/30 px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -392,6 +393,9 @@ function ProposalRow({ p, adviserAsks, onAccept, onReject }: { p: Proposal; advi
       )}
       {p.change?.intoText && (
         <p className="mt-0.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-[11.5px] text-muted-foreground">{p.change.intoText}</p>
+      )}
+      {adviserAsks && reason && (
+        <p className="mt-1 text-[11.5px] text-foreground/80">{t('cockpit.pendingApprovals.why', { reason })}</p>
       )}
       {p.rationale && <p className="mt-0.5 text-[10.5px] text-muted-foreground/60">{p.rationale}</p>}
       {p.stale && <p className="mt-0.5 text-[10.5px] text-destructive">{t('memoryPage.proposalStale')}</p>}

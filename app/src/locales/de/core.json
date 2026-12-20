@@ -3584,8 +3584,6 @@
     "overdue": "länger als erwartet",
     "percent": "{pct} %",
     "steps": "{done}/{total}",
-    "costWithTokens": "{cost} · {tokens} Tokens",
-    "costOnly": "{cost}",
     "tokensOnly": "{tokens} Tokens",
     "prLink": "PR #{number}",
     "prLinkLabel": "Pull Request #{number} öffnen",
