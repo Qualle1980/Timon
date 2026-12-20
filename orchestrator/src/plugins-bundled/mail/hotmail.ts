@@ -1,9 +1,9 @@
 /**
- * Hotmail / Outlook.com through the Microsoft 365 MCP server, started per query over stdio with `--preset mail
- * --read-only` and ended afterwards, also on an error or the time limit. Only four tools are ever named:
- * `verify-login`, `list-mail-folder-messages`, `list-mail-messages` and `read-mail-text` (the last two are not
- * needed by the current reader). The sign-in itself is the person's own step (`Hotmail-anmelden.cmd`); nothing here
- * logs in.
+ * Hotmail / Outlook.com through the Microsoft 365 MCP server, started per query over stdio and ended afterwards,
+ * also on an error or the time limit. Reading starts it with `--preset mail --read-only`; the one send of an answer
+ * starts it WITHOUT `--read-only` but with only `verify-login` and `reply-mail-message` enabled (`hotmail-actions.ts`).
+ * Only the tools of `HOTMAIL_TOOLS` are ever named. The sign-in itself is the person's own step (`Hotmail-anmelden.cmd`
+ * for reading, a second sign-in for sending); nothing here logs in.
  *
  * The folder is an ordinary setting, not a path in the code. The child gets a minimal environment and no Timon secret.
  */
@@ -16,8 +16,13 @@ import type { FetchedMail, FetchResult } from './types.js';
 
 export const HOTMAIL_ENTRY = ['node_modules', '@softeria', 'ms-365-mcp-server', 'dist', 'index.js'] as const;
 /** The only tools this module may call on that server. */
-export const HOTMAIL_TOOLS = ['verify-login', 'list-mail-folder-messages', 'list-mail-messages', 'read-mail-text'] as const;
-const PROTOCOL = '2025-03-26';
+export const HOTMAIL_TOOLS = ['verify-login', 'list-mail-folder-messages', 'list-mail-messages', 'read-mail-text', 'get-mail-message', 'reply-mail-message'] as const;
+/** The server's own tool filter for the send: nothing but the login check and the one reply tool is even offered. */
+export const HOTMAIL_SEND_TOOLS = '^(verify-login|reply-mail-message)$';
+/** The arguments of the server for reading (`read`) and for the one send (`send`). The send is the only start without `--read-only`. */
+export const hotmailArgs = (entry: string, purpose: 'read' | 'send'): string[] =>
+  purpose === 'read' ? [entry, '--preset', 'mail', '--read-only'] : [entry, '--enabled-tools', HOTMAIL_SEND_TOOLS];
+export const PROTOCOL = '2025-03-26';
 const OUT_CAP = 4 * 1024 * 1024;
 
 export type HotmailOptions = {
@@ -34,14 +39,14 @@ export type HotmailOptions = {
   onStart?: (pid: number) => void;
 };
 
-class Failure extends Error {
+export class Failure extends Error {
   constructor(readonly problem: Extract<FetchResult, { ok: false }>['problem']) { super(problem); }
 }
 
-const Rpc = z.object({ id: z.union([z.number(), z.string()]).optional(), result: z.unknown().optional(), error: z.unknown().optional() });
-const ToolList = z.object({ tools: z.array(z.object({ name: z.string(), inputSchema: z.object({ properties: z.record(z.string(), z.unknown()).optional() }).passthrough().optional() })) });
-const ToolResult = z.object({ content: z.array(z.object({ type: z.string(), text: z.string().optional() })).default([]), isError: z.boolean().optional() });
-const Login = z.object({ success: z.boolean(), message: z.string().optional() }).passthrough();
+export const Rpc = z.object({ id: z.union([z.number(), z.string()]).optional(), result: z.unknown().optional(), error: z.unknown().optional() });
+export const ToolList = z.object({ tools: z.array(z.object({ name: z.string(), inputSchema: z.object({ properties: z.record(z.string(), z.unknown()).optional() }).passthrough().optional() })) });
+export const ToolResult = z.object({ content: z.array(z.object({ type: z.string(), text: z.string().optional() })).default([]), isError: z.boolean().optional() });
+export const Login = z.object({ success: z.boolean(), message: z.string().optional() }).passthrough();
 const Graph = z.object({ value: z.array(z.unknown()) });
 const Message = z.object({
   id: z.string(),
@@ -53,7 +58,7 @@ const Message = z.object({
 });
 
 /** A minimal JSON-RPC session over the child's stdio (one JSON object per line). */
-function session(child: ReturnType<typeof startChild>, deadline: number) {
+export function session(child: ReturnType<typeof startChild>, deadline: number) {
   let buffer = '';
   let total = 0;
   let next = 1;
@@ -95,7 +100,7 @@ function session(child: ReturnType<typeof startChild>, deadline: number) {
   };
 }
 
-function textOf(result: unknown): { text: string; isError: boolean } {
+export function textOf(result: unknown): { text: string; isError: boolean } {
   const parsed = ToolResult.safeParse(result);
   if (!parsed.success) throw new Failure('protocol');
   return { text: parsed.data.content.find((c) => c.type === 'text')?.text ?? '', isError: parsed.data.isError === true };
@@ -124,7 +129,7 @@ export async function readHotmail(options: HotmailOptions): Promise<FetchResult>
   const entry = join(options.dir, ...HOTMAIL_ENTRY);
   const command = options.command ?? process.execPath;
   if (!options.command && !existsSync(entry)) return { ok: false, problem: 'server_missing' };
-  const args = options.args ?? [entry, '--preset', 'mail', '--read-only'];
+  const args = options.args ?? hotmailArgs(entry, 'read');
   const deadline = Date.now() + (options.limitMs ?? 90_000);
   const child = startChild(command, args, { cwd: options.dir, env: minimalEnv({ MS365_MCP_TENANT_ID: 'consumers' }) });
   if (child.proc.pid) options.onStart?.(child.proc.pid);
@@ -172,6 +177,6 @@ export async function readHotmail(options: HotmailOptions): Promise<FetchResult>
   }
 }
 
-function safeJson(text: string): unknown {
+export function safeJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return null; }
 }

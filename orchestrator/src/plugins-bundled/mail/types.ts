@@ -29,3 +29,34 @@ export type FetchResult = { ok: true; messages: FetchedMail[] } | { ok: false; p
 
 /** A state of one account on the page. `off` = the switch is off, `ok` = read at `checkedAt`. */
 export type MailAccountState = 'off' | 'ok' | AccountProblem;
+
+/** Why one message could not be read on demand. `message_gone`: the mailbox renumbered or the message was removed. */
+export type ReadProblem = AccountProblem | 'message_gone';
+
+/** What an answer needs from the original message; read from the mailbox on the daemon side, never taken from a caller. */
+export type OriginalHeaders = {
+  /** The From address, or null when there is none. */
+  from: string | null;
+  /** Every address of Reply-To (none when the header is absent). */
+  replyTo: string[];
+  /** IMAP only: the Message-ID and References, for In-Reply-To and References of the answer. */
+  messageId: string | null;
+  references: string | null;
+  subject: string;
+};
+
+export type OriginalResult =
+  | { ok: true; text: string; truncated: boolean; headers: OriginalHeaders }
+  | { ok: false; problem: ReadProblem };
+
+/** Most characters of one message text that `mail_read` returns. */
+export const READ_TEXT_MAX = 20_000;
+
+/** Why a send was refused, always before the server accepted the message. `send_not_allowed`: the Hotmail sign-in has no right to send. */
+export type SendFailure = AccountProblem | 'send_not_allowed' | 'refused' | 'recipient_refused' | 'bad_input';
+
+/** What came of one send. `unclear`: the message may or may not have left; it is never sent again by itself. */
+export type SendOutcome = { kind: 'sent' } | { kind: 'failed'; reason: SendFailure } | { kind: 'unclear' };
+
+/** Most characters of an answer. */
+export const REPLY_TEXT_MAX = 5_000;

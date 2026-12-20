@@ -1,7 +1,8 @@
 /** What leaves the store: the page, the briefing part and the General's read-only list. Only cleaned lines. */
 import { seatOwner } from '../../jobs-briefing.js';
 import type { MailBriefing } from '../../mail-briefing.js';
-import { enabledAccounts } from './config.js';
+import { enabledAccounts, sendEnabled } from './config.js';
+import { draftView, listDrafts, type DraftView } from './drafts.js';
 import { accountStates, listMail, type MailRow } from './store.js';
 import { MAIL_ACCOUNTS, type MailAccountState, type MailAccountId } from './types.js';
 
@@ -37,7 +38,7 @@ export function shownMail(owner: string): MailRow[] {
 }
 
 export type PageState = MailAccountState | 'pending';
-export type AccountView = { id: MailAccountId; enabled: boolean; state: PageState; checkedAt: number | null; readCount: number; count: number; important: number };
+export type AccountView = { id: MailAccountId; enabled: boolean; sendEnabled: boolean; state: PageState; checkedAt: number | null; readCount: number; count: number; important: number };
 
 export function accountViews(owner: string, rows: readonly MailRow[]): AccountView[] {
   const on = new Set<MailAccountId>(enabledAccounts());
@@ -46,7 +47,7 @@ export function accountViews(owner: string, rows: readonly MailRow[]): AccountVi
     const mine = rows.filter((r) => r.account === id);
     const s = stored.get(id);
     return {
-      id, enabled: on.has(id), state: !on.has(id) ? 'off' : s && s.state !== 'off' ? s.state : 'pending',
+      id, enabled: on.has(id), sendEnabled: sendEnabled(id), state: !on.has(id) ? 'off' : s && s.state !== 'off' ? s.state : 'pending',
       checkedAt: on.has(id) && s ? s.checkedAt : null, readCount: s?.readCount ?? 0,
       count: mine.length, important: mine.filter((r) => (r.level ?? 0) >= IMPORTANT_LEVEL).length,
     };
@@ -55,17 +56,20 @@ export function accountViews(owner: string, rows: readonly MailRow[]): AccountVi
 
 export type MailPage = {
   accounts: AccountView[];
+  /** Answers waiting for the person, newest first, and the ones sent in the last day. */
+  drafts: DraftView[];
   important: MailView[];
   rest: { newsletter: { count: number; items: MailView[] }; ordinary: { count: number; items: MailView[] }; unrated: { count: number; items: MailView[] } };
 };
 
-export function mailPage(owner: string): MailPage {
+export function mailPage(owner: string, now = Date.now()): MailPage {
   const rows = shownMail(owner);
   const important = rows.filter((r) => (r.level ?? 0) >= IMPORTANT_LEVEL).sort(byImportance);
   const rest = rows.filter((r) => (r.level ?? 0) < IMPORTANT_LEVEL);
   const group = (list: MailRow[]) => ({ count: list.length, items: list.slice(0, GROUP_MAX).map(mailView) });
   return {
     accounts: accountViews(owner, rows),
+    drafts: listDrafts(owner, now).map(draftView),
     important: important.map(mailView),
     rest: {
       newsletter: group(rest.filter((r) => r.bulk === 1)),

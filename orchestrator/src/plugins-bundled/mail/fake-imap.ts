@@ -5,7 +5,7 @@ import { once } from 'node:events';
 
 export type FakeImap = { port: number; commands: string[]; close: () => Promise<void> };
 
-export async function startFakeImap(messages: string[], options: { password?: string; hang?: boolean } = {}): Promise<FakeImap> {
+export async function startFakeImap(messages: string[], options: { password?: string; hang?: boolean; validity?: number } = {}): Promise<FakeImap> {
   const commands: string[] = [];
   const sockets = new Set<Socket>();
   const server: Server = createServer((socket) => {
@@ -30,7 +30,7 @@ export async function startFakeImap(messages: string[], options: { password?: st
         else if (verb === 'LOGIN') {
           if (options.password !== undefined && !command.includes(options.password)) socket.write(`${tag} NO [AUTHENTICATIONFAILED] refused\r\n`);
           else socket.write(`${tag} OK logged in\r\n`);
-        } else if (verb === 'EXAMINE') socket.write(`* ${messages.length} EXISTS\r\n* OK [UIDVALIDITY 77] ok\r\n${tag} OK [READ-ONLY] done\r\n`);
+        } else if (verb === 'EXAMINE') socket.write(`* ${messages.length} EXISTS\r\n* OK [UIDVALIDITY ${options.validity ?? 77}] ok\r\n${tag} OK [READ-ONLY] done\r\n`);
         else if (verb === 'SELECT') socket.write(`${tag} NO this fake refuses a writable mailbox\r\n`);
         else if (verb === 'UID' && rest[1]?.toUpperCase() === 'SEARCH') socket.write(`* SEARCH ${messages.map((_, i) => i + 1).join(' ')}\r\n${tag} OK done\r\n`);
         else if (verb === 'UID' && rest[1]?.toUpperCase() === 'FETCH') {

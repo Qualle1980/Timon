@@ -56,3 +56,40 @@ export function mailConfig(): MailConfig {
     },
   };
 }
+
+/** The server a send goes through, resolved at the moment of use. */
+export type SmtpAccountConfig = { host: string; port: number; user: string; password: string | null };
+/**
+ * What the mail module may SEND, with its own switch per mailbox, separate from the reading switches and off by default.
+ * A secret is read from the vault only while the send switch of ITS account is on, and only when the person presses Send.
+ */
+export type SendConfig = {
+  python: string;
+  hotmail: { enabled: boolean; dir: string };
+  gmail: { enabled: boolean; smtp: () => SmtpAccountConfig };
+  contact: { enabled: boolean; smtp: () => SmtpAccountConfig };
+};
+
+export function sendConfig(): SendConfig {
+  return {
+    python: settingStr('MAIL_PYTHON').trim(),
+    hotmail: { enabled: settingBool('MAIL_HOTMAIL_SEND_ENABLED'), dir: settingStr('MAIL_HOTMAIL_MCP_DIR').trim() },
+    gmail: {
+      enabled: settingBool('MAIL_GMAIL_SEND_ENABLED'),
+      smtp: () => ({
+        host: 'smtp.gmail.com', port: 465,
+        user: settingStr('MAIL_GMAIL_ADDRESS').trim() || settingStr(DOT_MAIL_FROM_SETTING).trim(),
+        password: readSecret(DOT_MAIL_SECRET),
+      }),
+    },
+    contact: {
+      enabled: settingBool('MAIL_CONTACT_SEND_ENABLED'),
+      smtp: () => ({
+        host: settingStr('MAIL_CONTACT_SMTP_HOST').trim(), port: settingInt('MAIL_CONTACT_SMTP_PORT'),
+        user: settingStr('MAIL_CONTACT_ADDRESS').trim(), password: readSecret(CONTACT_SECRET),
+      }),
+    },
+  };
+}
+
+export const sendEnabled = (account: MailAccountId): boolean => sendConfig()[account].enabled;

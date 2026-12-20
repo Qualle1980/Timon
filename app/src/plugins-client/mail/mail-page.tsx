@@ -1,9 +1,10 @@
 'use client';
 
 /**
- * The mail page: the state of each mailbox, then the important lines, then the rest folded by kind with numbers.
- * Read only: nothing here sends, deletes, moves or marks mail. Senders, subjects and lines are foreign text and are
- * only ever painted as text.
+ * The mail page: the answers waiting for the person first, then the state of each mailbox, the important lines and the
+ * rest folded by kind with numbers. Nothing here deletes, moves or marks mail; an answer is sent only by the Send button,
+ * with the version of the text that is on the screen. Senders, subjects, lines and drafts are foreign or model-written
+ * text and are only ever painted as text.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -12,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { responseErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/intl';
-import { allOff, REST_KINDS, stateText, stateTone, unratedNotice, type MailAccountView, type MailItem, type MailReply } from '@/lib/mail';
+import { allOff, REST_KINDS, stateText, stateTone, unratedNotice, type DraftItem, type MailAccountView, type MailItem, type MailReply } from '@/lib/mail';
 import { cn } from '@/lib/utils';
 
 const POLL_MS = 4_000;
@@ -49,6 +50,87 @@ function Line({ mail, highlighted = false }: { mail: MailItem; highlighted?: boo
       {mail.summary ? <p className="break-words text-[13px]">{mail.summary}</p> : null}
       {mail.needsReply ? <p className="text-[12px] font-medium text-primary">{t('mailPage.needsReply')}</p> : null}
       {mail.snippet ? <p className="line-clamp-2 break-words text-[12px] text-muted-foreground">{mail.snippet}</p> : null}
+    </li>
+  );
+}
+
+function Draft({ draft, sendEnabled, onChanged }: { draft: DraftItem; sendEnabled: boolean; onChanged: () => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(draft.text);
+  const [busy, setBusy] = useState(false);
+  const waiting = draft.status === 'draft' || draft.status === 'failed';
+
+  const run = useCallback(async (request: () => Promise<Response>) => {
+    setBusy(true);
+    try {
+      const res = await request();
+      if (!res.ok) toast.error(await responseErrorMessage(res));
+      return res;
+    } catch {
+      toast.error(t('mailPage.unreachable'));
+      return null;
+    } finally {
+      setBusy(false);
+      await onChanged();
+    }
+  }, [onChanged]);
+
+  const json = { 'content-type': 'application/json' };
+  const url = `/api/ui/mail/drafts/${draft.id}`;
+  const send = () => { void run(() => fetch(`${url}/send`, { method: 'POST', headers: json, body: JSON.stringify({ version: draft.version }) })); };
+  const discard = () => { void run(() => fetch(url, { method: 'DELETE' })); };
+  const save = async () => {
+    const res = await run(() => fetch(url, { method: 'PATCH', headers: json, body: JSON.stringify({ version: draft.version, text }) }));
+    if (res?.ok) setEditing(false);
+  };
+
+  return (
+    <li className="flex flex-col gap-2 rounded-xl bg-primary/5 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="mr-auto break-words text-[13px] font-medium">{t('mailPage.drafts.answerTo', { from: draft.originalFrom || t('mailPage.noSender') })}</p>
+        <span className="flex-none rounded-md bg-muted px-2 py-0.5 text-[12px] font-semibold">{t(`mailPage.drafts.status.${draft.status}`)}</span>
+      </div>
+      <p className="text-[12px] text-muted-foreground">{t('mailPage.drafts.mailbox', { account: t(`mailPage.account.${draft.account}`) })}</p>
+      <p className="break-words text-[13px]">{t('mailPage.drafts.to', { to: draft.to })}</p>
+      <p className="break-words text-[13px]">{t('mailPage.drafts.subject', { subject: draft.subject })}</p>
+      {draft.replyToDiffers ? (
+        <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-[12px] font-medium">{t('mailPage.drafts.replyToDiffers', { to: draft.to, from: draft.fromAddress })}</p>
+      ) : null}
+      {editing ? (
+        <textarea
+          className="min-h-32 w-full rounded-lg bg-background px-3 py-2 text-[13px]"
+          value={text}
+          maxLength={5000}
+          onChange={(event) => setText(event.target.value)}
+          aria-label={t('mailPage.drafts.change')}
+        />
+      ) : (
+        <p className="whitespace-pre-wrap break-words rounded-lg bg-background px-3 py-2 text-[13px]">{draft.text}</p>
+      )}
+      {draft.excerpt ? (
+        <p className="line-clamp-2 break-words text-[12px] text-muted-foreground">{t('mailPage.drafts.original')}: {draft.excerpt}</p>
+      ) : null}
+      {draft.status === 'unclear' ? <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-[12px]">{t('mailPage.drafts.unclear')}</p> : null}
+      {draft.status === 'failed' && draft.reason ? (
+        <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-[12px]">{t('mailPage.drafts.failedNote', { reason: t(`mailPage.drafts.reason.${draft.reason}`) })}</p>
+      ) : null}
+      {draft.status === 'sent' && draft.sentAt ? <p className="text-[12px] text-muted-foreground">{t('mailPage.drafts.sentAt', { when: formatRelativeTime(draft.sentAt) })}</p> : null}
+      {waiting && !sendEnabled ? <p className="rounded-lg bg-muted px-3 py-2 text-[12px]">{t('mailPage.drafts.sendOff')}</p> : null}
+      <div className="flex flex-wrap gap-2">
+        {waiting && editing ? (
+          <>
+            <Button size="sm" disabled={busy || !text.trim()} onClick={() => { void save(); }}>{t('mailPage.drafts.save')}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setText(draft.text); }}>{t('mailPage.drafts.cancel')}</Button>
+          </>
+        ) : null}
+        {waiting && !editing ? (
+          <>
+            <Button size="sm" disabled={busy} onClick={send}>{busy ? t('mailPage.drafts.sending') : t('mailPage.drafts.send')}</Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setText(draft.text); setEditing(true); }}>{t('mailPage.drafts.change')}</Button>
+          </>
+        ) : null}
+        {draft.status !== 'sending' && !editing ? <Button size="sm" variant="ghost" disabled={busy} onClick={discard}>{t('mailPage.drafts.discard')}</Button> : null}
+      </div>
     </li>
   );
 }
@@ -101,10 +183,22 @@ export function MailPage() {
               {running ? t('mailPage.refreshing') : t('mailPage.refresh')}
             </Button>
           </div>
-          <p className="text-[12px] text-muted-foreground">{t('mailPage.readOnly')}</p>
+          <p className="text-[12px] text-muted-foreground">{t('mailPage.rules')}</p>
           {failed ? <p className="text-[12px] text-destructive">{t('mailPage.unreachable')}</p> : null}
           {allOff(reply) ? <p className="rounded-lg bg-muted px-3 py-2 text-[12px]">{t('mailPage.allOff')}</p> : null}
         </header>
+
+        {reply.drafts.length > 0 ? (
+          <section aria-labelledby="mail-drafts" className="flex flex-col gap-3">
+            <h2 id="mail-drafts" className="text-sm font-semibold">{t('mailPage.drafts.title')}</h2>
+            <p className="text-[12px] text-muted-foreground">{t('mailPage.drafts.hint')}</p>
+            <ul className="flex flex-col gap-3">
+              {reply.drafts.map((draft) => (
+                <Draft key={`${draft.id}-${draft.version}-${draft.status}`} draft={draft} sendEnabled={reply.accounts.find((a) => a.id === draft.account)?.sendEnabled ?? false} onChanged={load} />
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         <ul className="grid gap-3 sm:grid-cols-3">
           {reply.accounts.map((account) => <Account key={account.id} account={account} />)}
