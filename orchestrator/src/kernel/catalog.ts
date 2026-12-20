@@ -56,6 +56,8 @@ export const CATALOG: readonly ModuleDescriptor[] = [
   // No `dependsOn`: workflows only inject core services and spawn their own
   // missions; the trigger action follows `triggers` through an optional sub-fiber.
   { id: '@timon/workflows', name: './plugins-bundled/workflows/index.js', tier: 'std' },
+  // Before the General: its daily briefing asks this module for the job search's part.
+  { id: '@timon/jobs', name: './plugins-bundled/jobs/index.js', tier: 'opt' },
   { id: '@timon/general', name: './plugins-bundled/general/index.js', tier: 'std', dependsOn: ['@timon/kanban', '@timon/missions'] },
   { id: '@timon/dreams', name: './plugins-bundled/dreams/index.js', tier: 'std', licensed: true, dependsOn: ['@timon/memory'] },
   { id: '@timon/agent-chat', name: './plugins-bundled/agent-chat/client.js', tier: 'std', clientOnly: true },

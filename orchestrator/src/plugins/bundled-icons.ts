@@ -117,6 +117,9 @@ export const BUNDLED_ICONS: Readonly<Record<string, string>> = Object.freeze({
     '<rect x="7" y="3" width="6" height="11" rx="3"/><path d="M3.5 11a6.5 6.5 0 0 0 13 0M10 17.5V21M7 21h6"/><path d="M19 3v4M17 5h4"/>',
   '@timon/video-factory':
     '<path d="M3.5 10h17v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M3.8 10l-.5-3.2a1.5 1.5 0 0 1 1.2-1.7l13.3-2.2a1.5 1.5 0 0 1 1.7 1.2l.4 2.4z"/><path d="M8.3 4.5l2.2 4M13.3 3.7l2.2 4"/>',
+  // A briefcase.
+  '@timon/jobs':
+    '<rect x="3.5" y="7.5" width="17" height="12" rx="2"/><path d="M9 7.5V6a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 6v1.5"/><path d="M3.5 12.5c5 2.2 12 2.2 17 0"/>',
   // An arrow rising out of a tray: a newer version to fetch.
   '@timon/updates':
     '<path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/>',

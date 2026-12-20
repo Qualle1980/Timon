@@ -1,0 +1,97 @@
+{
+  "jobsPage": {
+    "title": "Jobs",
+    "searchNow": "Search now",
+    "searchingShort": "Searching…",
+    "searching": "Searching. This takes a few minutes, you can leave the page.",
+    "neverRun": "No search yet.",
+    "lastRun": "Last search {when}, {count, plural, =0 {nothing new} one {# new job} other {# new jobs}}.",
+    "runStopped": "It was stopped early.",
+    "deferred": "{count, plural, one {# advert is} other {# adverts are}} read next time.",
+    "off": "The daily search is off. Fill in the search profile and switch it on there.",
+    "unreachable": "The job search cannot be reached right now.",
+    "all": "All jobs",
+    "empty": "Nothing here.",
+    "more": "{count, plural, one {Show # more} other {Show more (# left)}}",
+    "openAt": "Open at {source}",
+    "duplicateHint": "Probably the same job on several boards.",
+    "companyUnknown": "Company not named",
+    "expired": "This advert is no longer online.",
+    "fit": "Fits because:",
+    "drawback": "Catch:",
+    "years": "{count, plural, one {Asks for # year of experience} other {Asks for # years of experience}}",
+    "score": "{score} points",
+    "noScore": "no points",
+    "scoreHint": "0 to 100, judged against what you wrote about yourself",
+    "appliedOn": "Applied on",
+    "note": "Note",
+    "noteAdd": "Add note",
+    "noteEdit": "Edit note",
+    "remote": {
+      "full": "fully remote",
+      "partial": "partly remote",
+      "unknown": "remote: unclear"
+    },
+    "workTime": {
+      "any": "Any",
+      "full": "Full time",
+      "part": "Part time",
+      "both": "Full or part time"
+    },
+    "status": {
+      "new": "New",
+      "saved": "Saved",
+      "applied": "Applied",
+      "rejected": "Rejected",
+      "hidden": "Hidden"
+    },
+    "action": {
+      "new": "Back to new",
+      "saved": "Save",
+      "applied": "Applied",
+      "rejected": "Got a rejection",
+      "hidden": "Hide"
+    },
+    "best": {
+      "title": "Best new jobs",
+      "off": "The search is off.",
+      "searching": "Searching right now.",
+      "notYet": "The first search runs some minutes after the next start, or with \"Search now\".",
+      "noPoints": "There are new jobs without points. You find them in the list below.",
+      "failed": "No job board could be read in the last search.",
+      "none": "Nothing suitable today."
+    },
+    "noPoints": {
+      "notAllowed": "New jobs get no points: the model call is not allowed. Add job_match to \"Background model calls\" in the settings.",
+      "noProfile": "New jobs get no points: write something about yourself in the search profile first.",
+      "failed": "The last attempt to give points failed. It is tried again with the next search."
+    },
+    "source": {
+      "ok": "{name}: {count, plural, one {# advert} other {# adverts}}",
+      "partial": "{name}: {count, plural, one {# advert} other {# adverts}}, not everything readable ({reason})",
+      "failed": "{name}: not readable ({reason})",
+      "skipped": "{name}: not for your country",
+      "notReachable": "not reachable",
+      "timeout": "no answer in time"
+    },
+    "profile": {
+      "title": "Search profile",
+      "saved": "Search profile saved.",
+      "enabled": "Search every day",
+      "enabledHint": "Once a day, some minutes after Timon starts.",
+      "about": "About me",
+      "aboutHint": "Facts only: what you can do, what you have done, what you look for and what you do not want. New jobs are judged against this text; it goes to the model and to no job board.",
+      "terms": "Search terms",
+      "termsHint": "One per line, at most 12. They are sent to the job boards.",
+      "exclude": "Excluded words",
+      "excludeHint": "One per line. A job with one of them in its title or company name is left out.",
+      "remoteOnly": "Fully remote only",
+      "remoteOnlyHint": "Jobs that are partly remote are left out. Unclear ones stay and say so.",
+      "workTime": "Working time",
+      "languages": "Language of the advert",
+      "languagesHint": "None ticked means any.",
+      "countries": "Where you live",
+      "countriesHint": "Two-letter country codes, at most 3, for example DE, AT. Empty means any."
+    }
+  }
+}

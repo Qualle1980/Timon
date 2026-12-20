@@ -14,6 +14,8 @@ export type BriefingStructuredItem =
   | { type: 'continue_project'; slug: string; finished: number; open: number; next?: string; important?: boolean }
   | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
   | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string; important?: boolean }
+  | { type: 'job_match'; title: string; company: string; remote: 'full' | 'partial' | 'unknown'; score: number; fit: string; important?: boolean }
+  | { type: 'job_none'; reason: 'none' | 'pending' | 'unscored'; important?: boolean }
   | { type: 'workday_step'; id: string; state: string; detail: string; important?: boolean }
   | { type: 'workday_trashed'; name: string; path?: string; bytes?: number; reason?: string; reasonDe?: string; important?: boolean }
   | { type: 'workday_unsaved'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
@@ -33,7 +35,7 @@ export type BriefingStructuredItem =
 
 export type BriefingSectionKey =
   | 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault'
-  | 'continue' | 'unsaved' | 'news' | 'workday' | 'to_delete';
+  | 'continue' | 'unsaved' | 'news' | 'jobs' | 'workday' | 'to_delete';
 
 export type BriefingSection = {
   key: BriefingSectionKey | string;
@@ -71,7 +73,7 @@ export type ArchiveListItem = {
 
 /** Sections shown on the morning card (live inbox stays out). */
 export const MORNING_SECTION_KEYS: readonly string[] = [
-  'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'vault', 'workday', 'to_delete',
+  'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault', 'workday', 'to_delete',
 ];
 
 export function sectionByKey(briefing: Briefing, key: string): BriefingSection | undefined {

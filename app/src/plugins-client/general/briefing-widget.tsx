@@ -18,7 +18,7 @@ import { missionStatusLabel } from '@/lib/mission-status-label';
 import { sseOn } from '@/lib/sse-stream';
 import { useCallback, useEffect, useState } from 'react';
 
-type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault' | 'continue' | 'unsaved' | 'news';
+type SectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault' | 'continue' | 'unsaved' | 'news' | 'jobs';
 
 type StructuredItem =
   | { type: 'mission_status'; count: number; status: string }
@@ -30,7 +30,9 @@ type StructuredItem =
   | { type: 'vault_note'; title: string; path: string }
   | { type: 'continue_project'; slug: string; finished: number; open: number; next?: string }
   | { type: 'unsaved_project'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean }
-  | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string };
+  | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string }
+  | { type: 'job_match'; title: string; company: string; remote: 'full' | 'partial' | 'unknown'; score: number; fit: string }
+  | { type: 'job_none'; reason: 'none' | 'pending' | 'unscored' };
 
 type Section = {
   key: SectionKey;
@@ -51,7 +53,7 @@ export type Reply = { enabled: boolean; briefing: Briefing | null };
  * briefing said 3 while nothing waited any more): what waits is read there,
  * live, and the briefing keeps what happened.
  */
-const SECTION_KEYS: readonly SectionKey[] = ['continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'vault'];
+const SECTION_KEYS: readonly SectionKey[] = ['continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault'];
 
 function sectionLabel(key: SectionKey): string {
   switch (key) {
@@ -64,6 +66,7 @@ function sectionLabel(key: SectionKey): string {
     case 'continue': return t('cockpit.briefing.section.continue');
     case 'unsaved': return t('cockpit.briefing.section.unsaved');
     case 'news': return t('cockpit.briefing.section.news');
+    case 'jobs': return t('cockpit.briefing.section.jobs');
   }
 }
 
@@ -105,6 +108,10 @@ export function sectionLines(section: Section): string[] {
           return t('cockpit.briefing.line.newsProposal', {
             title: item.title, repo: item.repo, tag: item.tag, effort: t(`cockpit.briefing.effort.${item.effort}`), why: item.why,
           });
+        case 'job_match':
+          return t('cockpit.briefing.line.jobMatch', { title: item.title, company: item.company || t('cockpit.briefing.line.jobNoFirm'), score: item.score, fit: item.fit });
+        case 'job_none':
+          return t(`cockpit.briefing.line.jobNone.${item.reason}`);
       }
     });
   }

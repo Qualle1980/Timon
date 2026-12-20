@@ -96,7 +96,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Background model calls",
-      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
+      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review, job_match). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Fallback backend (last resort)",

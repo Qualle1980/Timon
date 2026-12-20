@@ -164,6 +164,10 @@
         "label": "General",
         "description": "One conversation that plans with you: the General turns a goal into a plan, shows it for your decision and follows the work it starts."
       },
+      "@timon/jobs": {
+        "label": "Jobs",
+        "description": "A daily search of three free job boards for the jobs that fit your profile, scored against your own facts, with a line in the morning briefing."
+      },
       "@timon/dreams": {
         "label": "Dreams",
         "description": "The overnight pass: improvement leads and opportunities the orchestrator proposes, and the project scoring that ranks them."

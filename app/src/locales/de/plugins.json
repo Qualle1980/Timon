@@ -164,6 +164,10 @@
         "label": "General",
         "description": "Eine Unterhaltung, die mit dir plant: Der General macht aus einem Ziel einen Plan, legt ihn dir zur Entscheidung vor und verfolgt die Arbeit, die er startet."
       },
+      "@timon/jobs": {
+        "label": "Jobsuche",
+        "description": "Eine tägliche Suche auf drei kostenlosen Jobbörsen nach Stellen, die zu deinem Profil passen, bewertet anhand deiner eigenen Angaben, mit einer Zeile im Morgenbericht."
+      },
       "@timon/dreams": {
         "label": "Träume",
         "description": "Der nächtliche Durchgang: Verbesserungsansätze und Chancen, die der Orchestrator vorschlägt, und die Projektbewertung, die sie ordnet."

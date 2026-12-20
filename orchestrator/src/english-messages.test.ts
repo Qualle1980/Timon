@@ -127,6 +127,16 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment,
     why: 'the German wordings the rule book refuses: a model words a rule in the language of the task it read',
   })),
+  ...['ä', 'ö', 'ü', 'Ä', 'Ö', 'Ü', 'für', 'büro', 'vollständig'].map((fragment) => ({
+    file: 'plugins-bundled/jobs/text.ts',
+    fragment,
+    why: 'the German entities, function words and home-office phrases the job-advert reader recognises in German adverts',
+  })),
+  {
+    file: 'plugins-bundled/jobs/match.ts',
+    fragment: 'fünf',
+    why: 'the German number word a job advert uses for a count of years',
+  },
   ...['«', '»'].map((quote) => ({
     file: '../bin/console-ascii.mjs',
     fragment: quote,
