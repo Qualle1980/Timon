@@ -113,7 +113,7 @@ test('the card opens the browser of its conversation, survives a closed window, 
   await w.click('[data-decision="done"]');
   await w.until(() => !!document.querySelector('[data-browser-handoff="done"]'), 'the card to show Done');
   assert.equal(w.tabs().length, 0);
-  assert.equal(document.querySelector('button'), null, 'an answered card has nothing left to click');
+  assert.ok(!document.querySelector('button'), 'an answered card has nothing left to click');
   assert.deepEqual(w.server.calls, ['POST handoffs/h1/open', 'POST handoffs/h1/open', 'POST handoffs/h1/done']);
 });
 
@@ -143,14 +143,14 @@ test('a closed request offers nothing to click', async (t) => {
   const w = await mount(t);
   for (const status of ['done', 'withdrawn', 'replaced', 'expired'] as const) {
     await w.page('/', w.card(handoff({ id: status, status, resolvedAt: 2 })));
-    assert.equal(document.querySelector('button'), null, status);
+    assert.ok(!document.querySelector('button'), status);
   }
 });
 
 test('the bar over the page shows only while the person is on it, and its Done closes the window', async (t) => {
   const w = await mount(t);
   await w.page('/', w.bar());
-  assert.equal(document.querySelector('[data-browser-chrome="handoff"]'), null);
+  assert.ok(!document.querySelector('[data-browser-chrome="handoff"]'));
   await w.page('/', w.card(), w.bar());
   await w.click('[data-browser-handoff] [data-decision="open"]');
   await w.until(() => !!document.querySelector('[data-browser-chrome="handoff"]'), 'the bar');
@@ -167,7 +167,7 @@ test('the bar over the page shows only while the person is on it, and its Done c
 test('the browser button is in the cockpit when its chat is, and opens that chat\'s browser', async (t) => {
   const w = await mount(t);
   await w.page('/', ...w.opener());
-  assert.equal(document.querySelector('button'), null, 'no chat on screen, no button');
+  assert.ok(!document.querySelector('button'), 'no chat on screen, no button');
   await w.page('/', ...w.opener(), w.chat('m7'));
   await w.until(() => !!document.querySelector('button'), 'the button');
   await w.click('button');
@@ -176,5 +176,5 @@ test('the browser button is in the cockpit when its chat is, and opens that chat
   await w.click('button');
   await w.until(() => w.tabs().length === 0, 'the same button to close it');
   await w.page('/', ...w.opener());
-  assert.equal(document.querySelector('button'), null);
+  assert.ok(!document.querySelector('button'));
 });
