@@ -35,9 +35,9 @@ upsertAgent({ name: 'Jarvis', system_prompt: 'the General', config: { backend: '
 upsertAgent({ name: 'p.coder', system_prompt: 'a worker', config: { backend: 'grok', model: 'grok-4.6', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
 setMainAgentName('Jarvis');
 
-const asked: { action: string; ref: unknown }[] = [];
+const asked: { action: string; ref: unknown; origin?: string | null }[] = [];
 const fakeStudio = {
-  handle: async (action: string, ref: unknown) => { asked.push({ action, ref }); return { status: 'ok' }; },
+  handle: async (action: string, ref: unknown, origin?: string | null) => { asked.push({ action, ref, origin }); return { status: 'ok' }; },
 } as unknown as import('./studio-jobs.js').Studio;
 
 const app = express();
@@ -122,4 +122,15 @@ test('song needs a ref (the lied-auftrag.json); song_status takes none; the acti
   assert.equal((await post({ action: 'song', ref: 'D:\\studio\\a\\lied-auftrag.json' }, { mission: mission('Jarvis') })).status, 200);
   assert.equal((await post({ action: 'song_status' })).status, 200);
   assert.deepEqual(asked.map((a) => a.action), ['song', 'song_status']);
+});
+
+test('the ordering conversation comes from the mission token only, never from the body; the command line has none', async () => {
+  asked.length = 0;
+  const chat = mission('Jarvis');
+  await post({ action: 'submit', ref: 'D:\\studio\\a\\drehbuch.json' }, { mission: chat });
+  assert.equal(asked.at(-1)?.origin, chat);
+  // A body that names a conversation is refused (strict schema), so it cannot steer the notices.
+  assert.equal((await post({ action: 'submit', ref: 'x1', origin: 'someone-else' }, { mission: chat })).status, 400);
+  await post({ action: 'status', ref: 'lied-1' });
+  assert.equal(asked.at(-1)?.origin ?? null, null, 'the daemon token names no conversation');
 });

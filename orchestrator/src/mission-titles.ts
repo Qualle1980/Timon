@@ -15,11 +15,11 @@
  * the list's own SQL: lineage columns and spawn channel), never by matching the
  * text of the brief, which the next prefix would break.
  *
- * First turn only: a mission whose events already hold more than one user
- * message is past it — an old conversation resumed, a mission that predates
- * the feature — and is skipped before anything is claimed. The migration also
- * marks every mission that predates the column as claimed: no backfill, by
- * decision (quota), and no one-shot on the next message to a 6 000-row history.
+ * Title window: a mission is titled while the human wrote at most `TITLE_WINDOW_MESSAGES` messages in it. Only what a
+ * person typed counts: the `user` events that echo tool results are not messages (a mission whose first turn used
+ * many tools was wrongly seen as "past its first turn" and never got a title). The migration also marks every mission
+ * that predates the column as claimed: no one-shot on the next message to a 6 000-row history; the one-time
+ * `mission-title-backfill.ts` gives such chats their first words as a title without a model call.
  *
  * Idempotence: `claimMissionTitleGeneration` is a conditional UPDATE taken
  * before the one-shot — a replayed turn, a second `turn_complete`, two daemons
@@ -38,6 +38,8 @@ import { backgroundCallAllowed, countedOneShot, type BeforeLaunch } from './back
 export const MISSION_TITLE_MAX_CHARS = 80;
 /** How much of the first message the title model reads. Enough for the ask, never a whole brief. */
 const PROMPT_EXCERPT_CHARS = 2_000;
+/** A mission is titled while it holds at most this many messages from the human (as in the original, 0.1.17). */
+export const TITLE_WINDOW_MESSAGES = 3;
 
 export const TITLE_SYSTEM_PROMPT = `You name conversations for a list of past conversations.
 Read the user's first message and answer with a title of 4 to 6 words that says what they asked for.
@@ -87,9 +89,52 @@ async function defaultOneShot(agentName: string, cfg: AgentConfig, userMessage: 
   return oneShotPrompt(agentName, cfg, userMessage, systemPrompt, undefined, timeoutMs, beforeLaunch);
 }
 
-/** Whether the turn that just ended was the mission's first: the kickoff is its only user message so far. */
-export function missionOnFirstTurn(missionId: string): boolean {
-  return dbApi.countUserTurns(missionId) <= 1;
+/**
+ * The text a human typed in one `user` event payload, or null: a tool result, an image alone, or a message another
+ * agent or the daemon wrote (`origin` with a sender; a bare `presentation` is still the human's own text).
+ */
+export function humanMessageText(payload: string): string | null {
+  let ev: unknown;
+  try { ev = JSON.parse(payload); } catch { return null; }
+  if (!ev || typeof ev !== 'object') return null;
+  const { message, origin } = ev as { message?: { content?: unknown }; origin?: { kind?: unknown; from?: unknown } };
+  if (origin && typeof origin.kind === 'string' && typeof origin.from === 'string' && origin.from) return null;
+  const content = message?.content;
+  if (typeof content === 'string') return content.trim() ? content : null;
+  if (!Array.isArray(content)) return null;
+  const parts: string[] = [];
+  for (const block of content as Array<{ type?: unknown; text?: unknown }>) {
+    if (block?.type === 'tool_result') return null;
+    if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+  }
+  const text = parts.join('\n').trim();
+  return text ? text : null;
+}
+
+/** A wake's kickoff is an agent's digest, even once the human wrote in the mission afterwards. */
+const kickoffFromMachine = (mission: MissionRow): boolean => mission.source_channel === 'wake';
+
+/**
+ * The human's messages of a mission, oldest first, up to one past the window (enough to tell that the window is
+ * over). The kickoff of a wake is skipped. A mission with no stored event yet falls back on its row's first message.
+ */
+export function missionHumanMessages(mission: MissionRow): string[] {
+  const payloads = dbApi.listUserMessagePayloads(mission.id, 4 * (TITLE_WINDOW_MESSAGES + 1));
+  if (payloads.length === 0) return kickoffFromMachine(mission) || !mission.mission.trim() ? [] : [mission.mission];
+  const texts: string[] = [];
+  payloads.forEach((payload, i) => {
+    if (i === 0 && kickoffFromMachine(mission)) return;
+    const text = humanMessageText(payload);
+    // A CLI may echo the prompt it was given: the same text twice in a row is one message.
+    if (text && texts[texts.length - 1] !== text) texts.push(text);
+  });
+  return texts.slice(0, TITLE_WINDOW_MESSAGES + 1);
+}
+
+/** Whether the mission still holds no more than `TITLE_WINDOW_MESSAGES` messages from the human. */
+export function missionInTitleWindow(missionId: string): boolean {
+  const mission = dbApi.getMission(missionId);
+  return !!mission && missionHumanMessages(mission).length <= TITLE_WINDOW_MESSAGES;
 }
 
 /**
@@ -105,16 +150,17 @@ export async function generateMissionTitle(
 ): Promise<'skipped' | 'written' | 'kept' | 'failed'> {
   const mission = dbApi.getMission(missionId);
   if (!mission || mission.title || mission.title_generation) return 'skipped';
-  // Past the first turn: nothing is claimed either — the count only grows, so
-  // the mission stays out, and a later rule (#383 / #384) may still name it.
-  if (!missionOnFirstTurn(missionId)) return 'skipped';
+  // Past the title window: nothing is claimed either. Tool results are not messages: a chat in which the General
+  // used many tools in its first turn is still in its first turn.
+  const messages = missionHumanMessages(mission);
+  if (messages.length === 0 || messages.length > TITLE_WINDOW_MESSAGES) return 'skipped';
   if (!missionTitleEligible(mission)) return 'skipped';
   const llm = (deps.resolveLlm ?? resolveMissionTitleLlm)(mission);
   if (llm === 'off') return 'skipped';
   // The claim comes AFTER the cheap checks (an automated mission never claims,
   // so a later rule may still title it) and BEFORE the one-shot.
   if (!dbApi.claimMissionTitleGeneration(missionId)) return 'skipped';
-  const excerpt = titlePromptExcerpt(mission.mission);
+  const excerpt = titlePromptExcerpt(messages[0]!);
   if (!excerpt) return 'kept';
   // Without a background allow, use the first words so the list never stays empty.
   if (!backgroundCallAllowed('mission_title')) {

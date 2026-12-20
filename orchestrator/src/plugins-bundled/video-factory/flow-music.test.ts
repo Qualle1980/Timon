@@ -163,7 +163,7 @@ function world(knobs: Knobs = {}, options: { general?: string | null } = {}) {
   writeFileSync(join(studio, 'ablauf', 'studio.mjs'), '// stand-in');
   const clock = { t: 1_800_000_000_000 };
   const browser = fakeBrowser(clock, knobs);
-  const told: { general: string; title: string; body: string; job: string }[] = [];
+  const told: { general: string; title: string; body: string; job: string; chat: string | null }[] = [];
   const state = {
     enabled: true, library: '', voice: VOICE, max: 5, held: false, inUse: false, general: options.general === undefined ? 'Jarvis' : options.general,
     profile: { id: 'bp-test' } as { id: string } | null,
@@ -179,7 +179,7 @@ function world(knobs: Knobs = {}, options: { general?: string | null } = {}) {
     call: browser.call,
     inUse: () => state.inUse,
     general: () => state.general,
-    tell: (general, title, body, job) => { told.push({ general, title, body, job }); },
+    tell: (general, title, body, job, chat) => { told.push({ general, title, body, job, chat: chat ?? null }); },
     workdayHeld: () => state.held,
     log: () => {},
   });
@@ -528,4 +528,32 @@ test('a failed download is fetched again by the same order: no new song, one mor
   assert.equal(w.told.length, told + 1);
   assert.ok(readFileSync(w.wav(name)).equals(w.browser.knobs.download!));
   assert.equal((await flow.handle('song', ref)).status, 'already_exists');
+});
+
+test('the song remembers the conversation that ordered it, also across a restart and from an old file; the wake carries it', async () => {
+  const w = world(); const flow = w.make(); const name = nameOf();
+  assert.equal((await flow.handle('song', w.draft(name), 'chat-a')).status, 'ordered');
+  assert.equal(flow.load().songs[0]!.chat, 'chat-a');
+  await drain(flow, name, 'done');
+  assert.equal(w.told.length, 1);
+  assert.equal(w.told[0]!.chat, 'chat-a', 'the notice goes back to the ordering chat');
+  assert.equal(JSON.parse(readFileSync(w.deps().file, 'utf8')).songs[0].chat, 'chat-a', 'on disk');
+  // A file from before the field: it loads, the song has no origin, the notice names none (the fallback decides).
+  const file = JSON.parse(readFileSync(w.deps().file, 'utf8'));
+  delete file.songs[0].chat;
+  writeFileSync(w.deps().file, JSON.stringify(file));
+  const old = w.make();
+  assert.equal(old.load().songs[0]!.phase, 'done');
+  assert.equal(old.load().songs[0]!.chat, undefined);
+});
+
+test('a person using the browser for a long time wakes nobody: the song waits and the status says so', async () => {
+  const w = world(); w.state.inUse = true; const flow = w.make(); const name = nameOf();
+  await flow.handle('song', w.draft(name));
+  await w.settle(() => flow.load().songs[0]!.note === 'browser_in_use');
+  w.clock.t += 3 * 3600_000;
+  await flow.tick({ force: true });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.told.length, 0, 'no wake for a wait that ends by itself');
+  assert.equal(flow.load().songs[0]!.note, 'browser_in_use');
 });

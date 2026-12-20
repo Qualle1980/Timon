@@ -84,7 +84,7 @@ function world(options: { general?: string | null } = {}) {
     writeFileSync(file, JSON.stringify({ name, ...extra }));
     return file;
   };
-  const told: { general: string; title: string; body: string; job: string }[] = [];
+  const told: { general: string; title: string; body: string; job: string; chat: string | null }[] = [];
   const state = {
     general: options.general === undefined ? 'Jarvis' : options.general, held: false, uploading: [] as boolean[], skew: 0,
     dot: { enabled: false, from: '', to: '', password: null as string | null },
@@ -96,7 +96,7 @@ function world(options: { general?: string | null } = {}) {
     now: () => Date.now() + state.skew,
     dotMail: () => state.dot,
     general: () => state.general,
-    tell: (general, title, body, job) => { told.push({ general, title, body, job }); },
+    tell: (general, title, body, job, chat) => { told.push({ general, title, body, job, chat: chat ?? null }); },
     workdayHeld: () => state.held,
     setUploading: (busy) => { state.uploading.push(busy); },
     log: () => {},
@@ -431,14 +431,15 @@ test('open orders are collected every 5 minutes, otherwise no process runs', asy
   assert.equal(((await s.handle('status', 'dot-f')).job as { pictures_from_dot: { got: number } }).pictures_from_dot.got, 1);
 });
 
-test('all pictures there: the General is woken once, the job goes on by itself, nothing is collected any more', async () => {
+test('all pictures there: the General is NOT woken (progress), the job goes on by itself, nothing is collected any more', async () => {
   const { w, s, answer, mailCalls, minutes, notices } = await waitingJob('dot-g');
   const before = w.told.length;
   await s.handle('request_pictures', 'dot-g');
   answer({ da: 3, von: 3, fehlend: [], alle_da: true });
   assert.equal(await s.pollMail(), 1);
   await settle(w, s);
-  assert.equal(notices().slice(before).filter((t) => /all pictures from the Dot/.test(t)).length, 1);
+  assert.equal(notices().slice(before).filter((t) => /all pictures from the Dot/.test(t)).length, 0, 'progress is not news');
+  assert.equal(((await s.handle('status', 'dot-g')).job as { pictures_from_dot: { state: string } }).pictures_from_dot.state, 'complete', 'the status says it');
   assert.ok(w.calls().some((l) => l.startsWith('fortsetzen dot-g') && l.includes('--starten-erlaubt')), 'the job was moved on at once');
   assert.equal(JSON.parse(readFileSync(join(w.studio, 'state-dot-g.json'), 'utf8')).schritt, 'gestartet');
   minutes(30);
@@ -446,7 +447,7 @@ test('all pictures there: the General is woken once, the job goes on by itself, 
   assert.equal(s.dotPending(), false);
   assert.equal(mailCalls().filter((c) => c.cmd === 'bilder-abholen').length, 1);
   s.flush();
-  assert.equal(notices().slice(before).filter((t) => /all pictures from the Dot/.test(t)).length, 1, 'once');
+  assert.equal(notices().slice(before).filter((t) => /all pictures from the Dot/.test(t)).length, 0, 'still none');
 });
 
 test('an answer without pictures wakes the General once; its text goes nowhere', async () => {
@@ -491,7 +492,7 @@ test('after the PC was off the first look collects what arrived and reports that
   assert.equal(await restarted.pollMail(), 1);
   await settle(w, restarted);
   const mine = notices().slice(before);
-  assert.deepEqual(mine.filter((t) => /all pictures from the Dot/.test(t)).length, 1);
+  assert.equal(mine.filter((t) => /all pictures from the Dot/.test(t)).length, 0, 'no wake for progress');
   assert.equal(mine.filter((t) => /no pictures yet/.test(t)).length, 0);
   assert.equal(JSON.parse(readFileSync(join(w.studio, 'state-dot-j.json'), 'utf8')).schritt, 'gestartet', 'Kaggle start follows at once');
 });
@@ -531,4 +532,66 @@ test('the studio program refuses a login on stdin for the commands that do not r
   const r = await runStudio('status', ['x'], { cwd: w.studio, program: join(w.studio, 'ablauf', 'studio.mjs'), timeoutMs: 5_000, stdin: SECRET });
   assert.equal(r.spawnError, 'stdin refused');
   assert.equal(w.calls().length, 0);
+});
+
+test('a job remembers the conversation that ordered it, across a restart; notices carry it', async () => {
+  const w = world();
+  const s = w.make();
+  await s.handle('submit', w.draft('lied-o1'), 'chat-a');
+  await settle(w, s);
+  w.flag('kaggle-fertig');
+  const restarted = w.make();
+  assert.equal(JSON.parse(readFileSync(w.deps().file, 'utf8')).jobs[0].chat, 'chat-a', 'on disk');
+  await restarted.tick();
+  assert.equal(w.told.length, 1);
+  assert.equal(w.told[0]!.chat, 'chat-a', 'the notice goes back to the ordering chat');
+});
+
+test('a job file from before the field loads; request_pictures and resume on such a job set the origin, an existing one stays', async () => {
+  const w = world();
+  w.state.dot = { enabled: true, from: 'me@example.com', to: 'dot@dotmail.com', password: 'secret' };
+  const s = w.make();
+  await s.handle('submit', w.draft('lied-o2', { bilder: ['C:/b/s1.png'] }));
+  await settle(w, s);
+  const file = JSON.parse(readFileSync(w.deps().file, 'utf8'));
+  delete file.jobs[0].chat;
+  writeFileSync(w.deps().file, JSON.stringify(file));
+  const old = w.make();
+  assert.equal(((await old.handle('status', 'lied-o2')).job as Record<string, unknown>).name, 'lied-o2', 'an old file loads');
+  assert.equal(old.load().jobs[0]!.chat, undefined);
+  await old.handle('resume', 'lied-o2', 'chat-b');
+  await until(() => old._busy() === null);
+  assert.equal(old.load().jobs[0]!.chat, 'chat-b', 'resume sets it');
+  await old.handle('resume', 'lied-o2', 'chat-c');
+  await until(() => old._busy() === null);
+  assert.equal(old.load().jobs[0]!.chat, 'chat-b', 'an existing origin is kept');
+
+  const w2 = world();
+  w2.state.dot = w.state.dot;
+  const s2 = w2.make();
+  await s2.handle('submit', w2.draft('lied-o3', { bilder: ['C:/b/s1.png'] }));
+  await settle(w2, s2);
+  await s2.handle('request_pictures', 'lied-o3', 'chat-d');
+  assert.equal(s2.load().jobs[0]!.chat, 'chat-d', 'request_pictures sets it');
+});
+
+test('wake decisions: only something done, failed or needing someone wakes the General; retries and progress stay in the status', async () => {
+  // A failure that is not about quota, pictures or the screenplay is retried on its own: no wake, `error` in the status.
+  const w = world();
+  const s = w.make();
+  await s.handle('submit', w.draft('lied-o4'));
+  await settle(w, s);
+  writeFileSync(join(w.studio, 'ablauf', 'studio.mjs'), FAKE.replace("Das Kontingent reicht nicht", "Netzwerk weg"));
+  w.flag('crash');
+  await s.tick();
+  await s.tick();
+  assert.equal(w.told.length, 0, 'a transient failure does not wake');
+  assert.match(String(((await s.handle('status', 'lied-o4')).job as Record<string, unknown>).error), /Netzwerk/);
+  // A job that waits for pictures with no order open must wake: nobody else would ever act.
+  const w2 = world();
+  const s2 = w2.make();
+  await s2.handle('submit', w2.draft('lied-o5', { bilder: ['C:/b/s1.png'] }));
+  await settle(w2, s2);
+  assert.equal(w2.told.length, 1);
+  assert.match(w2.told[0]!.title, /waiting for pictures/);
 });
