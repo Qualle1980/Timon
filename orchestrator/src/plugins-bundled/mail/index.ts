@@ -11,7 +11,7 @@ import { refreshBriefingSection } from '../../daily-briefing.js';
 import type { ModuleManifest } from '../../kernel/registry.js';
 import { setMailBriefingSource } from '../../mail-briefing.js';
 import { markInterruptedSends } from './drafts.js';
-import { registerMailRoutes } from './routes.js';
+import { defaultDeps, registerMailRoutes } from './routes.js';
 import { createEngine, defaultRunDeps, startBeat } from './run.js';
 import { briefingPart } from './view.js';
 
@@ -26,10 +26,11 @@ export const inject = manifest.inject;
 
 export function apply(ctx: Context): void {
   // The briefing is made at the start of the day, the first look ends minutes later: its part is then brought up to date.
-  const engine = createEngine(defaultRunDeps, () => {
+  const refreshBriefing = (): void => {
     refreshBriefingSection('mail').catch((error: unknown) => console.warn(`[mail] briefing not updated: ${(error as Error).message}`));
-  });
-  registerMailRoutes(ctx.http.router(), engine);
+  };
+  const engine = createEngine(defaultRunDeps, refreshBriefing);
+  registerMailRoutes(ctx.http.router(), engine, { ...defaultDeps, changed: refreshBriefing });
   // A send that was running when the daemon stopped: nobody knows whether it left, so it is never sent again.
   markInterruptedSends(Date.now());
   ctx.effect(() => {

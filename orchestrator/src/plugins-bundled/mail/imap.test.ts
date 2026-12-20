@@ -114,3 +114,37 @@ test('a number from before a renumbering of the mailbox is refused, not read as 
     assert.equal((await readImapMessage(readRequest(server.port, 'abc'), { limitMs: 20_000 })).ok, false);
   } finally { await server.close(); }
 });
+
+const b64 = (text: string): string => Buffer.from(text).toString('base64').replace(/(.{76})/g, '$1\r\n');
+const mixed = [
+  'From: ann@example.org', 'To: "Me" <me@example.org>, other@example.org', 'Subject: Mixed', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=XX', '',
+  '--XX', 'Content-Type: multipart/alternative; boundary=YY', '', '--YY', 'Content-Type: text/plain', '', 'Please use a browser.',
+  '--YY', 'Content-Type: text/html; charset=utf-8', '', `<p>First\r\nline</p><p>${'word '.repeat(200)}</p><img src="https://track.example/p.gif"><a href="https://x.example/l">here</a>`, '--YY--',
+  '--XX', 'Content-Type: text/plain', '', 'Second part', '--XX', 'Content-Type: text/plain; name=s.txt', 'Content-Disposition: attachment; filename=s.txt', '', 'SECRET ATTACHMENT TEXT', '--XX--', '',
+].join('\r\n');
+
+test('the whole text for the page: far beyond the limit of the General, every text part, no attachment, no link, still read only', async () => {
+  const huge = ['From: ann@example.org', 'Subject: Long', 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64(`Anfang ${'\u00e4'.repeat(500_000)} Ende`), ''].join('\r\n');
+  const server = await startFakeImap([huge, mixed]);
+  try {
+    const got = await readImapMessage(readRequest(server.port, '77:1', 1_000_000), { limitMs: 60_000 });
+    assert.ok(got.ok);
+    assert.deepEqual([got.text.length, got.text.endsWith('\u00e4 Ende'), got.truncated], [500_012, true, false]);
+    const two = await readImapMessage(readRequest(server.port, '77:2', 1_000_000), { limitMs: 60_000 });
+    assert.ok(two.ok);
+    assert.match(two.text, /^First line\n[\s\S]*word[\s\S]*here[\s\S]*Second part$/);
+    assert.doesNotMatch(two.text, /SECRET|track\.example|x\.example|browser/);
+    assert.deepEqual(two.headers.to, ['me@example.org', 'other@example.org']);
+    assert.ok(server.commands.filter((c) => /FETCH/.test(c)).every((c) => c.includes('BODY.PEEK[]')));
+    assert.ok(!server.commands.some((c) => /^(SELECT|STORE|APPEND|COPY|EXPUNGE|UID STORE)/i.test(c)));
+  } finally { await server.close(); }
+});
+
+test('a text over the ceiling says that it was cut', async () => {
+  const server = await startFakeImap([['From: a@example.org', 'Subject: Max', '', 'x'.repeat(1_000_050), ''].join('\r\n')]);
+  try {
+    const got = await readImapMessage(readRequest(server.port, '77:1', 1_000_000), { limitMs: 60_000 });
+    assert.ok(got.ok);
+    assert.deepEqual([got.text.length, got.truncated], [1_000_000, true]);
+  } finally { await server.close(); }
+});

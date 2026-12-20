@@ -83,7 +83,7 @@ export function createEngine(deps: RunDeps = defaultRunDeps, onDone: () => void 
       console.log(`[mail] ${account}: ${result.messages.length} read, ${added} new`);
     }
     pruneOld(owner, deps.now());
-    const triage = await triageNewMail(owner, { ask: deps.ask, stopped: () => disposed || deps.held() });
+    const triage = await triageNewMail(owner, { ask: deps.ask, stopped: () => disposed || deps.held(), now: deps.now });
     last = { at: deps.now(), triage: triage.state };
   }
 

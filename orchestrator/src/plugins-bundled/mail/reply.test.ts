@@ -228,7 +228,9 @@ test('Send: the person sends exactly the text that was shown; the mail leaves fr
   assert.equal(done.json.result, 'sent');
   assert.deepEqual(sent, [{ account: 'gmail', to: 'jo@example.org', text: 'Ja, Dienstag passt.', subject: 'Re: Interview' }]);
   const page = (await call('GET', '/api/mail', PERSON)).json;
-  assert.deepEqual(page.drafts.map((d: { status: string }) => d.status), ['sent']);
+  // Out of the waiting ones at once, and kept under the sent ones.
+  assert.deepEqual(page.drafts, []);
+  assert.deepEqual(page.sent.map((d: { status: string }) => d.status), ['sent']);
   // Sent is final: no second send, no change.
   assert.equal((await call('POST', `/api/mail/drafts/${id}/send`, PERSON, { version })).status, 409);
   assert.equal((await call('PATCH', `/api/mail/drafts/${id}`, PERSON, { version, text: 'again' })).status, 409);
@@ -265,6 +267,7 @@ test('two clicks at once are one mail', async () => {
   const two = await call('POST', `/api/mail/drafts/${id}/send`, PERSON, { version });
   assert.equal(two.status, 409);
   assert.equal(drafts.getDraft(admin, id)!.status, 'sending');
+  assert.deepEqual((await call('GET', '/api/mail', PERSON)).json.drafts.map((d: { status: string }) => d.status), ['sending']);
   // While it is being sent it cannot be discarded or changed either.
   assert.equal((await call('DELETE', `/api/mail/drafts/${id}`, PERSON)).status, 409);
   assert.equal((await call('PATCH', `/api/mail/drafts/${id}`, PERSON, { version, text: 'x' })).status, 409);

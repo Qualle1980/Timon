@@ -7,12 +7,13 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import { minimalEnv, startChild } from './child.js';
 import { cleanBlock, cleanLine, snippetOf } from './clean.js';
-import { FetchedMailSchema, READ_TEXT_MAX, type AccountProblem, type FetchResult, type OriginalResult, type ReadProblem } from './types.js';
+import { FetchedMailSchema, FULL_TEXT_MAX, READ_TEXT_MAX, TO_MAX, type AccountProblem, type FetchResult, type OriginalResult, type ReadProblem } from './types.js';
 
 export const IMAP_PROGRAM = resolve(import.meta.dirname, '..', '..', '..', 'bin', 'mail-imap.py');
 /** Tried in order when no program is set; `py` is the Windows launcher. */
 const PYTHON_CANDIDATES = ['python3', 'python', 'py'] as const;
-const OUT_CAP = 2 * 1024 * 1024;
+/** Room for the longest whole text with its escapes. */
+const OUT_CAP = 8 * 1024 * 1024;
 
 export type ImapRequest = { host: string; port: number; user: string; password: string; days: number; limit: number; timeout?: number; tls?: boolean };
 
@@ -89,7 +90,7 @@ export async function readImap(request: ImapRequest, options: RunOptions = {}): 
 const ReadAnswer = z.union([
   z.object({
     ok: z.literal(true), text: z.string(), truncated: z.boolean(),
-    headers: z.object({ from: z.string(), reply_to: z.array(z.string()), message_id: z.string(), references: z.string(), subject: z.string() }),
+    headers: z.object({ from: z.string(), reply_to: z.array(z.string()), message_id: z.string(), references: z.string(), subject: z.string(), to: z.array(z.string()).default([]) }),
   }),
   z.object({ ok: z.literal(false), code: z.string() }),
 ]);
@@ -98,11 +99,11 @@ export type ImapReadRequest = { host: string; port: number; user: string; passwo
 
 /**
  * One message by its `validity:uid`, read on demand (EXAMINE and BODY.PEEK only): the cleaned text, never an attachment,
- * and the headers an answer needs. A number from before a renumbering of the mailbox is `message_gone`, not another message.
+ * and the headers an answer needs. More than `READ_TEXT_MAX` characters asks for the whole text (the person's page). A number from before a renumbering of the mailbox is `message_gone`, not another message.
  */
 export async function readImapMessage(request: ImapReadRequest, options: RunOptions = {}): Promise<OriginalResult> {
   const { extId, maxChars, ...connection } = request;
-  const got = await runReader({ ...connection, mode: 'read', id: extId, max_chars: maxChars }, options);
+  const got = await runReader({ ...connection, mode: 'read', id: extId, max_chars: maxChars, whole: maxChars > READ_TEXT_MAX }, options);
   if (got.kind === 'no_program') return { ok: false, problem: 'python_missing' };
   if (got.kind === 'timeout') return { ok: false, problem: 'timeout' };
   const parsed = ReadAnswer.safeParse(got.value);
@@ -111,11 +112,12 @@ export async function readImapMessage(request: ImapReadRequest, options: RunOpti
   const h = parsed.data.headers;
   return {
     ok: true,
-    text: cleanBlock(parsed.data.text, Math.min(maxChars, READ_TEXT_MAX)),
+    text: cleanBlock(parsed.data.text, Math.min(maxChars, FULL_TEXT_MAX)),
     truncated: parsed.data.truncated,
     headers: {
       from: h.from.trim() || null, replyTo: h.reply_to.map((a) => a.trim()).filter(Boolean),
       messageId: h.message_id.trim() || null, references: h.references.trim() || null, subject: cleanLine(h.subject, 200),
+      to: h.to.map((a) => cleanLine(a, 254)).filter(Boolean).slice(0, TO_MAX),
     },
   };
 }

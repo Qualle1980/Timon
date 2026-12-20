@@ -52,7 +52,13 @@ app.use((req, res, next) => {
 });
 app.use(express.json());
 registerUserRoutes(app, { setupPolicy: 'free' });
-registerMailRoutes(app, engine);
+const reads: Array<[string, string, number]> = [];
+let original: import('./types.js').OriginalResult = { ok: true, text: `Hallo\n${'x'.repeat(60_000)}`, truncated: false, headers: { from: 'jo@example.org', replyTo: [], messageId: null, references: null, subject: 'S', to: ['me@example.org'] } };
+let changed = 0;
+registerMailRoutes(app, engine, {
+  readOriginal: async (account, extId, max) => { reads.push([account, extId, max]); return original; },
+  send: async () => { throw new Error('nothing is sent here'); }, now: () => Date.now(), changed: () => { changed += 1; },
+});
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -80,13 +86,17 @@ const mission = (agent: string): Who => { const id = randomUUID(); dbApi.createM
 setSetting('MAIL_GMAIL_ENABLED', 'true');
 const add = (id: string, level: number | null, over: Record<string, unknown> = {}): void => {
   store.addMail(admin, 'gmail', { id, from: 'Jo <jo@example.org>', subject: `S ${id}`, at: Date.now(), bulk: false, snippet: 'secret mail text', ...over } as never, Date.now());
-  if (level !== null) store.setRating(admin, store.listMail(admin).find((r) => r.ext_id === id)!.id, { level, summary: 'line', needsReply: false });
+  if (level !== null) store.setRating(admin, store.listMail(admin).find((r) => r.ext_id === id)!.id, { level, summary: 'line', needsReply: false, category: level >= 2 ? 'person' : 'other', due: null, dueKind: null });
 };
 add('a', 3);
 add('b', 0);
 add('c', null);
 
-const ROUTES: Array<[string, string, unknown?]> = [['GET', '/api/mail'], ['GET', '/api/mail/list'], ['POST', '/api/mail/refresh', {}]];
+const idOf = (ext: string): number => store.listMail(admin).find((r) => r.ext_id === ext)!.id;
+const ROUTES: Array<[string, string, unknown?]> = [
+  ['GET', '/api/mail'], ['GET', '/api/mail/list'], ['POST', '/api/mail/refresh', {}],
+  ['GET', `/api/mail/items/${idOf('a')}/text`], ['POST', `/api/mail/items/${idOf('a')}/done`, { done: true }],
+];
 
 test('anonymous callers, workers, the daemon token and other accounts are refused on every route', async () => {
   for (const [method, path, body] of ROUTES) {
@@ -96,6 +106,8 @@ test('anonymous callers, workers, the daemon token and other accounts are refuse
     assert.equal((await call(method, path, GUEST, body)).status, 403, `${method} ${path} an account that does not own the mailboxes`);
   }
   assert.equal(started.length, 0);
+  assert.equal(reads.length, 0);
+  assert.equal(store.getMail(admin, idOf('a'))!.done_at, null);
 });
 
 test('the owner sees the page: important first, the rest by kind, with numbers', async () => {
@@ -139,4 +151,36 @@ test('a switched-off mailbox shows nothing, also to the General', async () => {
   setSetting('MAIL_GMAIL_ENABLED', 'false');
   assert.equal((await call('GET', '/api/mail/list', mission('Chief'))).json.total, 0);
   setSetting('MAIL_GMAIL_ENABLED', 'true');
+});
+
+test('the person reads a whole message: live, not stored, with addresses, and every way it can fail has a name', async () => {
+  reads.length = 0;
+  const path = `/api/mail/items/${idOf('a')}/text`;
+  const got = await call('GET', path, PERSON);
+  assert.equal(got.json.text.length, 60_006);
+  assert.deepEqual([got.json.from, got.json.to, got.json.truncated], ['jo@example.org', ['me@example.org'], false]);
+  assert.deepEqual(reads, [['gmail', 'a', 1_000_000]]);
+  assert.ok(!JSON.stringify(store.getMail(admin, idOf('a'))).includes('xxxx'), 'nothing of it is kept');
+  original = { ok: false, problem: 'message_gone' };
+  assert.deepEqual((await call('GET', path, PERSON)).json, { ok: false, problem: 'message_gone' });
+  for (const bad of ['abc', '999999', '-1']) assert.equal((await call('GET', `/api/mail/items/${bad}/text`, PERSON)).status, 404);
+  setSetting('MAIL_GMAIL_ENABLED', 'false');
+  assert.equal((await call('GET', path, PERSON)).status, 404);
+  setSetting('MAIL_GMAIL_ENABLED', 'true');
+  assert.equal(generalRouteAllowed('POST', `/api/mail/items/${idOf('a')}/done`), false);
+});
+
+test('"done" is kept in Timon only: no mailbox is asked, another site cannot set it, and it can be taken back', async () => {
+  reads.length = 0;
+  const path = `/api/mail/items/${idOf('a')}/done`;
+  assert.equal((await call('POST', path, { ...PERSON, 'sec-fetch-site': 'cross-site' }, { done: true })).status, 403);
+  for (const bad of [{}, { done: 'yes' }, { done: true, level: 3 }]) assert.equal((await call('POST', path, PERSON, bad)).status, 400);
+  assert.equal((await call('POST', '/api/mail/items/999999/done', PERSON, { done: true })).status, 404);
+  assert.equal((await call('POST', path, PERSON, { done: true })).status, 200);
+  const page = (await call('GET', '/api/mail', PERSON)).json;
+  assert.deepEqual([page.important.length, page.rest.done.count, page.accounts.find((a: { id: string }) => a.id === 'gmail').important], [0, 1, 0]);
+  assert.equal((await call('GET', '/api/mail/list?min_level=2', mission('Chief'))).json.total, 0);
+  assert.equal((await call('POST', path, PERSON, { done: false })).status, 200);
+  assert.equal((await call('GET', '/api/mail', PERSON)).json.important.length, 1);
+  assert.deepEqual([reads.length, changed], [0, 2]);
 });
