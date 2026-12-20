@@ -44,6 +44,6 @@ export async function startFakeImap(messages: string[], options: { password?: st
   return {
     port: (server.address() as AddressInfo).port,
     commands,
-    close: () => new Promise((done) => { server.closeAllConnections?.(); server.close(() => done()); }),
+    close: () => new Promise((done) => { (server as Server & { closeAllConnections?: () => void }).closeAllConnections?.(); server.close(() => done()); }),
   };
 }

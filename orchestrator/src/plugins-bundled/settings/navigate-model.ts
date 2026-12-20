@@ -55,6 +55,7 @@ const BUNDLED_TITLES: Readonly<Record<string, string>> = {
   '/workflows': 'Workflows',
   '/dreams': 'Dreams',
   '/jobs': 'Jobs',
+  '/mail': 'Mail',
 };
 
 /** A page of a plugin, as `ui_routes` lists it. */

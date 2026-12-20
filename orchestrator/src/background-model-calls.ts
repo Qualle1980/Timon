@@ -30,6 +30,8 @@ export const BACKGROUND_MODEL_REASONS = [
   'upstream_review',
   /** The points of new job adverts against the person's own facts (`plugins-bundled/jobs/match.ts`). */
   'job_match',
+  /** The importance of new mail, in one call for the whole batch (`plugins-bundled/mail/triage.ts`). */
+  'mail_triage',
 ] as const;
 
 export type BackgroundModelReason = (typeof BACKGROUND_MODEL_REASONS)[number];

@@ -96,7 +96,7 @@
     },
     "TIMON_BACKGROUND_MODEL_CALLS": {
       "label": "Background model calls",
-      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review, job_match). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
+      "description": "Comma-separated reason ids that may call a model without a person, task or mission asking in that moment (dream_improve, dream_opportunity, librarian, fact_capture, project_score, memory_synth, mission_title, closure_question, lesson_draft, evaluation_judge, upstream_review, job_match, mail_triage). Empty (default) = none. An unreadable value allows nothing. Each feature's own switch still applies. Only a signed-in person may change this setting."
     },
     "TIMON_FALLBACK_BACKEND": {
       "label": "Fallback backend (last resort)",
@@ -746,6 +746,42 @@
     "DOT_MAIL_TO": {
       "label": "Address of the Dot",
       "description": "The one address that receives the picture orders; it must end in @dotmail.com. Only a signed-in person can change it."
+    },
+    "MAIL_HOTMAIL_ENABLED": {
+      "label": "Read Hotmail",
+      "description": "Reads the inbox of your Hotmail / Outlook.com account, read only, through the Microsoft 365 mail server in MAIL_HOTMAIL_MCP_DIR. Off by default. You sign in once yourself with Hotmail-anmelden.cmd in that folder. Only a signed-in person can change it."
+    },
+    "MAIL_HOTMAIL_MCP_DIR": {
+      "label": "Folder of the Microsoft 365 mail server",
+      "description": "The folder that holds node_modules/@softeria/ms-365-mcp-server and Hotmail-anmelden.cmd. It is started only for the length of one query. Only a signed-in person can change it."
+    },
+    "MAIL_GMAIL_ENABLED": {
+      "label": "Read Gmail",
+      "description": "Reads the inbox of your Gmail account over IMAP, read only (nothing is marked as read). This is the only switch that lets the mail module use the secret DOT_MAIL_APP_PASSWORD. Off by default. Only a signed-in person can change it."
+    },
+    "MAIL_GMAIL_ADDRESS": {
+      "label": "Gmail address to read",
+      "description": "Empty = the address in DOT_MAIL_FROM. Only a signed-in person can change it."
+    },
+    "MAIL_CONTACT_ENABLED": {
+      "label": "Read the contact address",
+      "description": "Reads the inbox of your own mail address over IMAP, read only. Needs the host, the port, the address and the secret MAIL_CONTACT_PASSWORD in the vault. Off by default. Only a signed-in person can change it."
+    },
+    "MAIL_CONTACT_HOST": {
+      "label": "IMAP server of the contact address",
+      "description": "The IMAP server name of the mail provider, for example imap.example.org. Only a signed-in person can change it."
+    },
+    "MAIL_CONTACT_PORT": {
+      "label": "IMAP port of the contact address",
+      "description": "The encrypted IMAP port, normally 993. Only a signed-in person can change it."
+    },
+    "MAIL_CONTACT_ADDRESS": {
+      "label": "Contact address (login name)",
+      "description": "The address of the mailbox, also the login name. The password is the secret MAIL_CONTACT_PASSWORD in the vault. Only a signed-in person can change it."
+    },
+    "MAIL_PYTHON": {
+      "label": "Python program for reading mail",
+      "description": "Empty = look for python3, python or py. The IMAP reader is a small standard-library Python program. Only a signed-in person can change it."
     },
     "STUDIO_LIBRARY_DIR": {
       "label": "Studio: library folder for finished results",

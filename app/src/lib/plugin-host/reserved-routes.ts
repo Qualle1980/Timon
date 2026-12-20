@@ -14,7 +14,7 @@
 export const RESERVED_ROUTE_SEGMENTS: readonly string[] = Object.freeze([
   'activate', 'activity', 'agents', 'agents-grid', 'api', 'apps', 'bots', 'brain', 'briefings', 'browser',
   'capabilities', 'chat', 'company', 'confirm-email', 'dashboard', 'dreams', 'edit', 'events', 'general',
-  'invite', 'islands', 'jobs', 'kanban', 'license', 'login', 'mcp', 'memory', 'messages', 'missions',
+  'invite', 'islands', 'jobs', 'kanban', 'license', 'login', 'mail', 'mcp', 'memory', 'messages', 'missions',
   'multichat', 'notifications', 'onboarding', 'pipelines', 'plugins', 'profile', 'projects',
   'remote', 'routines', 'secrets', 'settings', 'setup', 'skills', 'terminal', 'trace', 'triggers',
   'workflows',

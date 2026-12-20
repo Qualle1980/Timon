@@ -1,3 +1,4 @@
+// french-ok-file: German mail text used as test samples (the reader must keep it as plain text)
 // A stand-in for the Microsoft 365 MCP server, for tests. Behaviour comes from the first argument:
 // ok | signed_out | hang | old_schema | headers_fail. It records nothing and never reaches a network.
 import { createInterface } from 'node:readline';

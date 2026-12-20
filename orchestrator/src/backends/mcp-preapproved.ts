@@ -152,6 +152,8 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   'mcp__timon__studio_job',
   // Reads the job search of the General's owner; changes nothing.
   'mcp__timon__job_list',
+  // Reads the cleaned mail lines of the General's owner; cannot send, delete, move or mark anything.
+  'mcp__timon__mail_list',
 ]);
 
 /**

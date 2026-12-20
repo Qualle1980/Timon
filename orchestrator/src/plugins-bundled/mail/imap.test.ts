@@ -1,3 +1,4 @@
+// french-ok-file: German mail text used as test samples (the reader must keep it as plain text)
 /** The IMAP reader against a stand-in server: read-only commands only, cleaned text, and the failure states. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

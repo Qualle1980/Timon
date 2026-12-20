@@ -21,6 +21,7 @@ import { unreadableRepos, upstreamReleases, validRepo, type UpstreamSearchError 
 import { healthBriefing, healthSummary } from './health-briefing.js';
 import type { HealthCheckId, HealthReport, HealthStatus } from './health/types.js';
 import { jobsBriefing, seatOwner } from './jobs-briefing.js';
+import { mailBriefing } from './mail-briefing.js';
 import { createNotification } from './notifications.js';
 import { mainAgentName } from './main-agent.js';
 import { listPending } from './permissions.js';
@@ -46,7 +47,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'workday' | 'to_delete';
+type LaterSectionKey = 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'workday' | 'to_delete';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -76,6 +77,10 @@ export type BriefingStructuredItem =
   /** A new job advert that fits the person's facts (`@timon/jobs`), and the one line when there is none. */
   | { type: 'job_match'; title: string; company: string; remote: 'full' | 'partial' | 'unknown'; score: number; fit: string; important?: boolean }
   | { type: 'job_none'; reason: 'none' | 'pending' | 'unscored'; important?: boolean }
+  /** The mail module (`@timon/mail`): one line per mailbox with its numbers, one per important message, and the unrated count. */
+  | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact'; state: string; recent: number; importantCount: number }
+  | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact'; from: string; subject: string; summary: string; level: number; needsReply: boolean; important?: boolean }
+  | { type: 'mail_unrated'; count: number; important?: boolean }
   | WorkdayStructuredItem;
 
 export type BriefingSection = {
@@ -334,6 +339,23 @@ export const defaultBriefingSources: BriefingSources = {
       structured: { type: 'news_proposal' as const, ...p },
     })));
   },
+  async mail(_since, now) {
+    // What the module kept: the briefing itself reads no mailbox and calls no model.
+    const part = mailBriefing(now);
+    if (!part) return null;
+    const lines: { text: string; structured: BriefingStructuredItem }[] = [
+      ...part.accounts.map((a) => ({
+        text: `${a.account}: ${a.recent} new in the last day, ${a.importantCount} important${MAIL_STATE_TEXT(a.state)}`,
+        structured: { type: 'mail_account' as const, ...a },
+      })),
+      ...part.mails.map((m) => ({
+        text: `${m.account}: ${m.subject || '(no subject)'} from ${m.from || 'unknown'}${m.summary ? `: ${m.summary}` : ''}`,
+        structured: { type: 'mail_important' as const, ...m },
+      })),
+      ...(part.unrated > 0 ? [{ text: `${part.unrated} message(s) not rated`, structured: { type: 'mail_unrated' as const, count: part.unrated } }] : []),
+    ];
+    return { ownerUserId: part.ownerUserId, ...cappedStructured(lines) };
+  },
   async jobs(_since, now) {
     // What the search stored: the briefing itself reads no job board and calls no model.
     const part = jobsBriefing(now);
@@ -353,6 +375,8 @@ export const defaultBriefingSources: BriefingSources = {
   },
 };
 
+const MAIL_STATE_TEXT = (state: string): string => (state === 'ok' ? '' : state === 'pending' ? ' (not looked at yet)' : ` (cannot be read: ${state.replace(/_/g, ' ')})`);
+
 const NO_JOB_TEXT = {
   none: 'nothing that fits',
   pending: "today's job search has not run yet",
@@ -368,7 +392,7 @@ export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | nul
 }
 
 const ORDER: BriefingSectionKey[] = [
-  'health', 'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'vault',
+  'health', 'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'vault',
   // `workday` and `to_delete` are filled after the other sources from the last end-of-day run.
 ];
 
@@ -421,7 +445,7 @@ export function latestBriefing(): Briefing | null {
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
-  health: 'state of Timon', continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit',
+  health: 'state of Timon', continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit', mail: 'mail',
   workday: 'end of day', to_delete: 'should be deleted',
 };
 
