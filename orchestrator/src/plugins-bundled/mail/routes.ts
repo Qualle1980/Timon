@@ -240,7 +240,7 @@ export function registerMailRoutes(router: Router, engine: MailEngine, deps: Mai
     if (!draft) { refuseDraft(res, 'missing'); return; }
     // Switch off: nothing is touched, not even the state of the draft.
     if (!sendEnabled(draft.account)) {
-      res.status(409).json(apiError('mail_send_off', 'sending is not switched on for this mailbox', { account: draft.account }));
+      res.status(409).json(apiError('mail_send_off', 'sending is not switched on for this mailbox'));
       return;
     }
     // The one conditional update that makes two clicks one send; it names the version the person saw.

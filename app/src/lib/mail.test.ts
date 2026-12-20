@@ -8,8 +8,8 @@ import { structuredLine } from './briefing-lines.js';
 const group = { count: 0, items: [] };
 function reply(over: Partial<MailReply> = {}): MailReply {
   return {
-    accounts: [{ id: 'gmail', enabled: true, state: 'ok', checkedAt: 1, readCount: 2, count: 2, important: 0 }],
-    important: [], rest: { newsletter: group, ordinary: group, unrated: group }, running: false, lastLook: null, ratingAllowed: true, ...over,
+    accounts: [{ id: 'gmail', enabled: true, sendEnabled: false, state: 'ok', checkedAt: 1, readCount: 2, count: 2, important: 0 }],
+    drafts: [], important: [], rest: { newsletter: group, ordinary: group, unrated: group }, running: false, lastLook: null, ratingAllowed: true, ...over,
   };
 }
 
@@ -26,7 +26,7 @@ test('the page says why lines are not rated, and when every mailbox is off', () 
   assert.equal(unratedNotice(waiting), 'waiting');
   assert.equal(unratedNotice({ ...waiting, ratingAllowed: false }), 'notAllowed');
   assert.equal(allOff(reply()), false);
-  assert.equal(allOff(reply({ accounts: [{ id: 'gmail', enabled: false, state: 'off', checkedAt: null, readCount: 0, count: 0, important: 0 }] })), true);
+  assert.equal(allOff(reply({ accounts: [{ id: 'gmail', enabled: false, sendEnabled: false, state: 'off', checkedAt: null, readCount: 0, count: 0, important: 0 }] })), true);
 });
 
 test('the briefing shows the mailbox, an important mail and a mailbox that cannot be read', () => {
@@ -38,4 +38,11 @@ test('the briefing shows the mailbox, an important mail and a mailbox that canno
   assert.match(mail.text, /Interview/);
   assert.equal(mail.important, true);
   assert.ok(!structuredLine({ type: 'mail_unrated', count: 2 }).text.includes('cockpit.'));
+});
+
+test('the page shows a draft with its mailbox and says nothing is sent until the person presses Send', async () => {
+  const { t } = await import('./i18n.js');
+  assert.match(t('mailPage.rules'), /Send/);
+  assert.match(t('mailPage.drafts.hint'), /until you press Send/);
+  assert.match(t('mailPage.drafts.reason.send_not_allowed'), /sign in once more/i);
 });
