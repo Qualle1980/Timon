@@ -253,6 +253,14 @@
       "title": "La sauvegarde nocturne a échoué {nights} nuits d’affilée",
       "body": "Dernière erreur : {error}. Aucune nouvelle sauvegarde n’a été écrite depuis le premier de ces échecs."
     },
+    "backup_gave_up": {
+      "title": "La sauvegarde nocturne a échoué",
+      "body": "Abandon après {attempts} tentatives ; la prochaine tentative aura lieu à la prochaine exécution planifiée. Dernière erreur : {error}. Dernière sauvegarde réussie : {last}."
+    },
+    "backup_gave_up_first": {
+      "title": "La sauvegarde nocturne a échoué",
+      "body": "Abandon après {attempts} tentatives ; la prochaine tentative aura lieu à la prochaine exécution planifiée. Dernière erreur : {error}. Il n’y a pas encore de sauvegarde réussie."
+    },
     "backup_check_failed": {
       "title": "La vérification de la sauvegarde a échoué",
       "body": "La sauvegarde qui vient d’être faite n’a pas passé sa vérification : {detail}. L’archive et les sauvegardes plus anciennes ont été conservées ; faites une nouvelle sauvegarde et examinez celle-ci avant de vous y fier."

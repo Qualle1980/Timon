@@ -11,8 +11,8 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { db, dbApi } = await import('./db.js');
 const { config } = await import('./config/load.js');
 const { listDeliveries } = await import('./triggers/store.js');
-const { BACKUP_FAILURES_KEY, BACKUP_ROUTINE_ID: id, backupsDir, backupArchiveName, createRoutine, enableBackupRoutine, tickRoutines } =
-  await import('./routines.js');
+const { BACKUP_FAILURES_KEY, BACKUP_ROUTINE_ID: id, backupsDir, backupArchiveName, createRoutine, enableBackupRoutine, tickRoutines,
+  BACKUP_ALERT_ANCHOR, BACKUP_MAX_ATTEMPTS, backupBackoffMs, backupRetryState } = await import('./routines.js');
 const { importTimon } = await import('./export.js');
 const when = Date.now() - 1000;
 const dir = backupsDir();
@@ -22,6 +22,9 @@ const due = () => dbApi.getRoutine(id)?.next_run_at;
 const journal = () => listDeliveries(id);
 
 beforeEach(() => {
+  backupRetryState(true);
+  dbApi.dismissNotificationsByAnchor(BACKUP_ALERT_ANCHOR, 'alert');
+  dbApi.deleteSetting(BACKUP_FAILURES_KEY);
   db.exec('DROP TRIGGER IF EXISTS backup_stop_before_commit');
   dbApi.deleteRoutine(id);
   db.prepare('DELETE FROM trigger_deliveries WHERE trigger_id = ?').run(id);
@@ -40,6 +43,7 @@ async function publishWithoutCommitting(): Promise<void> {
   assert.equal(journal().length, 0, 'the delivery and schedule update roll back together');
   assert.ok(existsSync(out));
   db.exec('DROP TRIGGER backup_stop_before_commit');
+  backupRetryState(true); // the failed commit started a backoff; the next tick is the recovery under test
 }
 
 test('the held worker lock does not advance the occurrence or delay an ordinary routine', async () => {
@@ -164,4 +168,52 @@ test('a failure after the export closes the occurrence instead of exporting agai
     assert.equal(due(), next);
     assert.equal(journal().length, 1, 'no second export on the next tick');
   });
+});
+
+test('the backoff doubles and is capped', () => {
+  assert.deepEqual([1, 2, 3, 4].map(backupBackoffMs), [60_000, 120_000, 240_000, 480_000]);
+  assert.equal(backupBackoffMs(20), 15 * 60_000);
+});
+
+test('an unconfirmed backup backs off, gives up after the cap and raises one alert', async () => {
+  db.prepare('UPDATE triggers SET last_run_at = ? WHERE id = ?').run(Date.UTC(2026, 10, 28, 12), id);
+  db.exec(`CREATE TRIGGER backup_stop_before_commit BEFORE UPDATE OF last_run_at ON triggers
+           WHEN OLD.id = '${id}' BEGIN SELECT RAISE(ABORT, 'simulated failed commit'); END`);
+  const alerts = () => dbApi.listActiveNotificationsByAnchorPrefix(BACKUP_ALERT_ANCHOR, 'alert');
+  // The trigger fires on any last_run_at update, so the failing commit repeats.
+  await tickRoutines();
+  assert.equal(backupRetryState()?.attempts, 1);
+  const first = backupRetryState()!.retryAt;
+  assert.ok(first > Date.now(), 'a retry is scheduled, not immediate');
+  rmSync(dir, { recursive: true, force: true });
+  await tickRoutines();
+  assert.equal(backupRetryState()?.attempts, 1, 'a tick inside the backoff does not run the worker');
+  assert.ok(!existsSync(out));
+  for (let n = 2; n < BACKUP_MAX_ATTEMPTS; n++) {
+    backupRetryState()!.retryAt = 0;
+    await tickRoutines();
+    assert.equal(backupRetryState()?.attempts, n);
+    assert.equal(due(), when, 'still due while retries remain');
+    assert.equal(alerts().length, 0);
+  }
+  backupRetryState()!.retryAt = 0;
+  await tickRoutines();
+  assert.equal(backupRetryState(), null, 'budget spent');
+  assert.ok((due() ?? 0) > Date.now(), 'closed until the next scheduled run');
+  assert.equal(alerts().length, 1);
+  assert.match(alerts()[0]?.body ?? '', /simulated failed commit/);
+  assert.match(alerts()[0]?.body ?? '', /2026-11-28/, 'names the last successful backup');
+  assert.equal(dbApi.getRoutine(id)?.last_run_at, Date.UTC(2026, 10, 28, 12));
+  // The next night fails the same way: still one open card.
+  dbApi.updateRoutine(id, { next_run_at: when });
+  for (let n = 0; n < BACKUP_MAX_ATTEMPTS; n++) {
+    backupRetryState() && (backupRetryState()!.retryAt = 0);
+    await tickRoutines();
+  }
+  assert.equal(alerts().length, 1, 'no alert spam');
+});
+
+test('an fsync refusal names the file', async () => {
+  await withFsyncRefusal('all', () => tickRoutines());
+  assert.match(journal()[0]?.reason ?? '', /EPERM.*\.nightly-backup\.receipt|EPERM.*timon-\d{4}-\d{2}-\d{2}\.tar\.gz/);
 });
