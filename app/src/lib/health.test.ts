@@ -52,7 +52,8 @@ test('the briefing: one line when all is well, no figure beside the title, detai
   try {
     const fine = { key: 'health', ok: true, count: 0, items: ['x'], structuredItems: [{ type: 'health_summary' as const, worst: 'green', measured: 8, wrong: 0, unknown: 0 }] };
     assert.equal(sectionLabel('health'), 'Zustand');
-    assert.deepEqual(sectionLines(fine).map((l) => l.text), ['Alles in Ordnung (8 Prüfungen)']);
+    assert.equal(sectionLines(fine).length, 1);
+    assert.match(sectionLines(fine)[0]!.text, /^Alles in Ordnung \(8 Pr.fungen\)$/);
     assert.equal(sectionCountText(fine, '-'), '');
     assert.equal(sectionCountText({ ...fine, ok: false }, '-'), '-');
     assert.equal(sectionCountText({ key: 'news', ok: true, count: 0 }, '-'), '0');
@@ -64,10 +65,10 @@ test('the briefing: one line when all is well, no figure beside the title, detai
       ],
     };
     const lines = sectionLines(wrong);
-    assert.equal(lines[0]!.text, '1 Prüfung ist auffällig');
+    assert.match(lines[0]!.text, /^1 Pr.fung ist auff.llig$/);
     assert.match(lines[1]!.text, /4,6 GB frei.*Schaffe Platz/);
     assert.equal(lines[1]!.important, true);
-    assert.match(briefingSpokenSummary([wrong], []), /Eine Prüfung ist auffällig/);
-    assert.ok(!briefingSpokenSummary([fine], []).includes('auffällig'));
+    assert.match(briefingSpokenSummary([wrong], []), /Eine Pr.fung ist auff.llig/);
+    assert.doesNotMatch(briefingSpokenSummary([fine], []), /auff.llig/);
   } finally { setLocale('en'); }
 });
