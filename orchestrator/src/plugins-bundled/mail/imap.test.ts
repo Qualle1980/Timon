@@ -2,7 +2,7 @@
 /** The IMAP reader against a stand-in server: read-only commands only, cleaned text, and the failure states. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readImap } from './imap.js';
+import { readImap, readImapMessage } from './imap.js';
 import { startFakeImap } from './fake-imap.js';
 
 const plain = [
@@ -77,4 +77,40 @@ test('no Python is a state, not a crash', async () => {
 test('plain text is refused for a server that is not on this machine', async () => {
   const got = await readImap({ ...request(143), host: 'mail.example.org' }, { limitMs: 20_000 });
   assert.deepEqual(got, { ok: false, problem: 'not_set_up' });
+});
+
+const long = [
+  'From: "Ann" <ann@example.org>', 'Reply-To: boss@example.org', 'Subject: Long', 'Message-ID: <abc@example.org>', 'References: <x@example.org>',
+  'Content-Type: text/plain; charset=utf-8', '', `Line one\r\nLine two\r\n${'x'.repeat(30_000)}`, '',
+].join('\r\n');
+const readRequest = (port: number, extId: string, maxChars = 20_000) => ({ host: '127.0.0.1', port, user: 'me@example.org', password: 'pw', extId, maxChars, tls: false });
+
+test('one message is read on demand: text with line breaks, cut at the limit, headers for the answer, nothing changed', async () => {
+  const server = await startFakeImap([plain, long, withAttachment]);
+  try {
+    const got = await readImapMessage(readRequest(server.port, '77:2'), { limitMs: 20_000 });
+    assert.equal(got.ok, true);
+    if (!got.ok) return;
+    assert.match(got.text, /^Line one\nLine two\nxxx/);
+    assert.equal(got.text.length, 20_000);
+    assert.equal(got.truncated, true);
+    assert.deepEqual(got.headers.replyTo, ['boss@example.org']);
+    assert.equal(got.headers.from, 'ann@example.org');
+    assert.equal(got.headers.messageId, '<abc@example.org>');
+    assert.equal(got.headers.references, '<x@example.org>');
+    const attachment = await readImapMessage(readRequest(server.port, '77:3'), { limitMs: 20_000 });
+    assert.equal(attachment.ok && /SECRET/.test(attachment.text), false);
+    assert.ok(server.commands.some((c) => /^EXAMINE INBOX/i.test(c)));
+    assert.ok(!server.commands.some((c) => /^(SELECT|STORE|APPEND|COPY|EXPUNGE|UID STORE)/i.test(c)));
+    assert.ok(server.commands.filter((c) => /FETCH/.test(c)).every((c) => c.includes('BODY.PEEK[]')));
+  } finally { await server.close(); }
+});
+
+test('a number from before a renumbering of the mailbox is refused, not read as another message', async () => {
+  const server = await startFakeImap([plain], { validity: 99 });
+  try {
+    assert.deepEqual(await readImapMessage(readRequest(server.port, '77:1'), { limitMs: 20_000 }), { ok: false, problem: 'message_gone' });
+    assert.equal((await readImapMessage(readRequest(server.port, '99:1'), { limitMs: 20_000 })).ok, true);
+    assert.equal((await readImapMessage(readRequest(server.port, 'abc'), { limitMs: 20_000 })).ok, false);
+  } finally { await server.close(); }
 });

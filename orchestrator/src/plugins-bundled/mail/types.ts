@@ -29,3 +29,25 @@ export type FetchResult = { ok: true; messages: FetchedMail[] } | { ok: false; p
 
 /** A state of one account on the page. `off` = the switch is off, `ok` = read at `checkedAt`. */
 export type MailAccountState = 'off' | 'ok' | AccountProblem;
+
+/** Why one message could not be read on demand. `message_gone`: the mailbox renumbered or the message was removed. */
+export type ReadProblem = AccountProblem | 'message_gone';
+
+/** What an answer needs from the original message; read from the mailbox on the daemon side, never taken from a caller. */
+export type OriginalHeaders = {
+  /** The From address, or null when there is none. */
+  from: string | null;
+  /** Every address of Reply-To (none when the header is absent). */
+  replyTo: string[];
+  /** IMAP only: the Message-ID and References, for In-Reply-To and References of the answer. */
+  messageId: string | null;
+  references: string | null;
+  subject: string;
+};
+
+export type OriginalResult =
+  | { ok: true; text: string; truncated: boolean; headers: OriginalHeaders }
+  | { ok: false; problem: ReadProblem };
+
+/** Most characters of one message text that `mail_read` returns. */
+export const READ_TEXT_MAX = 20_000;

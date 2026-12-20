@@ -18,3 +18,8 @@ export function stripMarkup(text: string): string {
 }
 
 export const snippetOf = (text: string): string => cleanLine(stripMarkup(text), SNIPPET_MAX);
+
+/** A text of several lines: control and direction-changing characters out, line breaks kept (at most two empty lines in a row). */
+export function cleanBlock(text: string, max: number): string {
+  return text.replace(/\r\n?/g, '\n').replace(CONTROL, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
+}
