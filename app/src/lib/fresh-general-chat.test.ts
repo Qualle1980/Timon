@@ -81,7 +81,8 @@ test('a project created by hand is picked, then the cockpit opens on it and the 
   const card = readFileSync(join(process.cwd(), 'src', 'plugins-client', 'agent-chat', 'agent-chat-card.tsx'), 'utf8');
   assert.match(card, /takeQueuedFreshGeneralChat\(\)/);
   // The board's project, else the one a blank chat was opened for ("New project": none).
-  assert.match(card, /startProject=\{showsMainAgent \? boardProject \?\? \(blank\.active \? blank\.project : null\) : null\}/);
+  assert.match(card, /const startProject = showsMainAgent \? boardProject \?\? \(blank\.active \? blank\.project : null\) : null;/);
+  assert.match(card, /<ChatClient[^>]*startProject=\{startProject\}/);
   // The chat sends it with the first turn only.
   const chat = readFileSync(join(process.cwd(), 'src', 'app', 'chat', 'chat-client.tsx'), 'utf8');
   assert.match(chat, /if \(startProject && !contextSent\.current\) body\.project = startProject/);
