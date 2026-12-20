@@ -43,6 +43,8 @@ const GENERAL_WRITE_ROUTES: readonly { method: string; path: RegExp }[] = [
   { method: 'POST', path: /^\/api\/gemini-live\/speech-files$/ },
   // studio_job: check, submit, status, list and resume of the video studio; the route takes only a job name or a path in the studio folder.
   { method: 'POST', path: /^\/api\/video-factory\/studio-jobs$/ },
+  // browser_handoff: a card that asks the person into the General's own browser; only their session answers it.
+  { method: 'POST', path: /^\/api\/general\/browser-handoff$/ },
   // own_scratch_list is GET /api/general/own-scratch (read; allowed by READ_METHODS).
   // preview_announce: the Jobs panel link to a localhost app under test.
   { method: 'POST', path: /^\/api\/previews$/ },

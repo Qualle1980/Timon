@@ -321,6 +321,9 @@
     "ui_document_to_answer": {
       "title": "Document to answer: {origin}"
     },
+    "browser_handoff": {
+      "title": "{agent} needs you in the browser"
+    },
     "secret_requested": {
       "title": "Secret requested: {agent}"
     },

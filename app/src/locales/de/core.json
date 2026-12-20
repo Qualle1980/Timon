@@ -4863,6 +4863,24 @@
       "failed": "Der Vorschlag konnte nicht beantwortet werden. Versuche es erneut."
     }
   },
+  "browserHandoff": {
+    "title": "{agent} braucht dich im Browser",
+    "site": "Seite: {site}",
+    "open": "Browser öffnen",
+    "done": "Erledigt",
+    "hint": {
+      "sign_in": "Du meldest dich selbst an. Bis du auf „Erledigt“ klickst, sieht und bedient kein Agent diesen Browser.",
+      "confirm": "Bis du auf „Erledigt“ klickst, sieht und bedient kein Agent diesen Browser."
+    },
+    "bar": "Du bist dran. Bis du auf „Erledigt“ klickst, ist hier kein Agent.",
+    "noWindow": "Auf dieser Seite lässt sich der Browser nicht öffnen. Öffne den Chat und versuche es dort noch einmal.",
+    "state": {
+      "done": "Erledigt",
+      "withdrawn": "Nicht mehr nötig",
+      "replaced": "Durch eine neuere Anfrage ersetzt",
+      "expired": "Abgelaufen"
+    }
+  },
   "secretRequest": {
     "title": "{agent} bittet um {name}",
     "lifetime": {

@@ -32,7 +32,7 @@
     "openUrl": "打开 {url}",
     "projectBrowser": "项目浏览器",
     "browserRunning": "运行中 · CDP{port}",
-    "browserStopped": "已停止 · 智能体没有可用的项目浏览器",
+    "browserStopped": "已关闭",
     "startProjectBrowser": "启动项目浏览器（保留用户配置）",
     "stopBrowser": "停止浏览器（保留用户配置和会话）",
     "openBrowserDesktop": "打开浏览器桌面 — {url}",

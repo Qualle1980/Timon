@@ -4375,6 +4375,24 @@
       "failed": "无法处理此提议。请重试。"
     }
   },
+  "browserHandoff": {
+    "title": "{agent} 需要你在浏览器中操作",
+    "site": "页面：{site}",
+    "open": "打开浏览器",
+    "done": "完成",
+    "hint": {
+      "sign_in": "由你自己登录。在你点击“完成”之前，任何智能体都无法查看或使用此浏览器。",
+      "confirm": "在你点击“完成”之前，任何智能体都无法查看或使用此浏览器。"
+    },
+    "bar": "现在由你操作。在你点击“完成”之前，智能体不会进入这里。",
+    "noWindow": "无法在此页面打开浏览器。请打开聊天页面后重试。",
+    "state": {
+      "done": "完成",
+      "withdrawn": "不再需要",
+      "replaced": "已被更新的请求取代",
+      "expired": "已过期"
+    }
+  },
   "secretRequest": {
     "title": "{agent} 请求提供 {name}",
     "lifetime": {

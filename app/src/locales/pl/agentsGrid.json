@@ -32,7 +32,7 @@
     "openUrl": "Otwórz {url}",
     "projectBrowser": "Przeglądarka projektu",
     "browserRunning": "działa · CDP{port}",
-    "browserStopped": "zatrzymana — agenci jej nie mają",
+    "browserStopped": "wyłączona",
     "startProjectBrowser": "Uruchom przeglądarkę projektu (trwały profil)",
     "stopBrowser": "Zatrzymaj przeglądarkę (profil i sesje zostają zachowane)",
     "openBrowserDesktop": "Otwórz pulpit przeglądarki — {url}",

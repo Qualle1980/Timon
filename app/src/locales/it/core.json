@@ -4308,6 +4308,24 @@
       "failed": "Impossibile rispondere alla proposta. Riprova."
     }
   },
+  "browserHandoff": {
+    "title": "{agent} ha bisogno di te nel browser",
+    "site": "Pagina: {site}",
+    "open": "Apri browser",
+    "done": "Fatto",
+    "hint": {
+      "sign_in": "Accedi tu di persona. Finché non premi Fatto, nessun agente può vedere o usare questo browser.",
+      "confirm": "Finché non premi Fatto, nessun agente può vedere o usare questo browser."
+    },
+    "bar": "Tocca a te. Nessun agente entra qui finché non premi Fatto.",
+    "noWindow": "Il browser non può aprirsi in questa pagina. Apri la pagina della chat e riprova.",
+    "state": {
+      "done": "Fatto",
+      "withdrawn": "Non più necessario",
+      "replaced": "Sostituita da una richiesta più recente",
+      "expired": "Scaduta"
+    }
+  },
   "secretRequest": {
     "title": "{agent} chiede {name}",
     "lifetime": {

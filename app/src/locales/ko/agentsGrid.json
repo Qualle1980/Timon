@@ -32,7 +32,7 @@
     "openUrl": "{url} 열기",
     "projectBrowser": "프로젝트 브라우저",
     "browserRunning": "실행 중 · CDP{port}",
-    "browserStopped": "중지됨 — 에이전트가 사용할 수 없음",
+    "browserStopped": "꺼짐",
     "startProjectBrowser": "프로젝트 브라우저 시작 (영구 프로필)",
     "stopBrowser": "브라우저 중지 (프로필과 세션은 유지됨)",
     "openBrowserDesktop": "브라우저 데스크톱 열기 — {url}",

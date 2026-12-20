@@ -4308,6 +4308,24 @@
       "failed": "Het voorstel kon niet worden beantwoord. Probeer het opnieuw."
     }
   },
+  "browserHandoff": {
+    "title": "{agent} heeft je nodig in de browser",
+    "site": "Pagina: {site}",
+    "open": "Browser openen",
+    "done": "Klaar",
+    "hint": {
+      "sign_in": "Je logt zelf in. Tot je op Klaar klikt, kan geen agent deze browser zien of gebruiken.",
+      "confirm": "Tot je op Klaar klikt, kan geen agent deze browser zien of gebruiken."
+    },
+    "bar": "Jij bent aan zet. Tot je op Klaar klikt, is hier geen agent.",
+    "noWindow": "De browser kan op deze pagina niet openen. Open de chatpagina en probeer het opnieuw.",
+    "state": {
+      "done": "Klaar",
+      "withdrawn": "Niet meer nodig",
+      "replaced": "Vervangen door een nieuwer verzoek",
+      "expired": "Verlopen"
+    }
+  },
   "secretRequest": {
     "title": "{agent} vraagt om {name}",
     "lifetime": {

@@ -74,6 +74,8 @@ export type ProjectCardProps = {
   watcher: Watcher | null;
   git: GitRemote | null;
   docker: Docker | null;
+  /** The built-in browser answers: agents use that one, so the line of the container browser stays away unless it runs. */
+  builtInBrowser: boolean;
   /** Browser session of the project: `null` until the poll has returned. */
   browser: Browser | null;
   onWatcher: (w: Watcher) => void;
@@ -295,6 +297,7 @@ export function ProjectCard({
   watcher,
   git,
   docker,
+  builtInBrowser,
   browser,
   onWatcher,
   onGit,
@@ -537,7 +540,7 @@ export function ProjectCard({
           }}
         />
         <DockerRow docker={docker} busy={busy} onAct={dockerAct} />
-        <BrowserRow browser={browser} busy={busy} onAct={browserAct} />
+        {(!builtInBrowser || browser?.status === 'running') && <BrowserRow browser={browser} busy={busy} onAct={browserAct} />}
         {err && <p className="break-words pl-[42px] text-[10px] text-red-500">{err}</p>}
       </div>
 
@@ -741,7 +744,7 @@ function DockerRow({
   );
 }
 
-/** Browser line: present on EVERY card, even without a known session. It is
+/** Browser line, on every card of an install without the built-in browser. It is
  *  the only place where a glance tells whether an agent of this project will
  *  be able to drive a real browser: without a browser up at spawn time, its
  *  `chrome-devtools` MCP falls back on a local Chrome opened on the screen,

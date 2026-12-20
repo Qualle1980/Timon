@@ -4308,6 +4308,24 @@
       "failed": "No se pudo responder a la propuesta. Vuelve a intentarlo."
     }
   },
+  "browserHandoff": {
+    "title": "{agent} te necesita en el navegador",
+    "site": "Página: {site}",
+    "open": "Abrir navegador",
+    "done": "Listo",
+    "hint": {
+      "sign_in": "Inicias sesión tú mismo. Hasta que pulses Listo, ningún agente puede ver ni usar este navegador.",
+      "confirm": "Hasta que pulses Listo, ningún agente puede ver ni usar este navegador."
+    },
+    "bar": "Es tu turno. Ningún agente entra aquí hasta que pulses Listo.",
+    "noWindow": "El navegador no se puede abrir en esta página. Abre la página del chat e inténtalo de nuevo.",
+    "state": {
+      "done": "Listo",
+      "withdrawn": "Ya no es necesario",
+      "replaced": "Sustituida por una solicitud más reciente",
+      "expired": "Caducada"
+    }
+  },
   "secretRequest": {
     "title": "{agent} pide {name}",
     "lifetime": {

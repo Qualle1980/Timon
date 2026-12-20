@@ -42,6 +42,7 @@ import type { Agent, Browser, Docker, GitRemote, Project, Watcher } from './type
 import { mainAgentOf } from '@/lib/main-agent';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 import { useCapabilities } from '@/lib/capabilities';
+import { useNativeBrowserCapability } from '@/hooks/use-native-browser-capability';
 import { usePlainBackdrop } from '@/components/background/plain-backdrop';
 import { grepaiApiAfter, grepaiOffInCapabilities, type GrepaiApi } from './grepai-availability';
 
@@ -130,6 +131,7 @@ export function AgentsGridClient() {
   const [gits, setGits] = useState<Record<string, GitRemote>>({});
   const [dockers, setDockers] = useState<Record<string, Docker>>({});
   const [browsers, setBrowsers] = useState<Record<string, Browser>>({});
+  const { available: builtInBrowser } = useNativeBrowserCapability();
   const [query, setQuery] = useState('');
   const [workspace, setWorkspace] = useState('all');
   const [loading, setLoading] = useState(true);
@@ -539,6 +541,7 @@ export function AgentsGridClient() {
                   watcher={watchers[g.project.slug] ?? null}
                   git={gits[g.project.slug] ?? null}
                   docker={dockers[g.project.slug] ?? null}
+                  builtInBrowser={builtInBrowser}
                   browser={browsers[g.project.slug] ?? null}
                   onWatcher={setWatcher}
                   onGit={setGit}

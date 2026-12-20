@@ -32,7 +32,7 @@
     "openUrl": "{url} openen",
     "projectBrowser": "Projectbrowser",
     "browserRunning": "actief · CDP{port}",
-    "browserStopped": "gestopt — agents hebben er geen",
+    "browserStopped": "uit",
     "startProjectBrowser": "Projectbrowser starten (blijvend profiel)",
     "stopBrowser": "Browser stoppen (profiel en sessies blijven bewaard)",
     "openBrowserDesktop": "Browserdesktop openen — {url}",

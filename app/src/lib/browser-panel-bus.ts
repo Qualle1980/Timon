@@ -59,6 +59,34 @@ export function useChatConversation(agent: string): BrowserMissionContext | null
   return context?.agent === agent ? context : null;
 }
 
+/** Whether "Open the browser" has a chat to open it for: the chat page, or a page whose chat says so. */
+export function useBrowserPanelOffered(pathname: string | null): boolean {
+  const [chat, setChat] = useState(false);
+  useEffect(() => {
+    const onContext = (event: Event) => setChat(!!(event as CustomEvent<BrowserMissionContext | null>).detail);
+    window.addEventListener(BROWSER_PANEL_CONTEXT, onContext);
+    window.dispatchEvent(new CustomEvent(BROWSER_PANEL_CONTEXT_QUERY));
+    return () => window.removeEventListener(BROWSER_PANEL_CONTEXT, onContext);
+  }, []);
+  return pathname === '/chat' || chat;
+}
+
+/** A chat that is not the chat page says which conversation it shows; null while it shows none. */
+export function usePublishedConversation(shown: BrowserMissionContext | null): void {
+  const agent = shown?.agent ?? null;
+  const missionId = shown?.missionId ?? null;
+  useEffect(() => {
+    if (!agent) return;
+    const publish = () => window.dispatchEvent(new CustomEvent(BROWSER_PANEL_CONTEXT, { detail: { agent, missionId } }));
+    publish();
+    window.addEventListener(BROWSER_PANEL_CONTEXT_QUERY, publish);
+    return () => {
+      window.removeEventListener(BROWSER_PANEL_CONTEXT_QUERY, publish);
+      window.dispatchEvent(new CustomEvent(BROWSER_PANEL_CONTEXT, { detail: null }));
+    };
+  }, [agent, missionId]);
+}
+
 export type BrowserPanelState = { open: boolean };
 
 export function toggleBrowserPanel(): void {
