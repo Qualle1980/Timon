@@ -905,7 +905,7 @@ function ideaQuestion(waiting: readonly DreamProposalRow[], earlier: readonly st
 }
 
 const LAPSED_REASON = `not chosen within ${IDEA_KEPT_DAYS} days`;
-const LAPSED_REASON_DE = `In ${IDEA_KEPT_DAYS} Tagen nicht ausgew\u00e4hlt.`;
+const LAPSED_REASON_DE = `Nach ${IDEA_KEPT_DAYS} Tagen noch offen.`;
 
 /** Refuses the ideas that waited too long. One the person put off (`snoozed`) was chosen for later and stays. */
 function lapseIdeas(ctx: RunCtx): void {

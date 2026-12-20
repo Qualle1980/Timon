@@ -153,7 +153,7 @@ export function endAtSentence(text: string, max: number): string {
   if (whole.length <= max) return whole;
   let end = 0;
   // A stop ends a sentence only before a blank: "4.5" and "app.ts" are no end.
-  for (const m of whole.slice(0, max + 1).matchAll(/[.!?…]["'»”)\]]*(?=\s)/g)) end = m.index + m[0].length;
+  for (const m of whole.slice(0, max + 1).matchAll(/[.!?…]["'\u00bb\u201d)\]]*(?=\s)/g)) end = m.index + m[0].length;
   if (end >= max / 2) return whole.slice(0, end);
   const cut = whole.slice(0, max);
   const blank = cut.search(/\s\S*$/);
