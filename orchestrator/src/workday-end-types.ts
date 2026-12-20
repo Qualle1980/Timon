@@ -78,7 +78,7 @@ export const NEWS_PROPOSALS_MAX = 5;
 
 /** What the evening adviser decided: counts per kind and the decisions with their reasons (`evening-adviser.ts`). */
 export type AdviserStepEntry = {
-  kind: 'rule' | 'leftover' | 'idea';
+  kind: 'rule' | 'leftover' | 'idea' | 'note';
   decision: string;
   label: string;
   reason: string;
@@ -93,6 +93,8 @@ export type AdviserStepSummary = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
   leftovers: { trashed: number; left: number; asked: number; unchecked: number };
   ideas: { dropped: number; kept: number };
+  /** Vault duplicate proposals. Absent in a result stored before the adviser looked at them. */
+  notes?: { applied: number; dropped: number; asked: number };
   asked: number;
   waitingRules: number;
   entries: ReadonlyArray<AdviserStepEntry>;

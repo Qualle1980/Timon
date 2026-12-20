@@ -20,11 +20,13 @@ export type WorkdayStep = {
 };
 
 /** What the evening adviser decided (the daemon's `AdviserStepSummary`). A run stored before it existed has none. */
-export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea'; decision: string; label: string; reason: string };
+export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea' | 'note'; decision: string; label: string; reason: string };
 export type AdviserResult = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
   leftovers: { trashed: number; left: number; asked: number; unchecked: number };
   ideas: { dropped: number; kept: number };
+  /** Absent in a run stored before the adviser looked at vault duplicates. */
+  notes?: { applied: number; dropped: number; asked: number };
   asked: number;
   waitingRules: number;
   entries: AdviserEntry[];
@@ -285,7 +287,7 @@ export function unsavedSummary(step: WorkdayStep): { total: number; unreadable: 
 }
 
 /** One figure of the adviser's summary line: its locale key under `maintenance.workdayEnd.adviser.summary` and the count. */
-export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'left' | 'ideasDropped' | 'asked'; count: number };
+export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'left' | 'ideasDropped' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
 
 /**
  * The figures of the adviser's one-line summary ("12 rules adopted, 9 dropped, 99 leftovers in the
@@ -301,6 +303,8 @@ export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
     { key: 'trashed', count: r.leftovers.trashed },
     { key: 'left', count: r.leftovers.left },
     { key: 'ideasDropped', count: r.ideas.dropped },
+    { key: 'notesApplied', count: r.notes?.applied ?? 0 },
+    { key: 'notesDropped', count: r.notes?.dropped ?? 0 },
     { key: 'asked', count: r.asked },
   ];
   return parts.filter((p) => p.count > 0);

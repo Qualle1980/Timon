@@ -107,6 +107,10 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     'Seit mehr als einem Tag unver\u00e4ndert und keinem registrierten Arbeitsprojekt zugeordnet.',
     'Der Eintrag k\u00f6nnte ein pers\u00f6nliches Dokument oder ein Export sein.',
     'Der alte tempor\u00e4re Eintrag wurde in den Papierkorb verschoben.',
+    'Die Notizen haben sich seit dem Vorschlag ge\u00e4ndert.',
+    'Der Vault hat die \u00c4nderung abgelehnt.',
+    'Nicht der Markierung wert.',
+    'Eine Notiz sieht aus, als enthielte sie ein Geheimnis.',
   ].map((fragment) => ({
     file: 'evening-adviser.ts',
     fragment,

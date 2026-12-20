@@ -7,7 +7,7 @@
  * - `proposeVaultChange`: stores a proposal with a diff. Nothing is written.
  *   A secret in the new text rejects the proposal; removing a note is refused.
  * - `approveVaultProposal`: the only write path. Snapshot of the old file
- *   first, then an atomic write (temp file + rename). Called for a person only.
+ *   first, then an atomic write (temp file + rename). Called for a person, or for the evening adviser under its own name.
  *   A proposal that names source notes is refused when one of those notes
  *   changed, and a duplicate, merge or supersede is refused when a source
  *   listed on the note being set aside is missing from the note that remains.
@@ -799,7 +799,7 @@ function missingEvidence(note: string, rel: string, destination: string): boolea
   return evidenceMarks(note, rel).some((mark) => !destination.includes(mark));
 }
 
-/** The single write path. A person's approval: snapshot, then atomic write. */
+/** The single write path. A person's approval (or the evening adviser's, for its duplicate marks): snapshot, then atomic write. */
 export function approveVaultProposal(root: string, id: string, approver: string | null): VaultProposal {
   const p = getVaultProposal(id);
   if (!p) throw new VaultError('proposal_not_found', 'no such proposal');

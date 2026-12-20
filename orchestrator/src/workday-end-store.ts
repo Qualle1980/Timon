@@ -188,7 +188,7 @@ function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
   return { repos: count(N.repos), releases: count(N.releases), proposals };
 }
 
-const ADVISER_KINDS: ReadonlySet<string> = new Set(['rule', 'leftover', 'idea']);
+const ADVISER_KINDS: ReadonlySet<string> = new Set(['rule', 'leftover', 'idea', 'note']);
 
 function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -197,6 +197,7 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
   const rules = part(A.rules);
   const leftovers = part(A.leftovers);
   const ideas = part(A.ideas);
+  const notes = part(A.notes);
   const parseEntries = (items: unknown, limit: number) => {
     const entries: NonNullable<WorkdayStepResult['adviser']>['entries'][number][] = [];
     for (const item of (Array.isArray(items) ? items : []).slice(0, limit)) {
@@ -204,7 +205,7 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
       const e = item as Record<string, unknown>;
       if (typeof e.kind !== 'string' || !ADVISER_KINDS.has(e.kind) || typeof e.decision !== 'string') continue;
       entries.push({
-        kind: e.kind as 'rule' | 'leftover' | 'idea',
+        kind: e.kind as 'rule' | 'leftover' | 'idea' | 'note',
         decision: e.decision.slice(0, 20),
         label: typeof e.label === 'string' ? e.label.slice(0, 200) : '',
         reason: typeof e.reason === 'string' ? e.reason.slice(0, 200) : '',
@@ -221,6 +222,8 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
     rules: { adopted: count(rules.adopted), dropped: count(rules.dropped), asked: count(rules.asked), waiting: count(rules.waiting) },
     leftovers: { trashed: count(leftovers.trashed), left: count(leftovers.left), asked: count(leftovers.asked), unchecked: count(leftovers.unchecked) },
     ideas: { dropped: count(ideas.dropped), kept: count(ideas.kept) },
+    // A result stored before the adviser looked at vault duplicates has no such part.
+    ...(A.notes && typeof A.notes === 'object' ? { notes: { applied: count(notes.applied), dropped: count(notes.dropped), asked: count(notes.asked) } } : {}),
     asked: count(A.asked),
     waitingRules: count(A.waitingRules),
     entries: parseEntries(A.entries, ADVISER_ENTRIES_MAX),

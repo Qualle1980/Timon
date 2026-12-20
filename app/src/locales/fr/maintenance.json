@@ -167,6 +167,8 @@
           "trashed": "{count, plural, one {# reste} other {# restes}} à la corbeille",
           "left": "{count, plural, one {# reste laissé} other {# restes laissés}} en place",
           "ideasDropped": "{count, plural, one {# idée écartée} other {# idées écartées}}",
+          "notesApplied": "{count, plural, one {# note du coffre marquée} other {# notes du coffre marquées}}",
+          "notesDropped": "{count, plural, one {# suggestion du coffre écartée} other {# suggestions du coffre écartées}}",
           "asked": "{count, plural, one {# question} other {# questions}} pour vous",
           "nothing": "Rien n’a été décidé"
         },
@@ -176,10 +178,12 @@
         "kind": {
           "rule": "Règle",
           "leftover": "Reste",
-          "idea": "Idée"
+          "idea": "Idée",
+          "note": "Note du coffre"
         },
         "decision": {
           "adopt": "Adoptée",
+          "apply": "Appliqué",
           "drop": "Écartée",
           "ask": "Question pour vous",
           "trash": "À la corbeille",

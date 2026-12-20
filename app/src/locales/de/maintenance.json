@@ -167,6 +167,8 @@
           "trashed": "{count, plural, one {# Rest} other {# Reste}} in den Papierkorb",
           "left": "{count, plural, one {# Rest} other {# Reste}} liegen gelassen",
           "ideasDropped": "{count, plural, one {# Idee verworfen} other {# Ideen verworfen}}",
+          "notesApplied": "{count, plural, one {# Vault-Notiz markiert} other {# Vault-Notizen markiert}}",
+          "notesDropped": "{count, plural, one {# Vault-Vorschlag verworfen} other {# Vault-Vorschläge verworfen}}",
           "asked": "{count, plural, one {# Frage} other {# Fragen}} an dich",
           "nothing": "Nichts entschieden"
         },
@@ -176,10 +178,12 @@
         "kind": {
           "rule": "Regel",
           "leftover": "Rest",
-          "idea": "Idee"
+          "idea": "Idee",
+          "note": "Vault-Notiz"
         },
         "decision": {
           "adopt": "Übernommen",
+          "apply": "Angewendet",
           "drop": "Verworfen",
           "ask": "Frage an dich",
           "trash": "Im Papierkorb",
