@@ -20,10 +20,12 @@ import { startEgressProxy } from '../../egress/service.js';
 import { registerEgressRoutes } from '../../egress/routes.js';
 import { registerFenceGrantRoutes } from './fence-grant-routes.js';
 import { registerProjectChatRoutes } from './project-chat-routes.js';
+import { registerProjectNoticeRoutes } from './project-notice-routes.js';
 import { registerMissionExportRoutes } from '../../mission-export.js';
 import { watchMissionDurations } from '../../mission-forecast.js';
 import { runHourlyMissionPurge } from './purge.js';
 import { armProjectConversationBackfill } from '../../project-conversations.js';
+import { watchProjectNotices } from '../../project-notices.js';
 
 export { missionLifetime } from './lifetime.js';
 export { runHourlyMissionPurge } from './purge.js';
@@ -52,6 +54,7 @@ export function apply(ctx: Context): void {
   registerEgressRoutes(ctx.http.router());
   registerFenceGrantRoutes(ctx.http.router());
   registerProjectChatRoutes(ctx.http.router());
+  registerProjectNoticeRoutes(ctx.http.router());
   registerMissionExportRoutes(ctx.http.router());
 
   // Expiry of the permission cards must be armed BEFORE the sweep of
@@ -77,6 +80,9 @@ export function apply(ctx: Context): void {
   // Once, late and in small chunks: past General conversations are linked to their projects.
   // Tried again while the main agent is not known yet, or a conversation could not be read.
   ctx.effect(() => armProjectConversationBackfill());
+
+  // The dot on a project: what arrived in its chat, and the cards that wait there.
+  ctx.effect(() => watchProjectNotices());
 
   ctx.effect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;

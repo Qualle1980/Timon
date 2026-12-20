@@ -109,6 +109,9 @@ import {
   underGeneralRollover,
   turnPreparing,
   readsInputMidTurn,
+  claimGeneralForDelivery,
+  generalWorkingUnattended,
+  GeneralPlaceTakenError,
   steerMission,
 } from './agent.js';
 import { GENERAL_PERMISSION_WAKE_WORD, setGeneralPermissionWake } from './permissions.js';
@@ -136,6 +139,8 @@ import { awaitsGeneral } from './general-integrate.js';
 import { LaunchRefusedError } from './launch-boundary.js';
 import { integrationTargetLabel, usesIntegrationBranch } from './git-integration.js';
 import { isGeneralConversation } from './general-conversation.js';
+import { type ProjectHome, markProjectHomeUnusable, projectHome, projectHomeOfMessage, projectOfMessage, projectOfTaskRow } from './project-home.js';
+import { noteDelivered } from './project-notices.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
  *  Short (1 s) to keep the SLA "every inbox processed within a minute" while
@@ -351,6 +356,8 @@ const launchRefusals = new Map<string, { tries: number; notBefore: number }>();
 /** Fence refusals of one target mission before its messages are set aside:
  *  30 s, 1, 2, 4, 8 min of pauses, about a quarter of an hour in all. */
 export const MAX_LAUNCH_REFUSALS = 6;
+/** When this loop started: an older message may have been delivered by a daemon that died before it noted so. */
+let loopStartedAt = 0;
 
 function stateFor(agent: string): WakeState {
   let st = wakeStates.get(agent);
@@ -428,7 +435,7 @@ function deliverablePending(agent: string): AgentMessageRow[] {
         m.from_agent !== HUMAN_ESCALATION_SENDER &&
         !m.id.startsWith('workflow-report:') &&
         callsForTurn(m) &&
-        (m.created_at >= cutoff || ownerMissionOf(m, agent) !== null),
+        (m.created_at >= cutoff || ownerMissionOf(m, agent) !== null || projectHomeRoute(m, null) !== null),
     );
 }
 
@@ -730,8 +737,10 @@ function expireForClosedTask(agent: string, missionId: string, task: TaskRow, ms
  * the General that delegated the task (or the person). Before this, a taken
  * slot made the 30 s sweep retry the same launch forever.
  */
-function deferAfterLaunchRefusal(agent: string, missionId: string, msgs: AgentMessageRow[], err: LaunchRefusedError): void {
-  const tries = (launchRefusals.get(missionId)?.tries ?? 0) + 1;
+function deferAfterLaunchRefusal(agent: string, missionId: string, msgs: AgentMessageRow[], err: LaunchRefusedError, keep = false): void {
+  const seen = (launchRefusals.get(missionId)?.tries ?? 0) + 1;
+  // A project's return (`keep`) is never given up over a taken place: it goes on at the longest pause.
+  const tries = keep ? Math.min(seen, MAX_LAUNCH_REFUSALS - 1) : seen;
   if (tries < MAX_LAUNCH_REFUSALS) {
     const pause = spawnRetryDelayMs(tries);
     launchRefusals.set(missionId, { tries, notBefore: Date.now() + pause });
@@ -782,6 +791,8 @@ export function launchRefusalOf(missionId: string): { tries: number; notBefore: 
 async function routeToOwnerMissions(
   agent: string,
   messages: AgentMessageRow[],
+  /** The ones that need no decision (`splitByUrgency`): they ride along, they wake nobody. */
+  held: ReadonlySet<string> = new Set(),
 ): Promise<AgentMessageRow[]> {
   // Backend whose session does not survive the process: NO routing by
   // mission. Resuming it would crash the turn ASYNCHRONOUSLY, after
@@ -804,9 +815,15 @@ async function routeToOwnerMissions(
   const byMission = new Map<string, AgentMessageRow[]>();
   // Messages that reach another conversation than the one that started the work.
   const redirected = new Set<string>();
+  // Chats that receive something as the main chat of its project (`project-home.ts`).
+  const projectHomes = new Map<string, string>();
   for (const msg of messages) {
     const found = ownerMissionOf(msg, agent);
-    const route = found ? currentConversationRoute(found) : null;
+    const home = projectHomeRoute(msg, found);
+    if (home) projectHomes.set(home.missionId, home.project);
+    const route = home
+      ? { missionId: home.missionId, redirected: found !== home.missionId }
+      : found ? currentConversationRoute(found) : null;
     if (found && !route) {
       // A superseded General conversation with no current one to take its place.
       unrouted.push(msg);
@@ -837,6 +854,22 @@ async function routeToOwnerMissions(
   for (const [missionId, batch] of byMission) {
     let msgs = requestDeliveryBatch(batch);
     const exactReply = msgs.some(isPinnedExchange);
+    const homeOf = projectHomes.get(missionId);
+    const chat = isGeneralConversation(missionId);
+    // Split over several chats, the returns that need no decision may be all there is for this one:
+    // no turn for them. Same end as in `flushWakeInner` when they get old.
+    if (chat && !exactReply && msgs.every((m) => held.has(m.id))) {
+      const old = msgs.filter((m) => Date.now() - m.created_at >= DEFERRED_HOLD_MS);
+      for (const m of old) dbApi.pickMessage(m.id);
+      continue;
+    }
+    // Written into this thread before a crash that came ahead of the receipt: delivered, not again.
+    if (chat) {
+      const again = msgs.filter((m) => m.created_at < loopStartedAt && dbApi.missionReadMessage(missionId, m.id));
+      for (const m of again) dbApi.pickMessage(m.id);
+      msgs = msgs.filter((m) => !again.includes(m));
+      if (msgs.length === 0) continue;
+    }
     // A mission a person stopped is not woken by what comes back to it, nor is
     // its work handed to a new wake mission: the messages stay pending until
     // the person writes to it again (`reopenMission` clears the cause).
@@ -899,7 +932,9 @@ async function routeToOwnerMissions(
     // Fable analysis 09/12/2026: at 13 wakes a run, the header is paid on every one;
     // and the General answered each status-only return with a sentence in the chat.
     const instruction = [
-      msgs.some((m) => redirected.has(m.id))
+      homeOf
+        ? `Mission return for project ${homeOf} (into that project's chat; the person may have another one open).`
+        : msgs.some((m) => redirected.has(m.id))
         ? `Mission return (into the conversation open now; an earlier one started the work).`
         : `Mission return for work you started.`,
       `Act where a decision is needed, then go on with the plan; no chat reply to a status-only return.`,
@@ -915,7 +950,16 @@ async function routeToOwnerMissions(
     ], digest.presentation.segments);
     const prompt = composed.text;
 
+    let place: { release: () => void } | null = null;
     try {
+      // The General works in one chat at a time: an idle other one makes room, a working one is
+      // waited for (the end of its turn wakes this agent again).
+      place = await claimGeneralForDelivery(missionId);
+      // Read or withdrawn while the other chat stopped.
+      if (msgs.some((m) => dbApi.getMessage(m.id)?.status !== 'pending')) {
+        scheduleWake(agent);
+        continue;
+      }
       // Quota exhausted on this mission's backend: resuming it as-is
       // would make it die of the usage limit without having read the message.
       // Switch it FIRST — same id, transcript replayed — and the return
@@ -940,10 +984,15 @@ async function routeToOwnerMissions(
           `[wake] ${agent}: mission ${missionId.slice(0, 8)} not resumable ` +
           (exactReply ? '(no session) — reply remains pending in its original mission' : '(no session) — falling back to a wake mission'),
         );
+        if (homeOf) {
+          leaveProjectHome(agent, missionId);
+          continue;
+        }
         if (!exactReply) unrouted.push(...msgs);
         continue;
       }
       for (const m of msgs) dbApi.pickMessage(m.id);
+      if (chat) noteDelivered(missionId, homeOf ?? projectOfMessage(msgs[0]!, dbApi.getMission(missionId) ?? null));
       routeDeferrals.delete(missionId);
       launchRefusals.delete(missionId);
       recordWakeEvidence(agent, msgs, 'delivered', `direct:${missionId}:${msgs.map((m) => m.id).join(',')}`);
@@ -953,20 +1002,49 @@ async function routeToOwnerMissions(
     } catch (err) {
       // Stopped while its agent was being restarted: same as above.
       if (err instanceof MissionStoppedError) continue;
+      if (err instanceof GeneralPlaceTakenError) {
+        // However long the other chat works, the wait must not expire the return.
+        for (const m of msgs) dbApi.pinPendingMessage(m.id, missionId);
+        continue;
+      }
       // Refused by the fence (slot taken): the same launch works later, and a
       // fresh wake mission would need a slot just the same.
       if (err instanceof LaunchRefusedError) {
-        deferAfterLaunchRefusal(agent, missionId, msgs, err);
+        if (homeOf) for (const m of msgs) dbApi.pinPendingMessage(m.id, missionId);
+        deferAfterLaunchRefusal(agent, missionId, msgs, err, !!homeOf);
         continue;
       }
       console.error(
         `[wake] ${agent}: delivery to ${missionId.slice(0, 8)} : ` +
         `${(err as Error).message} — ${exactReply ? 'reply remains pending in its original mission' : 'falling back to a wake mission'}`,
       );
-      if (!exactReply) unrouted.push(...msgs);
+      if (homeOf) leaveProjectHome(agent, missionId);
+      else if (!exactReply) unrouted.push(...msgs);
+    } finally {
+      place?.release();
     }
   }
   return unrouted;
+}
+
+/**
+ * The chat of its project a message goes to instead of the person's current one, or null for the
+ * route without projects. A request and the answer to one keep their exact conversation. A worker's
+ * permission request stays with the current conversation, the one that decides them
+ * (`decideAsGeneral`), unless the project's chat is in the middle of a turn: it holds the General's
+ * place, may decide for its own project, and may be waiting for this very worker.
+ */
+function projectHomeRoute(msg: AgentMessageRow, found: string | null): ProjectHome | null {
+  if (msg.kind === 'request' || isPinnedExchange(msg)) return null;
+  const home = projectHomeOfMessage(msg, found ? dbApi.getMission(found) ?? null : null);
+  if (!home || !isPermissionRequestMessage(msg)) return home;
+  return isRunning(home.missionId) && getTurnState(home.missionId)?.turnActive && readsInputMidTurn(home.missionId) ? home : null;
+}
+
+/** The project's chat could not take its returns: they stay pending and go the route without projects next. */
+function leaveProjectHome(agent: string, missionId: string): void {
+  markProjectHomeUnusable(missionId);
+  scheduleWake(agent);
 }
 
 /** A worker's permission request routed to its General (`permissions.ts` `askGeneral`). */
@@ -1290,12 +1368,20 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   // FIRST RULE: deliver into the mission that commissioned the work. What
   // comes back has no precise destination (or could not be delivered) and
   // takes the historical path: spawn a wake mission.
-  const unrouted = await routeToOwnerMissions(agent, pending);
+  const unrouted = await routeToOwnerMissions(agent, pending, new Set(held.map((m) => m.id)));
   if (unrouted.every((m) => st.stoppedBatch.has(m.id))) return;
   // Something new arrived: what the stop held back goes out too, in its order.
   st.stoppedBatch.clear();
   const deliverable = requestDeliveryBatch(unrouted);
   if (deliverable.length === 0) return;
+  // A wake mission needs the General's place too: while a project's chat works in it, wait.
+  if (generalWorkingUnattended(deliveryOwner(deliverable), agent)) {
+    for (const m of deliverable) {
+      const found = ownerMissionOf(m, agent);
+      if (found) dbApi.pinPendingMessage(m.id, found);
+    }
+    return;
+  }
 
   // Back-pressure (anti-freeze): at the global cap / under overload, defer and
   // retry in BACKPRESSURE_RETRY_MS (the recurring sweep retries too).
@@ -1752,7 +1838,9 @@ function leadOf(task: TaskRow): { lead: MissionRow | null; knowsJob: boolean } {
     if (!mission) continue;
     const ofMain = generalStore.isGeneralMission(mission.id) || (main !== null && sameAgent(mission.agent_name, main));
     if (!ofMain) return { lead: null, knowsJob: false };
-    const route = currentConversationRoute(mission.id);
+    const project = projectOfTaskRow(task) ?? dbApi.projectsOfConversation(mission.id)[0] ?? null;
+    const home = project && !generalStore.isGeneralMission(mission.id) ? projectHome(project, mission.owner_user_id ?? null) : null;
+    const route = home ?? currentConversationRoute(mission.id);
     const lead = route ? dbApi.getMission(route.missionId) ?? null : null;
     return { lead, knowsJob: lead?.id === mission.id };
   }
@@ -2683,6 +2771,7 @@ export function handleUserInput(missionId: string, payload: unknown): void {
 }
 
 export function startWake(): () => void {
+  loopStartedAt = Date.now();
   setGeneralPermissionWake(scheduleWake);
   const onBusEvent = (ev: BusEvent) => {
     if (ev.kind === 'turn_complete') {

@@ -425,6 +425,19 @@ test('the board focus of a new project reaches only its owner\'s global stream',
   owner.close(); stranger.close(); perMission.close();
 });
 
+test('the dot of a project reaches only its owner\'s global stream', () => {
+  const owner = fakeStream({ auth: adaAuth });
+  const stranger = fakeStream({ auth: adminAuth });
+  const perMission = fakeStream({ missionId: adaMission, auth: adaAuth });
+  const marks = [owner.chunks.length, stranger.chunks.length, perMission.chunks.length];
+  bus.publish({ kind: 'project_notices', ownerUserId: ada.id, project: 'calc' });
+  const got = (s: FakeStream, mark: number) => s.chunks.slice(mark).join('');
+  assert.match(got(owner, marks[0]!), /event: project_notices\ndata: \{"project":"calc"\}/);
+  assert.doesNotMatch(got(stranger, marks[1]!), /project_notices/);
+  assert.doesNotMatch(got(perMission, marks[2]!), /project_notices/);
+  owner.close(); stranger.close(); perMission.close();
+});
+
 test("the General's move to a new conversation reaches only its owner's global stream", () => {
   const owner = fakeStream({ auth: adaAuth });
   const stranger = fakeStream({ auth: adminAuth });
