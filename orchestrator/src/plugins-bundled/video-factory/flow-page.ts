@@ -62,14 +62,21 @@ const PAGE = {
     const el = document.activeElement;
     return el && el.matches(sel) ? (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() : null;
   }`,
-  /** The titles of all song cards on the page (from the label of their "More options for ..." button). */
+  /**
+   * All song cards on the page as { id, title }: the title from the label of their "More options for ..." button, the id
+   * from the element "song-<uuid>" around it. Rows of the library beside the chat have no id (null). Two songs may carry
+   * the same title, never the same id.
+   */
   cards: String.raw`(prefix) => {
     const out = [];
     for (const el of document.querySelectorAll('button[aria-label]')) {
       const a = (el.getAttribute('aria-label') || '').trim();
       if (!a.toLowerCase().startsWith(prefix)) continue;
       const title = a.slice(prefix.length).trim();
-      if (title && !out.includes(title)) out.push(title);
+      if (!title) continue;
+      const box = el.closest('[id^="song-"]');
+      const id = box ? box.id : null;
+      if (!out.some((c) => c.id === id && (id || c.title === title))) out.push({ id, title });
     }
     return out;
   }`,
@@ -103,6 +110,11 @@ const PAGE = {
 } as const;
 
 export type PageFn = keyof typeof PAGE;
+
+export type SongCard = { id: string | null; title: string };
+
+/** The only shape of a card id that is accepted: it goes into a selector. */
+export const CARD_ID = /^song-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** The expression for `evaluate`: a tag comment (so a test page can tell the scripts apart), the constant function, JSON arguments. */
 export function pageExpression(fn: PageFn, ...args: unknown[]): string {

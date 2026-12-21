@@ -14,7 +14,7 @@
 import { closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { speechDirSyntax } from '../gemini-live/speech-dir.js';
-import { FLOW, orderText, pageExpression, SongOrder, VOICE_NAME, type PageFn } from './flow-page.js';
+import { CARD_ID, FLOW, orderText, pageExpression, SongOrder, VOICE_NAME, type PageFn, type SongCard } from './flow-page.js';
 import { JOB_NAME, resolveStudioDir, resolveStudioRef } from './studio-process.js';
 
 export type SongPhase = 'queued' | 'sending' | 'sent' | 'done' | 'failed' | 'unclear' | 'login_needed';
@@ -39,7 +39,11 @@ export type Song = {
   chatUrl: string | null;
   /** Card titles on the page before the order was sent. */
   before: string[];
+  /** Ids of those cards: a new song may carry the title of an old one. Absent in older files. */
+  beforeIds?: string[];
   cardTitle: string | null;
+  /** The id of the song's own card; null or absent when the page gave none. */
+  cardId?: string | null;
   downloadsBefore: string[];
   downloadClickedAt: number | null;
   file: string | null;
@@ -305,7 +309,9 @@ export function createFlowMusic(deps: FlowDeps) {
       if (!again) throw new Stop('failed', 'chip_missing');
     }
 
-    s.before = (await ev<string[] | null>(id, 'cards', FLOW.cardMorePrefix) ?? []).slice(0, 300);
+    const cards = await cardsOn(id);
+    s.before = [...new Set(cards.map((c) => c.title))].slice(0, 300);
+    s.beforeIds = cards.flatMap((c) => c.id ?? []);
     s.chatUrl = (await ev<{ href: string }>(id, 'state')).href;
     save();
 
@@ -344,8 +350,7 @@ export function createFlowMusic(deps: FlowDeps) {
     const taken = await until(async () => {
       const c = await ev<{ empty: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order);
       if (c?.empty) return true;
-      const now = await ev<string[] | null>(id, 'cards', FLOW.cardMorePrefix) ?? [];
-      return now.some((t) => !s.before.includes(t));
+      return freshCards(s, await cardsOn(id)).length > 0;
     }, CONFIRM_MS).catch(() => null);
     if (!taken) { finish(s, 'unclear', 'composer_not_cleared'); return; }
     s.phase = 'sent';
@@ -353,6 +358,21 @@ export function createFlowMusic(deps: FlowDeps) {
     s.step = 'waiting_card';
     s.note = null;
     touch(s);
+  }
+
+  async function cardsOn(id: string): Promise<SongCard[]> {
+    const cards = (await ev<SongCard[] | null>(id, 'cards', FLOW.cardMorePrefix)) ?? [];
+    return cards.map((c) => ({ title: c.title, id: c.id !== null && CARD_ID.test(c.id) ? c.id : null }));
+  }
+
+  /** The cards that were not there before the order: told apart by their id, by the title only where the page gives no id. */
+  function freshCards(s: Song, now: SongCard[]): SongCard[] {
+    const known = s.beforeIds;
+    const taken = load().songs.flatMap((x) => (x.name !== s.name && x.cardId ? [x.cardId] : []));
+    const fresh = now.filter((c) => (known && c.id !== null ? !known.includes(c.id) && !taken.includes(c.id) : !s.before.includes(c.title)));
+    // The library beside the chat lists the same song once more, without an id.
+    const own = fresh.filter((c) => c.id !== null);
+    return own.length ? own : fresh;
   }
 
   // ------------------------------------------------------------------ sent -> done
@@ -379,11 +399,10 @@ export function createFlowMusic(deps: FlowDeps) {
     if (!s.cardTitle) {
       const end = (s.sentAt ?? deps.now()) + CARD_WAIT_MS;
       const found = await until(async () => {
-        const now = (await ev<string[] | null>(id, 'cards', FLOW.cardMorePrefix)) ?? [];
-        const fresh = now.filter((t) => !s.before.includes(t));
+        const fresh = freshCards(s, await cardsOn(id));
         if (!fresh.length) return null;
         // One new card, or the one named like the order; several others cannot be told apart.
-        const same = fresh.filter((t) => t.trim().toLowerCase() === s.titel.trim().toLowerCase());
+        const same = fresh.filter((c) => c.title.trim().toLowerCase() === s.titel.trim().toLowerCase());
         if (same.length === 1) return same[0]!;
         if (fresh.length === 1) return fresh[0]!;
         throw new Stop('failed', 'card_ambiguous');
@@ -392,7 +411,8 @@ export function createFlowMusic(deps: FlowDeps) {
         if (deps.now() >= end) finish(s, 'unclear', 'no_song_card');
         return;
       }
-      s.cardTitle = found;
+      s.cardTitle = found.title;
+      s.cardId = found.id;
       s.step = 'card_found';
       touch(s);
     }
@@ -400,7 +420,7 @@ export function createFlowMusic(deps: FlowDeps) {
     if (s.downloadClickedAt === null) {
       free(id);
       s.downloadsBefore = (await status(id)).downloads.map((d) => d.id);
-      const card = { sel: 'button', label: [`${FLOW.cardMorePrefix}${s.cardTitle}`] };
+      const card = { sel: s.cardId ? `[id="${s.cardId}"] button` : 'button', label: [`${FLOW.cardMorePrefix}${s.cardTitle}`] };
       let more = await until(() => findPt(id, card), 15_000);
       if (!more) {
         // After a restart the tab may show another page of the site.
