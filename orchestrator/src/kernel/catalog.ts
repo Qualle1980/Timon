@@ -61,6 +61,8 @@ export const CATALOG: readonly ModuleDescriptor[] = [
   { id: '@timon/jobs', name: './plugins-bundled/jobs/index.js', tier: 'opt' },
   // Before the General too: its daily briefing asks this module for the mail part.
   { id: '@timon/mail', name: './plugins-bundled/mail/index.js', tier: 'opt' },
+  // The General's Google Calendar and Google Docs tools; no page, no timer.
+  { id: '@timon/google', name: './plugins-bundled/google/index.js', tier: 'opt' },
   { id: '@timon/general', name: './plugins-bundled/general/index.js', tier: 'std', dependsOn: ['@timon/kanban', '@timon/missions'] },
   { id: '@timon/dreams', name: './plugins-bundled/dreams/index.js', tier: 'std', licensed: true, dependsOn: ['@timon/memory'] },
   { id: '@timon/agent-chat', name: './plugins-bundled/agent-chat/client.js', tier: 'std', clientOnly: true },

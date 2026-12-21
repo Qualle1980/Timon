@@ -32,7 +32,9 @@ const STUDIO_PERSON_ONLY_KEYS: ReadonlySet<string> = new Set(['STUDIO_DIR', 'STU
   // Which mailboxes the mail module reads and with which login.
   'MAIL_HOTMAIL_ENABLED', 'MAIL_HOTMAIL_MCP_DIR', 'MAIL_GMAIL_ENABLED', 'MAIL_GMAIL_ADDRESS', 'MAIL_CONTACT_ENABLED', 'MAIL_CONTACT_HOST', 'MAIL_CONTACT_PORT', 'MAIL_CONTACT_ADDRESS', 'MAIL_PYTHON',
   // Which mailboxes may send, and through which server.
-  'MAIL_HOTMAIL_SEND_ENABLED', 'MAIL_GMAIL_SEND_ENABLED', 'MAIL_CONTACT_SEND_ENABLED', 'MAIL_CONTACT_SMTP_HOST', 'MAIL_CONTACT_SMTP_PORT']);
+  'MAIL_HOTMAIL_SEND_ENABLED', 'MAIL_GMAIL_SEND_ENABLED', 'MAIL_CONTACT_SEND_ENABLED', 'MAIL_CONTACT_SMTP_HOST', 'MAIL_CONTACT_SMTP_PORT',
+  // Whether the General reaches the person's Google account, and with which saved sign-in.
+  'GOOGLE_ENABLED', 'GOOGLE_DIR']);
 
 const memoryPresetSchema = z.object({ ramGb: z.union([z.literal(8), z.literal(16), z.literal(32), z.literal(64)]) }).strict();
 

@@ -45,6 +45,7 @@ const sidebars: SidebarsConfig = {
         "usage/kanban",
         "usage/job-search",
         "usage/mail",
+        "usage/google",
         "usage/pull-requests",
         "usage/triggers",
         "usage/workflows",

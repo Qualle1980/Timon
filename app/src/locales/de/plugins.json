@@ -172,6 +172,10 @@
         "label": "E-Mails",
         "description": "Liest deine Postfächer Hotmail, Gmail und Kontakt-Adresse, nur lesend, trennt Wichtiges vom Rest und zeigt es auf einer Seite und im Morgenbericht. Es sendet, löscht und verschiebt nichts."
       },
+      "@timon/google": {
+        "label": "Google Kalender und Docs",
+        "description": "Lässt den General auf dein Wort deine Kalendertermine ansehen, eintragen, ändern und löschen und deine eigenen Google-Dokumente finden, lesen und ändern. Vor jeder Änderung bleibt eine Kopie, niemand wird eingeladen, kein Dokument wird angelegt oder gelöscht. Aus, bis du es einschaltest."
+      },
       "@timon/jobs": {
         "label": "Jobsuche",
         "description": "Eine tägliche Suche auf drei kostenlosen Jobbörsen nach Stellen, die zu deinem Profil passen, bewertet anhand deiner eigenen Angaben, mit einer Zeile im Morgenbericht."

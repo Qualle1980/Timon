@@ -1,4 +1,5 @@
 /** Document tools against the stand-in server: tables, tabs, UTF-16 positions, one revision-checked step and a copy first. */
+// french-ok-file: German text with umlauts and an emoji is the data these tests check (positions, quoting, titles)
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
