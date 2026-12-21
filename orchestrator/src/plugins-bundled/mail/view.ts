@@ -74,7 +74,7 @@ export type MailPage = {
   accounts: AccountView[];
   /** Answers that still need the person, newest first. */
   drafts: DraftView[];
-  /** Answers sent in the last day. */
+  /** Answers sent in the last 7 days. */
   sent: DraftView[];
   important: MailView[];
   /** `count` is the whole group, `items` its newest lines. */

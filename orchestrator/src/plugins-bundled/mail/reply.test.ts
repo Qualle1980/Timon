@@ -342,7 +342,7 @@ test('with the switch off the draft is written and shown, and Send explains what
   setSetting('MAIL_GMAIL_SEND_ENABLED', 'true');
 });
 
-test('discarding removes the draft; sent drafts disappear from the page after a day and drafts after the keeping time', async () => {
+test('discarding removes the draft; sent drafts disappear from the page after seven days and drafts after the keeping time', async () => {
   clearDrafts();
   await draftOf();
   const { id, version } = first();
@@ -352,7 +352,8 @@ test('discarding removes the draft; sent drafts disappear from the page after a 
   const again = first();
   await call('POST', `/api/mail/drafts/${again.id}/send`, PERSON, { version: again.version });
   const day = 24 * 3_600_000;
-  assert.equal(drafts.listDrafts(admin, Date.now() + 2 * day).length, 0);
+  assert.equal(drafts.listDrafts(admin, Date.now() + 8 * day).length, 0);
+  assert.equal(drafts.listDrafts(admin, Date.now() + 6 * day).length, 1, 'still there after six days');
   assert.equal(drafts.listDrafts(admin, Date.now()).length, 1);
   assert.equal(version, 1);
   db.prepare('UPDATE mail_drafts SET created_at = ?').run(Date.now() - 40 * day);

@@ -20,7 +20,7 @@ export type DraftRow = {
 };
 
 /** A sent draft stays on the page this long, folded under the sent ones, so the person sees that it went. */
-export const SENT_SHOW_MS = 24 * 3_600_000;
+export const SENT_SHOW_MS = 7 * 24 * 3_600_000;
 /** At most this many answers wait at once: the General cannot fill the page. */
 export const OPEN_DRAFTS_MAX = 20;
 const EXCERPT_MAX = 300;
