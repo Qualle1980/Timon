@@ -457,8 +457,23 @@ export function foreignServiceRefusal(opts: ServiceOpts, sourceInstallDir: strin
   return { ok: false, installed: false, lines: refusal.lines, command: null, reason: refusal.reason ?? null };
 }
 
+/**
+ * `TIMON_SERVICE_INSTALL=off` on a machine: the onboarding registers nothing.
+ * Opening the start page of an empty home installs the service without a
+ * click, so a test daemon left a scheduled task pointing at its throwaway
+ * data. `timon service install`, a typed gesture, is not affected.
+ */
+export function serviceInstallSwitchedOff(env: NodeJS.ProcessEnv = process.env): OnboardingResult | null {
+  if (env.TIMON_SERVICE_INSTALL?.trim().toLowerCase() !== 'off') return null;
+  const reason = 'TIMON_SERVICE_INSTALL=off is set on this machine: no service was registered. '
+    + 'Remove the variable, or run timon service install yourself.';
+  return { ok: false, installed: false, lines: [reason], command: null, reason };
+}
+
 let installInFlight: Promise<OnboardingResult> | undefined;
 async function installOnboardingService(mode?: ServiceSessionMode): Promise<OnboardingResult> {
+  const off = serviceInstallSwitchedOff();
+  if (off) return off;
   try {
     const opts = serviceOptsFromEnvironment();
     // Recorded first: the desktop's upgrade runner reads it again at every
