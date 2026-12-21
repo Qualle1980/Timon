@@ -141,6 +141,11 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     fragment: 'fünf',
     why: 'the German number word a job advert uses for a count of years',
   },
+  ...['Das Skript ist auf Deutsch.', 'f\u00fcr'].map((fragment) => ({
+    file: 'plugins-bundled/gemini-live/routes.ts',
+    fragment,
+    why: 'the narrator is told in German to read a German script, and the function word that recognises one',
+  })),
   ...['«', '»'].map((quote) => ({
     file: '../bin/console-ascii.mjs',
     fragment: quote,
