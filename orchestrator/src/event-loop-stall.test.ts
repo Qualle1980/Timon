@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startEventLoopStallLog, STALL_MAX_LINES } from './event-loop-stall.js';
+import { startEventLoopStallLog } from './event-loop-stall.js';
 
 test('a stall longer than the threshold is logged with the marked step', async () => {
   const lines: string[] = [];
@@ -47,24 +47,35 @@ test('a quiet loop stays silent', async () => {
   assert.deepEqual(lines, []);
 });
 
-test('the log stops after the listen window and caps its lines', async () => {
+const hold = (ms: number): void => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* hold the loop */ }
+};
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+test('the lines before the end of the window are capped', async () => {
+  const lines: string[] = [];
+  const stall = startEventLoopStallLog({ thresholdMs: 20, intervalMs: 10, maxLines: 3, log: (line) => { lines.push(line); } });
+  for (let i = 0; i < 6; i++) { hold(60); await pause(25); }
+  stall.stop();
+  assert.equal(lines.filter((l) => l.includes('event-loop stall ms=')).length, 3, lines.join('\n'));
+  assert.equal(lines.filter((l) => l.includes('capped')).length, 1);
+});
+
+test('after the window long stalls are still logged, capped per hour (Wrong: a hang hours later leaves no trace)', async () => {
   const lines: string[] = [];
   const stall = startEventLoopStallLog({
-    thresholdMs: 20,
-    intervalMs: 15,
-    listenWindowMs: 80,
-    maxLines: 3,
+    thresholdMs: 20, intervalMs: 10, listenWindowMs: 30, longThresholdMs: 1_000, longLinesPerHour: 2,
     log: (line) => { lines.push(line); },
   });
   stall.listening();
-  stall.mark('reconcile:orphaned-tasks');
-  for (let i = 0; i < 6; i++) {
-    const busyUntil = Date.now() + 40;
-    while (Date.now() < busyUntil) { /* stall */ }
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await pause(150);
+  lines.length = 0;
+  hold(100);
+  await pause(30);
+  assert.deepEqual(lines, [], 'a short stall is no longer worth a line');
+  for (let i = 0; i < 3; i++) { hold(1_100); await pause(30); }
   stall.stop();
-  const stalls = lines.filter((l) => l.includes('event-loop stall ms='));
-  assert.ok(stalls.length <= 3, `expected at most 3 stall lines, got ${stalls.length}: ${lines.join('\n')}`);
-  assert.ok(lines.some((l) => l.includes('capped')) || stalls.length <= STALL_MAX_LINES);
+  assert.equal(lines.filter((l) => l.includes('event-loop stall ms=')).length, 2, lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes('for this hour')));
 });

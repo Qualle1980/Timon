@@ -64,6 +64,19 @@ export function listenAddresses(host: string, extraHosts: readonly string[] = []
 }
 
 /**
+ * How long an idle connection stays open. Node's 5 s ran out whenever the event loop was busy for
+ * longer: the timer fired before the requests already waiting on those sockets were read, and each
+ * of them failed with ECONNRESET, an HTTP 500 in the web app (reproduced 2026-12-21).
+ */
+export const KEEP_ALIVE_MS = 75_000;
+
+function httpServer(handler: RequestListener): Server {
+  const server = createServer(handler);
+  server.keepAliveTimeout = KEEP_ALIVE_MS;
+  return server;
+}
+
+/**
  * One HTTP server per address of `listenAddresses(host, extraHosts)`, all
  * serving `handler`. Rejects when the primary cannot bind. The secondaries
  * reuse the primary's effective port, so `port: 0` (tests) still lands them
@@ -77,12 +90,12 @@ export async function listenAll(
   extraHosts: readonly string[] = [],
 ): Promise<Server[]> {
   const [primary, ...others] = listenAddresses(host, extraHosts);
-  const first = createServer(handler);
+  const first = httpServer(handler);
   await bind(first, primary!, port);
   const actual = (first.address() as AddressInfo).port;
   const servers = [first];
   for (const address of others) {
-    const server = createServer(handler);
+    const server = httpServer(handler);
     try {
       await bind(server, address, actual);
       servers.push(server);
@@ -97,6 +110,9 @@ export async function listenAll(
 /** Closes every server, idle keep-alive connections first so `close` can finish. */
 export function closeAll(servers: Server[]): Promise<void> {
   return Promise.all(servers.map(server => new Promise<void>((resolve, reject) => {
+    // A request still running keeps its connection for KEEP_ALIVE_MS once it is answered, and `close`
+    // would wait for that. 1, not 0: 0 means no timeout at all.
+    server.keepAliveTimeout = 1;
     server.closeIdleConnections();
     server.close(error => error ? reject(error) : resolve());
   }))).then(() => undefined);
