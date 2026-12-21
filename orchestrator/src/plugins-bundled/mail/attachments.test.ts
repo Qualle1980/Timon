@@ -1,3 +1,4 @@
+// french-ok-file: German file names (umlauts) used as test samples; the name handling must keep them
 /** Attachments: safe names, the picture sniffing, risky kinds, the IMAP reader and the Hotmail server stand-in. */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
