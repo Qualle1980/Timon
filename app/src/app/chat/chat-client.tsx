@@ -6160,8 +6160,6 @@ export function ChatClient({
   // to the voice once the turn ends. Oldest delegation answered first.
   const voiceProvider = useVoiceProvider();
   const liveDelegations = useRef<{ id: string }[]>([]);
-  // `inform` exists only once the hook below returned; the delegation callback runs later.
-  const gptLiveInformRef = useRef<((text: string) => void) | null>(null);
   // What of the agent's written bubbles the voice was already given; null outside a session.
   const spokenMarks = useRef<SpokenMarks | null>(null);
   const sendRef = useRef(send);
@@ -6249,9 +6247,8 @@ export function ChatClient({
       voiceTurnText.current = request;
       voiceTurnContext.current = context;
       void sendRef.current();
-      // A spoken receipt in the person's language, read like any answer: Gemini's
-      // own improvised one ("Timon ist arbeiten") is no longer played.
-      if ((voiceProvider ?? 'gemini') === 'gemini') gptLiveInformRef.current?.(i18n('chatSurface.voiceWorking'));
+      // No spoken receipt: the same sentence after every utterance cost a turn of the voice each
+      // time and sounded wrong (owner, 2026-12-21). The sphere shows that the request is in work.
     },
     onJournal: (turns) => {
       const thread = liveThread.current;
@@ -6264,7 +6261,6 @@ export function ChatClient({
   });
   const { reply: gptLiveReply, inform: gptLiveInform, state: gptLiveState, start: gptLiveStart, stop: gptLiveStop, turns: gptLiveTurns } = gptLive;
   gptLiveStopRef.current = gptLiveStop;
-  gptLiveInformRef.current = gptLiveInform;
 
   // Live bubbles: every turn still open or held is drawn in the thread as it
   // is heard, at the place it began; the journal echo lands on the same id.
