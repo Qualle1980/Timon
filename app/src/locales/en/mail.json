@@ -120,6 +120,28 @@
       "cut": "This mail is extremely long. The text was cut here; the rest is only in your mailbox.",
       "empty": "This mail has no readable text. It may hold only pictures or attachments.",
       "security": "Careful: such mails are often forged. Open the website of the provider yourself, not through a link in the mail."
+    },
+    "attachments": {
+      "title": "Attachments ({count})",
+      "loading": "Fetching the attachments from your mailbox…",
+      "failed": "The attachments could not be read.",
+      "mailTooLarge": "This mail is too large to list its attachments here. Open it in your mailbox.",
+      "inline": "inside the mail",
+      "unknownSize": "size unknown",
+      "noContent": "There is no file to fetch here, for example a link to a cloud file or an attached message.",
+      "tooLarge": "Larger than 25 MB: not fetched here. Open the mail in your mailbox.",
+      "save": "Save",
+      "saveFile": "Save {name}",
+      "saving": "Fetching…",
+      "preview": "Preview",
+      "previewFile": "Show a preview of {name}",
+      "previewClose": "Close the preview",
+      "previewNone": "No preview is possible for this file. You can still save it.",
+      "warnRisky": "Careful: {name} is a kind of file that can do harm when it is opened (a program, a script, a macro file or a web page). Timon never runs anything. Save it only if you know the sender and expected it.",
+      "warnSecurity": "This mail is marked as a security warning and may be forged. Save its attachments only if you expected them.",
+      "confirm": "Save anyway",
+      "cancel": "Cancel",
+      "saveFailed": "The file could not be saved."
     }
   }
 }

@@ -120,6 +120,28 @@
       "cut": "Diese Mail ist außergewöhnlich lang. Der Text wurde hier abgeschnitten; der Rest steht nur in deinem Postfach.",
       "empty": "Diese Mail hat keinen lesbaren Text. Vielleicht enthält sie nur Bilder oder Anhänge.",
       "security": "Vorsicht: Solche Mails werden oft gefälscht. Öffne die Seite des Anbieters lieber selbst, nicht über einen Link in der Mail."
+    },
+    "attachments": {
+      "title": "Anhänge ({count})",
+      "loading": "Die Anhänge werden aus deinem Postfach geholt…",
+      "failed": "Die Anhänge konnten nicht gelesen werden.",
+      "mailTooLarge": "Diese Mail ist zu groß, um ihre Anhänge hier aufzulisten. Öffne sie in deinem Postfach.",
+      "inline": "in der Mail eingebettet",
+      "unknownSize": "Größe unbekannt",
+      "noContent": "Hier gibt es keine Datei zum Holen, zum Beispiel bei einem Link auf eine Cloud-Datei oder einer angehängten Nachricht.",
+      "tooLarge": "Größer als 25 MB: wird hier nicht geholt. Öffne die Mail in deinem Postfach.",
+      "save": "Speichern",
+      "saveFile": "{name} speichern",
+      "saving": "Wird geholt…",
+      "preview": "Vorschau",
+      "previewFile": "Vorschau von {name} zeigen",
+      "previewClose": "Vorschau schließen",
+      "previewNone": "Für diese Datei ist keine Vorschau möglich. Du kannst sie trotzdem speichern.",
+      "warnRisky": "Vorsicht: {name} ist ein Dateityp, der beim Öffnen Schaden anrichten kann (Programm, Skript, Makro-Datei oder Webseite). Timon führt nie etwas davon aus. Speichere die Datei nur, wenn du den Absender kennst und sie erwartet hast.",
+      "warnSecurity": "Diese Mail ist als Sicherheitswarnung markiert und kann gefälscht sein. Speichere ihre Anhänge nur, wenn du sie erwartet hast.",
+      "confirm": "Trotzdem speichern",
+      "cancel": "Abbrechen",
+      "saveFailed": "Die Datei konnte nicht gespeichert werden."
     }
   }
 }
