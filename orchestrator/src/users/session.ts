@@ -21,6 +21,11 @@ export function renewedExpiry(session: { created_at: number; expires_at: number 
   return next > session.expires_at ? next : null;
 }
 
+/** Whether the session lives longer than the cookie its login set. */
+export function wasRenewed(session: { created_at: number; expires_at: number }): boolean {
+  return session.expires_at > session.created_at + SESSION_TTL_MS;
+}
+
 export function hashSessionToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
