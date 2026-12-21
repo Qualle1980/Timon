@@ -36,6 +36,8 @@ type Knobs = {
   loggedIn?: boolean; hasVocal?: boolean; dupVoice?: boolean; noChip?: boolean; mangleText?: boolean; driftAfterTab?: boolean;
   sendThrows?: boolean; sendIgnored?: boolean; cardDelayMs?: number; downloadDelayMs?: number; cardTitle?: string; noCardIds?: boolean; download?: Buffer;
   reportedSize?: number; noComposer?: boolean;
+  /** How the composer button of the beat behaves: the chooser at once, a menu first, or a chooser that takes images only. */
+  beatMode?: 'direct' | 'menu' | 'image'; noAttachment?: boolean; processingMs?: number; noAttachButton?: boolean;
 };
 
 /** The page of Flow Music as the driver sees it: states, a clock that only `sleep` moves, and a log of what was clicked. */
@@ -45,8 +47,9 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
     url: 'about:blank', view: 'blank', composer: '', focused: false, chip: false, sentAt: null as number | null, wavAt: null as number | null,
     menuFocus: null as string | null, running: false,
     cards: ['Old Song'], chat: 'https://www.flowmusic.app/chat/abc',
+    chooser: null as { id: string; accept: string } | null, picked: null as { accept: string; label: string } | null, beatAt: null as number | null,
   };
-  const log = { calls: [] as string[], clicks: [] as string[], sends: 0, wavClicks: 0, typed: [] as string[], deleted: [] as string[], menuOf: [] as number[], expectedSeen: '' };
+  const log = { uploaded: null as Buffer | null, uploadName: '', uploadChunks: 0, cancels: 0, commits: 0, imageCommits: 0, calls: [] as string[], clicks: [] as string[], sends: 0, wavClicks: 0, typed: [] as string[], deleted: [] as string[], menuOf: [] as number[], expectedSeen: '' };
   const cardId = (index: number): string => `song-00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
   const visibleCards = (): string[] => (s.sentAt !== null && clock.t >= s.sentAt + k.cardDelayMs! ? [...s.cards, k.cardTitle ?? 'Song Title'] : s.cards);
   const downloadsNow = () => (s.wavAt !== null && clock.t >= s.wavAt
@@ -69,6 +72,8 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
         if (q.sel.includes('[role="tab"]')) return k.loggedIn && s.view !== 'login' && s.view !== 'blank' ? { x: 1, y: 1, n: 1 } : null;
         if (q.sel === FLOW.menuItem && q.text.includes('add to prompt')) return s.view === 'rowmenu' ? { x: 30, y: 30, n: 1 } : null;
         if (q.sel === FLOW.menuItem && q.text.includes('download')) return s.view === 'cardmenu' || s.view === 'sub' ? { x: 70, y: 70, n: 1 } : null;
+        if (q.sel === 'button' && q.label?.[0] === 'add audio or image') return s.view === 'chat' && !k.noAttachButton ? { x: 80, y: 80, n: 1 } : null;
+        if (q.sel === FLOW.attachMenuItem) return s.view === 'attachmenu' && q.text.includes('upload audio') ? { x: 81, y: 81, n: 1 } : null;
         if (q.sel === 'button' && q.label?.[0] === 'send message') return s.view === 'chat' ? { x: 50, y: 50, n: 1 } : null;
         if (q.sel === 'button' && s.view === 'vocals') return k.hasVocal && q.label?.[0] === `more options for ${VOICE}` ? { x: 20, y: 20, n: k.dupVoice ? 2 : 1 } : null;
         if (/button$/.test(q.sel) && String(q.label?.[0]).startsWith(FLOW.cardMorePrefix)) {
@@ -90,8 +95,11 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
       case 'composer': {
         log.expectedSeen = a[2];
         if (s.view !== 'chat' || k.noComposer) return { has: false, match: false, empty: true, chip: false };
-        return { has: true, match: s.composer === a[2], empty: s.composer === '', chip: s.chip };
+        const shown = s.beatAt !== null && !k.noAttachment;
+        return { has: true, match: s.composer === a[2], empty: s.composer === '', chip: s.chip, beat: a[3] === null || shown, busy: shown && clock.t < s.beatAt! };
       }
+      case 'hookChooser': return true;
+      case 'pickedInput': return { picked: s.picked, inputs: [{ accept: 'audio/*,.mp3', label: 'upload audio file' }, { accept: 'image/*', label: 'upload image file' }] };
       case 'focusComposer': s.focused = true; return s.view === 'chat';
       default: throw new Error(`unknown page function ${tag}`);
     }
@@ -111,6 +119,13 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
       return;
     }
     if (at === '60,60') { s.view = 'cardmenu'; return; }
+    if (at === '80,80' && s.view === 'chat') {
+      if (k.beatMode === 'menu') { s.view = 'attachmenu'; return; }
+      const accept = k.beatMode === 'image' ? 'image/*' : 'audio/*,.mp3';
+      s.chooser = { id: 'chooser1', accept }; s.picked = { accept, label: 'x' };
+      return;
+    }
+    if (at === '81,81' && s.view === 'attachmenu') { s.view = 'chat'; s.chooser = { id: 'chooser1', accept: 'audio/*,.mp3' }; s.picked = { accept: 'audio/*,.mp3', label: 'upload audio file' }; }
   }
 
   const call: FlowDeps['call'] = async (_profile, command) => {
@@ -121,7 +136,19 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
     if (!s.running && action !== 'start') throw new Error('The requested browser profile is not running.');
     switch (action) {
       case 'start': s.running = true; return {};
-      case 'status': return { running: true, tabs: [{ id: 't1', url: s.url }], activeTabId: 't1', downloads: downloadsNow() };
+      case 'fileUploadBegin': assert.equal(command.chooserId, s.chooser?.id); log.uploaded = Buffer.alloc(0); log.uploadName = String(command.name); return { uploadId: 'u1', offset: 0 };
+      case 'fileUploadChunk': {
+        const part = Buffer.from(String(command.data), 'base64');
+        assert.equal(command.offset, log.uploaded!.length); assert.ok(part.length <= 128 * 1024);
+        log.uploaded = Buffer.concat([log.uploaded!, part]); log.uploadChunks += 1;
+        return { uploadId: 'u1', offset: log.uploaded.length };
+      }
+      case 'fileUploadCommit':
+        assert.equal(command.chooserId, s.chooser?.id);
+        if (!/audio|mp3/.test(s.chooser!.accept)) log.imageCommits += 1;
+        log.commits += 1; s.chooser = null; s.beatAt = clock.t + (k.processingMs ?? 8_000); return {};
+      case 'fileUploadCancel': log.cancels += 1; s.chooser = null; return {};
+      case 'status': return { running: true, fileChooser: s.chooser ? { id: s.chooser.id, multiple: false } : null, tabs: [{ id: 't1', url: s.url }], activeTabId: 't1', downloads: downloadsNow() };
       case 'navigate': {
         const url = String(command.url);
         if (!k.loggedIn && url.startsWith(FLOW.origin)) { s.url = OUT_OF_PAGE; s.view = 'login'; return {}; }
@@ -167,14 +194,43 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
   return { call, log, state: s, knobs: k };
 }
 
+type RunKnobs = { fail?: 'spawn' | 'timeout' | 'code' | 'encode' | 'ffmpeg-missing' | 'big'; block?: boolean; noTool?: boolean };
+type LocalRun = NonNullable<FlowDeps['run']>;
+
 let counter = 0;
-function world(knobs: Knobs = {}, options: { general?: string | null } = {}) {
+function world(knobs: Knobs = {}, options: { general?: string | null; run?: RunKnobs } = {}) {
   const dir = mkdtempSync(join(ROOT, 'w-'));
   const studio = join(dir, 'studio');
   mkdirSync(join(studio, 'ablauf'), { recursive: true });
   writeFileSync(join(studio, 'ablauf', 'studio.mjs'), '// stand-in');
+  if (!options.run?.noTool) {
+    mkdirSync(join(studio, 'werkzeuge', 'stimmvergleich', '.venv', 'Scripts'), { recursive: true });
+    writeFileSync(join(studio, 'werkzeuge', 'stimmvergleich', 'ohne_stimme.py'), '# stand-in');
+    writeFileSync(join(studio, 'werkzeuge', 'stimmvergleich', '.venv', 'Scripts', 'python.exe'), '');
+  }
   const clock = { t: 1_800_000_000_000 };
   const browser = fakeBrowser(clock, knobs);
+  // The local programs never run: a stand-in writes what the real ones would.
+  const runs: { program: string; args: string[]; cwd: string; timeoutMs: number }[] = [];
+  const rk: RunKnobs = options.run ?? {};
+  const run: LocalRun = async (program, args, opts) => {
+    runs.push({ program, args, cwd: opts.cwd, timeoutMs: opts.timeoutMs });
+    const ok = { code: 0, timedOut: false, aborted: false, spawnError: null, stderrTail: '' };
+    if (rk.block) await new Promise<void>((r) => opts.signal.addEventListener('abort', () => r(), { once: true }));
+    if (opts.signal.aborted) return { ...ok, code: null, aborted: true };
+    const strip = program.endsWith('python.exe');
+    if (strip) {
+      if (rk.fail === 'spawn') return { ...ok, code: null, spawnError: 'ENOENT' };
+      if (rk.fail === 'timeout') return { ...ok, code: null, timedOut: true };
+      if (rk.fail === 'code') return { ...ok, code: 1, stderrTail: 'boom' };
+      writeFileSync(args[2]!, wavBytes(1)); writeFileSync(args[3]!, wavBytes(1));
+      return ok;
+    }
+    if (rk.fail === 'ffmpeg-missing') return { ...ok, code: null, spawnError: 'ENOENT' };
+    if (rk.fail === 'encode') return { ...ok, code: 1 };
+    writeFileSync(args[args.length - 1]!, Buffer.alloc(rk.fail === 'big' ? 9_600_000 : 1_000, 7));
+    return ok;
+  };
   const told: { general: string; title: string; body: string; job: string; chat: string | null }[] = [];
   const state = {
     enabled: true, library: '', voice: VOICE, max: 5, held: false, inUse: false, general: options.general === undefined ? 'Jarvis' : options.general,
@@ -189,6 +245,7 @@ function world(knobs: Knobs = {}, options: { general?: string | null } = {}) {
     settings: () => ({ enabled: state.enabled, voice: state.voice, maxPerDay: state.max }),
     profile: () => state.profile,
     call: browser.call,
+    run,
     inUse: () => state.inUse,
     general: () => state.general,
     tell: (general, title, body, job, chat) => { told.push({ general, title, body, job, chat: chat ?? null }); },
@@ -199,6 +256,7 @@ function world(knobs: Knobs = {}, options: { general?: string | null } = {}) {
     const folder = join(studio, 'lieder-auftraege', name);
     mkdirSync(folder, { recursive: true });
     const path = join(folder, file);
+    if (typeof extra.vorlage === 'string' && /^[\w .-]+$/.test(extra.vorlage)) writeFileSync(join(folder, extra.vorlage), 'not really audio');
     writeFileSync(path, JSON.stringify({
       name, titel: 'Ana w Ana', sprache: 'en', text: '[Verse 1]\nline one of the song\nline two of the song\n[Chorus]\nsing it again', stil: 'warm oud, soft percussion, slow tempo', sekunden: 150, ...extra,
     }));
@@ -208,7 +266,7 @@ function world(knobs: Knobs = {}, options: { general?: string | null } = {}) {
     for (let i = 0; i < rounds && !check(); i++) await new Promise((r) => setImmediate(r));
     assert.ok(check(), 'the state was reached');
   };
-  return { dir, studio, clock, browser, told, state, deps, draft, settle, make: () => createFlowMusic(deps()), wav: (name: string) => join(studio, 'lieder', name, 'lied', `${name}.wav`) };
+  return { dir, studio, clock, browser, runs, told, state, deps, draft, settle, make: () => createFlowMusic(deps()), wav: (name: string) => join(studio, 'lieder', name, 'lied', `${name}.wav`) };
 }
 
 /** Lets the periodic round run (as the daemon's timer does) until the song reaches a phase. */
@@ -597,4 +655,203 @@ test('a person using the browser for a long time wakes nobody: the song waits an
   await new Promise((r) => setImmediate(r));
   assert.equal(w.told.length, 0, 'no wake for a wait that ends by itself');
   assert.equal(flow.load().songs[0]!.note, 'browser_in_use');
+});
+
+// ------------------------------------------------------------------ a song on a finished beat
+
+const BEAT = { vorlage: 'vorlage.mp3', stil: undefined };
+
+test('a beat: the vocal is stripped locally first, the MP3 is uploaded once through the chooser, then one order is sent', async () => {
+  const w = world(); const flow = w.make(); const name = nameOf();
+  assert.equal((await flow.handle('song', w.draft(name, BEAT))).status, 'ordered');
+  await w.settle(() => phase(flow, name) === 'done');
+  const song = flow.load().songs[0]!;
+  assert.equal(w.runs.length, 2, 'stripping, then ffmpeg');
+  const [strip, encode] = w.runs as [typeof w.runs[number], typeof w.runs[number]];
+  assert.ok(strip.program.endsWith('python.exe') && strip.program.includes('stimmvergleich'), 'the tool of the studio folder');
+  assert.deepEqual(strip.args.slice(1).map((a) => a.replace(/\\/g, '/').split('/').pop()), ['vorlage.mp3', 'nur-musik.wav', 'nur-stimme.wav']);
+  assert.equal(strip.timeoutMs, 10 * 60_000, 'hard limit of 10 minutes');
+  assert.equal(encode.program, 'ffmpeg');
+  assert.ok(encode.args.includes('320k') && encode.args.includes('nur-musik.wav'.length ? encode.args.find((a) => a.endsWith('nur-musik.wav'))! : ''), 'the instrumental becomes a 320k MP3');
+  const folder = join(w.studio, 'lieder', name);
+  assert.deepEqual(readdirSync(folder).filter((f) => !/^(lied|datenblatt\.md|beat-meta\.json)$/.test(f)).sort(), ['beat.mp3', 'nur-musik.wav', 'nur-stimme.wav']);
+  assert.equal(w.browser.log.commits, 1, 'one upload');
+  assert.equal(w.browser.log.uploadName, 'beat.mp3');
+  assert.ok(w.browser.log.uploaded!.equals(readFileSync(join(folder, 'beat.mp3'))), 'the bytes of beat.mp3 arrive unchanged');
+  assert.equal(w.browser.log.imageCommits, 0);
+  assert.equal(w.browser.log.sends, 1, 'one send');
+  assert.match(song.order, /Keep the uploaded beat, its tempo, key, arrangement and full length, do not replace it/);
+  assert.equal(w.told.length, 1);
+});
+
+test('a beat: the chooser may come only after a menu item is clicked', async () => {
+  const w = world({ beatMode: 'menu' }); const flow = w.make(); const name = nameOf();
+  await flow.handle('song', w.draft(name, BEAT));
+  await w.settle(() => phase(flow, name) === 'done');
+  assert.equal(w.browser.log.commits, 1);
+  assert.ok(w.browser.log.clicks.includes('81,81'), 'the audio item of the menu was clicked');
+  assert.equal(w.browser.log.sends, 1);
+});
+
+test('a beat: a chooser that takes images only never gets the audio; nothing is sent', async () => {
+  const w = world({ beatMode: 'image' }); const flow = w.make(); const name = nameOf();
+  await flow.handle('song', w.draft(name, BEAT));
+  await w.settle(() => phase(flow, name) === 'failed');
+  assert.equal(flow.load().songs[0]!.note, 'chooser_image_only');
+  assert.equal(w.browser.log.commits, 0);
+  assert.equal(w.browser.log.uploadChunks, 0, 'not one byte was handed over');
+  assert.ok(w.browser.log.cancels >= 1, 'the chooser is dismissed');
+  assert.equal(w.browser.log.sends, 0);
+  assert.match(w.told[0]!.body, /Nothing was sent/);
+});
+
+test('a beat: no attach button on the page, or an attachment that never shows up: nothing is sent', async () => {
+  const a = world({ noAttachButton: true }); const fa = a.make(); const na = nameOf();
+  await fa.handle('song', a.draft(na, BEAT));
+  await a.settle(() => phase(fa, na) === 'failed');
+  assert.equal(fa.load().songs[0]!.note, 'page_changed_attach_button');
+  const b = world({ noAttachment: true }); const fb = b.make(); const nb = nameOf();
+  await fb.handle('song', b.draft(nb, BEAT));
+  await b.settle(() => phase(fb, nb) === 'failed');
+  assert.equal(fb.load().songs[0]!.note, 'beat_attachment_missing');
+  assert.equal(b.browser.log.sends, 0);
+  assert.equal(a.browser.log.sends, 0);
+});
+
+test('a beat: "Processing your upload" is waited for (up to about 15 s), longer than that fails before the send', async () => {
+  const a = world({ processingMs: 12_000 }); const fa = a.make(); const na = nameOf();
+  await fa.handle('song', a.draft(na, BEAT));
+  await a.settle(() => phase(fa, na) === 'done');
+  assert.equal(a.browser.log.sends, 1);
+  const b = world({ processingMs: 60_000 }); const fb = b.make(); const nb = nameOf();
+  await fb.handle('song', b.draft(nb, BEAT));
+  await b.settle(() => phase(fb, nb) === 'failed');
+  assert.equal(fb.load().songs[0]!.note, 'beat_processing_timeout');
+  assert.equal(b.browser.log.sends, 0);
+});
+
+test('a beat without a vocal is used as it is: only ffmpeg runs, no stripping', async () => {
+  const w = world({}, { run: { noTool: true } }); const flow = w.make(); const name = nameOf();
+  await flow.handle('song', w.draft(name, { ...BEAT, vorlage_hat_gesang: false }));
+  await w.settle(() => phase(flow, name) === 'done');
+  assert.deepEqual(w.runs.map((r) => r.program), ['ffmpeg']);
+  assert.ok(w.runs[0]!.args.some((a) => a.endsWith('vorlage.mp3')));
+  assert.equal(w.browser.log.sends, 1);
+});
+
+test('a beat: a restart in the middle of the stripping repeats it safely, nothing was sent meanwhile', async () => {
+  const w = world({}, { run: { block: true } }); const first = w.make(); const name = nameOf();
+  await first.handle('song', w.draft(name, BEAT));
+  await w.settle(() => w.runs.length === 1);
+  assert.equal(w.browser.log.calls.filter((c) => c !== 'status').length, 0, 'the browser is not touched while stripping');
+  first.dispose(); // the child is ended with the driver
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(w.browser.log.sends, 0);
+  const rk = (w.deps() as FlowDeps);
+  const again = createFlowMusic({ ...rk, run: async (program, args) => {
+    w.runs.push({ program, args, cwd: '', timeoutMs: 0 });
+    if (program.endsWith('python.exe')) { writeFileSync(args[2]!, wavBytes(1)); writeFileSync(args[3]!, wavBytes(1)); } else writeFileSync(args.at(-1)!, Buffer.alloc(500, 1));
+    return { code: 0, timedOut: false, aborted: false, spawnError: null, stderrTail: '' };
+  } });
+  assert.equal(again.load().songs[0]!.phase, 'queued');
+  await drain(again, name, 'done');
+  assert.equal(w.browser.log.sends, 1);
+});
+
+test('a finished beat.mp3 is reused only for the same template; a file nobody of ours made is never touched', async () => {
+  const w = world(); const flow = w.make(); const name = nameOf();
+  const folder = join(w.studio, 'lieder', name);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'beat.mp3'), 'someone else made this');
+  await flow.handle('song', w.draft(name, BEAT));
+  await w.settle(() => phase(flow, name) === 'failed');
+  assert.equal(flow.load().songs[0]!.note, 'beat_files_not_ours');
+  assert.equal(readFileSync(join(folder, 'beat.mp3'), 'utf8'), 'someone else made this');
+  assert.equal(w.runs.length, 0);
+  assert.equal(w.browser.log.sends, 0);
+  // Our own finished work (meta file, same template) is reused after a failed browser round: no second stripping.
+  const v = world({ noAttachButton: true }); const fv = v.make(); const nv = nameOf();
+  await fv.handle('song', v.draft(nv, BEAT));
+  await v.settle(() => phase(fv, nv) === 'failed');
+  assert.equal(v.runs.length, 2);
+  const song = fv.load().songs[0]!;
+  song.phase = 'queued'; song.note = null; song.beat!.file = null; song.sent = []; song.pending = null;
+  v.browser.knobs.noAttachButton = false;
+  await drain(fv, nv, 'done');
+  assert.equal(v.runs.length, 2, 'reused, not made again');
+});
+
+test('the local tool is missing, fails, or runs too long: short code, nothing sent', async () => {
+  for (const [rk, code] of [[{ noTool: true }, 'beat_tool_missing'], [{ fail: 'spawn' }, 'beat_tool_missing'], [{ fail: 'timeout' }, 'beat_strip_timeout'], [{ fail: 'code' }, 'beat_strip_failed'],
+    [{ fail: 'ffmpeg-missing' }, 'beat_ffmpeg_missing'], [{ fail: 'encode' }, 'beat_encode_failed'], [{ fail: 'big' }, 'beat_too_large']] as [RunKnobs, string][]) {
+    const w = world({}, { run: rk }); const flow = w.make(); const name = nameOf();
+    await flow.handle('song', w.draft(name, BEAT));
+    await w.settle(() => phase(flow, name) === 'failed');
+    assert.equal(flow.load().songs[0]!.note, code, JSON.stringify(rk));
+    assert.equal(w.browser.log.sends, 0);
+    assert.equal(w.browser.log.calls.filter((c) => c === 'start').length, 0, 'the browser was never started');
+    assert.match(w.told[0]!.body, /Nothing was sent/);
+  }
+});
+
+test('the template: a file name only (no path parts), the right ending, present next to the order; vorlage_hat_gesang needs a vorlage; stil only optional with a vorlage', async () => {
+  const w = world(); const flow = w.make();
+  for (const bad of ['../x.mp3', 'sub/x.mp3', 'sub\\x.mp3', 'C:\\x.mp3', '/etc/x.mp3', 'x.exe', '-x.mp3', 'a..b.mp3', '.hidden.mp3']) {
+    const r = await flow.handle('song', w.draft(nameOf(), { vorlage: bad, stil: undefined }));
+    assert.equal(r.status, 'invalid', bad);
+  }
+  assert.equal((await flow.handle('song', w.draft(nameOf(), { vorlage_hat_gesang: false }))).status, 'invalid', 'refused without vorlage');
+  assert.equal((await flow.handle('song', w.draft(nameOf(), { stil: undefined }))).status, 'invalid', 'stil is needed without a vorlage');
+  const missing = w.draft(nameOf(), BEAT);
+  rmSync(join(missing, '..', 'vorlage.mp3'));
+  const r = await flow.handle('song', missing);
+  assert.equal(r.status, 'invalid');
+  assert.equal(w.browser.log.calls.length, 0, 'the browser is never touched');
+  assert.equal(w.runs.length, 0);
+});
+
+test('order text: with a beat it keeps the beat and adds a lead vocal; every order says the vocal is sung, in one blended record', () => {
+  const base = { name: 'x1', titel: 'T', sprache: 'en' as const, text: 'a line that is long enough' };
+  const withBeat = orderText({ ...base, vorlage: 'v.mp3' }, VOICE);
+  const without = orderText({ ...base, stil: 'ten chars at least' }, VOICE);
+  assert.ok(withBeat.includes('Keep the uploaded beat, its tempo, key, arrangement and full length, do not replace it'));
+  assert.ok(withBeat.includes('Add a new lead vocal by the attached vocal "Layan"'));
+  assert.ok(!withBeat.includes('STYLE:'), 'no style without one');
+  assert.ok(!withBeat.includes('Everything else must be new'));
+  assert.ok(without.includes('Everything else must be new'));
+  for (const t of [withBeat, without]) {
+    assert.ok(!/[\r\n]/.test(t));
+    assert.match(t, /really sung: a flowing melody through every line, in the key of the music and locked to its chords and groove, with long held notes in the chorus; never spoken, rapped, chanted or shouted/);
+    assert.match(t, /one woman around 30, a warm full mezzo, slightly husky in the quiet lines, clear and strong in the chorus, very emotional, you hear her breathe/);
+    assert.match(t, /voice and music sound like one record/);
+    assert.match(t, /no second lead singer/);
+    assert.match(t, /do not change, translate or add words/);
+    assert.doesNotMatch(t, /dry/);
+    assert.doesNotMatch(t, /always in front/);
+  }
+  assert.ok(orderText({ ...base, vorlage: 'v.mp3', stil: 'warm and slow, ten' }, VOICE).includes('STYLE: warm and slow, ten LYRICS:'));
+});
+
+test('the data sheet is written beside the song and copied to the library; a failing copy never fails the song; nothing is overwritten', async () => {
+  const w = world(); const flow = w.make(); const name = nameOf();
+  w.state.library = join(w.dir, 'library'); mkdirSync(w.state.library);
+  await flow.handle('song', w.draft(name, BEAT));
+  await w.settle(() => phase(flow, name) === 'done');
+  const sheet = readFileSync(join(w.studio, 'lieder', name, 'datenblatt.md'), 'utf8');
+  const song = flow.load().songs[0]!;
+  assert.ok(sheet.includes('Ana w Ana') && sheet.includes('English') && sheet.includes('0:02'));
+  assert.ok(sheet.includes('yes, vorlage.mp3'));
+  assert.ok(sheet.includes(song.order) && sheet.includes('line two of the song'));
+  assert.doesNotMatch(sheet, /bpm|tempo:|key:/i, 'no guesses');
+  assert.equal(readFileSync(join(w.state.library, 'Musik', `${name}.md`), 'utf8'), sheet);
+  // A song without a beat says so; a library that cannot take the copy does not fail it.
+  const v = world(); const fv = v.make(); const nv = nameOf();
+  v.state.library = join(v.dir, 'library'); mkdirSync(join(v.state.library, 'Musik'), { recursive: true });
+  writeFileSync(join(v.state.library, 'Musik', `${nv}.md`), 'taken');
+  await fv.handle('song', v.draft(nv));
+  await v.settle(() => phase(fv, nv) === 'done');
+  assert.match(readFileSync(join(v.studio, 'lieder', nv, 'datenblatt.md'), 'utf8'), /Finished beat used: no/);
+  assert.equal(readFileSync(join(v.state.library, 'Musik', `${nv}.md`), 'utf8'), 'taken');
+  assert.equal(fv.load().songs[0]!.sheet?.error, 'sheet_copy_failed');
+  assert.equal(fv.load().songs[0]!.phase, 'done');
 });
