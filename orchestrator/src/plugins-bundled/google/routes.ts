@@ -22,7 +22,7 @@ import { createEvent, deleteEvent, listEvents, updateEvent } from './calendar.js
 import { createGoogleClient, defaultGoogleDeps, type GoogleClient } from './client.js';
 import { googleEnabled } from './config.js';
 import { editDoc, findDocs, readDoc } from './docs.js';
-import { ERROR_HTTP, GoogleError } from './errors.js';
+import { ERROR_HTTP, GoogleError, type GoogleErrorCode } from './errors.js';
 
 export type GoogleRouteDeps = { client: GoogleClient; now: () => number };
 export const defaultRouteDeps = (): GoogleRouteDeps => ({ client: createGoogleClient(defaultGoogleDeps), now: () => Date.now() });
@@ -46,6 +46,23 @@ function generalOwner(req: Request, res: Response): string | null {
   return owner;
 }
 
+/** One literal per code, so the app's check of the error texts sees every one of them. */
+const ERROR_BODY: Record<GoogleErrorCode, (message: string) => ReturnType<typeof apiError>> = {
+  google_not_configured: (message) => apiError('google_not_configured', message),
+  google_relogin: (message) => apiError('google_relogin', message),
+  google_denied: (message) => apiError('google_denied', message),
+  google_not_found: (message) => apiError('google_not_found', message),
+  google_conflict: (message) => apiError('google_conflict', message),
+  google_rate_limited: (message) => apiError('google_rate_limited', message),
+  google_unavailable: (message) => apiError('google_unavailable', message),
+  google_unknown_outcome: (message) => apiError('google_unknown_outcome', message),
+  google_too_large: (message) => apiError('google_too_large', message),
+  google_invalid_response: (message) => apiError('google_invalid_response', message),
+  google_bad_request: (message) => apiError('google_bad_request', message),
+  google_backup_failed: (message) => apiError('google_backup_failed', message),
+  google_locked: (message) => apiError('google_locked', message),
+};
+
 function fail(res: Response, error: unknown): void {
   if (error instanceof ZodError) {
     const what = error.issues.slice(0, 5).map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ');
@@ -53,7 +70,7 @@ function fail(res: Response, error: unknown): void {
     return;
   }
   if (error instanceof GoogleError) {
-    res.status(ERROR_HTTP[error.code]).json(apiError(error.code, error.message));
+    res.status(ERROR_HTTP[error.code]).json(ERROR_BODY[error.code](error.message));
     return;
   }
   // Nothing of the request or of Google's answer goes into the log or the reply.
