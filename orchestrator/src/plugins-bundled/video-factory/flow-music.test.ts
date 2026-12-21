@@ -34,7 +34,7 @@ function wavBytes(seconds = 2): Buffer {
 
 type Knobs = {
   loggedIn?: boolean; hasVocal?: boolean; dupVoice?: boolean; noChip?: boolean; mangleText?: boolean; driftAfterTab?: boolean;
-  sendThrows?: boolean; sendIgnored?: boolean; cardDelayMs?: number; downloadDelayMs?: number; cardTitle?: string; download?: Buffer;
+  sendThrows?: boolean; sendIgnored?: boolean; cardDelayMs?: number; downloadDelayMs?: number; cardTitle?: string; noCardIds?: boolean; download?: Buffer;
   reportedSize?: number; noComposer?: boolean;
 };
 
@@ -46,7 +46,8 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
     menuFocus: null as string | null, running: false,
     cards: ['Old Song'], chat: 'https://www.flowmusic.app/chat/abc',
   };
-  const log = { calls: [] as string[], clicks: [] as string[], sends: 0, wavClicks: 0, typed: [] as string[], deleted: [] as string[], expectedSeen: '' };
+  const log = { calls: [] as string[], clicks: [] as string[], sends: 0, wavClicks: 0, typed: [] as string[], deleted: [] as string[], menuOf: [] as number[], expectedSeen: '' };
+  const cardId = (index: number): string => `song-00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
   const visibleCards = (): string[] => (s.sentAt !== null && clock.t >= s.sentAt + k.cardDelayMs! ? [...s.cards, k.cardTitle ?? 'Song Title'] : s.cards);
   const downloadsNow = () => (s.wavAt !== null && clock.t >= s.wavAt
     ? [{ id: 'dl1', name: 'song.wav', mimeType: 'audio/wav', size: k.reportedSize ?? k.download!.length, receivedBytes: k.download!.length, state: 'completed' }]
@@ -70,11 +71,22 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
         if (q.sel === FLOW.menuItem && q.text.includes('download')) return s.view === 'cardmenu' || s.view === 'sub' ? { x: 70, y: 70, n: 1 } : null;
         if (q.sel === 'button' && q.label?.[0] === 'send message') return s.view === 'chat' ? { x: 50, y: 50, n: 1 } : null;
         if (q.sel === 'button' && s.view === 'vocals') return k.hasVocal && q.label?.[0] === `more options for ${VOICE}` ? { x: 20, y: 20, n: k.dupVoice ? 2 : 1 } : null;
-        if (q.sel === 'button' && String(q.label?.[0]).startsWith(FLOW.cardMorePrefix)) return visibleCards().some((t) => `${FLOW.cardMorePrefix}${t}`.toLowerCase() === String(q.label[0]).toLowerCase()) ? { x: 60, y: 60, n: 1 } : null;
+        if (/button$/.test(q.sel) && String(q.label?.[0]).startsWith(FLOW.cardMorePrefix)) {
+          const hits = visibleCards().map((t, i) => ({ t, i })).filter(({ t, i }) => `${FLOW.cardMorePrefix}${t}`.toLowerCase() === String(q.label[0]).toLowerCase()
+            && (q.sel === 'button' || q.sel === `[id="${cardId(i)}"] button`));
+          if (!hits.length) return null;
+          log.menuOf.push(hits[0]!.i);
+          return { x: 60, y: 60, n: hits.length };
+        }
         return null;
       }
       case 'focusedItem': return s.menuFocus;
-      case 'cards': return s.view === 'chat' ? visibleCards() : [];
+      case 'cards': {
+        if (s.view !== 'chat') return [];
+        // Like the real page: the chat holds the cards with ids, the library beside it lists every title again without one.
+        const rows = [...new Set(visibleCards())].map((title) => ({ id: null, title }));
+        return k.noCardIds ? rows : [...visibleCards().map((title, i) => ({ id: cardId(i), title })), ...rows];
+      }
       case 'composer': {
         log.expectedSeen = a[2];
         if (s.view !== 'chat' || k.noComposer) return { has: false, match: false, empty: true, chip: false };
@@ -539,6 +551,24 @@ test('a failed download is fetched again by the same order: no new song, one mor
   assert.equal(w.told.length, told + 1);
   assert.ok(readFileSync(w.wav(name)).equals(w.browser.knobs.download!));
   assert.equal((await flow.handle('song', ref)).status, 'already_exists');
+});
+
+test('a new song with the title of an old one is found by its id and its own card is downloaded', async () => {
+  const w = world({ cardTitle: 'Old Song' }); const flow = w.make(); const name = nameOf();
+  await flow.handle('song', w.draft(name));
+  await drain(flow, name, 'done');
+  assert.equal(w.browser.log.sends, 1);
+  assert.ok(w.browser.log.menuOf.length > 0 && w.browser.log.menuOf.every((i) => i === 1), 'never the menu of the old card');
+});
+
+test('a page without card ids still works by title; the same title twice then stays unclear', async () => {
+  const w = world({ noCardIds: true }); const flow = w.make(); const name = nameOf();
+  await flow.handle('song', w.draft(name));
+  await drain(flow, name, 'done');
+  const twin = world({ noCardIds: true, cardTitle: 'Old Song' }); const other = twin.make(); const second = nameOf();
+  await other.handle('song', twin.draft(second));
+  await drain(other, second, 'unclear');
+  assert.equal(twin.browser.log.wavClicks, 0);
 });
 
 test('the song remembers the conversation that ordered it, also across a restart and from an old file; the wake carries it', async () => {
