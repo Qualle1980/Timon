@@ -20,6 +20,7 @@ const {
   failureReason,
   runInstallService,
   foreignServiceRefusal,
+  serviceInstallSwitchedOff,
   parseOnboardingAction,
   OnboardingError,
   serviceOptsForPlatform,
@@ -485,4 +486,14 @@ test('the install button of a package refuses a clone unit on its home, and only
   assert.match(refused?.reason ?? '', /timon-orchestrator already runs on this data directory/);
   assert.match(refused?.reason ?? '', /\/srv\/clone\/orchestrator/);
   assert.match(refused?.reason ?? '', /timon service install --force/);
+});
+
+test('TIMON_SERVICE_INSTALL=off keeps the onboarding from registering a service', () => {
+  assert.equal(serviceInstallSwitchedOff({}), null);
+  assert.equal(serviceInstallSwitchedOff({ TIMON_SERVICE_INSTALL: '' }), null);
+  assert.equal(serviceInstallSwitchedOff({ TIMON_SERVICE_INSTALL: 'on' }), null);
+  const off = serviceInstallSwitchedOff({ TIMON_SERVICE_INSTALL: ' OFF ' });
+  assert.equal(off?.ok, false);
+  assert.equal(off?.installed, false);
+  assert.match(off?.reason ?? '', /TIMON_SERVICE_INSTALL=off/);
 });
