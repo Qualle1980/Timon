@@ -72,7 +72,6 @@ function FullText({ mail }: { mail: MailItem }) {
   const to = full !== null && full !== 'unreachable' && full.ok ? full.to : [];
   return (
     <div className="flex flex-col gap-3 px-4 pb-4 pt-1">
-      {mail.badge === 'security' ? <p className="rounded-lg bg-red-500/15 px-3 py-2 text-[13px] font-medium">{t('mailPage.full.security')}</p> : null}
       <div className="flex flex-col gap-0.5 break-words text-[12px] text-muted-foreground">
         <span>{t('mailPage.full.from', { from: from || t('mailPage.noSender') })}</span>
         {to.length > 0 ? <span>{t('mailPage.full.to', { to: to.join(', ') })}</span> : null}
@@ -279,6 +278,7 @@ function Line({ mail, onDone }: { mail: MailItem; onDone: SetDone }) {
           <ChevronDown aria-hidden className={cn('mt-0.5 size-4 flex-none text-muted-foreground transition-transform', open && 'rotate-180')} />
         </span>
         {mail.summary ? <span className="text-[13px] [overflow-wrap:anywhere]">{mail.summary}</span> : null}
+        {mail.badge === 'security' ? <span className="block rounded-lg bg-red-500/15 px-3 py-2 text-[13px] font-medium">{t('mailPage.full.security')}</span> : null}
         {important && mail.needsReply ? <span className="text-[12px] font-medium text-primary">{t('mailPage.needsReply')}</span> : null}
         {!open && !mail.summary && mail.snippet ? <span className="line-clamp-2 text-[12px] text-muted-foreground [overflow-wrap:anywhere]">{mail.snippet}</span> : null}
       </button>
