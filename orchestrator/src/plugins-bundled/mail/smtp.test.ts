@@ -15,15 +15,17 @@ async function withServer<T>(options: FakeSmtpOptions, work: (server: Awaited<Re
 }
 
 test('one plain UTF-8 message to one recipient, with the threading headers', async () => {
-  await withServer({ login: { user: 'me@example.org', password: 'pw' } }, async (server) => {
-    assert.deepEqual(await sendSmtp(base(server.port, { subject: 'Re: Grüße', text: 'Straße' }), { limitMs: 20_000 }), { kind: 'sent' });
+  // Long on purpose: EHLO names this machine, and a random host name can contain two letters like "pw".
+  const password = 'secret-of-this-test';
+  await withServer({ login: { user: 'me@example.org', password } }, async (server) => {
+    assert.deepEqual(await sendSmtp(base(server.port, { subject: 'Re: Grüße', text: 'Straße', password }), { limitMs: 20_000 }), { kind: 'sent' });
     assert.deepEqual(server.recipients, [['jo@example.org']]);
     const raw = server.messages[0]!;
     assert.match(raw, /^From: me@example\.org\r?\n/m);
     assert.match(raw, /^In-Reply-To: <abc@example\.org>\r?$/m);
     assert.match(raw, /^References: <x@example\.org> <abc@example\.org>\r?$/m);
     assert.match(raw, /Content-Type: text\/plain; charset="utf-8"/);
-    assert.ok(!server.commands.some((c) => c.includes('pw')), 'the password is never a command line of the protocol except as AUTH');
+    assert.ok(!server.commands.some((c) => c.includes(password)), 'the password is never a command line of the protocol except as AUTH');
   });
 });
 
