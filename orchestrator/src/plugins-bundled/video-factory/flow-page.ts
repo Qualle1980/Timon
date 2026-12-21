@@ -6,6 +6,7 @@
  * never passed on. The scripts run in the page through `evaluate`; each one is a constant function and its arguments
  * go in as JSON, nothing is concatenated into the code.
  */
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { JOB_NAME } from './studio-process.js';
 
@@ -30,20 +31,23 @@ export const FLOW = {
   menuItem: '[role="menuitem"]',
   download: ['download', 'herunterladen'],
   wav: ['wav'],
-  // NOT YET VERIFIED ON THE REAL PAGE (read from the notes of a hand run on 2026-12-21): the composer button that adds a
-  // beat. It may open the file chooser at once or a small menu first; the driver supports both.
+  // Read on the real page on 2026-12-21: the composer button that adds a beat opens a menu (Create: Record, Lyrics, Style,
+  // Remix; Upload: Audio, Image). A page that opens the file chooser at once is supported too.
   attachLabel: ['add audio or image'],
   /** Labels of the hidden inputs beside it (documentation for the hand check; the driver reads their `accept`). */
   attachInputs: ['upload audio file', 'upload image file'],
   /** Items of a menu behind that button that mean "an audio file from this computer" (lower case, whole text). German and English. */
   attachMenuItem: '[role="menuitem"], [role="option"]',
-  attachMenuTexts: ['upload audio', 'upload audio file', 'upload an audio file', 'upload file', 'upload from computer', 'audio hochladen', 'audiodatei hochladen', 'audio-datei hochladen', 'datei hochladen', 'vom computer hochladen'],
+  attachMenuTexts: ['audio', 'upload audio', 'upload audio file', 'upload an audio file', 'upload file', 'upload from computer', 'audio hochladen', 'audiodatei hochladen', 'audio-datei hochladen', 'datei hochladen', 'vom computer hochladen'],
   /** While one of these is shown the upload is still being processed (it stays up to about 15 s). */
   uploadBusy: ['processing your upload', 'upload wird verarbeitet'],
 } as const;
 
-/** The file name the beat gets in the browser; the composer must show an attachment with this name. */
-export const BEAT_UPLOAD_NAME = 'beat.mp3';
+/**
+ * The name the beat gets in the browser, without its ending: the page shows an upload without it ("Play ya-amar-beat").
+ * New for every attempt, because the chat keeps the cards of earlier uploads: only this one may count as attached.
+ */
+export const beatUploadStem = (): string => `beat-${randomBytes(4).toString('hex')}`;
 
 /** The scripts that run in the page. Plain strings on purpose: a compiler must not rewrite them. */
 const PAGE = {
@@ -95,7 +99,7 @@ const PAGE = {
   }`,
   /**
    * What the composer holds, compared in the page: { has, match, empty, chip, beat, busy }. The text itself never leaves the
-   * page. `beat` = no beat expected, or an element outside the composer carries the file name; `busy` = an upload notice shows.
+   * page. `beat` = no beat expected, or an element outside the composer carries the name of the upload (without its ending); `busy` = an upload notice shows.
    */
   composer: String.raw`(sel, chips, expected, beatName, busyWords) => {
     const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();

@@ -73,7 +73,7 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
         if (q.sel === FLOW.menuItem && q.text.includes('add to prompt')) return s.view === 'rowmenu' ? { x: 30, y: 30, n: 1 } : null;
         if (q.sel === FLOW.menuItem && q.text.includes('download')) return s.view === 'cardmenu' || s.view === 'sub' ? { x: 70, y: 70, n: 1 } : null;
         if (q.sel === 'button' && q.label?.[0] === 'add audio or image') return s.view === 'chat' && !k.noAttachButton ? { x: 80, y: 80, n: 1 } : null;
-        if (q.sel === FLOW.attachMenuItem) return s.view === 'attachmenu' && q.text.includes('upload audio') ? { x: 81, y: 81, n: 1 } : null;
+        if (q.sel === FLOW.attachMenuItem) return s.view === 'attachmenu' && q.text.includes('audio') ? { x: 81, y: 81, n: 1 } : null;
         if (q.sel === 'button' && q.label?.[0] === 'send message') return s.view === 'chat' ? { x: 50, y: 50, n: 1 } : null;
         if (q.sel === 'button' && s.view === 'vocals') return k.hasVocal && q.label?.[0] === `more options for ${VOICE}` ? { x: 20, y: 20, n: k.dupVoice ? 2 : 1 } : null;
         if (/button$/.test(q.sel) && String(q.label?.[0]).startsWith(FLOW.cardMorePrefix)) {
@@ -95,7 +95,8 @@ function fakeBrowser(clock: { t: number }, knobs: Knobs = {}) {
       case 'composer': {
         log.expectedSeen = a[2];
         if (s.view !== 'chat' || k.noComposer) return { has: false, match: false, empty: true, chip: false };
-        const shown = s.beatAt !== null && !k.noAttachment;
+        // Like the real page: an upload is shown without its ending.
+        const shown = s.beatAt !== null && !k.noAttachment && a[3] === log.uploadName.replace(/\.mp3$/, '');
         return { has: true, match: s.composer === a[2], empty: s.composer === '', chip: s.chip, beat: a[3] === null || shown, busy: shown && clock.t < s.beatAt! };
       }
       case 'hookChooser': return true;
@@ -676,7 +677,7 @@ test('a beat: the vocal is stripped locally first, the MP3 is uploaded once thro
   const folder = join(w.studio, 'lieder', name);
   assert.deepEqual(readdirSync(folder).filter((f) => !/^(lied|datenblatt\.md|beat-meta\.json)$/.test(f)).sort(), ['beat.mp3', 'nur-musik.wav', 'nur-stimme.wav']);
   assert.equal(w.browser.log.commits, 1, 'one upload');
-  assert.equal(w.browser.log.uploadName, 'beat.mp3');
+  assert.match(w.browser.log.uploadName, /^beat-[0-9a-f]{8}\.mp3$/, 'a name of its own for this upload');
   assert.ok(w.browser.log.uploaded!.equals(readFileSync(join(folder, 'beat.mp3'))), 'the bytes of beat.mp3 arrive unchanged');
   assert.equal(w.browser.log.imageCommits, 0);
   assert.equal(w.browser.log.sends, 1, 'one send');
@@ -691,6 +692,20 @@ test('a beat: the chooser may come only after a menu item is clicked', async () 
   assert.equal(w.browser.log.commits, 1);
   assert.ok(w.browser.log.clicks.includes('81,81'), 'the audio item of the menu was clicked');
   assert.equal(w.browser.log.sends, 1);
+});
+
+test('a beat: the page shows the upload without its ending; the card of an earlier upload does not count', () => {
+  const node = (label: string) => ({ tagName: 'BUTTON', children: [], textContent: '', contains: () => false, getAttribute: (n: string) => (n === 'aria-label' ? label : null) });
+  const box = { tagName: 'TEXTAREA', value: '', contains: () => false };
+  const look = (label: string): boolean => {
+    const nodes = [node(label)];
+    const document = { body: { innerText: '' }, querySelector: () => box, querySelectorAll: () => nodes };
+    return (new Function('document', `return ${pageExpression('composer', FLOW.composer, [], '', 'beat-1a2b3c4d', [])};`)(document) as { beat: boolean }).beat;
+  };
+  assert.equal(look('Play beat-1a2b3c4d'), true);
+  assert.equal(look('Remove beat-1a2b3c4d.mp3'), true);
+  assert.equal(look('Play beat-99999999'), false);
+  assert.equal(look('Play ya-amar-beat'), false);
 });
 
 test('a beat: a chooser that takes images only never gets the audio; nothing is sent', async () => {

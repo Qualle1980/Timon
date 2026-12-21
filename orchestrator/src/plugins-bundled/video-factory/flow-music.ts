@@ -15,7 +15,7 @@ import { closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, re
 import { dirname, join } from 'node:path';
 import { BeatAborted, BeatError, checkSource, prepareBeat, runLocal, type LocalRun } from './flow-beat.js';
 import { speechDirSyntax } from '../gemini-live/speech-dir.js';
-import { BEAT_UPLOAD_NAME, CARD_ID, FLOW, mmss, orderText, pageExpression, SongOrder, VOICE_NAME, type PageFn, type SongCard } from './flow-page.js';
+import { beatUploadStem, CARD_ID, FLOW, mmss, orderText, pageExpression, SongOrder, VOICE_NAME, type PageFn, type SongCard } from './flow-page.js';
 import { JOB_NAME, resolveStudioDir, resolveStudioRef } from './studio-process.js';
 
 export type SongPhase = 'queued' | 'sending' | 'sent' | 'done' | 'failed' | 'unclear' | 'login_needed';
@@ -61,7 +61,7 @@ export type Song = {
   sprache?: string;
   lyrics?: string;
   /** A finished song to sing on: where it is and how far its preparation is. Absent = a song without a beat. */
-  beat?: { source: string; orderDir: string; outDir: string; hasVocal: boolean; file: string | null; name: string | null };
+  beat?: { source: string; orderDir: string; outDir: string; hasVocal: boolean; file: string | null; name: string | null; /** Name of the current upload in the browser, without its ending. */ upload?: string };
   /** The data sheet (datenblatt.md) written once with the finished song; a failure never fails the song. */
   sheet?: { done: boolean; copy: string | null; error: string | null };
 };
@@ -295,7 +295,7 @@ export function createFlowMusic(deps: FlowDeps) {
   }
 
   // ------------------------------------------------------------------ the beat
-  const beatName = (s: Song): string | null => (s.beat ? BEAT_UPLOAD_NAME : null);
+  const beatName = (s: Song): string | null => (s.beat?.upload ?? null);
 
   /** Strips the vocal of the template and makes the MP3; short failure codes, nothing sent. */
   async function makeBeat(s: Song): Promise<void> {
@@ -320,11 +320,14 @@ export function createFlowMusic(deps: FlowDeps) {
   const takesAudio = (accept: string): boolean => accept.trim() === '' || /audio|\.mp3|\*\/\*/i.test(accept);
 
   /**
-   * Uploads beat.mp3 through the composer button. The page may open the file chooser at once or a menu first (not yet
-   * verified): both are handled. Audio is never given to a chooser that takes images only.
+   * Uploads beat.mp3 through the composer button. The page opens a menu first; a file chooser
+   * that opens at once is handled too. Audio is never given to a chooser that takes images only.
    */
   async function attachBeat(id: string, s: Song, file: string): Promise<void> {
     free(id);
+    const upload = beatUploadStem();
+    s.beat!.upload = upload;
+    save();
     const button = await until(() => findPt(id, { sel: 'button', label: FLOW.attachLabel }), 15_000);
     if (!button) throw new Stop('failed', 'page_changed_attach_button');
     // A leftover chooser of the profile (this one is ours alone) is dismissed first.
@@ -350,12 +353,12 @@ export function createFlowMusic(deps: FlowDeps) {
       await browser(id, { action: 'fileUploadCancel', chooserId: chooser.id }).catch(() => undefined);
       throw new Stop('failed', 'chooser_unexpected');
     }
-    await uploadTo(id, chooser.id, file);
+    await uploadTo(id, chooser.id, file, `${upload}.mp3`);
 
     // The composer must show the attachment; the page may say "Processing your upload" for up to about 15 s.
     const chips = [...FLOW.chipLabels(s.voice)];
     const look = async (): Promise<{ beat: boolean; busy: boolean } | null> => {
-      const c = await ev<{ has: boolean; beat: boolean; busy: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order, BEAT_UPLOAD_NAME, FLOW.uploadBusy);
+      const c = await ev<{ has: boolean; beat: boolean; busy: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order, upload, FLOW.uploadBusy);
       return c?.has ? c : null;
     };
     const shown = await until(async () => { const c = await look(); return c?.beat ? c : null; }, UPLOAD_APPEAR_MS);
@@ -365,14 +368,14 @@ export function createFlowMusic(deps: FlowDeps) {
   }
 
   /** The file goes to the chooser in pieces like the browser MCP does; any failure cancels the chooser. */
-  async function uploadTo(id: string, chooserId: string, file: string): Promise<void> {
+  async function uploadTo(id: string, chooserId: string, file: string, name: string): Promise<void> {
     let fd: number | null = null;
     try {
       fd = openSync(file, 'r');
       const size = statSync(file).size;
       free(id);
       if (!(await onFlow(id))) throw new Stop('login_needed', 'foreign_origin');
-      const begun = (await browser(id, { action: 'fileUploadBegin', chooserId, name: BEAT_UPLOAD_NAME, size })) as { uploadId?: unknown } | null;
+      const begun = (await browser(id, { action: 'fileUploadBegin', chooserId, name, size })) as { uploadId?: unknown } | null;
       if (typeof begun?.uploadId !== 'string') throw new Stop('failed', 'upload_refused');
       const uploadId = begun.uploadId;
       const bytes = Buffer.alloc(UPLOAD_CHUNK_BYTES);
@@ -450,7 +453,7 @@ export function createFlowMusic(deps: FlowDeps) {
     const check = await ev<{ has: boolean; match: boolean; chip: boolean; beat: boolean } | null>(id, 'composer', FLOW.composer, chips, s.order, beatName(s), FLOW.uploadBusy);
     if (!check?.has) throw new Stop('login_needed', 'composer_missing');
     if (!check.chip) throw new Stop('failed', 'chip_missing');
-    if (!check.beat) throw new Stop('failed', 'beat_missing');
+    if (!check.beat || (s.beat && !s.beat.upload)) throw new Stop('failed', 'beat_missing');
     if (!check.match) throw new Stop('failed', 'text_mismatch');
     const send = await findPt(id, { sel: 'button', label: FLOW.sendLabel });
     if (!send) throw new Stop('failed', 'page_changed_send_button');
