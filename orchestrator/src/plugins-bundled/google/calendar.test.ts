@@ -1,4 +1,5 @@
 /** Calendar tools against the stand-in server: times, clock changes, all-day events, series, locks and copies. */
+// french-ok-file: German text with umlauts and an emoji is the data these tests check (positions, quoting, titles)
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,8 +166,8 @@ test('update: needs the current etag, keeps a copy, changes only what was named,
   assert.equal(write!.url.searchParams.get('sendUpdates'), 'none');
   const body = JSON.parse(write!.body);
   assert.deepEqual(Object.keys(body).sort(), ['end', 'start', 'summary']);
-  assert.deepEqual(body.start, { dateTime: '2027-03-25T11:00:00', timeZone: 'Europe/Berlin' });
-  assert.deepEqual(body.end, { dateTime: '2027-03-25T12:00:00', timeZone: 'Europe/Berlin' }, 'the length of one hour is kept');
+  assert.deepEqual(body.start, { dateTime: '2027-03-25T11:00:00', timeZone: 'Europe/Berlin', date: null });
+  assert.deepEqual(body.end, { dateTime: '2027-03-25T12:00:00', timeZone: 'Europe/Berlin', date: null }, 'the length of one hour is kept');
   assert.equal(done.event.title, 'Zahnarzt (neu)');
   const copy = JSON.parse(readFileSync(done.backup, 'utf8'));
   assert.equal(copy.summary, 'Zahnarzt', 'the OLD state');
@@ -239,3 +240,51 @@ test('the oldest of the own copies go when a folder holds too many', async () =>
 });
 
 
+
+test('update: switching between all-day and timed clears the other kind of time (Google merges a PATCH)', async () => {
+  const { fake, deps } = setup();
+  await updateEvent(deps, { id: 'allday', etag: '"1"', start: '2027-04-03T10:00', duration_minutes: 90 });
+  const body = JSON.parse(eventWrites(fake)[0]!.body);
+  assert.deepEqual(body.start, { dateTime: '2027-04-03T10:00:00', timeZone: 'Europe/Berlin', date: null });
+  assert.deepEqual(body.end, { dateTime: '2027-04-03T11:30:00', timeZone: 'Europe/Berlin', date: null });
+  const stored = fake.state.events.get('primary')!.find((e) => e.id === 'allday')!;
+  assert.deepEqual(stored.start, { dateTime: '2027-04-03T10:00:00', timeZone: 'Europe/Berlin' });
+  await updateEvent(deps, { id: 'allday', etag: '"2"', start: '2027-04-04', all_day: true });
+  assert.deepEqual(JSON.parse(eventWrites(fake)[1]!.body).start, { date: '2027-04-04', dateTime: null, timeZone: null });
+  assert.deepEqual(stored.start, { date: '2027-04-04' });
+  assert.deepEqual(stored.end, { date: '2027-04-05' });
+  // Without the clearing the stand-in server, like Google, refuses a time with both kinds.
+  const raw = await fake.fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/plain`, { method: 'PATCH', headers: { authorization: `Bearer ${fake.state.validToken}` }, body: JSON.stringify({ start: { date: '2027-04-01' } }) });
+  assert.equal(raw.status, 400);
+});
+
+test('update of a whole series: a start may change the time, never the first day', async () => {
+  const { fake, deps } = setup();
+  const message = await deps_message(updateEvent(deps, { id: 'master_20270330', etag: '"1"', start: '2027-03-30T19:00', whole_series: true }));
+  assert.match(message, /2027-03-23/, 'names the first day of the series');
+  assert.match(await deps_message(updateEvent(deps, { id: 'master_20270330', etag: '"1"', start: '2027-03-23T19:00', end: '2027-03-30T20:00', whole_series: true })), /first event/);
+  assert.equal(eventWrites(fake).length, 0);
+  await updateEvent(deps, { id: 'master_20270330', etag: '"1"', start: '2027-03-23T19:00', whole_series: true });
+  const body = JSON.parse(eventWrites(fake)[0]!.body);
+  assert.match(eventWrites(fake)[0]!.url.pathname, /events\/master$/);
+  assert.equal(body.start.dateTime, '2027-03-23T19:00:00');
+  assert.equal(body.end.dateTime, '2027-03-23T20:00:00', 'the length stays');
+  await updateEvent(deps, { id: 'master_20270330', etag: '"1"', title: 'Nur Titel', whole_series: true });
+  assert.equal(eventWrites(fake).length, 2, 'other fields are not affected');
+});
+
+test('list and update show the notes, cut to 1000 characters, and say so', async () => {
+  const { fake, deps } = setup();
+  const list = fake.state.events.get('primary')!;
+  list.find((e) => e.id === 'plain')!.description = 'Kurz';
+  list.find((e) => e.id === 'allday')!.description = 'x'.repeat(1500);
+  const { events } = await listEvents(deps, { from: '2027-03-22', to: '2027-04-05' });
+  const by = Object.fromEntries(events.map((e) => [e.id, e]));
+  assert.equal(by.plain!.notes, 'Kurz');
+  assert.equal(by.plain!.notesTruncated, false);
+  assert.equal(by.allday!.notes.length, 1000);
+  assert.equal(by.allday!.notesTruncated, true);
+  assert.equal(by.w1!.notes, '');
+});
+
+const deps_message = (p: Promise<unknown>): Promise<string> => p.then(() => 'no error', (e) => String((e as Error).message));

@@ -12,6 +12,7 @@ import { addDays, dateText, daysBetween, instantOf, localOf, localText, parseDat
 
 export const LIST_DAYS_MAX = 92;
 const EVENTS_PAGE = 250;
+const NOTES_SHOWN = 1000;
 const PAGES_MAX = 4;
 const RRULE = /^RRULE:[A-Za-z0-9=;,+:\-]{3,280}$/;
 
@@ -122,6 +123,7 @@ function view(event: EventData, calendar: CalendarInfo) {
     calendar: calendarName(calendar), calendarId: calendar.id, id: event.id, etag: event.etag ?? null, title: event.summary ?? '', location: event.location ?? '',
     start: event.start?.dateTime ?? event.start?.date ?? null, end, allDay,
     recurring: event.recurringEventId !== undefined || (event.recurrence?.length ?? 0) > 0, seriesId: event.recurringEventId ?? null,
+    notes: (event.description ?? '').slice(0, NOTES_SHOWN), notesTruncated: (event.description ?? '').length > NOTES_SHOWN,
     changeable: locked === null, lockedBecause: locked,
   };
 }
@@ -307,6 +309,16 @@ async function prepare(deps: CalendarDeps, input: { id: string; etag: string; ca
   return { calendar, target, path: path(target.id), backup, wholeSeries: input.whole_series === true };
 }
 
+/** A change of the whole series moves its clock time, not its first day: the day must be the series' own. */
+function checkSeriesTimes(input: TimeInput, master: EventData): void {
+  const day = (w: z.infer<typeof When> | undefined): string => (w?.date ?? w?.dateTime ?? '').slice(0, 10);
+  const first = day(master.start);
+  const last = master.start?.date !== undefined ? day(master.start) : day(master.end);
+  const where = `the series begins on ${first}`;
+  if (input.start !== undefined && input.start.slice(0, 10) !== first) bad(`for the whole series start keeps the day of its first event: ${where}; give only that day with the new time`);
+  if (input.end !== undefined && master.start?.date === undefined && input.end.slice(0, 10) !== last) bad(`for the whole series end keeps the day of the first event's end (${last}); ${where}`);
+}
+
 export async function updateEvent(deps: CalendarDeps, raw: unknown) {
   const input = UpdateInput.parse(raw);
   const timeTouched = input.start !== undefined || input.end !== undefined || input.duration_minutes !== undefined || input.all_day !== undefined;
@@ -319,9 +331,12 @@ export async function updateEvent(deps: CalendarDeps, raw: unknown) {
     if (input.notes !== undefined) body.description = input.notes;
     if (input.reminder_minutes !== undefined) body.reminders = { useDefault: false, overrides: [{ method: 'popup', minutes: input.reminder_minutes }] };
     if (timeTouched) {
+      if (p.wholeSeries) checkSeriesTimes(input, p.target);
       const times = resolveTimes(input, p.target.start?.timeZone && validZone(p.target.start.timeZone) ? p.target.start.timeZone : zoneOf(p.calendar), p.target);
-      body.start = times.start;
-      body.end = times.end;
+      // Google merges nested objects in a PATCH: the other kind of time is cleared explicitly, or both would stay.
+      const clear = times.allDay ? { dateTime: null, timeZone: null } : { date: null };
+      body.start = { ...times.start, ...clear };
+      body.end = { ...times.end, ...clear };
     }
     const changed = await deps.client.json({
       method: 'PATCH', host: 'www.googleapis.com', path: p.path, query: { sendUpdates: 'none' }, body, write: true, headers: { 'if-match': p.target.etag ?? '*' },

@@ -210,7 +210,18 @@ export function createFakeGoogle() {
         const match = req.headers['if-match'];
         if (match && match !== found.etag) return err(412, 'CONDITION_NOT_MET');
         if (req.method === 'PATCH') {
-          Object.assign(found, JSON.parse(req.body));
+          // Like Google: nested objects are merged, null removes a field, and a time with both a date and a dateTime is refused.
+          const patch = JSON.parse(req.body) as Json;
+          const merged: Json = structuredClone(found);
+          for (const [key, value] of Object.entries(patch)) {
+            if (value && typeof value === 'object' && !Array.isArray(value) && merged[key] && typeof merged[key] === 'object') {
+              Object.assign(merged[key], value);
+              for (const k of Object.keys(merged[key])) if (merged[key][k] === null) delete merged[key][k];
+            } else merged[key] = value;
+          }
+          for (const side of ['start', 'end']) if (merged[side]?.date !== undefined && merged[side]?.dateTime !== undefined) return err(400, 'INVALID_ARGUMENT');
+          for (const k of Object.keys(found)) delete found[k];
+          Object.assign(found, merged);
           found.etag = `"${Number(found.etag.replace(/"/g, '')) + 1}"`;
           return json(200, found);
         }
