@@ -6,6 +6,7 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { minimalEnv, startChild } from './child.js';
+import { ATTACHMENT_ID, ATTACHMENT_MAX, ATTACHMENTS_LISTED_MAX, fallbackName, isRiskyFile, safeFileName, type AttachmentFileResult, type AttachmentListResult } from './attachments.js';
 import { cleanBlock, cleanLine, snippetOf } from './clean.js';
 import { FetchedMailSchema, FULL_TEXT_MAX, READ_TEXT_MAX, TO_MAX, type AccountProblem, type FetchResult, type OriginalResult, type ReadProblem } from './types.js';
 
@@ -29,7 +30,7 @@ const PROBLEM_OF_CODE: Readonly<Record<string, AccountProblem>> = {
 type Attempt = { kind: 'answer'; value: unknown } | { kind: 'timeout' } | { kind: 'no_program' };
 
 /** One run of the reader: the JSON line it answers with, or why there is none. */
-function attempt(python: string, request: object, limitMs: number, program: string): Promise<Attempt> {
+function attempt(python: string, request: object, limitMs: number, program: string, outCap: number): Promise<Attempt> {
   return new Promise((done) => {
     const child = startChild(python, ['-I', program], { env: minimalEnv({ PYTHONUTF8: '1' }) });
     let out = '';
@@ -38,7 +39,7 @@ function attempt(python: string, request: object, limitMs: number, program: stri
     const finish = (value: Attempt): void => { if (settled) return; settled = true; clearTimeout(timer); child.stop(); done(value); };
     const timer = setTimeout(() => finish({ kind: 'timeout' }), limitMs);
     timer.unref();
-    child.proc.stdout.on('data', (chunk: string) => { if (out.length < OUT_CAP) out += chunk; else outFull = true; });
+    child.proc.stdout.on('data', (chunk: string) => { if (out.length < outCap) out += chunk; else outFull = true; });
     child.proc.on('error', () => finish({ kind: 'no_program' }));
     child.proc.on('close', () => {
       let value: unknown = null;
@@ -53,13 +54,13 @@ function attempt(python: string, request: object, limitMs: number, program: stri
   });
 }
 
-type RunOptions = { python?: string; limitMs?: number; program?: string };
+type RunOptions = { python?: string; limitMs?: number; program?: string; /** Room for the answer; only a file needs more than the default. */ outCap?: number };
 
 /** `python` empty = look for one. `limitMs` bounds each try. A reader that is only ever asked to read may be tried again. */
 async function runReader(request: object, options: RunOptions): Promise<Attempt> {
   const candidates = options.python?.trim() ? [options.python.trim()] : [...PYTHON_CANDIDATES];
   for (const python of candidates) {
-    const got = await attempt(python, request, options.limitMs ?? 150_000, options.program ?? IMAP_PROGRAM);
+    const got = await attempt(python, request, options.limitMs ?? 150_000, options.program ?? IMAP_PROGRAM, options.outCap ?? OUT_CAP);
     if (got.kind !== 'no_program') return got;
   }
   return { kind: 'no_program' };
@@ -120,4 +121,61 @@ export async function readImapMessage(request: ImapReadRequest, options: RunOpti
       to: h.to.map((a) => cleanLine(a, 254)).filter(Boolean).slice(0, TO_MAX),
     },
   };
+}
+
+/** A file of ATTACHMENT_MAX as base64 on one line, with its escapes and the rest of the answer. */
+const FILE_OUT_CAP = Math.ceil(ATTACHMENT_MAX * 4 / 3) + 1024 * 1024;
+
+const ListAnswer = z.union([
+  z.object({ ok: z.literal(true), attachments: z.array(z.object({
+    id: z.string(), name: z.string(), size: z.number().nullable(), type: z.string(), inline: z.boolean(),
+  })) }),
+  z.object({ ok: z.literal(false), code: z.string() }),
+]);
+const FileAnswer = z.union([
+  z.object({ ok: z.literal(true), name: z.string(), type: z.string(), data: z.string() }),
+  z.object({ ok: z.literal(false), code: z.string() }),
+]);
+
+export type ImapConnection = { host: string; port: number; user: string; password: string; extId: string; timeout?: number; tls?: boolean };
+
+function attachmentProblem(code: string): Extract<AttachmentFileResult, { ok: false }>['problem'] {
+  if (code === 'too_large' || code === 'message_gone') return code;
+  return code === 'no_such_part' ? 'not_found' : PROBLEM_OF_CODE[code] ?? 'protocol';
+}
+
+/** The files of one message by its `validity:uid` (EXAMINE and BODY.PEEK only), listed on request and fetched nowhere else. */
+export async function listImapAttachments(request: ImapConnection, options: RunOptions = {}): Promise<AttachmentListResult> {
+  const { extId, ...connection } = request;
+  const got = await runReader({ ...connection, mode: 'attachments', id: extId }, options);
+  if (got.kind === 'no_program') return { ok: false, problem: 'python_missing' };
+  if (got.kind === 'timeout') return { ok: false, problem: 'timeout' };
+  const parsed = ListAnswer.safeParse(got.value);
+  if (!parsed.success) return { ok: false, problem: 'protocol' };
+  if (!parsed.data.ok) return { ok: false, problem: attachmentProblem(parsed.data.code) };
+  return {
+    ok: true,
+    attachments: parsed.data.attachments.slice(0, ATTACHMENTS_LISTED_MAX).flatMap((a) => {
+      if (!ATTACHMENT_ID.test(a.id)) return [];
+      const name = safeFileName(a.name, fallbackName(a.id, a.type));
+      // A size over the limit is shown but cannot be fetched: the page says so before anyone clicks.
+      return [{ id: a.id, name, size: a.size, type: cleanLine(a.type, 100), inline: a.inline, downloadable: a.size !== null, risky: isRiskyFile(name, a.type) }];
+    }),
+  };
+}
+
+/** One file of one message, decoded, at most ATTACHMENT_MAX bytes. Never stored; the caller hands it on and forgets it. */
+export async function fetchImapAttachment(request: ImapConnection & { part: string }, options: RunOptions = {}): Promise<AttachmentFileResult> {
+  const { extId, part, ...connection } = request;
+  if (!/^[0-9]{1,4}$/.test(part)) return { ok: false, problem: 'not_found' };
+  const got = await runReader({ ...connection, mode: 'attachment', id: extId, part }, { limitMs: 240_000, ...options, outCap: FILE_OUT_CAP });
+  if (got.kind === 'no_program') return { ok: false, problem: 'python_missing' };
+  if (got.kind === 'timeout') return { ok: false, problem: 'timeout' };
+  const parsed = FileAnswer.safeParse(got.value);
+  if (!parsed.success) return { ok: false, problem: 'protocol' };
+  if (!parsed.data.ok) return { ok: false, problem: attachmentProblem(parsed.data.code) };
+  const data = Buffer.from(parsed.data.data, 'base64');
+  // A program that changed would not be trusted on length either.
+  if (data.length > ATTACHMENT_MAX) return { ok: false, problem: 'too_large' };
+  return { ok: true, data, name: safeFileName(parsed.data.name, fallbackName(part, parsed.data.type)) };
 }

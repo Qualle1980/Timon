@@ -55,7 +55,14 @@ registerUserRoutes(app, { setupPolicy: 'free' });
 const reads: Array<[string, string, number]> = [];
 let original: import('./types.js').OriginalResult = { ok: true, text: `Hallo\n${'x'.repeat(60_000)}`, truncated: false, headers: { from: 'jo@example.org', replyTo: [], messageId: null, references: null, subject: 'S', to: ['me@example.org'] } };
 let changed = 0;
+const fileCalls: string[] = [];
+const PNG_BYTES = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+let fileAnswer: import('./attachments.js').AttachmentFileResult = { ok: true, data: PNG_BYTES, name: 'pixel.png' };
 registerMailRoutes(app, engine, {
+  attachments: {
+    list: async (account, extId) => { fileCalls.push(`list ${account} ${extId}`); return { ok: true, attachments: [{ id: '0', name: 'pixel.png', size: 70, type: 'image/png', inline: false, downloadable: true, risky: false }] }; },
+    fetch: async (account, extId, id) => { fileCalls.push(`fetch ${account} ${extId} ${id}`); return fileAnswer; },
+  },
   readOriginal: async (account, extId, max) => { reads.push([account, extId, max]); return original; },
   send: async () => { throw new Error('nothing is sent here'); }, now: () => Date.now(), changed: () => { changed += 1; },
 });
@@ -95,7 +102,7 @@ add('c', null);
 const idOf = (ext: string): number => store.listMail(admin).find((r) => r.ext_id === ext)!.id;
 const ROUTES: Array<[string, string, unknown?]> = [
   ['GET', '/api/mail'], ['GET', '/api/mail/list'], ['POST', '/api/mail/refresh', {}],
-  ['GET', `/api/mail/items/${idOf('a')}/text`], ['POST', `/api/mail/items/${idOf('a')}/done`, { done: true }],
+  ['GET', `/api/mail/items/${idOf('a')}/text`], ['GET', `/api/mail/items/${idOf('a')}/attachments`], ['GET', `/api/mail/items/${idOf('a')}/attachments/0`], ['POST', `/api/mail/items/${idOf('a')}/done`, { done: true }],
 ];
 
 test('anonymous callers, workers, the daemon token and other accounts are refused on every route', async () => {
@@ -107,6 +114,7 @@ test('anonymous callers, workers, the daemon token and other accounts are refuse
   }
   assert.equal(started.length, 0);
   assert.equal(reads.length, 0);
+  assert.deepEqual(fileCalls, [], 'no mailbox was asked for a file');
   assert.equal(store.getMail(admin, idOf('a'))!.done_at, null);
 });
 
@@ -183,4 +191,59 @@ test('"done" is kept in Timon only: no mailbox is asked, another site cannot set
   assert.equal((await call('POST', path, PERSON, { done: false })).status, 200);
   assert.equal((await call('GET', '/api/mail', PERSON)).json.important.length, 1);
   assert.deepEqual([reads.length, changed], [0, 2]);
+});
+
+async function raw(path: string, who: Who) {
+  const res = await fetch(`${base}${path}`, { headers: who });
+  return { status: res.status, headers: res.headers, body: Buffer.from(await res.arrayBuffer()) };
+}
+
+test('the person lists the files of a mail and fetches one: a download only, never shown, with every protective header', async () => {
+  fileCalls.length = 0;
+  const listed = await call('GET', `/api/mail/items/${idOf('a')}/attachments`, PERSON);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.json.attachments[0].name, 'pixel.png');
+  assert.equal(listed.json.ok, true);
+  const file = await raw(`/api/mail/items/${idOf('a')}/attachments/0`, PERSON);
+  assert.equal(file.status, 200);
+  assert.ok(file.body.equals(PNG_BYTES));
+  assert.match(file.headers.get('content-disposition')!, /^attachment; filename="pixel\.png"; filename\*=UTF-8''pixel\.png$/);
+  assert.equal(file.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(file.headers.get('cache-control'), 'no-store');
+  assert.match(file.headers.get('content-security-policy')!, /sandbox/);
+  assert.equal(file.headers.get('content-type'), 'image/png');
+  assert.deepEqual(fileCalls, ['list gmail a', 'fetch gmail a 0']);
+  // The General's token is refused on both routes by the ROUTES test above: a file never goes to a model.
+});
+
+test('whatever the mail claims, a file that is no verified picture is an anonymous download', async () => {
+  fileAnswer = { ok: true, data: Buffer.from('<html><script>alert(1)</script></html>'), name: 'page.html' };
+  const file = await raw(`/api/mail/items/${idOf('a')}/attachments/1`, PERSON);
+  assert.equal(file.headers.get('content-type'), 'application/octet-stream');
+  assert.match(file.headers.get('content-disposition')!, /^attachment;/);
+  fileAnswer = { ok: true, data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), name: 'a.png' };
+  assert.equal((await raw(`/api/mail/items/${idOf('a')}/attachments/1`, PERSON)).headers.get('content-type'), 'application/octet-stream');
+  fileAnswer = { ok: true, data: PNG_BYTES, name: 'pixel.png' };
+});
+
+test('a file that is too big, gone or without content, and bad ids, have clear answers', async () => {
+  const path = `/api/mail/items/${idOf('a')}/attachments`;
+  fileAnswer = { ok: false, problem: 'too_large' };
+  assert.equal((await call('GET', `${path}/0`, PERSON)).status, 413);
+  fileAnswer = { ok: false, problem: 'not_found' };
+  assert.equal((await call('GET', `${path}/0`, PERSON)).status, 404);
+  fileAnswer = { ok: false, problem: 'not_downloadable' };
+  assert.equal((await call('GET', `${path}/0`, PERSON)).status, 422);
+  fileAnswer = { ok: false, problem: 'timeout' };
+  const failed = await call('GET', `${path}/0`, PERSON);
+  assert.deepEqual([failed.status, failed.json.code ?? failed.json.error?.code], [502, 'mail_attachment_unreadable']);
+  fileCalls.length = 0;
+  for (const bad of ['a%20b', 'x'.repeat(601), '%3Cscript%3E', '..%2F..%2Fx']) assert.equal((await call('GET', `${path}/${bad}`, PERSON)).status, 400, bad);
+  assert.equal((await call('GET', '/api/mail/items/999999/attachments', PERSON)).status, 404);
+  assert.deepEqual(fileCalls, [], 'a bad id never reaches a mailbox');
+  setSetting('MAIL_GMAIL_ENABLED', 'false');
+  assert.equal((await call('GET', `${path}/0`, PERSON)).status, 404);
+  assert.equal((await call('GET', path, PERSON)).status, 404);
+  setSetting('MAIL_GMAIL_ENABLED', 'true');
+  fileAnswer = { ok: true, data: PNG_BYTES, name: 'pixel.png' };
 });
