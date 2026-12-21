@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import type { AddressInfo } from 'node:net';
+import { Agent, get } from 'node:http';
 import type { Server } from 'node:http';
-import { closeAll, listenAddresses, listenAll, listenHostsFor } from './listen-hosts.js';
+import { closeAll, KEEP_ALIVE_MS, listenAddresses, listenAll, listenHostsFor } from './listen-hosts.js';
 import { TimonConfigSchema } from './config/schema.js';
 
 /** Resolves with the connection error code, or `connected`. */
@@ -50,6 +51,8 @@ test('a loopback listener answers on 127.0.0.1 and ::1, and refuses the LAN (TOD
   const port = (servers[0]!.address() as AddressInfo).port;
 
   assert.equal((servers[0]!.address() as AddressInfo).address, '127.0.0.1');
+  // Node's 5 s default resets the requests that wait while the loop is busy.
+  for (const server of servers) assert.equal(server.keepAliveTimeout, KEEP_ALIVE_MS);
   assert.equal(await probe('127.0.0.1', port), 'connected');
 
   if (servers.length === 2) {
@@ -104,4 +107,21 @@ test('both bind sites pass daemon.listen.extraHosts', async () => {
   assert.ok(boot.includes('listenAll(app, listenHost, port, console.warn, extraHosts)'));
   const update = readFileSync(new URL('./data-update-boot.ts', import.meta.url), 'utf8');
   assert.ok(update.includes('cfg.daemon.listen.extraHosts'));
+});
+
+test('closing does not wait for the keep-alive of a request that was still running', async () => {
+  const servers = await listenAll((_req, res) => { setTimeout(() => res.end('ok'), 300); }, '127.0.0.1', 0, () => {});
+  const agent = new Agent({ keepAlive: true });
+  const port = (servers[0]!.address() as AddressInfo).port;
+  const answered = new Promise<void>((resolve, reject) => {
+    get({ host: '127.0.0.1', port, agent }, (res) => { res.resume(); res.on('end', resolve); }).on('error', reject);
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  const from = Date.now();
+  const cut = setTimeout(() => { for (const server of servers) server.closeAllConnections(); }, 10_000);
+  await closeAll(servers);
+  clearTimeout(cut);
+  await answered;
+  agent.destroy();
+  assert.ok(Date.now() - from < 8_000, `closing took ${Date.now() - from} ms`);
 });

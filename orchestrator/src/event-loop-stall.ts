@@ -5,22 +5,29 @@
  * small so a healthy loop stays quiet; the log is a courtesy for diagnosis,
  * never a gate.
  *
- * After the listen port is open the monitor keeps a few minutes of coverage,
- * then stops. A hard cap on lines stops a sleep/wake gap from filling the log.
+ * After the listen port is open the monitor keeps a few minutes of full
+ * coverage, then goes on with long stalls only: a page that hung ten minutes
+ * after the start left no trace (2026-12-21). Both phases cap their lines, the
+ * second one per hour, so a sleep/wake gap or a busy day cannot fill the log.
  */
 
 export interface EventLoopStallMonitor {
   /** What is running now; null once the named stretch is over. */
   mark(step: string | null): void;
-  /** Start the post-listen window (auto-stop after `listenWindowMs`). */
+  /** Start the post-listen window; after `listenWindowMs` only long stalls are logged. */
   listening(): void;
   stop(): void;
 }
 
-/** Default: keep watching a few minutes after listen, then stop. */
+/** Default: every stall for a few minutes after listen, then only the long ones. */
 export const STALL_LISTEN_WINDOW_MS = 3 * 60_000;
 /** Cap so a computer sleep does not dump hundreds of lines. */
 export const STALL_MAX_LINES = 40;
+/** After the window: what a person notices as a page that hangs. */
+export const STALL_LONG_MS = 2_000;
+/** Lines per hour after the window. */
+export const STALL_LONG_LINES_PER_HOUR = 20;
+const HOUR_MS = 3_600_000;
 
 export function startEventLoopStallLog(opts: {
   thresholdMs?: number;
@@ -30,8 +37,12 @@ export function startEventLoopStallLog(opts: {
   step?: () => string | null;
   /** How long after `listening()` to keep watching. */
   listenWindowMs?: number;
-  /** Hard cap on logged lines for the whole monitor life. */
+  /** Hard cap on logged lines until the window ends. */
   maxLines?: number;
+  /** Threshold once the window is over. */
+  longThresholdMs?: number;
+  /** Lines per hour once the window is over. */
+  longLinesPerHour?: number;
 } = {}): EventLoopStallMonitor {
   let current: string | null = null;
   // Every step marked since the last tick. A synchronous stretch marks, works and clears before the
@@ -40,8 +51,10 @@ export function startEventLoopStallLog(opts: {
   let last = Date.now();
   let lines = 0;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
-  const threshold = opts.thresholdMs ?? 250;
-  const maxLines = opts.maxLines ?? STALL_MAX_LINES;
+  let threshold = opts.thresholdMs ?? 250;
+  let maxLines = opts.maxLines ?? STALL_MAX_LINES;
+  /** Start of the running hour once the window is over; null before. */
+  let hourFrom: number | null = null;
   const listenWindowMs = opts.listenWindowMs ?? STALL_LISTEN_WINDOW_MS;
   const log = opts.log ?? ((line: string) => console.warn(line));
   const timer = setInterval(() => {
@@ -51,13 +64,13 @@ export function startEventLoopStallLog(opts: {
     const marked = [...sinceTick];
     sinceTick = new Set(current ? [current] : []);
     if (gap < threshold) return;
+    if (hourFrom !== null && now - hourFrom >= HOUR_MS) { hourFrom = now; lines = 0; }
     if (lines >= maxLines) return;
     lines += 1;
     const step = marked.slice(0, 5).join(',') || opts.step?.() || null;
     log(`[timon] event-loop stall ms=${gap}${step ? ` step=${step}` : ''}`);
     if (lines >= maxLines) {
-      log(`[timon] event-loop stall log capped at ${maxLines} lines`);
-      stop();
+      log(`[timon] event-loop stall log capped at ${maxLines} lines${hourFrom === null ? '' : ' for this hour'}`);
     }
   }, opts.intervalMs ?? 100);
   timer.unref();
@@ -80,7 +93,10 @@ export function startEventLoopStallLog(opts: {
       if (stopTimer) clearTimeout(stopTimer);
       stopTimer = setTimeout(() => {
         stopTimer = null;
-        stop();
+        threshold = opts.longThresholdMs ?? STALL_LONG_MS;
+        maxLines = opts.longLinesPerHour ?? STALL_LONG_LINES_PER_HOUR;
+        lines = 0;
+        hourFrom = Date.now();
       }, listenWindowMs);
       stopTimer.unref?.();
     },

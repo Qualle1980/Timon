@@ -550,11 +550,37 @@ function delimited(text: string): string {
 }
 
 /**
+ * What the narrator is told in the script's own language. The owner heard the first German words
+ * mispronounced (2026-12-21); English-only instructions around the script are the suspected cause.
+ */
+const SCRIPT_LANGUAGE = {
+  de: { note: 'Das Skript ist auf Deutsch. Sprich es vom ersten Wort an mit nat\u00fcrlicher deutscher Aussprache.', cue: 'Lies das Skript jetzt vor.' },
+  ar: { note: '\u0627\u0644\u0646\u0635 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629. \u0627\u0642\u0631\u0623\u0647 \u0645\u0646 \u0623\u0648\u0644 \u0643\u0644\u0645\u0629 \u0628\u0646\u0637\u0642 \u0639\u0631\u0628\u064a \u0637\u0628\u064a\u0639\u064a.', cue: '\u0627\u0642\u0631\u0623 \u0627\u0644\u0646\u0635 \u0627\u0644\u0622\u0646.' },
+} as const;
+
+const GERMAN_WORDS = new Set(['der', 'die', 'das', 'und', 'ist', 'nicht', 'ein', 'eine', 'einen', 'ich', 'du', 'wir', 'mit', 'auf', 'f\u00fcr', 'von', 'zu', 'im', 'den', 'dem', 'es', 'sind', 'noch', 'auch', 'guten', 'hallo']);
+const ENGLISH_WORDS = new Set(['the', 'and', 'is', 'not', 'a', 'an', 'i', 'you', 'we', 'with', 'on', 'for', 'of', 'to', 'in', 'it', 'are', 'this', 'that', 'hello']);
+
+/** German or Arabic when the text clearly is; null otherwise, and the narrator is told nothing about it. */
+export function scriptLanguage(text: string): keyof typeof SCRIPT_LANGUAGE | null {
+  const letters = text.match(/\p{L}/gu)?.length ?? 0;
+  const arabic = text.match(/\p{Script=Arabic}/gu)?.length ?? 0;
+  if (letters === 0) return null;
+  if (arabic > letters / 2) return 'ar';
+  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  const german = words.filter((w) => GERMAN_WORDS.has(w)).length;
+  const english = words.filter((w) => ENGLISH_WORDS.has(w)).length;
+  return german > english ? 'de' : null;
+}
+
+/**
  * The session of one read-aloud try. A: the script sits in the system instruction and the user turn
  * is only a neutral start cue. B: the script is a delimited document in the user turn.
  */
 export function readAloudPlan(voice: string | null, strategy: ReadStrategy, text: string, style?: string): { setup: object; cue: string } {
-  const narrator = narratorInstruction(style);
+  const language = scriptLanguage(text);
+  const spoken = language ? SCRIPT_LANGUAGE[language] : null;
+  const narrator = spoken ? `${narratorInstruction(style)}\n\n${spoken.note}` : narratorInstruction(style);
   const system = strategy === 'A'
     ? `${narrator}\n\nThe script is the block between the lines ${SCRIPT_OPEN} and ${SCRIPT_CLOSE}.\n${delimited(text)}`
     : `${narrator}\n\nThe user's message is the script, between the lines ${SCRIPT_OPEN} and ${SCRIPT_CLOSE}. Read what is between them.`;
@@ -568,7 +594,7 @@ export function readAloudPlan(voice: string | null, strategy: ReadStrategy, text
       systemInstruction: { parts: [{ text: system }] },
       outputAudioTranscription: {},
     },
-    cue: strategy === 'A' ? 'Begin reading the script now.' : delimited(text),
+    cue: strategy === 'A' ? spoken?.cue ?? 'Begin reading the script now.' : delimited(text),
   };
 }
 
