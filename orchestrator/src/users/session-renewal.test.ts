@@ -87,6 +87,26 @@ test('an active session is not rewritten on every request', async () => {
   assert.equal(res.headers.getSetCookie().some((c) => c.startsWith('timon_session=')), false);
 });
 
+test('a renewed session gets its cookie again from the account request (Wrong: the one answer that carried it was a server render)', async () => {
+  const me = () => fetch(`${base}/api/auth/me`, { headers: { cookie: `timon_session=${encodeURIComponent(raw)}` } });
+  const issued = (res: Response) => res.headers.getSetCookie().find((c) => c.startsWith('timon_session='));
+  const created = dbApi.getSessionByTokenHash(hash)!.created_at;
+
+  dbApi.setSessionExpiry(hash, created + SESSION_TTL_MS);
+  assert.equal(issued(await me()), undefined, 'the cookie of the login is still right');
+
+  const longer = created + SESSION_TTL_MS + 2 * DAY;
+  dbApi.setSessionExpiry(hash, longer);
+  for (let i = 0; i < 2; i++) {
+    const cookie = issued(await me());
+    assert.ok(cookie, 'the cookie is issued again');
+    assert.ok(cookie.includes(encodeURIComponent(raw)), 'the same session, not a new one');
+    const maxAge = Number(/Max-Age=(\d+)/.exec(cookie)![1]);
+    assert.ok(Math.abs(maxAge * 1000 - (longer - Date.now())) < 5000);
+  }
+  assert.equal(dbApi.getSessionByTokenHash(hash)!.expires_at, longer, 'reading the account does not extend the session');
+});
+
 test('an expired session is refused, never revived', async () => {
   dbApi.setSessionExpiry(hash, Date.now() - 1000);
   assert.equal((await probe()).status, 401);

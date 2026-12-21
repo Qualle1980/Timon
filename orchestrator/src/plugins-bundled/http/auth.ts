@@ -17,7 +17,7 @@ import { dirname } from 'node:path';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { DAEMON_TOKEN_FILE } from '../../paths.js';
 import { dbApi } from '../../db.js';
-import { hashSessionToken, readCookie, renewedExpiry, serializeSessionCookie, SESSION_COOKIE } from '../../users/session.js';
+import { hashSessionToken, readCookie, renewedExpiry, serializeSessionCookie, SESSION_COOKIE, wasRenewed } from '../../users/session.js';
 import { config } from '../../config/load.js';
 import '../../users/identity.js';
 import { freeAccountAllowed, FREE_ACCOUNT_RESTRICTED_MESSAGE } from '../../users/free-access.js';
@@ -360,10 +360,15 @@ export function createDaemonAuthMiddleware(opts: {
         };
         dbApi.touchSession(live.session.token_hash);
         const now = Date.now();
-        const expiresAt = renewedExpiry(live.session, now);
+        const renewed = renewedExpiry(live.session, now);
+        if (renewed !== null) dbApi.setSessionExpiry(live.session.token_hash, renewed);
+        // The browser's copy of the cookie dies on its own `Max-Age`: re-issue it with the new one.
+        // Once is not enough: the request that renews is often the server render of a page, which
+        // cannot hand a cookie on, and the person was signed out 7 days after login to the second
+        // (2026-12-21). So the account request of a renewed session carries it again.
+        const again = req.method === 'GET' && req.path === '/api/auth/me' && wasRenewed(live.session);
+        const expiresAt = renewed ?? (again ? live.session.expires_at : null);
         if (expiresAt !== null) {
-          dbApi.setSessionExpiry(live.session.token_hash, expiresAt);
-          // The browser's copy of the cookie dies on its own `Max-Age`: re-issue it with the new one.
           const { listen, behindTlsProxy } = config().daemon;
           res.append('Set-Cookie', serializeSessionCookie(raw, {
             maxAgeSec: Math.floor((expiresAt - now) / 1000),
