@@ -34,17 +34,38 @@ const GuardSchema = z.object({
   at: z.string().optional(),
 });
 
-/** Temp file + rename so the guard never reads a half-written contract. */
+const LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RENAME_WAITS_MS = [10, 20, 40, 80, 150, 300];
+
+function waitSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Temp file + rename so the guard never reads a half-written contract.
+ * Windows refuses the rename while anyone has the target open, and the guard reads it every 3 seconds:
+ * a refused rename is tried again for a moment before it counts as an error.
+ */
 export function writeWorkdayEndContract(
   contract: WorkdayEndContract,
   home: string = TIMON_HOME,
+  io: { rename: (from: string, to: string) => void; wait: (ms: number) => void } = { rename: renameSync, wait: waitSync },
 ): void {
   const dir = join(home, 'tmp');
   mkdirSync(dir, { recursive: true });
   const target = workdayEndContractPath(home);
   const aside = `${target}.${process.pid}.tmp`;
   writeFileSync(aside, JSON.stringify(contract));
-  renameSync(aside, target);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      io.rename(aside, target);
+      return;
+    } catch (err) {
+      const wait = RENAME_WAITS_MS[attempt];
+      if (wait === undefined || !LOCKED.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
+      io.wait(wait);
+    }
+  }
 }
 
 export function readWorkdayEndContract(home: string = TIMON_HOME): WorkdayEndContract | null {

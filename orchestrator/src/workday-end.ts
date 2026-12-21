@@ -134,6 +134,8 @@ export type WorkdayEndDeps = {
   studioUploading?: () => boolean;
   /** An open picture order at the Dot (the end-of-workday run waits for it within the missions limit) and collecting it now. */
   studioDot?: { pending: () => boolean; poll: () => Promise<void> };
+  /** Writes the guard's status file; may throw while the file is locked. */
+  writeContract?: (contract: WorkdayEndContract) => void;
   startGuardTask?: (name: string) => Promise<{ ok: boolean; detail: string }>;
   runCliUpdateTask?: (
     name: string,
@@ -255,12 +257,23 @@ function publishContract(run: WorkdayRun): void {
     updatedAt: new Date(nowMs()).toISOString(),
     deadlineAt: run.deadlineAt,
   };
-  writeWorkdayEndContract(contract);
+  (deps().writeContract ?? writeWorkdayEndContract)(contract);
+}
+
+/** A status that could not be written must not end the evening: the next heartbeat or step writes it again. */
+function publishProgress(run: WorkdayRun): void {
+  try {
+    publishContract(run);
+  } catch (err) {
+    console.error(`[workday-end] status file not written, going on: ${(err as Error).message}`);
+  }
 }
 
 function persist(run: WorkdayRun): void {
   saveWorkdayRun(run);
-  publishContract(run);
+  // A cancel that does not reach the guard would still power the PC off: that one stays an error.
+  if (run.state === 'cancelled') publishContract(run);
+  else publishProgress(run);
 }
 
 function stepById(run: WorkdayRun, id: WorkdayStepId): WorkdayStep {
@@ -869,7 +882,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
   const heartbeat = setInterval(() => {
     if (stopped(run)) return;
     const live = getWorkdayRun(run.id);
-    if (live && (live.state === 'running' || live.state === 'ready')) publishContract(live);
+    if (live && (live.state === 'running' || live.state === 'ready')) publishProgress(live);
   }, CONTRACT_HEARTBEAT_MS);
   heartbeat.unref?.();
 
@@ -1003,6 +1016,12 @@ export async function startWorkdayEnd(opts: { probe: boolean }): Promise<StartWo
     if (live && live.state === 'running') {
       live.state = 'ready';
       live.endedAt = new Date(nowMs()).toISOString();
+      for (const step of live.steps) {
+        if (step.state !== 'waiting' && step.state !== 'running') continue;
+        step.detail = step.state === 'waiting' ? 'not run: the evening run stopped early' : 'the evening run stopped early';
+        step.state = 'failed';
+        step.endedAt = live.endedAt;
+      }
       persist(live);
       armRelease(live);
     }
