@@ -77,6 +77,8 @@ Whatever the `timon` command does in a terminal, a tool of the same name does fo
 | Read the cleaned lines of your mail, never the full text (the General, read only; it cannot send, delete, move or mark mail) | `mail_list` |
 | Read the text of one mail on demand, not stored (the General, read only) | `mail_read` |
 | Write the text of a draft answer to a mail, only when you ask; it waits on the page E-mails and only you can send it (the General) | `mail_draft_reply` |
+| Look at, enter, change and delete your Google Calendar events on your word; no guests, a copy kept first (the General, when `GOOGLE_ENABLED` is on) | `calendar_list`, `calendar_create`, `calendar_update`, `calendar_delete` |
+| Find, read and change your own Google documents on your word, with a copy kept first (the General, when `GOOGLE_ENABLED` is on) | `gdoc_find`, `gdoc_read`, `gdoc_edit` |
 | Read this documentation (from a terminal: `timon docs search` and `timon docs read`) | `docs_search`, `docs_read` |
 | Post a message in the chat: a report, a comparison table, a step report during a long job | `chat_post_message` |
 | Show you an image or a video in the chat | `chat_show_media` |

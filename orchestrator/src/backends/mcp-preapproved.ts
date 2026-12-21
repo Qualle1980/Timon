@@ -157,6 +157,15 @@ export const GENERAL_PRE_APPROVED_MCP_TOOLS: readonly string[] = Object.freeze([
   // Reads one message on demand, and writes the text of a draft answer that only a person can send.
   'mcp__timon__mail_read',
   'mcp__timon__mail_draft_reply',
+  // The person's Google Calendar and Google Docs (module @timon/google, off until GOOGLE_ENABLED): the person's own words are the OK.
+  // The routes answer only the General, send no invitation, touch no event with other people on it and keep a copy before a change.
+  'mcp__timon__calendar_list',
+  'mcp__timon__calendar_create',
+  'mcp__timon__calendar_update',
+  'mcp__timon__calendar_delete',
+  'mcp__timon__gdoc_find',
+  'mcp__timon__gdoc_read',
+  'mcp__timon__gdoc_edit',
 ]);
 
 /**

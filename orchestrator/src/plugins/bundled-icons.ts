@@ -126,6 +126,9 @@ export const BUNDLED_ICONS: Readonly<Record<string, string>> = Object.freeze({
   // An envelope.
   '@timon/mail':
     '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7.5l8 6 8-6"/>',
+  // A calendar sheet with a tick.
+  '@timon/google':
+    '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3.5V7M16 3.5V7"/><path d="M9 15l2 2 4-4"/>',
   // An arrow rising out of a tray: a newer version to fetch.
   '@timon/updates':
     '<path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/>',

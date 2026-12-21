@@ -803,6 +803,14 @@
       "label": "Python-Programm zum Lesen der Post",
       "description": "Leer = python3, python oder py suchen. Der IMAP-Leser ist ein kleines Python-Programm nur mit der Standardbibliothek. Nur eine angemeldete Person kann es ändern."
     },
+    "GOOGLE_ENABLED": {
+      "label": "Google Kalender und Google Docs für den General",
+      "description": "Der General darf deine Kalendertermine ansehen, eintragen, ändern und löschen und deine eigenen Google-Dokumente finden, lesen und ändern (nie eines anlegen oder löschen, nie jemanden einladen). Braucht GOOGLE_DIR. Standardmäßig aus. Nur eine angemeldete Person kann es ändern."
+    },
+    "GOOGLE_DIR": {
+      "label": "Ordner mit der Google-Anmeldung",
+      "description": "Der Ordner mit client.json und zugang.json (die gespeicherte Google-Anmeldung). Die Dateien werden nur gelesen, wenn ein Token gebraucht wird, und nie kopiert. Nur eine angemeldete Person kann ihn ändern."
+    },
     "STUDIO_LIBRARY_DIR": {
       "label": "Studio: Ablage-Ordner für fertige Ergebnisse",
       "description": "Leer = aus. Ein Ordner von dir (er muss existieren): jedes fertige Lied wird zusätzlich nach Musik/<Name>.wav darin kopiert, nie über eine vorhandene Datei. Das Original bleibt im Studio-Ordner. Nur eine angemeldete Person kann ihn ändern."
