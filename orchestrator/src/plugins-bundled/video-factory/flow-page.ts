@@ -114,10 +114,18 @@ export const PAGE_SOURCES: Readonly<Record<string, string>> = PAGE;
 
 // ------------------------------------------------------------------ the order
 
+/** What the order says about the language of the lyrics: the saved vocal keeps its timbre, its accent follows the language. */
+const LANGUAGES = {
+  de: { voice: 'same voice and same timbre, with clear, natural, native German pronunciation and small oriental vocal ornaments only at the ends of lines', sing: 'German' },
+  en: { voice: 'same voice and same timbre, with clear, natural, native English pronunciation and small oriental vocal ornaments only at the ends of lines', sing: 'English' },
+  ar: { voice: 'same voice, same timbre and same Lebanese accent', sing: 'Lebanese Arabic' },
+} as const;
+
 /** The file `lied-auftrag.json`: exactly these keys. Messages never repeat a value. */
 export const SongOrder = z.strictObject({
   name: z.string().regex(JOB_NAME, 'name: lower case letters, digits and "-", 2 to 36 characters'),
   titel: z.string().min(1).max(80).regex(/^[^\r\n\u0000-\u001f\u007f]+$/, 'titel: one line, no control characters'),
+  sprache: z.enum(['de', 'en', 'ar'], { message: 'sprache: the language of the lyrics, "de", "en" or "ar"' }),
   text: z.string().min(20).max(4000).regex(/^[^\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]+$/, 'text: no control characters other than line breaks'),
   stil: z.string().min(10).max(600).regex(/^[^\r\n\u0000-\u001f\u007f]+$/, 'stil: one line, no control characters'),
   sekunden: z.number().int().min(45).max(300).optional(),
@@ -131,10 +139,11 @@ export const mmss = (seconds: number): string => `${Math.floor(seconds / 60)}:${
 /** The fixed order text, on ONE line (Enter sends in the composer): line breaks of the lyrics become " / ". */
 export function orderText(order: SongOrder, voice: string): string {
   const lyrics = order.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(' / ');
+  const language = LANGUAGES[order.sprache];
   return `Create exactly one new song of about ${mmss(order.sekunden ?? DEFAULT_SECONDS)} minutes with Lyria 4. Title: ${order.titel}. `
-    + `Use the attached vocal "${voice}" as the lead singer: exactly the same voice, same timbre and same Lebanese accent. `
+    + `Use the attached vocal "${voice}" as the lead singer: exactly the ${language.voice}. `
     + 'Everything else must be new: a new melody, not a remix of an earlier song. '
-    + 'Sing exactly these lyrics in Lebanese Arabic, do not change, translate or add words. '
+    + `Sing exactly these lyrics in ${language.sing}, do not change, translate or add words. `
     + 'SOUND QUALITY: voice very close to the microphone, dry, clean, always in front of the music, no hiss, no second singer, no choir. '
     + `STYLE: ${order.stil} LYRICS: ${lyrics}`;
 }

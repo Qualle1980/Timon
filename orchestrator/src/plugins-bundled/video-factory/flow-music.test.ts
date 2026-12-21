@@ -188,7 +188,7 @@ function world(knobs: Knobs = {}, options: { general?: string | null } = {}) {
     mkdirSync(folder, { recursive: true });
     const path = join(folder, file);
     writeFileSync(path, JSON.stringify({
-      name, titel: 'Ana w Ana', text: '[Verse 1]\nline one of the song\nline two of the song\n[Chorus]\nsing it again', stil: 'warm oud, soft percussion, slow tempo', sekunden: 150, ...extra,
+      name, titel: 'Ana w Ana', sprache: 'en', text: '[Verse 1]\nline one of the song\nline two of the song\n[Chorus]\nsing it again', stil: 'warm oud, soft percussion, slow tempo', sekunden: 150, ...extra,
     }));
     return path;
   };
@@ -220,7 +220,7 @@ test('happy path: the vocal is attached, exactly one order is sent, the WAV is c
   assert.equal(w.browser.log.wavClicks, 1, 'the download is clicked once');
   const song = flow.load().songs[0]!;
   assert.equal(w.browser.state.composer, '', 'the order left the composer');
-  assert.equal(song.order, orderText({ name, titel: 'Ana w Ana', text: '[Verse 1]\nline one of the song\nline two of the song\n[Chorus]\nsing it again', stil: 'warm oud, soft percussion, slow tempo', sekunden: 150 }, VOICE));
+  assert.equal(song.order, orderText({ name, titel: 'Ana w Ana', sprache: 'en', text: '[Verse 1]\nline one of the song\nline two of the song\n[Chorus]\nsing it again', stil: 'warm oud, soft percussion, slow tempo', sekunden: 150 }, VOICE));
   assert.ok(w.browser.log.typed[0] === song.order, 'the typed text is the fixed order');
   assert.ok(!/[\r\n]/.test(song.order), 'one line: Enter would send');
   const file = w.wav(name);
@@ -234,11 +234,22 @@ test('happy path: the vocal is attached, exactly one order is sent, the WAV is c
 });
 
 test('the order text is one line: line breaks of the lyrics become " / " and section tags stay', () => {
-  const t = orderText({ name: 'x1', titel: 'T', text: '[Verse]\r\nfirst line here\n\nsecond line here', stil: 'ten chars at least', sekunden: 195 }, VOICE);
+  const t = orderText({ name: 'x1', titel: 'T', sprache: 'de', text: '[Verse]\r\nfirst line here\n\nsecond line here', stil: 'ten chars at least', sekunden: 195 }, VOICE);
   assert.ok(!/[\r\n]/.test(t));
   assert.ok(t.includes('LYRICS: [Verse] / first line here / second line here'));
   assert.ok(t.includes('about 3:15 minutes with Lyria 4. Title: T.'));
   assert.ok(t.includes('attached vocal "Layan"'));
+});
+
+test('the order names the language of the lyrics: German and English never ask for Arabic, Arabic keeps its accent', () => {
+  const order = (sprache: 'de' | 'en' | 'ar') => orderText({ name: 'x1', titel: 'T', sprache, text: 'a line that is long enough', stil: 'ten chars at least' }, VOICE);
+  for (const [sprache, language] of [['de', 'German'], ['en', 'English']] as const) {
+    assert.ok(order(sprache).includes(`Sing exactly these lyrics in ${language}, do not change`));
+    assert.ok(order(sprache).includes(`native ${language} pronunciation`));
+    assert.doesNotMatch(order(sprache), /Arabic|Lebanese/);
+  }
+  assert.ok(order('ar').includes('same Lebanese accent. '));
+  assert.ok(order('ar').includes('Sing exactly these lyrics in Lebanese Arabic, do not change'));
 });
 
 test('every page script compiles and its arguments only ever travel as JSON (no raw concatenation)', () => {
@@ -432,7 +443,7 @@ test('only a lied-auftrag.json inside the studio folder is taken; unknown keys a
   assert.equal((await flow.handle('song', outside)).status, 'refused', 'outside the folder');
   assert.equal((await flow.handle('song', join(w.studio, '..', 'studio', '..', 'lied-auftrag.json'))).status, 'refused', 'with ..');
   assert.equal((await flow.handle('song', w.draft(name, {}, 'drehbuch.json'))).status, 'refused', 'another file name');
-  for (const extra of [{ extra: 1 }, { name: 'Bad Name' }, { titel: 'two\nlines' }, { titel: '' }, { text: 'too short' }, { text: 'x'.repeat(4001) }, { stil: 'short' }, { sekunden: 30 }, { sekunden: 301 }, { sekunden: 90.5 }]) {
+  for (const extra of [{ extra: 1 }, { name: 'Bad Name' }, { titel: 'two\nlines' }, { titel: '' }, { text: 'too short' }, { text: 'x'.repeat(4001) }, { stil: 'short' }, { sprache: undefined }, { sprache: 'fr' }, { sekunden: 30 }, { sekunden: 301 }, { sekunden: 90.5 }]) {
     const r = await flow.handle('song', w.draft(nameOf(), extra));
     assert.equal(r.status, 'invalid', JSON.stringify(extra).slice(0, 40));
   }
