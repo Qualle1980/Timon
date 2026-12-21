@@ -7,7 +7,7 @@ writes ONE JSON line to stdout. The password never leaves stdin: it is not an ar
 printed. The mailbox is only ever EXAMINEd (read-only) and messages are only fetched with BODY.PEEK, so nothing is
 marked as read, moved, deleted or sent. Only the first bytes of a message are fetched, so attachments are never
 downloaded; only text parts are decoded; HTML is reduced to text; nothing is loaded from the network and no link
-is opened.
+is opened. The one exception is the person's own request for the attachments of ONE message (the modes below).
 
 Answer: {"ok": true, "messages": [{"id", "from", "subject", "at", "bulk", "snippet"}]}
      or {"ok": false, "code": "..."} with code one of bad_input, connect_failed, timeout, login_refused, protocol.
@@ -19,7 +19,14 @@ Answer: {"ok": true, "text", "truncated", "headers": {"from", "reply_to", "messa
 
 With "whole": true as well it reads the text to its end for the person's own page: all text parts in their order, up to
 1000000 characters. "truncated" also says so when the message was longer than what is fetched at all.
+
+With "mode": "attachments" and "id" it lists the files of that ONE message (the same read-only rules):
+Answer: {"ok": true, "attachments": [{"id", "name", "size", "type", "inline"}]} where "id" is the place in the list.
+With "mode": "attachment", "id" and "part" (that place) it returns that one file, decoded, as base64 in "data", at most
+25 MB; a bigger one (whatever the header says: the real length counts) is {"ok": false, "code": "too_large"}.
+Nothing in an attachment is ever opened, run or interpreted here.
 """
+import base64
 import imaplib
 import json
 import re
@@ -41,6 +48,11 @@ READ_CHARS_MAX = 20000
 # The whole text for the person's page. The text comes before the attachments, so a big attachment is cut, not the text.
 WHOLE_PEEK_BYTES = 8000000
 WHOLE_CHARS_MAX = 1000000
+# A whole message for its attachments: a 25 MB file is about 35 MB as base64 lines, plus the text. A message that fills
+# this is "too large", never a cut file.
+ATTACHMENT_PEEK_BYTES = 40000000
+ATTACHMENT_MAX = 25 * 1024 * 1024
+ATTACHMENTS_LISTED_MAX = 100
 LIMIT_MAX = 100
 DAYS_MAX = 60
 DEADLINE_SECONDS = 120
@@ -327,10 +339,116 @@ def read_one(box, validity, request):
     print(json.dumps(describe_full(chunk[0][1], limit, whole), ensure_ascii=False))
 
 
+def part_bytes(part):
+    """The decoded content of one file part; for a nested message, the message itself. None when it cannot be decoded."""
+    try:
+        if part.get_content_maintype() == 'message':
+            inner = part.get_payload()
+            inner = inner[0] if isinstance(inner, list) and inner else None
+            return inner.as_bytes() if inner is not None else None
+        return part.get_payload(decode=True) or b''
+    except Exception:
+        return None
+
+
+def attachment_parts(msg):
+    """The files of a message in a fixed order (the place in this list is their id): every leaf that is not the text."""
+    leaves = []
+
+    def walk(part):
+        if part.get_content_maintype() == 'multipart':
+            for child in part.iter_parts():
+                walk(child)
+        else:
+            leaves.append(part)
+
+    walk(msg)
+    files = []
+    for part in leaves:
+        try:
+            name = part.get_filename()
+            disposition = part.get_content_disposition()
+        except Exception:
+            name, disposition = None, None
+        if part.get_content_maintype() == 'text' and disposition != 'attachment' and not name:
+            continue
+        files.append(part)
+    return files
+
+
+def attachment_info(index, part):
+    data = part_bytes(part)
+    try:
+        name = part.get_filename() or ''
+    except Exception:
+        name = ''
+    try:
+        inline = part.get_content_disposition() == 'inline' or (
+            part.get_content_disposition() is None and bool(header(part, 'Content-ID').strip()))
+    except Exception:
+        inline = False
+    return {
+        'id': str(index),
+        'name': tidy(str(name), 255),
+        'size': None if data is None else len(data),
+        'type': tidy(part.get_content_type(), 100).lower(),
+        'inline': inline,
+    }
+
+
+def whole_message(box, validity, request):
+    """The parsed message of "validity:uid" for its attachments; refuses a renumbered mailbox and a message that does not fit."""
+    try:
+        want_validity, want_uid = str(request['id']).split(':')
+        if not (want_validity.isdigit() and want_uid.isdigit()):
+            raise ValueError
+    except Exception:
+        fail('bad_input')
+    if want_validity != validity:
+        fail('message_gone')
+    status, chunk = box.uid('FETCH', want_uid, f'(BODY.PEEK[]<0.{ATTACHMENT_PEEK_BYTES}>)')
+    if status != 'OK' or not chunk or not isinstance(chunk[0], tuple):
+        fail('message_gone')
+    raw = chunk[0][1]
+    if len(raw) >= ATTACHMENT_PEEK_BYTES:
+        fail('too_large')
+    return BytesParser(policy=policy.default).parsebytes(raw)
+
+
+def list_attachments(box, validity, request):
+    msg = whole_message(box, validity, request)
+    files = attachment_parts(msg)[:ATTACHMENTS_LISTED_MAX]
+    print(json.dumps({'ok': True, 'attachments': [attachment_info(i, p) for i, p in enumerate(files)]}, ensure_ascii=False))
+
+
+def one_attachment(box, validity, request):
+    try:
+        part_text = str(request['part'])
+        if not part_text.isdigit() or len(part_text) > 4:
+            raise ValueError
+        index = int(part_text)
+    except Exception:
+        fail('bad_input')
+    msg = whole_message(box, validity, request)
+    files = attachment_parts(msg)[:ATTACHMENTS_LISTED_MAX]
+    if index >= len(files):
+        fail('no_such_part')
+    part = files[index]
+    data = part_bytes(part)
+    if data is None:
+        fail('no_such_part')
+    # The real length counts, not what a header or a list said.
+    if len(data) > ATTACHMENT_MAX:
+        fail('too_large')
+    info = attachment_info(index, part)
+    info.update({'ok': True, 'size': len(data), 'data': base64.b64encode(data).decode('ascii')})
+    print(json.dumps(info, ensure_ascii=False))
+
+
 def main():
     request, host, port, user, password, timeout, tls = parse_request()
     mode = request.get('mode', 'list')
-    if mode not in ('list', 'read'):
+    if mode not in ('list', 'read', 'attachments', 'attachment'):
         fail('bad_input')
     try:
         days = max(1, min(int(request.get('days', 14)), DAYS_MAX))
@@ -344,6 +462,12 @@ def main():
         box, validity = open_inbox(host, port, user, password, timeout, tls)
         if mode == 'read':
             read_one(box, validity, request)
+            return
+        if mode == 'attachments':
+            list_attachments(box, validity, request)
+            return
+        if mode == 'attachment':
+            one_attachment(box, validity, request)
             return
         since = time.gmtime(time.time() - days * 86400)
         date = f'{since.tm_mday:02d}-{MONTHS[since.tm_mon - 1]}-{since.tm_year}'

@@ -198,7 +198,10 @@ export function TopBar({
           {/* The bar's widget zone: the bell by default, and any widget with a
               flat form the user drops here in Edit Layout. One line, at the
               height of the controls next to it, so the band never grows and
-              the phone fold keeps its fixed height. `topbar.item` stays
+              the phone fold keeps its fixed height. On a phone the zone gives
+              way instead of pushing the menu button off the screen (it
+              scrolls sideways inside its own space), as the middle zone does.
+              `topbar.item` stays
               beside it, unchanged, for plugins that register a plain control. */}
           <WidgetZone
             zone="topbar.widget"
@@ -206,7 +209,7 @@ export function TopBar({
             orientation="horizontal"
             hideWhenEmpty
             label={t('layout.topbarWidgets')}
-            className="relative z-10 flex h-9 shrink-0 items-center gap-1"
+            className="relative z-10 flex h-9 items-center gap-1 md:shrink-0 max-md:ml-auto max-md:min-w-0 max-md:overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
           />
           <Slot name="topbar.item" />
           {/* Mobile: the hamburger takes the place of the theme toggle,
@@ -220,7 +223,7 @@ export function TopBar({
             onClick={() => setNavOpen(true)}
             aria-label={t('nav.openMenu')}
             aria-expanded={navOpen}
-            className="relative z-10 shrink-0 rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:hidden"
+            className="relative z-10 shrink-0 rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-md:-my-1.5 max-md:grid max-md:size-11 max-md:place-items-center md:hidden"
           >
             <Menu className="size-4" />
           </button>

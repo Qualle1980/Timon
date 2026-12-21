@@ -16,7 +16,11 @@ import type { FetchedMail, FetchResult } from './types.js';
 
 export const HOTMAIL_ENTRY = ['node_modules', '@softeria', 'ms-365-mcp-server', 'dist', 'index.js'] as const;
 /** The only tools this module may call on that server. */
-export const HOTMAIL_TOOLS = ['verify-login', 'list-mail-folder-messages', 'list-mail-messages', 'read-mail-text', 'get-mail-message', 'reply-mail-message'] as const;
+export const HOTMAIL_TOOLS = [
+  'verify-login', 'list-mail-folder-messages', 'list-mail-messages', 'read-mail-text', 'get-mail-message', 'reply-mail-message',
+  // The person's own request for the files of one mail (`hotmail-attachments.ts`); both are offered under `--read-only`.
+  'list-mail-attachments', 'get-mail-attachment-content',
+] as const;
 /** The server's own tool filter for the send: nothing but the login check and the one reply tool is even offered. */
 export const HOTMAIL_SEND_TOOLS = '^(verify-login|reply-mail-message)$';
 /** The arguments of the server for reading (`read`) and for the one send (`send`). The send is the only start without `--read-only`. */
@@ -59,14 +63,15 @@ const Message = z.object({
 });
 
 /** A minimal JSON-RPC session over the child's stdio (one JSON object per line). */
-export function session(child: ReturnType<typeof startChild>, deadline: number) {
+/** `cap` is the most the server may write in all: a file as base64 needs more than a mail. */
+export function session(child: ReturnType<typeof startChild>, deadline: number, cap = OUT_CAP) {
   let buffer = '';
   let total = 0;
   let next = 1;
   const waiting = new Map<number | string, { ok: (value: unknown) => void; fail: (error: Failure) => void }>();
   child.proc.stdout.on('data', (chunk: string) => {
     total += chunk.length;
-    if (total > OUT_CAP) { for (const w of waiting.values()) w.fail(new Failure('protocol')); waiting.clear(); child.stop(); return; }
+    if (total > cap) { for (const w of waiting.values()) w.fail(new Failure('protocol')); waiting.clear(); child.stop(); return; }
     buffer += chunk;
     let at: number;
     while ((at = buffer.indexOf('\n')) >= 0) {

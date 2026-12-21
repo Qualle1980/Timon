@@ -22,7 +22,7 @@ Tell the General "answer him that I can come on Tuesday". It writes a **draft**;
 - **Where it goes.** The mailbox is always the one the original arrived in. The recipient is the `Reply-To` address when it holds exactly one valid address, otherwise the sender; when the two differ, the page says so. There is no copy, no hidden copy, no attachment and no other recipient. A mail without a usable address gets no draft.
 - **Exactly the text you saw.** Send names the version of the draft on your screen. If the General or you changed it meanwhile, nothing is sent and the page asks you to read it again.
 - **Never twice.** The draft is marked *being sent* before the network is touched, so two clicks are one mail. A clear refusal (wrong password, refused address) is shown as *not sent* with the reason, and you may try again. If the connection breaks or times out after the mail was handed over, or Timon is stopped meanwhile, the page says *unclear whether it was sent*: look in the folder **Sent** of that mailbox. Timon never sends it again by itself.
-- **Kept.** Under *Answers waiting for you* stand only the ones that still need you: drafts, the ones being sent, not sent and unclear. A sent answer moves at once to the folded group *Sent answers* and stays there for a day. Drafts are deleted after 30 days like the lines.
+- **Kept.** Under *Answers waiting for you* stand only the ones that still need you: drafts, the ones being sent, not sent and unclear. A sent answer moves at once to the folded group *Sent answers* and stays there for seven days. Drafts are deleted after 30 days like the lines.
 
 The switches, all **off** by default and separate from the reading switches (only a signed-in person can change them): `MAIL_GMAIL_SEND_ENABLED`, `MAIL_HOTMAIL_SEND_ENABLED`, `MAIL_CONTACT_SEND_ENABLED`. With a switch off you can still read, change and discard drafts; **Send** says what is missing.
 
@@ -32,19 +32,29 @@ The switches, all **off** by default and separate from the reading switches (onl
 
 ## What is kept
 
-For each message Timon keeps one line: sender, subject, time, mailbox and at most 500 characters of the start of the text, with HTML removed. Nothing is loaded from the network, no attachment is read and no link is opened. The whole text is never kept, not even after you opened the mail. With each line Timon remembers its group, the date the mail names and whether you ticked it off. Lines older than 30 days are deleted.
+For each message Timon keeps one line: sender, subject, time, mailbox and at most 500 characters of the start of the text, with HTML removed. Nothing is loaded from the network, no attachment is read while Timon looks, and no link is opened. The whole text is never kept, not even after you opened the mail. With each line Timon remembers its group, the date the mail names and whether you ticked it off. Lines older than 30 days are deleted.
 
 ## Reading a whole mail
 
 Click a line in any group, or press Enter on it. The text is fetched from the mailbox for that moment, with the sender's address, the recipient and the date, and it is neither stored nor logged. The mailbox does not mark the mail as read: IMAP is opened with `EXAMINE` and read with `BODY.PEEK`, Hotmail through the server's read-only tools.
 
-You see plain text. No picture is loaded, no HTML is shown and no link can be clicked; attachments are not opened. Up to 1,000,000 characters are shown; if a mail is even longer, the page says that the text was cut. When the mailbox cannot be reached, the page says why and offers to try again. When the mail is no longer in the inbox, it says so and shows the start that Timon kept.
+You see plain text. No picture is loaded, no HTML is shown and no link can be clicked; attachments are not opened (see [Attachments](#attachments)). Up to 1,000,000 characters are shown; if a mail is even longer, the page says that the text was cut. When the mailbox cannot be reached, the page says why and offers to try again. When the mail is no longer in the inbox, it says so and shows the start that Timon kept.
+
+## Attachments
+
+When you open a mail, the page lists its attachments with name, size and type, below the text. Timon asks the mailbox for the list when you open the mail and for a file only when you click **Save** (or **Preview**). Nothing is stored, nothing is run, and attachments never reach the General or any agent: the two routes answer only you, signed in. IMAP is read with `EXAMINE` and `BODY.PEEK`, Hotmail through the server's read-only tools `list-mail-attachments` and `get-mail-attachment-content`; no mailbox is changed.
+
+- **Always a download.** A file is handed to your browser or the desktop app as a download (`Content-Disposition: attachment`, `nosniff`, no caching), with a cleaned-up name: no folder part, no control or direction characters, no reserved Windows name. The type the mail claims is not trusted.
+- **Preview** only for small pictures (PNG, JPEG, GIF, WebP, up to 8 MB) whose first bytes really are such a picture. SVG, web pages and PDF are never shown in the page, only saved.
+- **A warning first** for kinds of file that can do harm when opened (programs, scripts, installers, shortcuts, macro-enabled Office files, web pages), by the last ending of the name, and for every attachment of a mail marked as a security warning. Nothing is ever run by Timon.
+- **At most 25 MB** per file, counted by the real length, whatever the mail says. Bigger files, and attachments that have no file to fetch (a link to a cloud file, an attached message in Hotmail), are listed with a note. Two files are fetched at a time at most.
+- **Pictures inside the mail** are listed too, marked as inside the mail; they are never loaded into the text.
 
 ## Groups
 
 **Important** holds only what concerns you: real people writing to you, appointments, money, authorities, and answers to your own applications. Everything else is folded into groups with their numbers; empty groups are left out: *Ordinary*, *GitHub*, *Job offers*, *Flats and houses on offer*, *Dot*, *Sign-in notices*, *Newsletters and advertising*, *Over*, *Not rated yet*, *Sent answers* and *Done*. GitHub (`github.com`) and the Dot (`dotmail.com`) are told by the sender's address.
 
-- **Security** stands at the very top in red: a password or recovery way that was changed, an unknown or suspicious sign-in, a locked account, a leaked secret, also from GitHub. Fixed rules in German and English look for these in every mail, so a warning shows before any rating, and neither an unsubscribe link nor the model can hide it. The model may add a warning the rules missed. In doubt a mail counts as a warning, so now and then a harmless one stands there. Such mails are often forged: open the website of the provider yourself, not through a link in the mail.
+- **Security** stands at the very top in red: a password or recovery way that was changed, an unknown or suspicious sign-in, a locked account, a leaked secret, also from GitHub. Fixed rules in German and English look for these in every mail, so a warning shows before any rating, and neither an unsubscribe link nor the model can hide it. The model may add a warning the rules missed. In doubt a mail counts as a warning, so now and then a harmless one stands there. Such mails are often forged: open the website of the provider yourself, not through a link in the mail. This warning stands on the closed line as well as in the opened mail.
 - **Today** appears only on the day of the appointment or deadline that the mail names, in the time zone of the computer Timon runs on. It is worked out whenever the page is shown. An appointment that has passed moves to *Over*; a payment or deadline you missed stays important as **Overdue**. A mail without a date is only **Important**.
 - **Done** takes a mail out of the important ones at once. It goes to the group *Done*, where you can take it back. Only Timon remembers this: nothing in your mailbox is moved, deleted or marked as read. A new mail in the same conversation appears as usual.
 

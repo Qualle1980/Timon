@@ -84,6 +84,34 @@ export type FullMail =
   | { ok: true; id: number; from: string; to: string[]; at: number; subject: string; text: string; truncated: boolean }
   | { ok: false; problem: string };
 
+/** One file of a mail as the daemon lists it (`orchestrator/src/plugins-bundled/mail/attachments.ts`). The name is already safe to show and save. */
+export type MailAttachment = {
+  id: string;
+  name: string;
+  size: number | null;
+  type: string;
+  inline: boolean;
+  downloadable: boolean;
+  risky: boolean;
+};
+
+export type AttachmentList =
+  | { ok: true; attachments: MailAttachment[] }
+  | { ok: false; problem: string };
+
+/** The daemon refuses a bigger file; the page says so before anyone clicks. */
+export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+/** A picture is shown in the page only up to this size; a bigger one is only saved. */
+export const PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
+/** The picture types the page may show (the daemon checks the first bytes too). Never SVG, never HTML. */
+export const PREVIEW_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+
+export const canPreview = (file: MailAttachment): boolean =>
+  file.downloadable && !file.risky && (PREVIEW_TYPES as readonly string[]).includes(file.type.toLowerCase())
+  && (file.size === null || file.size <= PREVIEW_MAX_BYTES);
+
+export const tooLarge = (file: MailAttachment): boolean => file.size !== null && file.size > ATTACHMENT_MAX_BYTES;
+
 /** Problems the person can fix themselves: shown as a notice and not as a failure. */
 export function stateTone(state: string): 'ok' | 'quiet' | 'problem' {
   if (state === 'ok') return 'ok';

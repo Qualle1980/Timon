@@ -2,7 +2,7 @@
 import '@/lib/i18n-test-locales';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { allOff, badgeText, dueText, REST_KINDS, stateTone, unratedNotice, withDone, withDraft, type DraftItem, type MailGroup, type MailItem, type MailReply, type RestKind } from './mail.js';
+import { allOff, ATTACHMENT_MAX_BYTES, badgeText, canPreview, dueText, REST_KINDS, stateTone, tooLarge, unratedNotice, withDone, withDraft, type DraftItem, type MailAttachment, type MailGroup, type MailItem, type MailReply, type RestKind } from './mail.js';
 import { structuredLine } from './briefing-lines.js';
 
 const rest = (over: Partial<Record<RestKind, MailGroup>> = {}): MailReply['rest'] =>
@@ -100,4 +100,28 @@ test('the sent line adds no period of its own, so a relative time ending in one 
     const json = JSON.parse(readFileSync(new URL(`../locales/${lang}/mail.json`, import.meta.url), 'utf8')) as { mailPage: { drafts: { sentAt: string } } };
     assert.ok(!json.mailPage.drafts.sentAt.endsWith('.'), lang);
   }
+});
+
+const file = (over: Partial<MailAttachment> = {}): MailAttachment =>
+  ({ id: '0', name: 'a.png', size: 1000, type: 'image/png', inline: false, downloadable: true, risky: false, ...over });
+
+test('only a small raster picture is previewed; SVG, web pages, risky and big files are only saved', () => {
+  assert.equal(canPreview(file()), true);
+  assert.equal(canPreview(file({ type: 'IMAGE/JPEG' })), true);
+  assert.equal(canPreview(file({ type: 'image/svg+xml', name: 'a.svg', risky: true })), false);
+  assert.equal(canPreview(file({ type: 'text/html' })), false);
+  assert.equal(canPreview(file({ type: 'application/pdf' })), false);
+  assert.equal(canPreview(file({ downloadable: false })), false);
+  assert.equal(canPreview(file({ size: 9 * 1024 * 1024 })), false);
+  assert.equal(tooLarge(file({ size: ATTACHMENT_MAX_BYTES + 1 })), true);
+  assert.equal(tooLarge(file({ size: ATTACHMENT_MAX_BYTES })), false);
+  assert.equal(tooLarge(file({ size: null })), false);
+});
+
+test('the attachment words exist in both languages with the same placeholders', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (lang: string) => (JSON.parse(readFileSync(new URL(`../locales/${lang}/mail.json`, import.meta.url), 'utf8')) as { mailPage: { attachments: Record<string, string> } }).mailPage.attachments;
+  const [en, de] = [read('en'), read('de')];
+  assert.deepEqual(Object.keys(de).sort(), Object.keys(en).sort());
+  for (const key of Object.keys(en)) assert.deepEqual(en[key]!.match(/\{\w+\}/g)?.sort(), de[key]!.match(/\{\w+\}/g)?.sort(), key);
 });

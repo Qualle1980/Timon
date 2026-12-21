@@ -5,19 +5,20 @@
  * numbers, and the state of each mailbox. A click on a line opens the whole mail, fetched from the mailbox for that view.
  * Nothing here deletes, moves or marks mail; "done" is remembered in Timon only. An answer is sent only by the Send
  * button, with the version of the text that is on the screen. Senders, subjects, texts and drafts are foreign or
- * model-written and are only ever painted as text: no HTML, no picture, no link.
+ * model-written and are only ever painted as text: no HTML, no picture, no link. The one exception is a small picture
+ * the person asks to see from the attachments; a file is otherwise only saved, never opened.
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Download, Image as ImageIcon, Paperclip } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { responseErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
-import { formatDateTime, formatRelativeTime } from '@/lib/intl';
+import { formatBytes, formatDateTime, formatRelativeTime } from '@/lib/intl';
 import {
-  allOff, badgeText, dueText, REST_KINDS, stateText, stateTone, unratedNotice, withDone, withDraft,
-  type DraftItem, type FullMail, type MailAccountView, type MailBadge, type MailItem, type MailReply, type RestKind,
+  allOff, badgeText, canPreview, dueText, PREVIEW_TYPES, REST_KINDS, stateText, stateTone, tooLarge, unratedNotice, withDone, withDraft,
+  type AttachmentList, type DraftItem, type FullMail, type MailAccountView, type MailBadge, type MailAttachment, type MailItem, type MailReply, type RestKind,
 } from '@/lib/mail';
 import { cn } from '@/lib/utils';
 
@@ -71,7 +72,6 @@ function FullText({ mail }: { mail: MailItem }) {
   const to = full !== null && full !== 'unreachable' && full.ok ? full.to : [];
   return (
     <div className="flex flex-col gap-3 px-4 pb-4 pt-1">
-      {mail.badge === 'security' ? <p className="rounded-lg bg-red-500/15 px-3 py-2 text-[13px] font-medium">{t('mailPage.full.security')}</p> : null}
       <div className="flex flex-col gap-0.5 break-words text-[12px] text-muted-foreground">
         <span>{t('mailPage.full.from', { from: from || t('mailPage.noSender') })}</span>
         {to.length > 0 ? <span>{t('mailPage.full.to', { to: to.join(', ') })}</span> : null}
@@ -81,6 +81,140 @@ function FullText({ mail }: { mail: MailItem }) {
       <div aria-live="polite" aria-busy={full === null} className="flex flex-col gap-3">
         <FullBody mail={mail} full={full} onRetry={() => setAttempt((n) => n + 1)} />
       </div>
+      <Attachments mail={mail} />
+    </div>
+  );
+}
+
+type FileState = { phase: 'idle' | 'confirm' | 'busy'; error: string | null; preview: string | 'none' | null };
+
+/** One file. Saving fetches it from the mailbox for this click only; nothing is opened or run, and a risky kind asks first. */
+function AttachmentRow({ mail, file }: { mail: MailItem; file: MailAttachment }) {
+  const [state, setState] = useState<FileState>({ phase: 'idle', error: null, preview: null });
+  const url = `/api/ui/mail/items/${mail.id}/attachments/${encodeURIComponent(file.id)}`;
+  const warning = file.risky ? t('mailPage.attachments.warnRisky', { name: file.name }) : mail.badge === 'security' ? t('mailPage.attachments.warnSecurity') : null;
+  const previewUrl = state.preview !== null && state.preview !== 'none' ? state.preview : null;
+  // A picture's object URL is only a handle on bytes held by this page: let it go when the picture or the mail is closed.
+  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+
+  const fetchBlob = async (): Promise<{ blob: Blob; type: string } | string> => {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return await responseErrorMessage(res);
+      return { blob: await res.blob(), type: (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() };
+    } catch {
+      return t('mailPage.unreachable');
+    }
+  };
+
+  const save = async () => {
+    setState((s) => ({ ...s, phase: 'busy', error: null }));
+    const got = await fetchBlob();
+    if (typeof got === 'string') { setState((s) => ({ ...s, phase: 'idle', error: got })); return; }
+    // The browser or the desktop app's own save step takes it from here; the link is gone a moment later.
+    const link = document.createElement('a');
+    const href = URL.createObjectURL(got.blob);
+    link.href = href;
+    link.download = file.name;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+    setState((s) => ({ ...s, phase: 'idle' }));
+  };
+
+  const showPreview = async () => {
+    setState((s) => ({ ...s, phase: 'busy', error: null }));
+    const got = await fetchBlob();
+    if (typeof got === 'string') { setState((s) => ({ ...s, phase: 'idle', error: got })); return; }
+    // The daemon gives a picture type only for bytes it recognised; anything else is saved, never shown.
+    const ok = (PREVIEW_TYPES as readonly string[]).includes(got.type);
+    setState((s) => ({ ...s, phase: 'idle', preview: ok ? URL.createObjectURL(got.blob) : 'none' }));
+  };
+
+  const busy = state.phase === 'busy';
+  return (
+    <li className="flex flex-col gap-2 rounded-lg bg-background px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-medium [overflow-wrap:anywhere]">{file.name}</p>
+          <p className="text-[12px] text-muted-foreground">
+            {[file.type || null, file.size === null ? t('mailPage.attachments.unknownSize') : formatBytes(file.size), file.inline ? t('mailPage.attachments.inline') : null]
+              .filter(Boolean).join(' \u00b7 ')}
+          </p>
+        </div>
+        {file.downloadable && !tooLarge(file) ? (
+          <div className="flex flex-wrap gap-2">
+            {canPreview(file) && !previewUrl ? (
+              <Button size="sm" variant="secondary" className="max-sm:min-h-11" disabled={busy} aria-label={t('mailPage.attachments.previewFile', { name: file.name })} onClick={() => { void showPreview(); }}>
+                <ImageIcon aria-hidden className="size-4" />{t('mailPage.attachments.preview')}
+              </Button>
+            ) : null}
+            <Button
+              size="sm" variant="secondary" className="max-sm:min-h-11" disabled={busy || state.phase === 'confirm'} aria-label={t('mailPage.attachments.saveFile', { name: file.name })}
+              onClick={() => { if (warning) setState((s) => ({ ...s, phase: 'confirm' })); else void save(); }}
+            >
+              <Download aria-hidden className="size-4" />{busy ? t('mailPage.attachments.saving') : t('mailPage.attachments.save')}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      {!file.downloadable ? <p className="text-[12px] text-muted-foreground">{t('mailPage.attachments.noContent')}</p> : null}
+      {file.downloadable && tooLarge(file) ? <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-[12px]">{t('mailPage.attachments.tooLarge')}</p> : null}
+      {state.phase === 'confirm' && warning ? (
+        <div role="alert" className="flex flex-col items-start gap-2 rounded-lg bg-red-500/15 px-3 py-2">
+          <p className="text-[13px] font-medium [overflow-wrap:anywhere]">{warning}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" className="max-sm:min-h-11" onClick={() => { void save(); }}>{t('mailPage.attachments.confirm')}</Button>
+            <Button size="sm" variant="ghost" className="max-sm:min-h-11" onClick={() => setState((s) => ({ ...s, phase: 'idle' }))}>{t('mailPage.attachments.cancel')}</Button>
+          </div>
+        </div>
+      ) : null}
+      {state.error ? <p role="status" className="rounded-lg bg-amber-500/15 px-3 py-2 text-[12px] [overflow-wrap:anywhere]">{state.error}</p> : null}
+      {state.preview === 'none' ? <p role="status" className="rounded-lg bg-muted px-3 py-2 text-[12px]">{t('mailPage.attachments.previewNone')}</p> : null}
+      {previewUrl ? (
+        <div className="flex flex-col items-start gap-2">
+          {/* eslint-disable-next-line @next/next/no-img-element -- bytes the person asked for, held in this page only */}
+          <img src={previewUrl} alt={file.name} className="max-h-80 max-w-full rounded-lg bg-muted object-contain" />
+          <Button size="sm" variant="ghost" className="max-sm:min-h-11" onClick={() => setState((s) => ({ ...s, preview: null }))}>{t('mailPage.attachments.previewClose')}</Button>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** The files of the open mail, asked for when the mail is opened and forgotten when it is closed. */
+function Attachments({ mail }: { mail: MailItem }) {
+  const [list, setList] = useState<AttachmentList | 'unreachable' | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const stop = new AbortController();
+    setList(null);
+    fetch(`/api/ui/mail/items/${mail.id}/attachments`, { cache: 'no-store', signal: stop.signal })
+      .then(async (res): Promise<AttachmentList | 'unreachable'> => (res.ok ? ((await res.json()) as AttachmentList) : res.status === 404 ? { ok: false, problem: 'message_gone' } : 'unreachable'))
+      .catch((): 'unreachable' => 'unreachable')
+      .then((answer) => { if (!stop.signal.aborted) setList(answer); });
+    return () => stop.abort();
+  }, [mail.id, attempt]);
+
+  if (list === null) return <p aria-live="polite" className="text-[12px] text-muted-foreground">{t('mailPage.attachments.loading')}</p>;
+  if (list !== 'unreachable' && list.ok) {
+    if (list.attachments.length === 0) return null;
+    return (
+      <section aria-label={t('mailPage.attachments.title', { count: list.attachments.length })} className="flex flex-col gap-2">
+        <h3 className="flex items-center gap-1.5 text-[13px] font-semibold"><Paperclip aria-hidden className="size-4" />{t('mailPage.attachments.title', { count: list.attachments.length })}</h3>
+        <ul className="flex flex-col gap-2">{list.attachments.map((file) => <AttachmentRow key={file.id} mail={mail} file={file} />)}</ul>
+      </section>
+    );
+  }
+  // A mail that is gone already says so above; the text is the place for that.
+  if (list !== 'unreachable' && list.problem === 'message_gone') return null;
+  const reason = list === 'unreachable' ? t('mailPage.unreachable') : list.problem === 'too_large' ? t('mailPage.attachments.mailTooLarge') : t(`mailPage.state.${list.problem}`, { when: '', count: 0 });
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-[13px]">{t('mailPage.attachments.failed')} {reason}</p>
+      <Button size="sm" className="max-sm:min-h-11" variant="secondary" onClick={() => setAttempt((n) => n + 1)}>{t('mailPage.full.retry')}</Button>
     </div>
   );
 }
@@ -144,6 +278,7 @@ function Line({ mail, onDone }: { mail: MailItem; onDone: SetDone }) {
           <ChevronDown aria-hidden className={cn('mt-0.5 size-4 flex-none text-muted-foreground transition-transform', open && 'rotate-180')} />
         </span>
         {mail.summary ? <span className="text-[13px] [overflow-wrap:anywhere]">{mail.summary}</span> : null}
+        {mail.badge === 'security' ? <span className="block rounded-lg bg-red-500/15 px-3 py-2 text-[13px] font-medium">{t('mailPage.full.security')}</span> : null}
         {important && mail.needsReply ? <span className="text-[12px] font-medium text-primary">{t('mailPage.needsReply')}</span> : null}
         {!open && !mail.summary && mail.snippet ? <span className="line-clamp-2 text-[12px] text-muted-foreground [overflow-wrap:anywhere]">{mail.snippet}</span> : null}
       </button>

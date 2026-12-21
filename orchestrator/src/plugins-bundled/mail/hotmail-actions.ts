@@ -28,25 +28,29 @@ export type ServerOptions = {
   command?: string;
   args?: string[];
   onStart?: (pid: number) => void;
+  /** Extra variables for the server (a file download turns on its blob output); nothing of Timon's own is ever passed. */
+  env?: Record<string, string>;
+  /** The most the server may write, for a call that brings a file. */
+  outCap?: number;
 };
 
-type Tools = z.infer<typeof ToolList>['tools'];
-type Rpc = ReturnType<typeof session>;
+export type Tools = z.infer<typeof ToolList>['tools'];
+export type Rpc = ReturnType<typeof session>;
 
 /** Runs `work` against a started server. `work` may throw a `Failure`; the child is always ended. */
-async function withServer<T>(
+export async function withServer<T>(
   options: ServerOptions, purpose: 'read' | 'send', work: (rpc: Rpc, tools: Tools) => Promise<T>,
 ): Promise<{ ok: true; value: T } | { ok: false; problem: AccountProblem }> {
   const entry = join(options.dir, ...HOTMAIL_ENTRY);
   const command = options.command ?? process.execPath;
   if (!options.command && !existsSync(entry)) return { ok: false, problem: 'server_missing' };
   const deadline = Date.now() + (options.limitMs ?? 90_000);
-  const child = startChild(command, options.args ?? hotmailArgs(entry, purpose), { cwd: options.dir, env: minimalEnv({ MS365_MCP_TENANT_ID: 'consumers' }) });
+  const child = startChild(command, options.args ?? hotmailArgs(entry, purpose), { cwd: options.dir, env: minimalEnv({ MS365_MCP_TENANT_ID: 'consumers', ...options.env }) });
   if (child.proc.pid) options.onStart?.(child.proc.pid);
   const hard = setTimeout(() => child.stop(), Math.max(1, deadline - Date.now()) + 2_000);
   hard.unref();
   try {
-    const rpc = session(child, deadline);
+    const rpc = session(child, deadline, options.outCap);
     await rpc.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'timon-mail', version: '1' } });
     rpc.notify('notifications/initialized');
     const listed = ToolList.safeParse(await rpc.request('tools/list', {}));
@@ -59,17 +63,17 @@ async function withServer<T>(
   }
 }
 
-const hasProps = (tools: Tools, name: string, ...props: string[]): boolean => {
+export const hasProps = (tools: Tools, name: string, ...props: string[]): boolean => {
   const found = tools.find((t) => t.name === name)?.inputSchema?.properties ?? {};
   return props.every((p) => p in found);
 };
 
-async function call(rpc: Rpc, name: string, args: unknown): Promise<{ text: string; isError: boolean }> {
+export async function call(rpc: Rpc, name: string, args: unknown): Promise<{ text: string; isError: boolean }> {
   return textOf(await rpc.request('tools/call', { name, arguments: args }));
 }
 
 /** Not signed in is the person's step; a failed Graph call is a connection state. */
-async function checkLogin(rpc: Rpc): Promise<AccountProblem | null> {
+export async function checkLogin(rpc: Rpc): Promise<AccountProblem | null> {
   const status = Login.safeParse(safeJson((await call(rpc, 'verify-login', {})).text));
   if (!status.success) return 'protocol';
   if (status.data.success) return null;
