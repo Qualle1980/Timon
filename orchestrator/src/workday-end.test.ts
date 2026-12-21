@@ -5,7 +5,9 @@
  *
  * `npm test -- src/workday-end.test.ts`
  */
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, renameSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
@@ -39,6 +41,7 @@ const {
   STEP_LIMIT_MS,
   RUN_LIMIT_MS,
 } = await import('./workday-end.js');
+const { writeWorkdayEndContract } = await import('./workday-end-contract.js');
 const { runScheduledTaskAndWait } = await import('./workday-end-tasks.js');
 const { db, dbApi } = await import('./db.js');
 const { BACKUP_ROUTINE_ID, enableBackupRoutine } = await import('./routines.js');
@@ -1314,4 +1317,84 @@ test('unsaved step: a hang is cut by the time limit, and the reader is told to s
   assert.equal(STEP_LIMIT_MS.unsaved, 5 * 60_000);
   cancelWorkdayEnd();
   await flush();
+});
+
+function lockedError(): NodeJS.ErrnoException {
+  return Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+}
+
+const sampleContract = {
+  runId: 'locked', state: 'running' as const, probe: false, step: null,
+  updatedAt: new Date(0).toISOString(), deadlineAt: new Date(0).toISOString(),
+};
+
+test('locked status file: the rename is tried again, another error or a lasting lock is thrown', () => {
+  let calls = 0;
+  const waits: number[] = [];
+  const wait = (ms: number): void => { waits.push(ms); };
+  writeWorkdayEndContract(sampleContract, process.env.TIMON_HOME, {
+    rename: (from, to) => { calls += 1; if (calls < 4) throw lockedError(); renameSync(from, to); }, wait,
+  });
+  assert.equal(calls, 4);
+  assert.equal(waits.length, 3);
+  assert.equal(JSON.parse(readFileSync(workdayEndContractPath(), 'utf8')).runId, 'locked');
+
+  calls = 0;
+  const lasting = { rename: () => { calls += 1; throw lockedError(); }, wait };
+  assert.throws(() => writeWorkdayEndContract(sampleContract, process.env.TIMON_HOME, lasting), /EPERM/);
+  assert.ok(calls > 1);
+
+  calls = 0;
+  const other = { rename: () => { calls += 1; throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }, wait };
+  assert.throws(() => writeWorkdayEndContract(sampleContract, process.env.TIMON_HOME, other), /ENOSPC/);
+  assert.equal(calls, 1);
+});
+
+test('a status file really held open by another process does not lose the status', { skip: process.platform !== 'win32' }, async () => {
+  writeWorkdayEndContract(sampleContract);
+  const holder = spawn(process.execPath, ['-e', `
+    const fs = require('fs'); const fd = fs.openSync(process.argv[1], 'r'); console.log('open');
+    setTimeout(() => fs.closeSync(fd), 150);`, workdayEndContractPath()]);
+  await once(holder.stdout, 'data');
+  assert.throws(() => renameProbe(), /EPERM|EBUSY|EACCES/, 'the file is locked right now');
+  writeWorkdayEndContract({ ...sampleContract, runId: 'after-lock' });
+  assert.equal(JSON.parse(readFileSync(workdayEndContractPath(), 'utf8')).runId, 'after-lock');
+  if (holder.exitCode === null) await once(holder, 'exit');
+});
+
+function renameProbe(): void {
+  const aside = `${workdayEndContractPath()}.probe`;
+  writeFileSync(aside, '{}');
+  renameSync(aside, workdayEndContractPath());
+}
+
+test('a status that cannot be written does not end the evening: every step runs, the backup too', async () => {
+  let writes = 0;
+  withDeps({ writeContract: () => { writes += 1; if (writes > 1) throw lockedError(); } });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.ok(writes > 2);
+  assert.equal(latestWorkdayRun()!.steps.find((s) => s.id === 'backup')!.state, 'done');
+  assert.equal(latestWorkdayRun()!.steps.some((s) => s.state === 'waiting'), false);
+});
+
+test('a run that breaks reports the steps it never reached as failed', async () => {
+  withDeps({ listRunningMissions: () => { throw new Error('boom'); } });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  const backup = latestWorkdayRun()!.steps.find((s) => s.id === 'backup')!;
+  assert.equal(backup.state, 'failed');
+  assert.match(backup.detail, /not run/);
+});
+
+test('a cancel that does not reach the guard stays an error', async () => {
+  let locked = false;
+  withDeps({
+    listRunningMissions: () => [{ id: 'busy' }],
+    missionNeedsWait: () => true,
+    writeContract: () => { if (locked) throw lockedError(); },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  locked = true;
+  assert.throws(() => cancelWorkdayEnd(), /EPERM/);
 });
