@@ -17,12 +17,12 @@ Only a signed-in person can change these settings. The IMAP reader is a small Py
 
 ## Answering a mail
 
-Tell the General "answer him that I can come on Tuesday". It writes a **draft**; it cannot send. The draft waits at the top of the page **E-mails** with the mailbox it leaves from, the recipient, the subject, the whole text and a line of the original. You press **Send**, **Change** or **Discard**. Only you, signed in, can send: no model, agent or daemon token can.
+Tell the General "answer him that I can come on Tuesday". It writes a **draft**; it cannot send. The draft waits on the page **E-mails**, below the important mails, with the mailbox it leaves from, the recipient, the subject, the whole text and a line of the original. You press **Send**, **Change** or **Discard**. Only you, signed in, can send: no model, agent or daemon token can.
 
 - **Where it goes.** The mailbox is always the one the original arrived in. The recipient is the `Reply-To` address when it holds exactly one valid address, otherwise the sender; when the two differ, the page says so. There is no copy, no hidden copy, no attachment and no other recipient. A mail without a usable address gets no draft.
 - **Exactly the text you saw.** Send names the version of the draft on your screen. If the General or you changed it meanwhile, nothing is sent and the page asks you to read it again.
 - **Never twice.** The draft is marked *being sent* before the network is touched, so two clicks are one mail. A clear refusal (wrong password, refused address) is shown as *not sent* with the reason, and you may try again. If the connection breaks or times out after the mail was handed over, or Timon is stopped meanwhile, the page says *unclear whether it was sent*: look in the folder **Sent** of that mailbox. Timon never sends it again by itself.
-- **Kept.** A sent draft stays on the page for a day. Drafts are deleted after 30 days like the lines.
+- **Kept.** Under *Answers waiting for you* stand only the ones that still need you: drafts, the ones being sent, not sent and unclear. A sent answer moves at once to the folded group *Sent answers* and stays there for a day. Drafts are deleted after 30 days like the lines.
 
 The switches, all **off** by default and separate from the reading switches (only a signed-in person can change them): `MAIL_GMAIL_SEND_ENABLED`, `MAIL_HOTMAIL_SEND_ENABLED`, `MAIL_CONTACT_SEND_ENABLED`. With a switch off you can still read, change and discard drafts; **Send** says what is missing.
 
@@ -32,11 +32,27 @@ The switches, all **off** by default and separate from the reading switches (onl
 
 ## What is kept
 
-For each message Timon keeps one line: sender, subject, time, mailbox and at most 500 characters of the start of the text, with HTML removed. Nothing is loaded from the network, no attachment is read and no link is opened. There is no full text. Lines older than 30 days are deleted.
+For each message Timon keeps one line: sender, subject, time, mailbox and at most 500 characters of the start of the text, with HTML removed. Nothing is loaded from the network, no attachment is read and no link is opened. The whole text is never kept, not even after you opened the mail. With each line Timon remembers its group, the date the mail names and whether you ticked it off. Lines older than 30 days are deleted.
+
+## Reading a whole mail
+
+Click a line in any group, or press Enter on it. The text is fetched from the mailbox for that moment, with the sender's address, the recipient and the date, and it is neither stored nor logged. The mailbox does not mark the mail as read: IMAP is opened with `EXAMINE` and read with `BODY.PEEK`, Hotmail through the server's read-only tools.
+
+You see plain text. No picture is loaded, no HTML is shown and no link can be clicked; attachments are not opened. Up to 1,000,000 characters are shown; if a mail is even longer, the page says that the text was cut. When the mailbox cannot be reached, the page says why and offers to try again. When the mail is no longer in the inbox, it says so and shows the start that Timon kept.
+
+## Groups
+
+**Important** holds only what concerns you: real people writing to you, appointments, money, authorities, and answers to your own applications. Everything else is folded into groups with their numbers; empty groups are left out: *Ordinary*, *GitHub*, *Job offers*, *Flats and houses on offer*, *Dot*, *Sign-in notices*, *Newsletters and advertising*, *Over*, *Not rated yet*, *Sent answers* and *Done*. GitHub (`github.com`) and the Dot (`dotmail.com`) are told by the sender's address.
+
+- **Security** stands at the very top in red: a password or recovery way that was changed, an unknown or suspicious sign-in, a locked account, a leaked secret, also from GitHub. Fixed rules in German and English look for these in every mail, so a warning shows before any rating, and neither an unsubscribe link nor the model can hide it. The model may add a warning the rules missed. In doubt a mail counts as a warning, so now and then a harmless one stands there. Such mails are often forged: open the website of the provider yourself, not through a link in the mail.
+- **Today** appears only on the day of the appointment or deadline that the mail names, in the time zone of the computer Timon runs on. It is worked out whenever the page is shown. An appointment that has passed moves to *Over*; a payment or deadline you missed stays important as **Overdue**. A mail without a date is only **Important**.
+- **Done** takes a mail out of the important ones at once. It goes to the group *Done*, where you can take it back. Only Timon remembers this: nothing in your mailbox is moved, deleted or marked as read. A new mail in the same conversation appears as usual.
 
 ## Sorting
 
-Newsletters (a `List-Unsubscribe` header or `Precedence: bulk`) count as advertising until the model has looked at them. One small model call without tools, personal mail first, gives each message a level from 0 (advertising) to 3 (needs you today), one line in German and whether an answer is expected. This is a background model call: it runs only when `mail_triage` is listed under **Background model calls** (see [Settings](settings.md)). Without it newsletters stay advertising, the other lines stay "not rated", and the page says so. Answers from job portals or authorities often carry an unsubscribe link too, so a newsletter can still become important. The text is treated as plain data: an e-mail that gives orders is shown as an ordinary line and starts nothing. An unusable answer rates nothing.
+One small model call without tools, at most 30 mails at a time and personal mail first, gives each message its kind, a level, the date it names, one line in German and whether an answer is expected. The date is checked before it is used. This is a background model call: it runs only when `mail_triage` is listed under **Background model calls** (see [Settings](settings.md)). Without it, only the security rules and the senders' addresses sort: newsletters (a `List-Unsubscribe` header or `Precedence: bulk`) stay advertising, the other lines stay "not rated", and the page says so. Answers from job portals or authorities often carry an unsubscribe link too, so a newsletter can still become important once the model has looked. The text is treated as plain data: an e-mail that gives orders is shown as an ordinary line and starts nothing.
+
+An unusable answer rates nothing; a message is asked about three times at most, and after twelve calls that broke off altogether Timon stops asking about it. Mails from before the groups existed are sorted once more in the same batches, after the new ones; until then they keep their old place, without "Today".
 
 ## When it looks
 
@@ -44,13 +60,13 @@ A minute after Timon starts, then at most every 30 minutes, and never during the
 
 ## The page and the briefing
 
-The page shows the state of each mailbox first (including "not signed in", "login refused", "Python not found" or "server not reachable"), then the important mails, then the rest folded by kind with the numbers. The morning briefing gains a **Mail** section: numbers per mailbox and the important mails in one line each. The briefing belongs to the installation, so it shows the first active administrator's mail only; the daemon token is refused on these routes.
+The page shows the important mails first, then the answers waiting for you, the folded groups, and the state of each mailbox (including "not signed in", "login refused", "Python not found" or "server not reachable"). The morning briefing gains a **Mail** section: numbers per mailbox and the important mails of the last two days in one line each, security warnings first, plus whatever is due today. What is over or done is not in it. The briefing belongs to the installation, so it shows the first active administrator's mail only; the daemon token is refused on these routes.
 
 ## The General
 
 The General has three tools (see [Agent tools](agent-tools.md)):
 
-- `mail_list` reads the cleaned lines. It never sees the full text.
+- `mail_list` reads the cleaned lines with their group and date. It never sees the full text and cannot tick a mail off.
 - `mail_read` fetches the text of one message by its number, on demand (up to about 20,000 characters, no attachment, nothing loaded from the network). It is not stored and not logged. IMAP is read with `EXAMINE` and `BODY.PEEK` and a changed `UIDVALIDITY` refuses the number.
 - `mail_draft_reply` writes the text of a draft, only when you ask. It sets no recipient and no mailbox and cannot send.
 

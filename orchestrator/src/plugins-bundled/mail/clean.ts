@@ -17,6 +17,11 @@ export function stripMarkup(text: string): string {
     .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'");
 }
 
+/** Like `stripMarkup`, with a line break where the HTML starts a new line: for a text that is read as a whole. */
+export function markupToLines(html: string): string {
+  return stripMarkup(html.replace(/\s+/g, ' ').replace(/<(?:br|\/?p|\/?div|\/?tr|\/?li|\/?h[1-6])\b[^>]*>/gi, '\n'));
+}
+
 export const snippetOf = (text: string): string => cleanLine(stripMarkup(text), SNIPPET_MAX);
 
 /** A text of several lines: control and direction-changing characters out, line breaks kept (at most two empty lines in a row). */

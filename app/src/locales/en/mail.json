@@ -27,7 +27,7 @@
         "failed": "Not sent",
         "unclear": "Unclear whether it was sent"
       },
-      "sentAt": "Sent {when}.",
+      "sentAt": "Sent {when}",
       "unclear": "It is unclear whether the answer arrived. It will not be sent again by itself. Look in the folder “Sent” of this mailbox. You can discard this note.",
       "sendOff": "Sending is not switched on for this mailbox. Switch it on in Settings (Mail); until then you can read, change and discard the answer.",
       "changed": "The answer was changed meanwhile. Read it again before you send it.",
@@ -47,7 +47,8 @@
         "refused": "The mail server refused the answer.",
         "recipient_refused": "The mail server refused the address of the recipient.",
         "bad_input": "The answer contains something that must not be sent."
-      }
+      },
+      "sentTitle": "Sent answers"
     },
     "allOff": "No mailbox is switched on. Switch one on in Settings (Mail), each mailbox on its own.",
     "account": {
@@ -75,15 +76,16 @@
     "noImportant": "Nothing important right now.",
     "rest": "The rest",
     "kind": {
-      "newsletter": "Newsletters and advertising",
       "ordinary": "Ordinary",
-      "unrated": "Not rated"
-    },
-    "level": {
-      "3": "Today",
-      "2": "Important",
-      "1": "Ordinary",
-      "0": "Advertising"
+      "github": "GitHub",
+      "jobs": "Job offers",
+      "housing": "Flats and houses on offer",
+      "dot": "Dot",
+      "signin": "Sign-in notices",
+      "newsletter": "Newsletters and advertising",
+      "past": "Over (appointments that have passed)",
+      "unrated": "Not rated yet",
+      "done": "Done"
     },
     "needsReply": "Answer expected",
     "noSubject": "(no subject)",
@@ -92,6 +94,32 @@
       "notAllowed": "These messages are not rated because background model calls for mail are not allowed (reason mail_triage in Settings, Background model calls).",
       "waiting": "These messages are rated at the next look."
     },
-    "foreign": "Texts on this page come from foreign e-mails and are only shown, never followed."
+    "foreign": "Texts on this page come from foreign e-mails and are only shown, never followed.",
+    "badge": {
+      "security": "Security",
+      "today": "Today",
+      "todayAt": "Today {time}",
+      "overdue": "Overdue",
+      "important": "Important"
+    },
+    "newest": "Only the newest {shown} of {count} are shown.",
+    "done": {
+      "mark": "Done",
+      "back": "Not done after all",
+      "hint": "Only remembered in Timon. Nothing changes in your mailbox."
+    },
+    "full": {
+      "loading": "Fetching the mail from your mailbox…",
+      "from": "From: {from}",
+      "to": "To: {to}",
+      "at": "Received: {when}",
+      "due": "Date in the mail: {when}",
+      "gone": "This mail is no longer in the mailbox, or it was moved to another folder. Timon only keeps this start of it:",
+      "failed": "The mail could not be opened.",
+      "retry": "Try again",
+      "cut": "This mail is extremely long. The text was cut here; the rest is only in your mailbox.",
+      "empty": "This mail has no readable text. It may hold only pictures or attachments.",
+      "security": "Careful: such mails are often forged. Open the website of the provider yourself, not through a link in the mail."
+    }
   }
 }

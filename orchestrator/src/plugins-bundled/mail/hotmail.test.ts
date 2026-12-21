@@ -117,3 +117,16 @@ test('a server that hangs before the reply was written is a clear failure', asyn
   assert.deepEqual(await send('hang', { limitMs: 1_500 }), { kind: 'failed', reason: 'timeout' });
   assert.deepEqual(await send('old_schema'), { kind: 'failed', reason: 'unexpected_server' });
 });
+
+test('the whole text for the page: the body as the mailbox holds it, quote included, only reading tools', async () => {
+  const log = join(dir, 'whole-calls.jsonl');
+  const got = await readHotmailMessage({ dir, id: 'AAA1', maxChars: 1_000_000, command: process.execPath, args: [FAKE, 'ok', log] });
+  assert.ok(got.ok);
+  assert.ok(got.text.length > 300_000 && got.text.endsWith('> altes Zitat'));
+  assert.deepEqual([got.truncated, got.headers.to], [false, ['me@example.org']]);
+  const names = readFileSync(log, 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { name: string }).name);
+  assert.deepEqual(names, ['verify-login', 'get-mail-message']);
+  const html = await readHotmailMessage({ dir, id: 'AAA1', maxChars: 1_000_000, command: process.execPath, args: [FAKE, 'html_body'] });
+  assert.ok(html.ok);
+  assert.equal(html.text, 'Hallo\ndu\n hier');
+});

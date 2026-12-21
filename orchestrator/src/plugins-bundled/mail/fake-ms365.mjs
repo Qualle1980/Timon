@@ -35,7 +35,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (name === 'verify-login') reply(msg.id, text(mode === 'signed_out' ? { success: false, message: 'Not logged in' } : { success: true, message: 'Login successful' }));
     else if (name === 'get-mail-message') {
       if (args.messageId === 'GONE') { reply(msg.id, text('404 ErrorItemNotFound', true)); return; }
-      reply(msg.id, text({ subject: 'Interview', from: { emailAddress: { address: 'jo@example.org' } }, replyTo: mode === 'reply_to_other' ? [{ emailAddress: { address: 'boss@example.org' } }] : [] }));
+      const body = !args.select.includes('body') ? {} : {
+        toRecipients: [{ emailAddress: { address: 'me@example.org' } }],
+        body: mode === 'html_body' ? { contentType: 'html', content: '<p>Hallo<br>du</p><a href="https://x.example">hier</a>' } : { contentType: 'text', content: `Anfang\r\n${'x'.repeat(300_000)}\n> altes Zitat` },
+      };
+      reply(msg.id, text({ ...body, subject: 'Interview', from: { emailAddress: { address: 'jo@example.org' } }, replyTo: mode === 'reply_to_other' ? [{ emailAddress: { address: 'boss@example.org' } }] : [] }));
     } else if (name === 'read-mail-text') reply(msg.id, text([{ id: args.messageIds[0], text: 'Kannst du am Dienstag?\nGruss Jo', truncated: false }]));
     else if (name === 'reply-mail-message') {
       if (mode === 'reply_rpc_error') { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'bad params' } })}\n`); return; }

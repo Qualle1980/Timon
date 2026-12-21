@@ -43,6 +43,8 @@ export type OriginalHeaders = {
   messageId: string | null;
   references: string | null;
   subject: string;
+  /** Who it was written to, when the mailbox says so. */
+  to?: string[];
 };
 
 export type OriginalResult =
@@ -51,6 +53,10 @@ export type OriginalResult =
 
 /** Most characters of one message text that `mail_read` returns. */
 export const READ_TEXT_MAX = 20_000;
+/** Most characters of one message text on the person's own page: longer than any real message, a guard for the memory only. */
+export const FULL_TEXT_MAX = 1_000_000;
+/** Recipients shown for one message. */
+export const TO_MAX = 50;
 
 /** Why a send was refused, always before the server accepted the message. `send_not_allowed`: the Hotmail sign-in has no right to send. */
 export type SendFailure = AccountProblem | 'send_not_allowed' | 'refused' | 'recipient_refused' | 'bad_input';

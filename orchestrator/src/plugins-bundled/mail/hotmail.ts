@@ -23,7 +23,8 @@ export const HOTMAIL_SEND_TOOLS = '^(verify-login|reply-mail-message)$';
 export const hotmailArgs = (entry: string, purpose: 'read' | 'send'): string[] =>
   purpose === 'read' ? [entry, '--preset', 'mail', '--read-only'] : [entry, '--enabled-tools', HOTMAIL_SEND_TOOLS];
 export const PROTOCOL = '2025-03-26';
-const OUT_CAP = 4 * 1024 * 1024;
+/** Room for the body of one long message; the list is far smaller. */
+const OUT_CAP = 16 * 1024 * 1024;
 
 export type HotmailOptions = {
   /** The server's working folder (the setting). */

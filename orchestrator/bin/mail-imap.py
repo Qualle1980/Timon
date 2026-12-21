@@ -15,7 +15,10 @@ Answer: {"ok": true, "messages": [{"id", "from", "subject", "at", "bulk", "snipp
 With "mode": "read" and "id": "<uidvalidity>:<uid>" it reads that ONE message instead (the same read-only rules):
 the cleaned text up to "max_chars" (at most 20000) and the few headers an answer needs. The id is refused with
 "message_gone" when the mailbox's UIDVALIDITY changed, because the number then names another message.
-Answer: {"ok": true, "text", "truncated", "headers": {"from", "reply_to", "message_id", "references", "subject"}}
+Answer: {"ok": true, "text", "truncated", "headers": {"from", "reply_to", "message_id", "references", "subject", "to"}}
+
+With "whole": true as well it reads the text to its end for the person's own page: all text parts in their order, up to
+1000000 characters. "truncated" also says so when the message was longer than what is fetched at all.
 """
 import imaplib
 import json
@@ -35,6 +38,9 @@ PEEK_BYTES = 40000
 # One message read on demand: more of it, still a cut-off (an attachment is never decoded).
 READ_PEEK_BYTES = 300000
 READ_CHARS_MAX = 20000
+# The whole text for the person's page. The text comes before the attachments, so a big attachment is cut, not the text.
+WHOLE_PEEK_BYTES = 8000000
+WHOLE_CHARS_MAX = 1000000
 LIMIT_MAX = 100
 DAYS_MAX = 60
 DEADLINE_SECONDS = 120
@@ -180,9 +186,67 @@ def full_text(msg, limit):
     return '', False
 
 
-def describe_full(raw, limit):
+def leaf_text(part):
+    """One text part as plain text with its line breaks; empty for an attachment or anything that is no text."""
+    if part.get_content_maintype() != 'text' or part.get_content_disposition() == 'attachment':
+        return ''
+    try:
+        body = part.get_content()
+    except Exception:
+        try:
+            body = (part.get_payload(decode=True) or b'').decode('utf-8', 'replace')
+        except Exception:
+            return ''
+    if not isinstance(body, str):
+        return ''
+    if part.get_content_subtype() == 'html':
+        # A line break in the HTML source is only a space; the tags say where a line ends.
+        return html_to_text(re.sub(r'\s+', ' ', body), '\n')
+    return body
+
+
+def whole_parts(msg):
+    """The parts to show, in order: of alternatives one, of everything else each. A forwarded file stays an attachment."""
+    if msg.get_content_maintype() != 'multipart':
+        text = '' if msg.get_content_maintype() == 'message' else leaf_text(msg)
+        return [(msg, text)] if tidy(text, 1) else []
+    children = [c for c in msg.iter_parts()]
+    if msg.get_content_subtype() != 'alternative':
+        return [found for child in children for found in whole_parts(child)]
+    options = [found for found in (whole_parts(child) for child in children) if found]
+    if not options:
+        return []
+    first = options[0]
+    size = len(tidy(' '.join(t for _, t in first), WHOLE_CHARS_MAX))
+    # "Please open this mail in a browser": the plain version is only a stub, the text is in the other one.
+    for other in options[1:]:
+        if size < 300 and len(tidy(' '.join(t for _, t in other), WHOLE_CHARS_MAX)) > 3 * size:
+            return other
+    return first
+
+
+def last_leaf(msg):
+    while msg.is_multipart() and msg.get_payload():
+        msg = msg.get_payload()[-1]
+    return msg
+
+
+def whole_text(msg, limit, fetched_all):
+    found = whole_parts(msg)
+    text, truncated = tidy_block('\n\n'.join(t for _, t in found), limit)
+    # The fetch ended inside the last part it reached: only when that part is text, text is missing.
+    if not fetched_all:
+        end = last_leaf(msg)
+        truncated = truncated or not found or any(part is end for part, _ in found)
+    return text, truncated
+
+
+def describe_full(raw, limit, whole=False):
     msg = BytesParser(policy=policy.default).parsebytes(raw)
-    text, truncated = full_text(msg, limit) if limit > 0 else ('', False)
+    if whole:
+        text, truncated = whole_text(msg, limit, len(raw) < WHOLE_PEEK_BYTES)
+    else:
+        text, truncated = full_text(msg, limit) if limit > 0 else ('', False)
     sender = addresses(msg, 'From')
     return {
         'ok': True,
@@ -194,6 +258,7 @@ def describe_full(raw, limit):
             'message_id': tidy(header(msg, 'Message-ID'), 300),
             'references': tidy(header(msg, 'References'), 2000),
             'subject': tidy(header(msg, 'Subject'), 200),
+            'to': [tidy(a, 254) for a in addresses(msg, 'To')[:50]],
         },
     }
 
@@ -250,15 +315,16 @@ def read_one(box, validity, request):
         want_validity, want_uid = str(request['id']).split(':')
         if not (want_validity.isdigit() and want_uid.isdigit()):
             raise ValueError
-        limit = max(0, min(int(request.get('max_chars', READ_CHARS_MAX)), READ_CHARS_MAX))
+        whole = request.get('whole') is True
+        limit = max(0, min(int(request.get('max_chars', READ_CHARS_MAX)), WHOLE_CHARS_MAX if whole else READ_CHARS_MAX))
     except Exception:
         fail('bad_input')
     if want_validity != validity:
         fail('message_gone')
-    status, chunk = box.uid('FETCH', want_uid, f'(BODY.PEEK[]<0.{READ_PEEK_BYTES}>)')
+    status, chunk = box.uid('FETCH', want_uid, f'(BODY.PEEK[]<0.{WHOLE_PEEK_BYTES if whole else READ_PEEK_BYTES}>)')
     if status != 'OK' or not chunk or not isinstance(chunk[0], tuple):
         fail('message_gone')
-    print(json.dumps(describe_full(chunk[0][1], limit), ensure_ascii=False))
+    print(json.dumps(describe_full(chunk[0][1], limit, whole), ensure_ascii=False))
 
 
 def main():

@@ -13,11 +13,11 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { minimalEnv, startChild } from './child.js';
-import { cleanBlock, cleanLine } from './clean.js';
+import { cleanBlock, cleanLine, markupToLines } from './clean.js';
 import {
   Failure, HOTMAIL_ENTRY, hotmailArgs, Login, PROTOCOL, safeJson, session, textOf, ToolList,
 } from './hotmail.js';
-import { READ_TEXT_MAX, type AccountProblem, type OriginalResult } from './types.js';
+import { FULL_TEXT_MAX, READ_TEXT_MAX, TO_MAX, type AccountProblem, type OriginalResult } from './types.js';
 
 export type ServerOptions = {
   /** The server's working folder (the setting). */
@@ -77,27 +77,39 @@ async function checkLogin(rpc: Rpc): Promise<AccountProblem | null> {
 }
 
 const Address = z.object({ emailAddress: z.object({ address: z.string().nullish() }).nullish() });
-const Header = z.object({ from: Address.nullish(), replyTo: z.array(Address).nullish(), subject: z.string().nullish() });
+const Header = z.object({ from: Address.nullish(), replyTo: z.array(Address).nullish(), subject: z.string().nullish(),
+  toRecipients: z.array(Address).nullish(), body: z.object({ contentType: z.string().nullish(), content: z.string().nullish() }).nullish() });
 const MailText = z.object({ text: z.string().nullish(), truncated: z.boolean().nullish() });
 const MailTexts = z.union([z.array(MailText), z.object({ messages: z.array(MailText) })]);
 const addressOf = (a: z.infer<typeof Address>): string => a.emailAddress?.address?.trim() ?? '';
 
 export type HotmailReadOptions = ServerOptions & { id: string; maxChars: number };
 
-/** One message: its text (when `maxChars` > 0) and who it is from, read only. */
+/**
+ * One message: its text (when `maxChars` > 0) and who it is from, read only. `read-mail-text` drops the quoted part of a
+ * conversation, which is right for the General. The person's page asks for more than `READ_TEXT_MAX` characters and gets
+ * the body as the mailbox holds it. Both are plain reads: the server runs with `--read-only` and marks nothing as read.
+ */
 export async function readHotmailMessage(options: HotmailReadOptions): Promise<OriginalResult> {
+  const whole = options.maxChars > READ_TEXT_MAX;
   const ran = await withServer(options, 'read', async (rpc, tools): Promise<OriginalResult> => {
     if (!hasProps(tools, 'verify-login') || !hasProps(tools, 'get-mail-message', 'messageId', 'select')
-      || (options.maxChars > 0 && !hasProps(tools, 'read-mail-text', 'messageIds', 'maxChars'))) return { ok: false, problem: 'unexpected_server' };
+      || (options.maxChars > 0 && !whole && !hasProps(tools, 'read-mail-text', 'messageIds', 'maxChars'))) return { ok: false, problem: 'unexpected_server' };
     const login = await checkLogin(rpc);
     if (login) return { ok: false, problem: login };
-    const head = await call(rpc, 'get-mail-message', { messageId: options.id, select: ['from', 'replyTo', 'subject'] });
+    const head = await call(rpc, 'get-mail-message', { messageId: options.id, select: ['from', 'replyTo', 'subject', ...(whole ? ['toRecipients', 'body'] : [])] });
     if (head.isError) return { ok: false, problem: /404|not ?found|ErrorItemNotFound|ResourceNotFound/i.test(head.text) ? 'message_gone' : 'protocol' };
     const header = Header.safeParse(safeJson(head.text));
     if (!header.success) return { ok: false, problem: 'protocol' };
     let text = '';
     let truncated = false;
-    if (options.maxChars > 0) {
+    if (whole) {
+      const content = header.data.body?.content;
+      if (typeof content !== 'string') return { ok: false, problem: 'protocol' };
+      const all = cleanBlock(header.data.body?.contentType?.toLowerCase() === 'html' ? markupToLines(content) : content, Infinity);
+      text = all.slice(0, Math.min(options.maxChars, FULL_TEXT_MAX));
+      truncated = text.length < all.length;
+    } else if (options.maxChars > 0) {
       const body = await call(rpc, 'read-mail-text', { messageIds: [options.id], maxChars: Math.min(options.maxChars, READ_TEXT_MAX) });
       if (body.isError) return { ok: false, problem: 'protocol' };
       const parsed = MailTexts.safeParse(safeJson(body.text));
@@ -112,6 +124,7 @@ export async function readHotmailMessage(options: HotmailReadOptions): Promise<O
         from: header.data.from ? addressOf(header.data.from) || null : null,
         replyTo: (header.data.replyTo ?? []).map(addressOf).filter(Boolean),
         messageId: null, references: null, subject: cleanLine(header.data.subject ?? '', 200),
+        to: (header.data.toRecipients ?? []).map((a) => cleanLine(addressOf(a), 254)).filter(Boolean).slice(0, TO_MAX),
       },
     };
   });

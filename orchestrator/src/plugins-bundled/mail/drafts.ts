@@ -19,7 +19,7 @@ export type DraftRow = {
   version: number; status: DraftStatus; reason: string | null; created_at: number; updated_at: number; sent_at: number | null;
 };
 
-/** A sent draft stays on the page this long, so the person sees that it went. */
+/** A sent draft stays on the page this long, folded under the sent ones, so the person sees that it went. */
 export const SENT_SHOW_MS = 24 * 3_600_000;
 /** At most this many answers wait at once: the General cannot fill the page. */
 export const OPEN_DRAFTS_MAX = 20;
@@ -57,6 +57,9 @@ export function listDrafts(owner: string, now: number): DraftRow[] {
   return db.prepare(`SELECT * FROM mail_drafts WHERE owner_user_id = ? AND (status != 'sent' OR sent_at > ?) ORDER BY created_at DESC, id DESC`)
     .all(owner, now - SENT_SHOW_MS) as DraftRow[];
 }
+
+/** True while the person still has something to do or to know: everything that has not clearly been sent. */
+export const isWaiting = (draft: DraftRow): boolean => draft.status !== 'sent';
 
 const openCount = (owner: string): number =>
   (db.prepare(`SELECT COUNT(*) AS n FROM mail_drafts WHERE owner_user_id = ? AND status != 'sent'`).get(owner) as { n: number }).n;

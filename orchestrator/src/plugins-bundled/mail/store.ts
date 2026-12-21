@@ -1,10 +1,13 @@
 /**
  * What the mail module keeps, always per account of Timon: one line per message (sender, subject, time, the mailbox,
  * at most 500 characters of the start, and the sort result) and the last state of each mailbox. Never a full text.
+ * Also whether the person ticked a line off: that is kept here only, the mailbox never hears of it.
  * Lines older than 30 days are deleted. Every function takes the owner. Answers waiting for the person (`drafts.ts`) live
  * in the same database and are deleted after the same time.
  */
 import { db } from '../../db.js';
+import type { DueKind } from './due.js';
+import type { Category } from './groups.js';
 import { KEEP_DAYS, type MailAccountState, type FetchedMail, type MailAccountId } from './types.js';
 
 db.exec(`
@@ -62,6 +65,32 @@ CREATE TABLE IF NOT EXISTS mail_drafts (
 CREATE INDEX IF NOT EXISTS idx_mail_drafts_owner ON mail_drafts(owner_user_id, created_at);
 `);
 
+/**
+ * The way the model sorts. A line rated by an older version is looked at once more; raise it when the kinds change.
+ * Version 1 had only a level, version 2 knows the kind and the date.
+ */
+export const SORT_VERSION = 2;
+
+/** Brings an older table up to date: safe to run again, and all of it or nothing. */
+export function upgradeMailItems(): void {
+  db.transaction(() => {
+    const columns = new Set((db.pragma('table_info(mail_items)') as Array<{ name: string }>).map((c) => c.name));
+    const add = (name: string, type: string): boolean => {
+      if (columns.has(name)) return false;
+      db.exec(`ALTER TABLE mail_items ADD COLUMN ${name} ${type}`);
+      return true;
+    };
+    add('category', 'TEXT');
+    add('due', 'TEXT');
+    add('due_kind', 'TEXT');
+    add('done_at', 'INTEGER');
+    add('rate_fails', 'INTEGER NOT NULL DEFAULT 0');
+    // Every line gets its tries back once, with the column: a later start must not hand them out again.
+    if (add('sort_version', 'INTEGER NOT NULL DEFAULT 1')) db.exec('UPDATE mail_items SET rate_tries = 0');
+  }).immediate();
+}
+upgradeMailItems();
+
 export type MailRow = {
   id: number;
   account: MailAccountId;
@@ -77,10 +106,22 @@ export type MailRow = {
   needs_reply: number | null;
   rate_tries: number;
   fetched_at: number;
+  category: Category | null;
+  /** Local wall time, `2026-12-20` or `2026-12-20T15:30` (see `due.ts`). */
+  due: string | null;
+  due_kind: DueKind | null;
+  /** When the person ticked the line off; null = not. */
+  done_at: number | null;
+  rate_fails: number;
+  sort_version: number;
 };
 
 /** A message the model left out three times stays unrated. */
 export const RATE_TRIES_MAX = 3;
+/** A call that broke off says nothing about the messages, so it may happen more often: six hours at one look in half an hour. */
+export const RATE_FAILS_MAX = 12;
+/** More lines than three mailboxes bring in the keeping time: an old important line must not fall off the page. */
+const LIST_MAX = 5_000;
 
 /**
  * A newsletter header gives level 0 by rule until the model has looked: portals and authorities send answers the person
@@ -98,14 +139,31 @@ export function addMail(owner: string, account: MailAccountId, mail: FetchedMail
 }
 
 export function listMail(owner: string, options: { account?: MailAccountId; limit?: number } = {}): MailRow[] {
-  return db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = @owner AND (@account IS NULL OR account = @account)
-    ORDER BY received_at DESC, id DESC LIMIT @limit`).all({ owner, account: options.account ?? null, limit: options.limit ?? 500 }) as MailRow[];
+  // A mail whose answer was already sent no longer waits for one.
+  const answered = new Set((db.prepare(`SELECT account, ext_id FROM mail_drafts WHERE owner_user_id = ? AND status = 'sent'`).all(owner) as { account: string; ext_id: string }[])
+    .map((d) => `${d.account}\u0000${d.ext_id}`));
+  return (db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = @owner AND (@account IS NULL OR account = @account)
+    ORDER BY received_at DESC, id DESC LIMIT @limit`).all({ owner, account: options.account ?? null, limit: options.limit ?? LIST_MAX }) as MailRow[])
+    .map((row) => (row.needs_reply === 1 && answered.has(`${row.account}\u0000${row.ext_id}`) ? { ...row, needs_reply: 0 } : row));
 }
 
-/** Lines the model has not rated and was not asked about too often; personal mail before newsletters, then the newest. */
+export function getMail(owner: string, id: number): MailRow | undefined {
+  return db.prepare('SELECT * FROM mail_items WHERE owner_user_id = ? AND id = ?').get(owner, id) as MailRow | undefined;
+}
+
+/**
+ * Lines the model has not sorted in the present way and was not asked about too often: the ones never rated first
+ * (personal mail before newsletters, then the newest), then the ones rated before there were kinds.
+ */
 export function waitingForRating(owner: string, max: number): MailRow[] {
-  return db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = ? AND rated_by IS NOT 'model' AND rate_tries < ?
-    ORDER BY bulk, received_at DESC, id DESC LIMIT ?`).all(owner, RATE_TRIES_MAX, max) as MailRow[];
+  return db.prepare(`SELECT * FROM mail_items WHERE owner_user_id = ? AND sort_version < ? AND rate_tries < ? AND rate_fails < ?
+    ORDER BY rated_by IS 'model', bulk, received_at DESC, id DESC LIMIT ?`).all(owner, SORT_VERSION, RATE_TRIES_MAX, RATE_FAILS_MAX, max) as MailRow[];
+}
+
+/** The call itself broke off (no answer at all). */
+export function countFails(owner: string, ids: readonly number[]): void {
+  const stmt = db.prepare('UPDATE mail_items SET rate_fails = rate_fails + 1 WHERE owner_user_id = ? AND id = ?');
+  db.transaction(() => { for (const id of ids) stmt.run(owner, id); })();
 }
 
 export function countTries(owner: string, ids: readonly number[]): void {
@@ -113,9 +171,18 @@ export function countTries(owner: string, ids: readonly number[]): void {
   db.transaction(() => { for (const id of ids) stmt.run(owner, id); })();
 }
 
-export function setRating(owner: string, id: number, rating: { level: number; summary: string; needsReply: boolean }): void {
-  db.prepare(`UPDATE mail_items SET level = ?, rated_by = 'model', summary = ?, needs_reply = ? WHERE owner_user_id = ? AND id = ?`)
-    .run(rating.level, rating.summary, rating.needsReply ? 1 : 0, owner, id);
+export type StoredRating = { level: number; summary: string; needsReply: boolean; category: Category; due: string | null; dueKind: DueKind | null };
+/** Never touches `done_at`: what the person ticked off stays ticked off. */
+export function setRating(owner: string, id: number, rating: StoredRating): void {
+  db.prepare(`UPDATE mail_items SET level = ?, rated_by = 'model', summary = ?, needs_reply = ?, category = ?, due = ?, due_kind = ?, sort_version = ?
+    WHERE owner_user_id = ? AND id = ?`)
+    .run(rating.level, rating.summary, rating.needsReply ? 1 : 0, rating.category, rating.due, rating.dueKind, SORT_VERSION, owner, id);
+}
+
+/** Ticks a line off, or takes it back. Only here: no mailbox is asked or told. Returns false when there is no such line. */
+export function setDone(owner: string, id: number, done: boolean, now: number): boolean {
+  return db.prepare('UPDATE mail_items SET done_at = CASE WHEN ? THEN COALESCE(done_at, ?) END WHERE owner_user_id = ? AND id = ?')
+    .run(done ? 1 : 0, now, owner, id).changes > 0;
 }
 
 /** Deletes what is older than the keeping time; returns how many lines went. */

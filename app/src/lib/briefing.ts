@@ -3,6 +3,8 @@
  * Mirrors the daemon's `daily-briefing.ts` / archive payload.
  */
 
+import type { MailBadge } from './mail';
+
 export type BriefingStructuredItem =
   | { type: 'health_summary'; worst: string; measured: number; wrong: number; unknown: number; important?: boolean }
   | { type: 'health_check'; id: string; status: string; text: string; message?: unknown; action?: { text: string; message?: unknown }; important?: boolean }
@@ -19,7 +21,7 @@ export type BriefingStructuredItem =
   | { type: 'job_match'; title: string; company: string; remote: 'full' | 'partial' | 'unknown'; score: number; fit: string; important?: boolean }
   | { type: 'job_none'; reason: 'none' | 'pending' | 'unscored'; important?: boolean }
   | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact'; state: string; recent: number; importantCount: number; important?: boolean }
-  | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact'; from: string; subject: string; summary: string; level: number; needsReply: boolean; important?: boolean }
+  | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact'; from: string; subject: string; summary: string; level: number; needsReply: boolean; badge?: MailBadge; due?: string | null; important?: boolean }
   | { type: 'mail_unrated'; count: number; important?: boolean }
   | { type: 'workday_step'; id: string; state: string; detail: string; important?: boolean }
   | { type: 'workday_trashed'; name: string; path?: string; bytes?: number; reason?: string; reasonDe?: string; important?: boolean }
