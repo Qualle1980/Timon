@@ -16,7 +16,15 @@ export function modelVersionName(slug: string): string | null {
 }
 
 /**
- * What a chip or a menu row says for the selected model once a runtime has reported the one behind it:
+ * The composer chip: the version of whatever answered since the selection, also when that is another
+ * model than the selected one (a fallback). `short` while nothing was reported or it names no version.
+ */
+export function chipModelName(reported: string | null | undefined, short: string): string {
+  return (reported ? modelVersionName(reported) : null) ?? short;
+}
+
+/**
+ * What a menu row says for the selected model once a runtime has reported the one behind it:
  * `opus` selected, `claude-opus-5-6` reported → `Opus 5.6`. Null when nothing was reported yet or the
  * report is of another model (a switch not yet answered): the short name stays then.
  */

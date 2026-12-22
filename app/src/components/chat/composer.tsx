@@ -54,7 +54,7 @@ import type { GptLiveState } from '@/lib/gpt-live/use-gpt-live';
 import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
 import { LlmMenu, type SwitchContextChoice } from '@/components/chat/llm-menu';
-import { reportedModelName } from '@/lib/model-version';
+import { chipModelName } from '@/lib/model-version';
 import { ChatAppearanceButton, useChatAppearance } from './chat-appearance-menu';
 import { SetupComposer } from './setup-composer';
 import { PendingImageStack } from './pending-image-stack';
@@ -1196,7 +1196,7 @@ function ComposerSettingsPills({
   const [effortBusy, setEffortBusy] = useState(false);
   const modelShort = effModel.replace(/^claude-/, '').replace(/-\d{8}$/, '');
   // Once the runtime has said which version is behind `opus`, the chip says it too.
-  const shownModel = reportedModelName(effModel, liveStats.model) ?? modelShort;
+  const shownModel = chipModelName(liveStats.model, modelShort);
 
   // The current pair may not be cataloged (versioned slug, custom
   // provider with no list): we then display `backend · model` rather than

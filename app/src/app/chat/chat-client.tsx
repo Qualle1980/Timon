@@ -2599,6 +2599,7 @@ export function ChatClient({
         });
         return;
       }
+      setLiveStats((s) => (s.model === null || s.model === model ? s : { ...s, model: null }));
       toast.success(i18n('chatPage.modelLabel', { model }), {
         description: switchEffectLabel(j?.status as ModelSwitchStatus, j?.reason),
       });
@@ -4146,9 +4147,9 @@ export function ChatClient({
       // away. History replay plays back these events in order, so the
       // last switch wins — consistent with model_override in the DB.
       setMissionModel(p.model);
-      if (p.status === 'applied') {
-        setLiveStats((s) => (s.model === p.model ? s : { ...s, model: p.model! }));
-      }
+      // Whatever answered before the switch no longer names the selection (the chip reads this).
+      const observed = p.status === 'applied' ? model : null;
+      setLiveStats((s) => (s.model === observed ? s : { ...s, model: observed }));
       return;
     }
     // Backend switch mid-mission (POST /api/missions/:id/backend). Same
