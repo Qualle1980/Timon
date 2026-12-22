@@ -1064,6 +1064,22 @@
       "label": "Geplante Aufgabe für CLI-Update am Feierabend",
       "description": "Name der geplanten Windows-Aufgabe, die der Feierabend-Lauf für das CLI-Update startet und auf die er wartet. Leer = dieser Schritt entfällt."
     },
+    "TIMON_NIGHT_SHIFT": {
+      "label": "Nachtschicht nach dem Feierabend",
+      "description": "off (Standard), report oder on. on: Nach den Feierabend-Schritten arbeitet der Haupt-Agent höchstens 2 Stunden an einer Sache, danach folgt die Sicherung. report: höchstens 10 Minuten, nur lesen; er schreibt auf, was er tun würde."
+    },
+    "TIMON_NIGHT_SHIFT_DIR": {
+      "label": "Ordner der Nachtschicht",
+      "description": "Ordner für die Ergebnisse der Nacht; der Haupt-Agent muss dort schreiben dürfen. Leer = night-shift in seinem Arbeitsordner."
+    },
+    "TIMON_NIGHT_SHIFT_CHANNEL_BOOK": {
+      "label": "Kanal-Regeln für die Nachtschicht",
+      "description": "Textdatei mit den Regeln deines Videokanals; ihr Inhalt wird dem Nachtgespräch mitgegeben. Leer = keine."
+    },
+    "TIMON_NIGHT_SHIFT_SPEECH": {
+      "label": "Sprecherstimme in der Nachtschicht",
+      "description": "on: Das Nachtgespräch darf die Sprecherstimme nutzen (dein Gemini-Schlüssel, das kann Geld kosten). Standard: off."
+    },
     "TIMON_COMPOSE_PROJECT": {
       "label": "Docker-Compose-Projektname",
       "description": "Vertrauenswürdiger Compose-Projektname (-p) für Neuaufbauten nach dem Merge. Leer (Standard) = es wird keine Neuaufbau-Karte angeboten. Wird nie aus dem Ordnernamen des Checkouts geraten."

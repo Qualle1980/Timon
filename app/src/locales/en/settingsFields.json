@@ -1064,6 +1064,22 @@
       "label": "End-of-workday CLI update scheduled task",
       "description": "Windows scheduled task name the end-of-workday run starts for the CLI update step and waits on. Empty = that step is skipped."
     },
+    "TIMON_NIGHT_SHIFT": {
+      "label": "Night shift after the end of the workday",
+      "description": "off (default), report or on. on: after the end-of-workday steps the main agent works at most 2 hours on one thing before the backup. report: at most 10 minutes, read only, it writes down what it would do."
+    },
+    "TIMON_NIGHT_SHIFT_DIR": {
+      "label": "Night shift folder",
+      "description": "Folder the night results are written to; the main agent must be able to write there. Empty = night-shift in its working folder."
+    },
+    "TIMON_NIGHT_SHIFT_CHANNEL_BOOK": {
+      "label": "Night shift channel rules",
+      "description": "Text file with the rules of your video channel; its content is given to the night conversation. Empty = none."
+    },
+    "TIMON_NIGHT_SHIFT_SPEECH": {
+      "label": "Night shift narrator voice",
+      "description": "on: the night conversation may use the narrator voice (your Gemini key, which may cost money). Default off."
+    },
     "TIMON_COMPOSE_PROJECT": {
       "label": "Docker Compose project name",
       "description": "Trusted Compose project name (-p) for post-merge rebuilds. Empty (default) = no rebuild card is offered. Never guessed from the checkout folder name."
