@@ -6,6 +6,7 @@
  * of React and of fetch, so the tests read it directly.
  */
 
+import { isSilentPayload } from './silent-answer';
 import { isRetryableStatus } from './gpt-live/general-voice';
 
 export type GeneralSurface = 'desktop' | 'mobile';
@@ -454,10 +455,12 @@ export function answerFromEvents(events: unknown, userEventId: number | null, an
     ? rows.find((e) => e.type === 'result')
     : rows.find((e) => e.id === answerEventId);
   const resultText = asRecord(result?.payload)?.result;
-  if (typeof resultText === 'string' && resultText.trim()) return resultText.trim();
+  // The quiet ending is no answer: its turn's result repeats the word.
+  const quiet = rows.filter((e) => e.type === 'assistant' && isSilentPayload(e.payload)).map((e) => assistantText(e.payload).trim());
+  if (typeof resultText === 'string' && resultText.trim() && !quiet.includes(resultText.trim())) return resultText.trim();
   const until = result?.id ?? Number.POSITIVE_INFINITY;
   for (const e of [...rows].reverse()) {
-    if (e.id > until || e.type !== 'assistant') continue;
+    if (e.id > until || e.type !== 'assistant' || isSilentPayload(e.payload)) continue;
     const text = assistantText(e.payload).trim();
     if (text) return text;
   }

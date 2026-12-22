@@ -188,6 +188,7 @@ import { readerFollowsBottom, scrollOnBlockResize } from '@/lib/chat-scroll-anch
 import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
 import { composerModelAlias } from '@/lib/composer-model-alias';
 import { answeredModel } from '@/lib/model-version';
+import { isSilentPayload, visibleStreamText } from '@/lib/silent-answer';
 import { TopBar } from '@/components/topbar';
 import { estConflitMicro, interdireVisualiseur, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
@@ -2008,7 +2009,8 @@ export function ChatClient({
      arrives — that one is authoritative and enters `messages`. An
      un-flushed buffer would show the same text twice, which is worse than
      no streaming at all. */
-  const [streamText, setStreamText] = useState('');
+  const [rawStreamText, setStreamText] = useState('');
+  const streamText = visibleStreamText(rawStreamText);
   const streamPresentation = useMemo(() => {
     let motionQuery: MediaQueryList | undefined;
     return createStreamPresentation(setStreamText, {
@@ -4838,8 +4840,9 @@ export function ChatClient({
       let lastTool: string | null = null;
       let hasText = false;
       let hasSubagentCall = false;
+      const silent = isSilentPayload(payload);
       for (const b of blocks) {
-        if (b.type === 'text' && b.text) {
+        if (b.type === 'text' && b.text && !silent) {
           // Whitespace alone converted to nothing: it must not open a step.
           if (b.text.trim()) textBlocks.push(b.text);
           hasText = true;

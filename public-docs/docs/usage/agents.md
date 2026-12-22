@@ -211,6 +211,8 @@ The General is also woken for its workers, without you asking it to check on the
 
 The General is woken once as well when one of its own Claude Code helpers has been running in the background for 20 minutes, so it can tell you about the delay. The notice names the helper and how long it has run; the helper is not stopped. The delay is the setting **Long General helper before a notice** (`TIMON_GENERAL_HELPER_NOTICE_MS`, in milliseconds; 0 turns it off).
 
+When a helper or worker finished and there is nothing for you to know or decide, the General ends the turn without a message: it answers with the single word `NO_UPDATE`, which is kept in the history but not shown, not read aloud and rings no sound. The setting **The General may end a turn without a message** (`TIMON_GENERAL_SILENT_TURNS`) turns this off.
+
 To give the seat to another orchestrator, for example one you created yourself, right-click its avatar in the chat card and choose **Set as main orchestrator**, or run `timon agent set-main <name>` in a terminal (a mission cannot run it: the choice is yours). It must have the orchestrator role, belong to no project and not be temporary; Timon says why when it is refused. The change takes effect for the next recap.
 
 The agent that holds the seat cannot be removed: designate another orchestrator first, then remove the old one.
