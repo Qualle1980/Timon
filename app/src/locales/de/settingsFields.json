@@ -403,6 +403,10 @@
       "label": "Unverbundene Notizen am Feierabend verknüpfen",
       "description": "Beim Feierabend prüft TIMON vor der nächtlichen Sicherung Notizen ohne Link. Mit einem prüfbaren Grund (dasselbe Projekt und ein vorhandener Projektindex, oder eine benannte Notiz oder ein Issue das existiert) kann es einen Wikilink in seinem eigenen markierten Block am Ende der Notiz setzen; der übrige Text bleibt wie geschrieben. Aus (Standard) = der Schritt meldet nur, was verknüpft würde, und schreibt nichts. Einschalten, nachdem du eine Vorschau geprüft hast."
     },
+    "TIMON_PARKED_DIR": {
+      "label": "Ordner für aufgehobene Reste",
+      "description": "Ein Rest, nach dem der Abendberater gefragt hat und auf den drei Tage keine Antwort kam, wird in diesen Ordner verschoben (nie gelöscht), mit einem Vermerk, woher er stammt. Leer (Standard) = der Ordner „Aufgehoben“ im Arbeitsordner des Generals. Er muss auf demselben Laufwerk liegen."
+    },
     "TIMON_VAULT_DUPES_WEEKLY": {
       "label": "Wöchentliche Prüfung des Vaults auf doppelte Notizen",
       "description": "Einmal pro Woche sucht Timon im Vault nach Notizen, die wahrscheinlich dasselbe sagen, und legt dir höchstens zehn Vorschläge an: Eine Kopie wird zum Markieren als ersetzt (gilt: nein) vorgeschlagen, eine ähnliche Notiz zum Vergleichen, zwei Notizen, die sich widersprechen könnten, werden als Konflikt markiert. Gelöscht wird nichts, und keine Notiz ändert sich, bevor du freigibst. Ein Paar, das du abgelehnt hast, wird nicht erneut vorgeschlagen, solange beide Notizen gleich bleiben. Aus (Standard) = es läuft keine Prüfung."

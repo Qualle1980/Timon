@@ -226,6 +226,7 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
       // A result stored before the adviser counted losses and drives without a Recycle Bin has neither.
       ...(typeof leftovers.lost === 'number' ? { lost: count(leftovers.lost) } : {}),
       ...(typeof leftovers.noBin === 'number' ? { noBin: count(leftovers.noBin) } : {}),
+      ...(typeof leftovers.parked === 'number' ? { parked: count(leftovers.parked) } : {}),
     },
     ideas: { dropped: count(ideas.dropped), kept: count(ideas.kept) },
     // A result stored before the adviser looked at vault duplicates has no such part.
@@ -239,6 +240,13 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
         const e = part(item);
         return typeof e.path === 'string' && typeof e.name === 'string'
           ? [{ path: e.path, name: e.name, bytes: count(e.bytes) }] : [];
+      }),
+    } : {}),
+    ...(Array.isArray(A.parkedEntries) ? {
+      parkedEntries: A.parkedEntries.flatMap((item: unknown) => {
+        const e = part(item);
+        return typeof e.path === 'string' && typeof e.name === 'string' && typeof e.to === 'string'
+          ? [{ path: e.path, name: e.name.slice(0, 200), to: e.to }] : [];
       }),
     } : {}),
     // Never cut: a shortened path would name another entry.

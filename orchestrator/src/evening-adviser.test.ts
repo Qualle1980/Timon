@@ -6,7 +6,8 @@
  * `npm test -- src/evening-adviser.test.ts`
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
@@ -41,7 +42,7 @@ function configure(reasons = 'evaluation_judge', cap = '100'): void {
 
 beforeEach(() => {
   db.exec(`DELETE FROM memory_proposals; DELETE FROM memory_rules; DELETE FROM dream_proposals; DELETE FROM adviser_decisions;
-    DELETE FROM adviser_calls; DELETE FROM adviser_asked; DELETE FROM adviser_runs; DELETE FROM memory_audit`);
+    DELETE FROM adviser_calls; DELETE FROM leftover_answers; DELETE FROM adviser_asked; DELETE FROM adviser_runs; DELETE FROM memory_audit`);
   clock += DAY * 2;
   configure();
   // A loss stops its drive until the daemon restarts: no test inherits the stop of another.
@@ -604,7 +605,103 @@ test('the adviser reads one list and reviews all its batches, protecting registe
   }
 });
 
+/* ---------------- one question each, and an end without the person ---------------- */
+
+const ASK_ALL = () => ({ decision: 'ask', reason: 'could be the owner\'s' });
+const questions = (r: Awaited<ReturnType<typeof evening>>['result']) => r.result!.askedEntries.filter((e) => e.kind === 'leftover');
+const listOf = (cwd: string) => listOwnScratchLeftovers({}, { context: () => ctxFor(cwd), resolveWorkDir: () => cwd, now }).forgotten;
+/** Every file below `dir`, as paths relative to it. */
+const filesBelow = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }) : [])
+  .filter((d) => d.isFile()).map((d) => join(d.parentPath, d.name));
+
+test('a leftover is asked about once: the next evening does not ask again', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'export.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'once-bin'));
+  clock = Date.now();
+  assert.equal(questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result).length, 1);
+  clock += DAY;
+  const second = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(questions(second.result).length, 0);
+  assert.equal(second.asked.length, 0);
+  assert.equal(existsSync(path), true);
+});
+
+test('an answer "leave it" holds for the same leftover for good, and a changed one is a new question', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'kept-export.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'kept-bin'));
+  clock = Date.now();
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  A.answerLeftoversKept(listOf(cwd), now());
+  assert.equal(A.leftoverAdviserView(listOf(cwd)[0]!, now()), 'done');
+  clock += 10 * DAY;
+  const later = await evening(() => 'trash', leftoverDeps(cwd, trash));
+  assert.equal(later.asked.length, 0);
+  assert.equal(existsSync(path), true, 'never moved after "leave it"');
+  writeFileSync(path, 'other content, another size');
+  old(path);
+  clock = Date.now() + 11 * DAY;
+  assert.equal(questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result).length, 1);
+});
+
+test('no answer for three days: moved to "Aufgehoben" with a note of where it came from, never deleted, not asked again', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'receipt.csv', 'cache');
+  let from = '';
+  const trash = fakeTrash(join(ROOT, 'park-bin'));
+  clock = Date.now();
+  from = listOf(cwd)[0]!.path;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  clock += 2 * DAY;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true, 'two days are not three');
+  clock += DAY + 1000;
+  const done = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), false);
+  const parked = filesBelow(join(cwd, 'Aufgehoben'));
+  assert.equal(parked.filter((f) => f.endsWith('receipt.csv')).length, 1);
+  const note = JSON.parse(readFileSync(parked.find((f) => f.endsWith('.json'))!, 'utf8')) as { from: string };
+  assert.equal(note.from, from);
+  assert.equal(done.result.result!.leftovers.parked, 1);
+  assert.equal(done.result.result!.parkedEntries[0]!.path, from);
+  assert.equal(trash.moved.length, 0, 'the Recycle Bin is not used');
+  assert.equal(done.asked.length, 0);
+});
+
+test('a leftover that git tracks stays where it is, is noted quietly and not asked again', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'tracked.csv', 'cache');
+  // The repository lies above the scratch folder, where the delete protection does not look.
+  for (const args of [['init', '-q'], ['add', '-f', 'cache/tracked.csv']]) execFileSync('git', ['-C', cwd, ...args]);
+  old(path);
+  const trash = fakeTrash(join(ROOT, 'tracked-bin'));
+  clock = Date.now();
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  clock += 4 * DAY;
+  const r = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true);
+  assert.equal(r.result.result!.leftovers.parked, 0);
+  assert.equal(questions(r.result).length, 0);
+  assert.equal(A.leftoverAdviserView(listOf(cwd)[0]!, now()), 'done');
+});
+
+test('a question asked before answers were stored counts as asked: not repeated, moved after three days', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'legacy.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'legacy-bin'));
+  clock = Date.now();
+  const entry = listOf(cwd)[0]!;
+  db.prepare(`INSERT INTO adviser_decisions (at, day, kind, subject, decision, reason, reason_de) VALUES (?, '2026-01-01', 'leftover', ?, 'ask', 'x', 'x')`)
+    .run(clock - 4 * DAY, A.leftoverKey(entry));
+  const r = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(questions(r.result).length, 0);
+  assert.equal(existsSync(path), false);
+  assert.equal(r.result.result!.leftovers.parked, 1);
+});
+
 /* ---------------- ideas ---------------- */
+
 
 test('weak ideas may be dropped, the rest kept; an idea is never adopted or started', async () => {
   const weak = dbApi.insertDreamProposal({ kind: 'opportunity', project: null, title: 'Do something big', body: 'Think about it.', rationale: null });

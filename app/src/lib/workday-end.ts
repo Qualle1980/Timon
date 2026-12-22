@@ -27,7 +27,7 @@ export type AdviserResult = {
    * `lost`: leftovers that vanished without a record in the Recycle Bin. `noBin`: leftovers not
    * moved because the Recycle Bin of their drive cannot be relied on. Absent in an older run.
    */
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number };
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number };
   ideas: { dropped: number; kept: number };
   /** Absent in a run stored before the adviser looked at vault duplicates. */
   notes?: { applied: number; dropped: number; asked: number };
@@ -204,6 +204,7 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^not allowed \(evaluation_judge is not in/, 'adviserNotAllowed', []],
   [/^adviser: not allowed \(evaluation_judge was withdrawn\)$/, 'adviserWithdrawn', []],
   [/^nothing waits for the adviser$/, 'adviserNothing', []],
+  [/^adviser: (\d+) leftover\(s\) put aside without an answer$/, 'adviserParked', ['parked']],
   [/^adviser: all (\d+) call\(s\) failed$/, 'adviserAllFailed', ['calls']],
   [/^adviser: (\d+) of (\d+) call\(s\) failed$/, 'adviserSomeFailed', ['failed', 'calls']],
   [/^no repositories are watched/, 'newsNoWatch', []],
@@ -295,7 +296,7 @@ export function unsavedSummary(step: WorkdayStep): { total: number; unreadable: 
 }
 
 /** One figure of the adviser's summary line: its locale key under `maintenance.workdayEnd.adviser.summary` and the count. */
-export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'left' | 'ideasDropped' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
+export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'parked' | 'left' | 'ideasDropped' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
 
 /**
  * The figures of the adviser's one-line summary ("12 rules adopted, 9 dropped, 99 leftovers in the
@@ -309,6 +310,7 @@ export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
     { key: 'adopted', count: r.rules.adopted },
     { key: 'dropped', count: r.rules.dropped },
     { key: 'trashed', count: r.leftovers.trashed },
+    { key: 'parked', count: r.leftovers.parked ?? 0 },
     { key: 'left', count: r.leftovers.left },
     { key: 'ideasDropped', count: r.ideas.dropped },
     { key: 'notesApplied', count: r.notes?.applied ?? 0 },

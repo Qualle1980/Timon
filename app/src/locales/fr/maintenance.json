@@ -84,6 +84,7 @@
         "timeout": "Délai dépassé"
       },
       "reasons": {
+        "adviserParked": "{parked, plural, one {# reste mis de côté} other {# restes mis de côté}} dans Aufgehoben, sans réponse depuis trois jours",
         "judgeOff": "L’évaluation par le modèle est désactivée",
         "nothingToJudge": "Rien à évaluer : aucune tâche, aucun lancement ni aucune règle n’attendait",
         "judgeLimit": "La limite quotidienne d’évaluations par le modèle est atteinte",
@@ -162,6 +163,7 @@
       },
       "adviser": {
         "summary": {
+          "parked": "{count, plural, one {# reste mis de côté} other {# restes mis de côté}}",
           "adopted": "{count, plural, one {# règle adoptée} other {# règles adoptées}}",
           "dropped": "{count, plural, one {# écartée} other {# écartées}}",
           "trashed": "{count, plural, one {# reste} other {# restes}} à la corbeille",

@@ -46,6 +46,9 @@ import { carryOut, defaultDeps as defaultPathDeps, type PathDeleteDeps } from '.
 import { mainAgentName } from './main-agent.js';
 import { acceptMemoryProposal } from './memory-session-fence.js';
 import { resolveAnchor } from './notifications.js';
+import { answerLeftoversKept, leftoverAnswer, setLeftoverAnswer } from './leftover-answers.js';
+import { parkLeftover } from './leftover-park.js';
+import { readLeftoversNotice } from './own-scratch-leftovers-store.js';
 import { listOwnScratchLeftovers, RECENT_MAX_MS, type OwnScratchEntry, type OwnScratchListResult } from './own-scratch-list.js';
 import { compareKey, inspectPath, isWithin, pathApiFor } from './path-delete-rules.js';
 import { listProjects } from './projects.js';
@@ -75,6 +78,8 @@ export const NOTE_BATCH_MAX = 20;
 export const NOTE_EXCERPT_MAX = 320;
 /** An idea still waiting after this many days was passed over: it leaves the queue. */
 export const IDEA_KEPT_DAYS = 7;
+/** A leftover question without an answer for this long ends by itself: the entry is put aside. */
+export const PARK_AFTER_MS = 3 * 86_400_000;
 /** Questions a day at most, whatever waits: the batches are the units. */
 export const CALLS_PER_DAY = 12;
 
@@ -179,6 +184,7 @@ const insertDecision = db.prepare(
    VALUES (@at, @day, @kind, @subject, @decision, @reason, @model, @label, @rule_id, @tier, @text_key, @label_de, @reason_de)`,
 );
 const saveProposalGerman = db.prepare(`UPDATE memory_proposals SET text_de = ? WHERE id = ? AND status = 'pending'`);
+const firstAsk = db.prepare(`SELECT MIN(at) AS at FROM adviser_decisions WHERE kind = 'leftover' AND subject = ? AND decision = 'ask'`);
 const latestDecision = db.prepare(
   `SELECT decision, reason, at, reason_de FROM adviser_decisions WHERE kind = ? AND subject = ? ORDER BY id DESC LIMIT 1`,
 );
@@ -255,6 +261,7 @@ export function proposalAdviserReasonDe(id: number): string | null {
   return last?.decision === 'ask' && !forcedAsk(last) ? last.reason_de : null;
 }
 
+export { answerLeftoversKept };
 export const leftoverKey = (e: Pick<OwnScratchEntry, 'path' | 'mtimeMs'>): string => `${e.path}|${e.mtimeMs}`;
 
 export type LeftoverView = 'ask' | 'waiting' | 'done';
@@ -263,8 +270,10 @@ export type LeftoverView = 'ask' | 'waiting' | 'done';
  * Where one leftover stands for the person's list. `done`: the adviser decided to leave it (or could
  * not check it): not a card. null: the adviser is not set up or is overdue, a card as before.
  */
-export function leftoverAdviserView(e: Pick<OwnScratchEntry, 'path' | 'mtimeMs'>, listedAt: number, now: number = Date.now()): LeftoverView | null {
+export function leftoverAdviserView(e: OwnScratchEntry, listedAt: number, now: number = Date.now()): LeftoverView | null {
   if (!adviserConfigured()) return null;
+  const answer = leftoverAnswer(e);
+  if (answer) return answer.state === 'asked' ? 'ask' : 'done';
   const last = latestDecision.get('leftover', leftoverKey(e)) as { decision: string } | undefined;
   if (last?.decision === 'ask') return 'ask';
   if (last) return 'done';
@@ -445,7 +454,7 @@ export type AdviserResult = {
    * `lost`: vanished without a record in the Recycle Bin. `noBin`: not moved (and not put to the
    * model) because the Recycle Bin of their drive cannot be relied on.
    */
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost: number; noBin: number };
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost: number; noBin: number; parked: number };
   ideas: { dropped: number; kept: number };
   /** Vault duplicate proposals: marked in a note, dismissed (also when stale), handed to the person. */
   notes: { applied: number; dropped: number; asked: number };
@@ -456,6 +465,8 @@ export type AdviserResult = {
   /** The decisions, newest kind first, at most `DETAIL_MAX`. */
   entries: AdviserEntry[];
   trashedEntries: { path: string; name: string; bytes: number }[];
+  /** Leftovers put aside into "Aufgehoben" after three days without an answer. */
+  parkedEntries: { path: string; name: string; to: string }[];
   askedEntries: AdviserEntry[];
   /** Leftovers that vanished without a record in the Recycle Bin: the person must see their paths. */
   lostEntries: { path: string; name: string }[];
@@ -476,13 +487,14 @@ export type AdviserHooks = EveningHooks & {
 export function emptyAdviserResult(): AdviserResult {
   return {
     rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
-    leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 0 },
+    leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 0, parked: 0 },
     ideas: { dropped: 0, kept: 0 },
     notes: { applied: 0, dropped: 0, asked: 0 },
     asked: 0,
     waitingRules: 0,
     entries: [],
     trashedEntries: [],
+    parkedEntries: [],
     askedEntries: [],
     lostEntries: [],
     noBinDrives: [],
@@ -890,15 +902,23 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
   const registered = new Set([...projects.map((p) => p.slug), ...listProjects()]);
   const offered: Omit<Offered, 'id'>[] = [];
   ctx.result.leftovers.unchecked += list.undecidedCount;
+  const notice = readLeftoversNotice();
+  const due: OwnScratchEntry[] = [];
   for (const entry of list.forgotten) {
     const subject = leftoverKey(entry);
     const last = latestDecision.get('leftover', subject) as { decision: string; reason: string; reason_de: string | null } | undefined;
-    if (last && last.decision !== 'unchecked' && last.reason_de) {
-      if (last.decision === 'ask') {
-        ctx.result.askedEntries.push({ kind: 'leftover', decision: 'ask', label: oneLine(entry.name), labelDe: oneLine(entry.name), reason: last.reason, reasonDe: last.reason_de, path: entry.path });
-      }
+    // One question each: what was asked, answered or found unmovable is never asked again.
+    const answer = leftoverAnswer(entry);
+    if (answer && answer.state !== 'asked') continue;
+    const askedAt = answer?.askedAt ?? (last?.decision === 'ask' ? (firstAsk.get(subject) as { at: number }).at : null);
+    if (askedAt !== null) {
+      // A question asked before answers were stored; a dismissed line was the answer "leave it".
+      const dismissed = notice?.dismissed && notice.entries.some((e) => leftoverKey(e) === subject);
+      if (!answer) setLeftoverAnswer(entry, dismissed ? 'kept' : 'asked', deps.now(), '', askedAt);
+      if (!dismissed && deps.now() - askedAt >= PARK_AFTER_MS) due.push(entry);
       continue;
     }
+    if (last && last.decision !== 'unchecked' && last.reason_de) continue;
     if (askedToday(ctx, 'leftover', subject)) {
       ctx.result.leftovers.unchecked += 1;
       continue;
@@ -913,6 +933,7 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
     }
     offered.push({ entry, inScratch: inTempScratch(entry.path), project: projectOf(entry, projects, registered, platform) });
   }
+  await parkDue(ctx, due, list.workDir, pathDeps, ctxRules.ownScratchDirs ?? []);
   ctx.result.leftovers.unchecked += offered.length;
   // The Recycle Bin of each drive is asked before the model is: where it cannot be relied on,
   // nothing could move whatever the model answered, so nothing there is put to it and no call
@@ -985,6 +1006,7 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
       record(ctx, 'leftover', leftoverKey(entry), decision, reason, { label, ...translation });
       ctx.result.leftovers.unchecked -= 1;
       if (decision === 'ask') {
+        setLeftoverAnswer(entry, 'asked', deps.now());
         ctx.result.leftovers.asked += 1;
         ctx.result.asked += 1;
       } else ctx.result.leftovers.left += 1;
@@ -1027,6 +1049,27 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
     // After a loss, or on a drive whose Recycle Bin cannot be relied on, the rest stays where it
     // is and the model is not asked about it: nothing more could move there this evening.
     if (stop) return;
+  }
+}
+
+/** Puts aside what nobody answered; what cannot be moved safely stays, noted and not asked about again. */
+async function parkDue(
+  ctx: RunCtx, due: readonly OwnScratchEntry[], workDir: string, pathDeps: PathDeleteDeps, scratchDirs: readonly string[],
+): Promise<void> {
+  for (const entry of due) {
+    if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
+    if (ctx.deps.folderBusy(workDir)) return;
+    const label = oneLine(entry.name);
+    const res = await parkLeftover(entry, { workDir, pathDeps, scratchDirs, now: ctx.deps.now() });
+    if (!res.ok) {
+      setLeftoverAnswer(entry, 'stays', ctx.deps.now(), res.reason);
+      record(ctx, 'leftover', leftoverKey(entry), 'stays', res.reason, { label });
+      continue;
+    }
+    record(ctx, 'leftover', leftoverKey(entry), 'parked', `no answer for three days: put aside as ${res.to}`, { label, labelDe: label });
+    ctx.result.leftovers.parked += 1;
+    ctx.result.parkedEntries.push({ path: res.from, name: entry.name, to: res.to });
+    try { dbApi.insertAuditLog({ actor: 'daemon', action: 'adviser.parked', target: `${res.from} -> ${res.to}`.slice(0, 500) }); } catch { /* also in the adviser's table */ }
   }
 }
 
@@ -1270,6 +1313,7 @@ export function describeAdviser(r: AdviserResult, flags: { stoppedEarly: boolean
   if (r.leftovers.trashed + r.leftovers.left + r.leftovers.asked > 0) {
     parts.push(`adviser: ${r.leftovers.trashed} leftover(s) moved to the trash, ${r.leftovers.left} left, ${r.leftovers.asked} asked`);
   }
+  if (r.leftovers.parked > 0) parts.push(`adviser: ${r.leftovers.parked} leftover(s) put aside without an answer`);
   if (r.leftovers.lost > 0) {
     parts.push(`adviser: ${r.leftovers.lost} leftover(s) vanished without a Recycle Bin record, nothing more is moved on ${r.noBinDrives.join(', ') || 'that drive'}`);
   }
@@ -1284,7 +1328,7 @@ export function describeAdviser(r: AdviserResult, flags: { stoppedEarly: boolean
   if (flags.calls > 0 && flags.failed >= flags.calls) parts.push(`adviser: all ${flags.calls} call(s) failed`);
   else if (flags.failed > 0) parts.push(`adviser: ${flags.failed} of ${flags.calls} call(s) failed`);
   if (flags.stoppedEarly) parts.push('time limit reached');
-  const decided = parts.some((s) => /adopted|moved to the trash|dropped|applied/.test(s))
+  const decided = parts.some((s) => /adopted|moved to the trash|put aside|dropped|applied/.test(s))
     || r.rules.asked + r.leftovers.asked + r.leftovers.left + r.leftovers.noBin + r.ideas.kept + r.notes.asked > 0;
   let state: EveningStepResult['state'];
   // Something may be gone for good: never a quiet "done", whatever else went well.

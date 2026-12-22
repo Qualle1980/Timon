@@ -84,6 +84,7 @@
         "timeout": "Zeitüberschreitung"
       },
       "reasons": {
+        "adviserParked": "{parked, plural, one {# Rest} other {# Reste}} ohne Antwort seit drei Tagen nach „Aufgehoben“ verschoben",
         "judgeOff": "Bewertung durch das Modell ist aus",
         "nothingToJudge": "Nichts zu bewerten: Es wartete kein Auftrag, kein Lauf und keine Regel",
         "judgeLimit": "Tageslimit für Bewertungen durch das Modell ist erreicht",
@@ -162,6 +163,7 @@
       },
       "adviser": {
         "summary": {
+          "parked": "{count, plural, one {# Rest} other {# Reste}} aufgehoben",
           "adopted": "{count, plural, one {# Regel übernommen} other {# Regeln übernommen}}",
           "dropped": "{count} verworfen",
           "trashed": "{count, plural, one {# Rest} other {# Reste}} in den Papierkorb",

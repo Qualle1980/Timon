@@ -98,7 +98,7 @@ export type AdviserStepSummary = {
    * moved because the Recycle Bin of their drive cannot be relied on. Both are absent in a result
    * stored before the adviser counted them.
    */
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number };
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number };
   ideas: { dropped: number; kept: number };
   /** Vault duplicate proposals. Absent in a result stored before the adviser looked at them. */
   notes?: { applied: number; dropped: number; asked: number };
@@ -107,6 +107,8 @@ export type AdviserStepSummary = {
   entries: ReadonlyArray<AdviserStepEntry>;
   askedEntries?: ReadonlyArray<AdviserStepEntry>;
   trashedEntries?: ReadonlyArray<{ path: string; name: string; bytes: number }>;
+  /** Leftovers put aside into "Aufgehoben" after three days without an answer. */
+  parkedEntries?: ReadonlyArray<{ path: string; name: string; to: string }>;
   /** Leftovers that vanished without a record in the Recycle Bin, with their real paths. */
   lostEntries?: ReadonlyArray<{ path: string; name: string }>;
   /** The drives whose Recycle Bin cannot be relied on, as the person names them (`E:`). */
