@@ -181,6 +181,7 @@ function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
       title: e.title.slice(0, 200),
       why: typeof e.why === 'string' ? e.why.slice(0, 400) : '',
       effort: typeof e.effort === 'string' && EFFORTS.has(e.effort) ? e.effort as NewsProposal['effort'] : 'medium',
+      ...(typeof e.related === 'string' && e.related ? { related: e.related.slice(0, 160) } : {}),
       ...(typeof e.pr === 'number' && Number.isInteger(e.pr) && e.pr > 0 && e.pr < 10_000_000 ? { pr: e.pr } : {}),
       url: e.url.slice(0, 500),
     });

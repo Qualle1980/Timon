@@ -550,7 +550,7 @@
     },
     "TIMON_DREAM_OPP_MAX": {
       "label": "Externe Chancen pro Nacht",
-      "description": "Anzahl der pro Nacht gesuchten externen Chancen (Websuche). 0 schaltet diese Phase aus."
+      "description": "Anzahl der pro Nacht gesuchten Geschäftsideen (Websuche). 0, der Standard, schaltet diese Phase aus; früher war der Wert 3."
     },
     "TIMON_DREAM_MIN_PRIORITY": {
       "label": "Mindestpriorität des Projekts",

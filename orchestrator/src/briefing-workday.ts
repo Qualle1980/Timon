@@ -283,7 +283,7 @@ export function collectWorkdayBriefing(
 
   const news = run.steps.find((s) => s.id === 'news')?.result?.news;
   if (news) {
-    for (const p of news.proposals) {
+    for (const p of news.proposals.filter((n) => n.related)) {
       pairs.push({
         text: `${p.title} (${p.repo} ${p.tag}${p.pr ? ` #${p.pr}` : ''}): ${p.why}`,
         structured: {

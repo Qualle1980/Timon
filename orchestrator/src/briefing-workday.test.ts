@@ -63,7 +63,7 @@ test('collectWorkdayBriefing builds workday and to_delete from a finished run', 
   step('news', 'done', '1 proposal', {
     news: {
       repos: 1, releases: 1,
-      proposals: [{ repo: 'ai-timon/timon', tag: 'v1', title: 'Faster boot', why: 'helps cold start', effort: 'small', url: 'https://github.com/ai-timon/timon/releases/tag/v1' }],
+      proposals: [{ repo: 'ai-timon/timon', tag: 'v1', title: 'Faster boot', why: 'helps cold start', effort: 'small', related: 'Start is slow', url: 'https://github.com/ai-timon/timon/releases/tag/v1' }],
     },
   });
   step('adviser', 'done', 'leftovers decided', {

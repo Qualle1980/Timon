@@ -550,7 +550,7 @@
     },
     "TIMON_DREAM_OPP_MAX": {
       "label": "External opportunities per night",
-      "description": "Number of external opportunities sought per night (web search). 0 disables this phase."
+      "description": "Number of business ideas sought per night (web search). 0, the default, switches this phase off; 3 was the earlier value."
     },
     "TIMON_DREAM_MIN_PRIORITY": {
       "label": "Minimum project priority",

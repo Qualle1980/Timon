@@ -664,3 +664,17 @@ test('acceptMemoryProposal stays the one door: the stale and core-lowering check
   acceptMemoryProposal(dbApi.getProposal(id)!, 'accepted', A.ADVISER_ACTOR);
   assert.equal(statusOf(id), 'pending', 'a stale proposal is not accepted by anyone');
 });
+
+test('the "rules wait" note of the night synthesis is closed once the adviser looked at every proposal', async () => {
+  propose('Run the linter before committing.');
+  dbApi.createNotification({ id: 'note-1', type: 'report', title: 'Memory proposals', body: 'x', anchor: '/memory?run=abc' });
+  await evening(() => ({ decision: 'adopt', reason: 'fine' }));
+  assert.equal(dbApi.listActiveNotificationsByAnchorPrefix('/memory?run=', 'report').length, 0);
+});
+
+test('the note stays when the adviser could not look', async () => {
+  propose('Run the linter before pushing.');
+  dbApi.createNotification({ id: 'note-2', type: 'report', title: 'Memory proposals', body: 'x', anchor: '/memory?run=def' });
+  await evening(() => 'adopt', { agent: () => null });
+  assert.equal(dbApi.listActiveNotificationsByAnchorPrefix('/memory?run=', 'report').length, 1);
+});

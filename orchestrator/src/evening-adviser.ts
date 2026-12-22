@@ -45,6 +45,7 @@ import type { EveningHooks, EveningStepResult } from './evening-thinking.js';
 import { carryOut, defaultDeps as defaultPathDeps, type PathDeleteDeps } from './general-path-delete.js';
 import { mainAgentName } from './main-agent.js';
 import { acceptMemoryProposal } from './memory-session-fence.js';
+import { resolveAnchor } from './notifications.js';
 import { listOwnScratchLeftovers, RECENT_MAX_MS, type OwnScratchEntry, type OwnScratchListResult } from './own-scratch-list.js';
 import { compareKey, inspectPath, isWithin, pathApiFor } from './path-delete-rules.js';
 import { listProjects } from './projects.js';
@@ -1240,6 +1241,19 @@ async function reviewVaultNotes(ctx: RunCtx): Promise<void> {
 
 /* ---- the step ---- */
 
+/**
+ * The night synthesis' "proposals wait" notes (`/memory?run=…`) are closed once every proposal the
+ * adviser owns has a decision: what stays open has its own card or waits for tomorrow's look.
+ */
+function closeSettledSynthesisNotes(): void {
+  const open = dbApi.listPendingProposals().filter(adviserOwnsProposal)
+    .some((p) => !latestDecision.get('rule', ruleSubject(p)));
+  if (open) return;
+  for (const row of dbApi.listActiveNotificationsByAnchorPrefix('/memory?run=', 'report')) {
+    if (row.anchor) resolveAnchor(row.anchor, 'report');
+  }
+}
+
 const noCounter = { done: null, total: null } as const;
 
 function waitingRulesNow(): number {
@@ -1315,6 +1329,7 @@ export async function runEveningAdviser(hooks: AdviserHooks, injected: Partial<A
     }
     if (hooks.stopped()) { ctx.stoppedEarly = true; break; }
   }
+  closeSettledSynthesisNotes();
   for (const p of dbApi.listPendingProposals().filter(adviserOwnsProposal)) {
     if (ctx.result.askedEntries.some((entry) => entry.proposalId === p.id)) continue;
     const last = latestDecision.get('rule', ruleSubject(p)) as { decision: string; reason: string; reason_de: string | null } | undefined;

@@ -40,6 +40,27 @@ beforeEach(() => {
   invalidateSettingsCache();
 });
 
+test('a proposal is related only to an open item of the list the review was given, never to words of its own', async () => {
+  let system = '';
+  let prompt = '';
+  const out = await runEveningNews({
+    stopped: never, now: () => NOW, watch: watch('o/r'), open: () => ['Show the real model of each helper'],
+    readReleases: async () => ({ releases: [release('v3', 1)] }),
+    ask: async (s, user) => {
+      system = s;
+      prompt = user;
+      return JSON.stringify([
+        { release: 1, title: 'Read the model from the result', why: 'w', effort: 'small', open: 1 },
+        { release: 1, title: 'Something unrelated', why: 'w', effort: 'small', open: 7 },
+        { release: 1, title: 'Another one', why: 'w', effort: 'small', open: 'Show the real model of each helper' },
+      ]);
+    },
+  });
+  assert.match(system, /"open"/);
+  assert.match(prompt, /1\. Show the real model of each helper/);
+  assert.deepEqual(out.result!.proposals.map((p) => p.related), ['Show the real model of each helper', undefined, undefined]);
+});
+
 test('nothing watched: skipped, no read, no call', async () => {
   let called = 0;
   const out = await runEveningNews({
@@ -227,7 +248,10 @@ test('briefing: the proposals of the last evening explain the new versions; fail
   const others = { approvals: async () => null, blocked: async () => null, missions: async () => null, projects: async () => null,
     upstream: async () => null, vault: async () => null, continue: async () => null, unsaved: async () => null };
   const news = async (since: number) => (await collectBriefing(since, now, { ...defaultBriefingSources, ...others })).sections.find((s) => s.key === 'news');
-  const proposal = { repo: 'o/r', tag: 'v3', title: 'Use the flag', why: 'It helps.', effort: 'small', url: 'https://github.com/o/r/releases/tag/v3' };
+  const proposal = { repo: 'o/r', tag: 'v3', title: 'Use the flag', why: 'It helps.', effort: 'small', related: 'Resume after a restart', url: 'https://github.com/o/r/releases/tag/v3' };
+  const { related: _related, ...unrelated } = proposal;
+  runWithNews(now - DAY * 0.75, { state: 'done', detail: 'x', result: { news: { repos: 1, releases: 2, proposals: [unrelated] } } });
+  assert.equal(await news(now - DAY), undefined, 'what concerns nothing open is only stored');
   runWithNews(now - DAY / 2, { state: 'done', detail: 'x', result: { news: { repos: 1, releases: 2, proposals: [proposal] } } });
   const section = (await news(now - DAY))!;
   assert.deepEqual([section.ok, section.count], [true, 1]);

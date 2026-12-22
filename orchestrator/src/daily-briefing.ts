@@ -334,7 +334,10 @@ export const defaultBriefingSources: BriefingSources = {
     const result = step.result?.news;
     // Skipped (not allowed, nothing watched) or cut: nothing was reviewed, so there is nothing to report.
     if (!result) return null;
-    return cappedStructured(result.proposals.map((p) => ({
+    // Only what concerns something open: the rest stays stored with the run.
+    const relevant = result.proposals.filter((p) => p.related);
+    if (result.proposals.length > 0 && relevant.length === 0) return null;
+    return cappedStructured(relevant.map((p) => ({
       text: `${p.title} (${p.repo} ${p.tag}, effort ${p.effort}): ${p.why} ${p.url}`,
       structured: { type: 'news_proposal' as const, ...p },
     })));
