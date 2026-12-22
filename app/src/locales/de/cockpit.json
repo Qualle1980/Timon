@@ -298,7 +298,7 @@
         "trashFailed": "Die Reste konnten nicht in den Papierkorb verschoben werden.",
         "trashDone": "{count, plural, one {# Eintrag liegt jetzt im Papierkorb.} other {# Einträge liegen jetzt im Papierkorb.}}",
         "trashPartial": "{moved, plural, =0 {Nichts verschoben} one {# Eintrag verschoben} other {# Einträge verschoben}}, {failed, plural, one {# blieb} other {# blieben}} stehen. Der Grund steht an der Zeile.",
-        "trashLost": "{count, plural, one {# Eintrag ist} other {# Einträge sind}} weg, ohne Eintrag im Papierkorb, und vielleicht endgültig gelöscht. Timon legt auf diesem Laufwerk nichts mehr in den Papierkorb, bis es neu gestartet wird. Die Pfade stehen in den Benachrichtigungen.",
+        "trashLost": "{count, plural, one {# Eintrag ist weg, steht aber nicht im Papierkorb: Er ist vielleicht endgültig gelöscht.} other {# Einträge sind weg, stehen aber nicht im Papierkorb: Sie sind vielleicht endgültig gelöscht.}} Timon legt auf diesem Laufwerk nichts mehr in den Papierkorb, bis es neu gestartet wird. Die Pfade stehen in den Benachrichtigungen.",
         "trashRow": {
           "refused": "Nicht verschoben, abgelehnt: {detail}",
           "failed": "Nicht verschoben, fehlgeschlagen: {detail}",

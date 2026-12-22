@@ -3,6 +3,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { readLocaleDictionary } from '../../scripts/build-locales.mjs';
+import { translate } from './i18n-core';
 import { archiveSummaryText, structuredLine, sectionLines } from './briefing-lines.js';
 import { trashPathsOf, toDeleteItems, type Briefing } from './briefing.js';
 
@@ -60,4 +63,29 @@ test('a lost leftover is listed with its whole path, and a drive without a Recyc
   assert.equal(structuredLine({ type: 'workday_no_bin', drives: '', count: 1 }).text, 'On one drive there is no working Recycle Bin: 1 leftover was not moved.');
   // Both are marked even when the stored item says nothing about it.
   assert.equal(structuredLine({ type: 'workday_lost', name: 'x', path: 'E:\\x' }).important, true);
+});
+
+test('what the briefing says about a lost leftover and a drive without a Recycle Bin reads in English and German, with its numbers (Wrong: a text that shows its braces)', () => {
+  const root = join(process.cwd(), 'src', 'locales');
+  const cases: ReadonlyArray<readonly [string, Record<string, string | number>, readonly string[]]> = [
+    ['cockpit.briefing.line.workdayLost', { path: 'E:\\work\\x.log' }, ['E:\\work\\x.log']],
+    ['cockpit.briefing.line.workdayNoBin', { drives: 'E:', count: 12 }, ['E:', '12']],
+    ['cockpit.briefing.line.workdayNoBin', { drives: 'E:', count: 1 }, ['E:', '1']],
+    ['cockpit.briefing.line.workdayNoBinDrive', {}, []],
+    ['cockpit.briefing.spoken.lost', { count: 1 }, ['1']],
+    ['cockpit.briefing.spoken.lost', { count: 2 }, ['2']],
+    ['cockpit.briefing.spoken.noBin', { count: 12 }, ['12']],
+    ['cockpit.briefing.morning.trashLost', { count: 1 }, ['1']],
+    ['cockpit.briefing.morning.trashLost', { count: 3 }, ['3']],
+    ['cockpit.briefing.morning.trashRow.lost', { detail: 'unused' }, []],
+    ['cockpit.briefing.morning.trashRow.noBin', { detail: 'unused' }, []],
+  ];
+  for (const tag of ['en', 'de']) {
+    const layer = [{ tag, dictionary: readLocaleDictionary(join(root, tag)) }];
+    for (const [key, vars, shown] of cases) {
+      const text = translate(layer, key, vars) ?? '';
+      assert.ok(text.length > 0 && !/[{}]/.test(text), `${tag}: ${key} renders: ${text}`);
+      for (const piece of shown) assert.ok(text.includes(piece), `${tag}: ${key} shows ${piece}: ${text}`);
+    }
+  }
 });
