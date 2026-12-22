@@ -24,9 +24,12 @@ const NAMED_MAX = 20;
 /** Names that carry credentials by convention. An example file is not one of them. */
 const SECRET_NAME = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|[^/]*\.env|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|pfx|p12|jks|keystore|kdbx)|[^/]*(credential|secret|token|password|passwort)[^/]*\.(json|ya?ml|txt|ini|cfg|conf|csv|xml|properties)|service-account[^/]*\.json)$/i;
 
+/** What the copy does not hold: every file left out is counted, the first `NAMED_MAX` are named. */
+type Omitted = { leftOut: string[]; leftOutCount: number; ignored: number };
+
 export type SnapshotResult =
-  | { state: 'secured' | 'same_drive'; file: string; unchanged: boolean; leftOut: string[]; ignored: number }
-  | { state: 'failed' | 'too_large' | 'no_space'; reason: string; leftOut: string[]; ignored: number };
+  | ({ state: 'secured' | 'same_drive'; file: string; unchanged: boolean } & Omitted)
+  | ({ state: 'failed' | 'too_large' | 'no_space'; reason: string } & Omitted);
 
 export type SnapshotOptions = {
   slug: string;
@@ -82,7 +85,9 @@ function bundlesOf(dir: string, name: string): string[] {
 export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotResult> {
   const leftOut: string[] = [];
   let ignored = 0;
-  const failed = (state: 'failed' | 'too_large' | 'no_space', reason: string): SnapshotResult => ({ state, reason, leftOut, ignored });
+  let leftOutCount = 0;
+  const omitted = (): Omitted => ({ leftOut, leftOutCount, ignored });
+  const failed = (state: 'failed' | 'too_large' | 'no_space', reason: string): SnapshotResult => ({ state, reason, ...omitted() });
   let work: string | null = null;
   try {
     const project = ['-C', opts.cwd, '--no-optional-locks'];
@@ -97,7 +102,10 @@ export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotRe
     const take: string[] = [];
     for (const path of new Set([...changed, ...added])) {
       if (mayTake(root, path)) take.push(path);
-      else if (leftOut.length < NAMED_MAX) leftOut.push(path);
+      else {
+        leftOutCount += 1;
+        if (leftOut.length < NAMED_MAX) leftOut.push(path);
+      }
     }
 
     const counted = await git([...inRoot, 'count-objects', '-v']);
@@ -136,7 +144,7 @@ export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotRe
     const stamp = join(opts.backupDir, `${name}.last.json`);
     try {
       const last = JSON.parse(readFileSync(stamp, 'utf8')) as { fingerprint?: string; file?: string };
-      if (last.fingerprint === fingerprint && last.file && existsSync(last.file)) return { state, file: last.file, unchanged: true, leftOut, ignored };
+      if (last.fingerprint === fingerprint && last.file && existsSync(last.file)) return { state, file: last.file, unchanged: true, ...omitted() };
     } catch { /* no copy yet */ }
 
     if (tree !== headTree) {
@@ -162,7 +170,7 @@ export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotRe
     writeFileSync(stamp, JSON.stringify({ fingerprint, file }));
     // Only copies this module made, and only after a newer one is proven.
     for (const old of bundlesOf(opts.backupDir, name).slice(0, -BUNDLES_KEPT)) unlinkSync(join(opts.backupDir, old));
-    return { state, file, unchanged: false, leftOut, ignored };
+    return { state, file, unchanged: false, ...omitted() };
   } catch (err) {
     return failed('failed', (err as Error).message.split('\n')[0]!.slice(0, 200));
   } finally {

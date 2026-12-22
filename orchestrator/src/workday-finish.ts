@@ -10,11 +10,12 @@ import { join } from 'node:path';
 import { db, dbApi } from './db.js';
 import { pausedProjects } from './evening-todos.js';
 import { gitUnsaved } from './git.js';
+import { execFileHost } from './host/index.js';
 import { TIMON_HOME } from './paths.js';
 import { snapshotProject } from './project-snapshot.js';
 import { settingStr } from './settings.js';
 import { listProjects } from './projects.js';
-import { logFinish, type FinishKind } from './workday-finish-log.js';
+import { logFinish, type FinishKind, type NotSecuredWhy } from './workday-finish-log.js';
 
 export const STALE_AFTER_MS = 7 * 86_400_000;
 
@@ -126,31 +127,58 @@ function registeredProjects(): { slug: string; cwd: string }[] {
   });
 }
 
-type Secured = { secured: number; sameDrive: number; failed: number; leftOut: number; stoppedEarly: boolean };
+type Secured = { secured: number; sameDrive: number; failed: number; unseen: number; leftOut: number; stoppedEarly: boolean };
 
-/** A copy of every project that holds something only this folder has. Paused projects are not opened. */
+/** Whether commits of a detached HEAD hang on no branch and no remote: a clean folder that is not safe. */
+async function looseHead(cwd: string): Promise<boolean> {
+  const git = async (args: string[]): Promise<string> =>
+    (await execFileHost('git', ['-C', cwd, '--no-optional-locks', ...args], { timeout: 20_000 })).stdout.trim();
+  try {
+    if (await git(['symbolic-ref', '-q', 'HEAD']).then(() => true, () => false)) return false;
+    return (await git(['rev-list', '-n1', 'HEAD', '--not', '--branches', '--remotes'])) !== '';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A copy of every project that holds something only this folder has. A project that could not be
+ * looked at is written down with why: only a clean one goes without a line. Paused projects are not
+ * opened.
+ */
 async function secureWork(now: number, hooks: FinishHooks): Promise<Secured> {
-  const out: Secured = { secured: 0, sameDrive: 0, failed: 0, leftOut: 0, stoppedEarly: false };
+  const out: Secured = { secured: 0, sameDrive: 0, failed: 0, unseen: 0, leftOut: 0, stoppedEarly: false };
   const paused = pausedProjects();
   const seen = new Set<string>();
+  const notSecured = (slug: string, why: NotSecuredWhy, reason: string, omitted: { leftOut?: number; ignored?: number } = {}): void =>
+    logFinish({ at: now, kind: 'not_secured', subject: slug, label: slug, project: slug, reason, before: { why, ...omitted } });
+  const unseen = (slug: string, why: NotSecuredWhy, reason: string): void => { out.unseen += 1; notSecured(slug, why, reason); };
   for (const { slug, cwd } of (hooks.projects ?? registeredProjects)()) {
     if (hooks.stopped()) { out.stoppedEarly = true; break; }
-    if (paused.has(slug) || seen.has(cwd)) continue;
+    if (paused.has(slug)) { unseen(slug, 'paused', 'paused, not opened'); continue; }
+    if (seen.has(cwd)) continue;
     seen.add(cwd);
     const work = await gitUnsaved(cwd).catch(() => null);
-    if (!work || work.state !== 'ok' || !(work.uncommitted > 0 || (work.unpushed ?? 0) > 0 || work.noRemote)) continue;
+    if (work?.state === 'not_git') { unseen(slug, 'no_git', 'no git repository'); continue; }
+    if (work?.state !== 'ok') {
+      unseen(slug, 'unreadable', `could not be read (${work?.state === 'unreadable' ? work.reason : 'git_failed'})`);
+      continue;
+    }
+    if (!(work.uncommitted > 0 || (work.unpushed ?? 0) > 0 || work.noRemote) && !(await looseHead(cwd))) continue;
     const r = await snapshotProject({ slug, cwd, backupDir: projectBackupDir(), now, ...(hooks.sameDrive ? { sameDrive: hooks.sameDrive } : {}) });
-    const omitted = r.leftOut.length > 0 ? `; not in the copy: ${r.leftOut.join(', ')}` : '';
-    out.leftOut += r.leftOut.length;
+    const named = r.leftOut.length > 0 ? `; not in the copy: ${r.leftOut.join(', ')}` : '';
+    const omitted = { leftOut: r.leftOutCount, ignored: r.ignored };
+    out.leftOut += r.leftOutCount;
     if (r.state === 'secured') {
       out.secured += 1;
-      logFinish({ at: now, kind: 'secured', subject: r.file, label: slug, project: slug, reason: `copy checked${omitted}`,
-        before: { unchanged: r.unchanged, leftOut: r.leftOut } });
+      logFinish({ at: now, kind: 'secured', subject: r.file, label: slug, project: slug, reason: `copy checked${named}`,
+        before: { unchanged: r.unchanged, ...omitted } });
+    } else if (r.state === 'same_drive') {
+      out.sameDrive += 1;
+      notSecured(slug, 'same_drive', `copied, but only to the same drive as the project${named}`, omitted);
     } else {
-      if (r.state === 'same_drive') out.sameDrive += 1; else out.failed += 1;
-      const reason = 'reason' in r ? r.reason : 'copied, but only to the same drive as the project';
-      logFinish({ at: now, kind: 'not_secured', subject: slug, label: slug, project: slug, reason: `${reason}${omitted}`,
-        before: { leftOut: r.leftOut } });
+      out.failed += 1;
+      notSecured(slug, r.state as NotSecuredWhy, `${'reason' in r ? r.reason : ''}${named}`, omitted);
     }
   }
   return out;
@@ -174,6 +202,7 @@ export async function runEveningFinish(hooks: FinishHooks): Promise<FinishStepRe
     if (s.secured > 0) parts.push(`${s.secured} project(s) secured`);
     if (s.sameDrive > 0) parts.push(`${s.sameDrive} project(s) copied only to the same drive`);
     if (s.failed > 0) parts.push(`${s.failed} project(s) could not be secured`);
+    if (s.unseen > 0) parts.push(`${s.unseen} project(s) not looked at`);
     if (s.leftOut > 0) parts.push(`${s.leftOut} file(s) left out of the copies`);
     if (stoppedEarly) parts.push('time limit reached');
   } catch (err) {

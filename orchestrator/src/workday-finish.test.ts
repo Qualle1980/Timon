@@ -7,7 +7,7 @@
 import './test-home.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
@@ -15,6 +15,7 @@ import { beforeEach, test } from 'node:test';
 const { db, dbApi } = await import('./db.js');
 const { closeOld, runEveningFinish, projectBackupDir, STALE_AFTER_MS } = await import('./workday-finish.js');
 const { finishSince } = await import('./workday-finish-log.js');
+const { topSections } = await import('./briefing-top.js');
 
 const NOW = Date.now();
 const OLD = NOW - STALE_AFTER_MS - 60_000;
@@ -96,8 +97,60 @@ test('unsaved work is copied, a paused project is not opened, and a failed half 
   const r = await runEveningFinish({ stopped: () => false, projects, sameDrive: () => false });
   assert.equal(r.state, 'done', r.detail);
   assert.match(r.detail, /1 project\(s\) secured/);
-  assert.deepEqual(finishSince(0).map((e) => [e.kind, e.label]), [['secured', 'work']]);
+  assert.deepEqual(finishSince(0).map((e) => [e.kind, e.label]), [['secured', 'work'], ['not_secured', 'film']]);
   const bundles = readdirSync(projectBackupDir()).filter((f) => f.endsWith('.bundle'));
   assert.equal(bundles.length, 1);
   assert.ok(bundles[0]!.startsWith('work-'));
+});
+
+/** A repository in a fresh folder with one commit, everything of it only in this folder. */
+function committed(root: string, name: string): string {
+  const dir = join(root, name);
+  const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]);
+  execFileSync('git', ['init', '-q', dir]);
+  writeFileSync(join(dir, '.gitignore'), 'daten/\n.env\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  return dir;
+}
+
+/** A clone holds nothing its remote does not. */
+function cloned(root: string, name: string): string {
+  const dir = join(root, name);
+  execFileSync('git', ['clone', '-q', committed(root, `${name}-origin`), dir]);
+  return dir;
+}
+
+test('a project that could not be copied is named with the reason, and only a clean one has no line', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-finish-why-'));
+  const plain = join(root, 'plain');
+  mkdirSync(plain);
+  project('film');
+  dbApi.insertProjectTodo({ project: 'film', text: 'The film (paused since today)' });
+  const projects = () => [
+    { slug: 'plain', cwd: plain }, { slug: 'gone', cwd: join(root, 'missing') },
+    { slug: 'film', cwd: committed(root, 'film') }, { slug: 'clean', cwd: cloned(root, 'clean') },
+  ];
+  const r = await runEveningFinish({ stopped: () => false, projects, sameDrive: () => false });
+  const lines = finishSince(0).map((e) => [e.kind, e.label, (e.before as { why?: string }).why]);
+  assert.deepEqual(lines, [['not_secured', 'plain', 'no_git'], ['not_secured', 'gone', 'unreadable'], ['not_secured', 'film', 'paused']]);
+  assert.match(r.detail, /3 project\(s\) not looked at/);
+  const waiting = topSections([], 0).find((s) => s.key === 'night_waiting')!;
+  assert.ok(waiting.structuredItems!.some((i) => i.type === 'night_waiting' && i.label === 'plain' && i.why === 'no_git'));
+});
+
+test('the line of a copy says how much is not in it, and counts every file left out', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-finish-left-'));
+  const dir = committed(root, 'studio');
+  mkdirSync(join(dir, 'daten'));
+  writeFileSync(join(dir, 'daten', 'receipt.txt'), 'x');
+  writeFileSync(join(dir, '.env'), 'A=1');
+  for (let i = 0; i < 25; i++) writeFileSync(join(dir, `k${i}.pem`), 'x');
+  await runEveningFinish({ stopped: () => false, projects: () => [{ slug: 'studio', cwd: dir }], sameDrive: () => false });
+  const entry = finishSince(0)[0]!;
+  assert.equal(entry.kind, 'secured');
+  assert.deepEqual(entry.before, { unchanged: false, leftOut: 25, ignored: 2 });
+  assert.equal(entry.reason.match(/\.pem/g)!.length, 20);
+  const done = topSections([], 0).find((s) => s.key === 'night_done')!;
+  assert.deepEqual(done.structuredItems, [{ type: 'night_done', what: 'secured', label: 'studio', leftOut: 25, ignored: 2 }]);
 });

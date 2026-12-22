@@ -6,7 +6,7 @@
 import { dbApi } from './db.js';
 import type { BriefingSection, BriefingStructuredItem } from './daily-briefing.js';
 import { PAUSE_WORDS } from './evening-todos.js';
-import { finishSince } from './workday-finish-log.js';
+import { finishSince, type FinishEntry, type NotSecuredWhy } from './workday-finish-log.js';
 import { latestWorkdayRun } from './workday-end-store.js';
 
 export const ONLY_YOU_MAX = 3;
@@ -15,12 +15,15 @@ const WAITING_MAX = 10;
 
 export type Advice = 'deadline' | 'mail' | 'health' | 'approve' | 'rules' | 'leftovers' | 'test';
 
+/** What a copy does not hold; absent when it holds everything. */
+type Omitted = { leftOut?: number; ignored?: number };
+
 export type TopStructuredItem =
   /** `of`: the line this is about; without it `about` and `count` or `title` say it. */
   | { type: 'only_you'; advice: Advice; of?: BriefingStructuredItem; title?: string; count?: number; important?: boolean }
   | { type: 'only_you_more'; count: number; important?: boolean }
-  | { type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; important?: boolean }
-  | { type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured'; label: string; project?: string; important?: boolean };
+  | ({ type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; important?: boolean } & Omitted)
+  | ({ type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured'; label: string; project?: string; why?: NotSecuredWhy; important?: boolean } & Omitted);
 
 type Line = { text: string; structured: TopStructuredItem };
 
@@ -71,15 +74,34 @@ function decisions(sections: readonly BriefingSection[]): { urgent: Line[]; rest
   return { urgent, rest, ...(owner ? { ownerUserId: owner } : {}) };
 }
 
+/** One entry per thing, the latest one: a later run's answer replaces an earlier one. */
+function latest(since: number): FinishEntry[] {
+  const byThing = new Map<string, FinishEntry>();
+  for (const e of finishSince(since)) {
+    const copy = e.kind === 'secured' || e.kind === 'not_secured';
+    byThing.set(copy ? `copy|${e.label}` : `${e.kind}|${e.label}`, e);
+  }
+  return [...byThing.values()];
+}
+
+function omittedOf(e: FinishEntry): Omitted {
+  const before = (e.before ?? {}) as { leftOut?: unknown; ignored?: unknown };
+  const of = (value: unknown): number => (typeof value === 'number' && value > 0 ? value : 0);
+  const leftOut = of(before.leftOut);
+  const ignored = of(before.ignored);
+  return { ...(leftOut ? { leftOut } : {}), ...(ignored ? { ignored } : {}) };
+}
+
 function finished(sections: readonly BriefingSection[], since: number): Line[] {
   const out: Line[] = [];
-  const seen = new Set<string>();
-  for (const e of finishSince(since)) {
-    if (e.kind === 'not_secured' || seen.has(`${e.kind}|${e.label}`)) continue;
-    seen.add(`${e.kind}|${e.label}`);
+  for (const e of latest(since)) {
+    if (e.kind === 'not_secured') continue;
     out.push({
       text: `${e.kind}: ${e.label} (${e.reason})`,
-      structured: { type: 'night_done', what: e.kind, label: e.label, ...(e.project && e.project !== e.label ? { project: e.project } : {}) },
+      structured: {
+        type: 'night_done', what: e.kind, label: e.label, ...(e.project && e.project !== e.label ? { project: e.project } : {}),
+        ...(e.kind === 'secured' ? omittedOf(e) : {}),
+      },
     });
   }
   for (const item of sections.find((s) => s.key === 'workday')?.structuredItems ?? []) {
@@ -89,13 +111,19 @@ function finished(sections: readonly BriefingSection[], since: number): Line[] {
 }
 
 function waiting(since: number): Line[] {
-  const line = (what: 'paused' | 'blocked' | 'not_secured', label: string, project: string | null): Line => ({
+  const line = (what: 'paused' | 'blocked', label: string, project: string | null): Line => ({
     text: `${what}: ${label}`,
     structured: { type: 'night_waiting', what, label: label.slice(0, 160), ...(project && project !== label ? { project } : {}) },
   });
-  const notSecured = new Map(finishSince(since).filter((e) => e.kind === 'not_secured').map((e) => [e.label, line('not_secured', e.label, e.project)]));
+  const notSecured = latest(since).filter((e) => e.kind === 'not_secured').map((e): Line => {
+    const why = (e.before as { why?: NotSecuredWhy } | null)?.why;
+    return {
+      text: `not_secured: ${e.label} (${e.reason})`,
+      structured: { type: 'night_waiting', what: 'not_secured', label: e.label, ...(why ? { why } : {}), ...omittedOf(e) },
+    };
+  });
   return [
-    ...notSecured.values(),
+    ...notSecured,
     ...dbApi.listTasks('BLOCKED').map((t) => line('blocked', t.title, t.project ?? null)),
     ...dbApi.listProjectTodo({ status: 'open', limit: 1000 })
       .filter((t) => (t.owner_user_id ?? null) === null && PAUSE_WORDS.test(t.text))
