@@ -26,6 +26,8 @@ const { buildProtectionContext } = await import('./general-path-delete.js');
 const { listOwnScratchLeftovers, RECENT_MAX_MS } = await import('./own-scratch-list.js');
 const { OWN_SCRATCH_NAMES, nodeDisk } = await import('./path-delete-rules.js');
 const { driveOf, resetTrashGuardForTest } = await import('./trash-guard.js');
+const { saveLeftoversNotice, dismissLeftoversNotice } = await import('./own-scratch-leftovers-store.js');
+const { topSections } = await import('./briefing-top.js');
 type JudgeAsk = import('./evaluation-judge.js').JudgeAsk;
 
 const DAY = 86_400_000;
@@ -622,8 +624,27 @@ test('a leftover is asked about once: the next evening does not ask again', asyn
   assert.equal(questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result).length, 1);
   clock += DAY;
   const second = await evening(ASK_ALL, leftoverDeps(cwd, trash));
-  assert.equal(questions(second.result).length, 0);
-  assert.equal(second.asked.length, 0);
+  assert.equal(second.asked.length, 0, 'the model is asked once');
+  assert.equal(second.result.result!.leftovers.asked, 0);
+  assert.equal(existsSync(path), true);
+});
+
+test('an open question stays in front of the person every morning, with the day it will be put aside', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'open-export.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'open-bin'));
+  clock = Date.now();
+  const first = questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result)[0]!;
+  const due = new Date(now() + A.PARK_AFTER_MS);
+  const day = [due.getFullYear(), due.getMonth() + 1, due.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+  assert.equal(first.parksOn, day);
+  clock += DAY;
+  const second = questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result);
+  assert.deepEqual(second.map((e) => [e.label, e.reason, e.path, e.parksOn]), [[first.label, first.reason, first.path, day]]);
+  // A mission at work in the folder moves nothing, and hides nothing either.
+  clock += DAY * 5;
+  const busy = await evening(ASK_ALL, leftoverDeps(cwd, trash, true));
+  assert.equal(questions(busy.result).length, 1);
   assert.equal(existsSync(path), true);
 });
 
@@ -686,18 +707,71 @@ test('a leftover that git tracks stays where it is, is noted quietly and not ask
   assert.equal(A.leftoverAdviserView(listOf(cwd)[0]!, now()), 'done');
 });
 
-test('a question asked before answers were stored counts as asked: not repeated, moved after three days', async () => {
+/** A question as the version before stored it: a decision, no answer. */
+function legacyQuestion(cwd: string, ageMs: number): void {
+  db.prepare(`INSERT INTO adviser_decisions (at, day, kind, subject, decision, reason, reason_de) VALUES (?, '2026-01-01', 'leftover', ?, 'ask', 'x', 'x')`)
+    .run(clock - ageMs, A.leftoverKey(listOf(cwd).find((e) => e.name.startsWith('legacy'))!));
+}
+
+test('a question asked before answers were stored starts its three days now: shown, not moved at once', async () => {
   const cwd = workFolder();
   const path = makeLeftover(cwd, 'legacy.csv', 'cache');
   const trash = fakeTrash(join(ROOT, 'legacy-bin'));
   clock = Date.now();
-  const entry = listOf(cwd)[0]!;
-  db.prepare(`INSERT INTO adviser_decisions (at, day, kind, subject, decision, reason, reason_de) VALUES (?, '2026-01-01', 'leftover', ?, 'ask', 'x', 'x')`)
-    .run(clock - 4 * DAY, A.leftoverKey(entry));
-  const r = await evening(ASK_ALL, leftoverDeps(cwd, trash));
-  assert.equal(questions(r.result).length, 0);
+  legacyQuestion(cwd, 30 * DAY);
+  const first = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true, 'never moved on the first run of the new version');
+  assert.equal(first.asked.length, 0);
+  assert.equal(questions(first.result).length, 1);
+  clock += A.PARK_AFTER_MS - 1000;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true);
+  clock += 2000;
+  const done = await evening(ASK_ALL, leftoverDeps(cwd, trash));
   assert.equal(existsSync(path), false);
-  assert.equal(r.result.result!.leftovers.parked, 1);
+  assert.equal(done.result.result!.leftovers.parked, 1);
+  assert.equal(questions(done.result).length, 0);
+  // Put aside is said with the place it is in now.
+  const line = topSections([], 0).find((x) => x.key === 'night_done')!.structuredItems!.find((i) => i.type === 'night_done' && i.what === 'parked' && i.label === 'legacy.csv');
+  assert.ok(line && line.type === 'night_done' && line.to === done.result.result!.parkedEntries[0]!.to);
+});
+
+test('a question asked before whose line was dismissed counts as "leave it"', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'legacy-dismissed.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'legacy-dismissed-bin'));
+  clock = Date.now();
+  legacyQuestion(cwd, 30 * DAY);
+  saveLeftoversNotice(listOwnScratchLeftovers({}, { context: () => ctxFor(cwd), resolveWorkDir: () => cwd, now }));
+  dismissLeftoversNotice();
+  const first = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(questions(first.result).length, 0);
+  clock += 10 * DAY;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true);
+});
+
+test('what changed since the question, or what the delete protection keeps, is not put aside', async () => {
+  const cwd = workFolder();
+  const changed = makeLeftover(cwd, 'changed.csv', 'cache');
+  const kept = makeLeftover(cwd, 'protected.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'refuse-bin'));
+  clock = Date.now();
+  const deps = leftoverDeps(cwd, trash);
+  await evening(ASK_ALL, deps);
+  clock += 4 * DAY;
+  // The list is the one of the question; on the disk one has changed and one is protected now.
+  const list = deps.listLeftovers!();
+  writeFileSync(changed, 'y'.repeat(10));
+  await evening(ASK_ALL, {
+    ...deps,
+    listLeftovers: () => list,
+    pathDeps: () => ({ ...trash.pathDeps(cwd)(), context: () => ({ ...ctxFor(cwd), configured: [list.forgotten.find((e) => e.name === 'protected.csv')!.path] }) }),
+  });
+  assert.equal(existsSync(changed), true, 'changed');
+  assert.equal(existsSync(kept), true, 'protected');
+  const reasons = db.prepare(`SELECT reason FROM adviser_decisions WHERE decision = 'stays' ORDER BY reason`).all() as { reason: string }[];
+  assert.deepEqual(reasons.map((r) => r.reason), ['it changed', 'the delete protection keeps it']);
 });
 
 /* ---------------- open items whose work is merged ---------------- */

@@ -190,9 +190,8 @@ const insertDecision = db.prepare(
    VALUES (@at, @day, @kind, @subject, @decision, @reason, @model, @label, @rule_id, @tier, @text_key, @label_de, @reason_de)`,
 );
 const saveProposalGerman = db.prepare(`UPDATE memory_proposals SET text_de = ? WHERE id = ? AND status = 'pending'`);
-const firstAsk = db.prepare(`SELECT MIN(at) AS at FROM adviser_decisions WHERE kind = 'leftover' AND subject = ? AND decision = 'ask'`);
 const latestDecision = db.prepare(
-  `SELECT decision, reason, at, reason_de FROM adviser_decisions WHERE kind = ? AND subject = ? ORDER BY id DESC LIMIT 1`,
+  `SELECT decision, reason, at, reason_de, label_de FROM adviser_decisions WHERE kind = ? AND subject = ? ORDER BY id DESC LIMIT 1`,
 );
 const countWaits = db.prepare(
   `SELECT COUNT(*) AS n FROM adviser_decisions WHERE kind = 'rule' AND subject = ? AND decision = 'wait' AND reason NOT LIKE 'limit:%'`,
@@ -464,7 +463,11 @@ Answer with one JSON object and nothing else:
  * `path` is the real absolute path of a leftover entry, set only on the questions handed to the
  * person (`askedEntries`), so the morning card can move exactly that entry; the model never sees it.
  */
-export type AdviserEntry = { kind: AdviserKind; decision: string; label: string; reason: string; proposalId?: number; path?: string } & Translation;
+export type AdviserEntry = {
+  kind: AdviserKind; decision: string; label: string; reason: string; proposalId?: number; path?: string;
+  /** An unanswered leftover question: the local day (`YYYY-MM-DD`) from which the entry is put aside. */
+  parksOn?: string;
+} & Translation;
 
 export type AdviserResult = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
@@ -878,6 +881,12 @@ function projectOf(entry: OwnScratchEntry, rows: ReturnType<typeof dbApi.listPro
   return slug ? { slug, registered: registered.has(slug), test: match?.kind === 'test' || TEST_PROJECT_SLUGS.has(slug) } : null;
 }
 
+/** The local day from which a leftover asked about at `askedAt` is put aside. */
+function parksOn(askedAt: number): string {
+  const d = new Date(askedAt + PARK_AFTER_MS);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+
 type Offered = { id: string; entry: OwnScratchEntry; inScratch: boolean; project: ReturnType<typeof projectOf> };
 
 const LOST_REASON = 'it vanished without a record in the Recycle Bin: it may have been deleted for good';
@@ -909,7 +918,9 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
   const { deps } = ctx;
   if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
   const list = deps.listLeftovers();
-  if (!list.workDir || deps.folderBusy(list.workDir)) return;
+  if (!list.workDir) return;
+  // Nothing moves while a mission works in the folder; the open questions are shown all the same.
+  const busy = deps.folderBusy(list.workDir);
   const pathDeps = deps.pathDeps();
   const asking = { ownWorkDir: list.workDir };
   const ctxRules = pathDeps.context(asking);
@@ -922,23 +933,28 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
   const projects = dbApi.listProjectRows();
   const registered = new Set([...projects.map((p) => p.slug), ...listProjects()]);
   const offered: Omit<Offered, 'id'>[] = [];
-  ctx.result.leftovers.unchecked += list.undecidedCount;
+  if (!busy) ctx.result.leftovers.unchecked += list.undecidedCount;
   const notice = readLeftoversNotice();
   const due: OwnScratchEntry[] = [];
+  const open: { entry: OwnScratchEntry; askedAt: number }[] = [];
   for (const entry of list.forgotten) {
     const subject = leftoverKey(entry);
     const last = latestDecision.get('leftover', subject) as { decision: string; reason: string; reason_de: string | null } | undefined;
-    // One question each: what was asked, answered or found unmovable is never asked again.
+    // One question each: what was asked, answered or found unmovable is never put to the model again.
     const answer = leftoverAnswer(entry);
     if (answer && answer.state !== 'asked') continue;
-    const askedAt = answer?.askedAt ?? (last?.decision === 'ask' ? (firstAsk.get(subject) as { at: number }).at : null);
-    if (askedAt !== null) {
-      // A question asked before answers were stored; a dismissed line was the answer "leave it".
+    if (answer || last?.decision === 'ask') {
+      // A dismissed line was the answer "leave it". A question asked before answers were stored was
+      // never shown with its three days, so they start now.
       const dismissed = notice?.dismissed && notice.entries.some((e) => leftoverKey(e) === subject);
+      const askedAt = answer?.askedAt ?? deps.now();
       if (!answer) setLeftoverAnswer(entry, dismissed ? 'kept' : 'asked', deps.now(), '', askedAt);
-      if (!dismissed && deps.now() - askedAt >= PARK_AFTER_MS) due.push(entry);
+      if (dismissed) continue;
+      open.push({ entry, askedAt });
+      if (deps.now() - askedAt >= PARK_AFTER_MS) due.push(entry);
       continue;
     }
+    if (busy) continue;
     if (last && last.decision !== 'unchecked' && last.reason_de) continue;
     if (askedToday(ctx, 'leftover', subject)) {
       ctx.result.leftovers.unchecked += 1;
@@ -955,6 +971,8 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
     offered.push({ entry, inScratch: inTempScratch(entry.path), project: projectOf(entry, projects, registered, platform) });
   }
   await parkDue(ctx, due, list.workDir, pathDeps, ctxRules.ownScratchDirs ?? []);
+  remindOpen(ctx, open);
+  if (busy) return;
   ctx.result.leftovers.unchecked += offered.length;
   // The Recycle Bin of each drive is asked before the model is: where it cannot be relied on,
   // nothing could move whatever the model answered, so nothing there is put to it and no call
@@ -1031,7 +1049,7 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
         ctx.result.leftovers.asked += 1;
         ctx.result.asked += 1;
       } else ctx.result.leftovers.left += 1;
-      note(ctx, { kind: 'leftover', decision, label, reason, ...translation, ...(decision === 'ask' ? { path: entry.path } : {}) });
+      note(ctx, { kind: 'leftover', decision, label, reason, ...translation, ...(decision === 'ask' ? { path: entry.path, parksOn: parksOn(deps.now()) } : {}) });
     }
     if (!toMove.length) continue;
     if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
@@ -1070,6 +1088,24 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
     // After a loss, or on a drive whose Recycle Bin cannot be relied on, the rest stays where it
     // is and the model is not asked about it: nothing more could move there this evening.
     if (stop) return;
+  }
+}
+
+/**
+ * The questions still open stay in front of the person every morning, without another model call:
+ * "asked once" holds for the model, not for the screen.
+ */
+function remindOpen(ctx: RunCtx, open: readonly { entry: OwnScratchEntry; askedAt: number }[]): void {
+  const parked = new Set(ctx.result.parkedEntries.map((e) => e.path));
+  for (const { entry, askedAt } of open) {
+    // Put aside just now, or found unmovable: no longer a question.
+    if (parked.has(entry.path) || leftoverAnswer(entry)?.state !== 'asked') continue;
+    const last = latestDecision.get('leftover', leftoverKey(entry)) as { decision: string; reason: string; reason_de: string | null; label_de: string | null } | undefined;
+    const asked = last?.decision === 'ask' ? last : undefined;
+    ctx.result.askedEntries.push({
+      kind: 'leftover', decision: 'ask', label: oneLine(entry.name), reason: asked?.reason ?? '', path: entry.path,
+      labelDe: asked?.label_de ?? undefined, reasonDe: asked?.reason_de ?? undefined, parksOn: parksOn(askedAt),
+    });
   }
 }
 

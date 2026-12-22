@@ -22,7 +22,7 @@ export type TopStructuredItem =
   /** `of`: the line this is about; without it `about` and `count` or `title` say it. */
   | { type: 'only_you'; advice: Advice; of?: BriefingStructuredItem; title?: string; count?: number; important?: boolean }
   | { type: 'only_you_more'; count: number; important?: boolean }
-  | ({ type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; important?: boolean } & Omitted)
+  | ({ type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; to?: string; important?: boolean } & Omitted)
   | ({ type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured'; label: string; project?: string; why?: NotSecuredWhy; important?: boolean } & Omitted);
 
 type Line = { text: string; structured: TopStructuredItem };
@@ -101,6 +101,8 @@ function finished(sections: readonly BriefingSection[], since: number): Line[] {
       structured: {
         type: 'night_done', what: e.kind, label: e.label, ...(e.project && e.project !== e.label ? { project: e.project } : {}),
         ...(e.kind === 'secured' ? omittedOf(e) : {}),
+        // What was put aside is found again by its new place.
+        ...(e.kind === 'parked' ? { to: e.subject } : {}),
       },
     });
   }

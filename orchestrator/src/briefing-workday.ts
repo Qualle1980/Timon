@@ -31,6 +31,8 @@ export type WorkdayStructuredItem =
     reason?: string;
     reasonDe?: string;
     labelDe?: string;
+    /** An unanswered question: the day from which the entry is put aside. */
+    parksOn?: string;
     important?: boolean;
   };
 
@@ -56,6 +58,7 @@ type NamedEntry = {
   reason?: string;
   reasonDe?: string;
   labelDe?: string;
+  parksOn?: string;
 };
 
 function adviserRaw(step: WorkdayStep | undefined): Record<string, unknown> | null {
@@ -186,6 +189,7 @@ export function toDeletePairs(adviser: Record<string, unknown> | null): { text: 
           ...(typeof e.reason === 'string' ? { reason: e.reason } : {}),
           ...(typeof e.reasonDe === 'string' ? { reasonDe: e.reasonDe } : {}),
           ...(typeof e.labelDe === 'string' ? { labelDe: e.labelDe } : {}),
+          ...(typeof e.parksOn === 'string' ? { parksOn: e.parksOn } : {}),
           important: true,
         },
       };
