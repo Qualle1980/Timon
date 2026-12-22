@@ -163,6 +163,18 @@ test('the handoff request names the file folder, the seven headings and the HAND
   assert.match(handoffReminderPrompt(input, 'empty_section:Nächste Schritte'), /keinen Listenpunkt/);
 });
 
+test('a new-project request says that a new project starts, not that the context is nearly full', () => {
+  const input = { requestId: 'req-43', used: 180_000, limit: 400_000, pct: 45, handoffDir: join('W:', 'wg', 'handoff'), reason: 'new_project' as const };
+  const first = handoffRequestPrompt(input).split('\n')[0]!;
+  assert.ok(first.startsWith('[TIMON-ÜBERGABE req-43] '));
+  assert.match(first, /neues Projekt/);
+  assert.doesNotMatch(first, /Bevor er voll wird/);
+  assert.match(first, /180k von 400k/);
+  // The reminder repeats the same request, and so the same reason.
+  assert.match(handoffReminderPrompt(input, 'no_file'), /neues Projekt/);
+  assert.match(handoffRequestPrompt({ ...input, reason: 'handoff_threshold' }), /Bevor er voll wird/);
+});
+
 test('handoffDirFor: the folder the CLI reported wins over the configured one (the fence moves the General)', () => {
   const fenced = join(tmpdir(), 'fence-account');
   const configured = join(tmpdir(), 'agent-home');

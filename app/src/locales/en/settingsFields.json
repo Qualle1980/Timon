@@ -941,7 +941,7 @@
     },
     "TIMON_GENERAL_HELPER_NOTICE_MS": {
       "label": "Long General helper before a notice",
-      "description": "5 min by default, 0 turns it off. When a Claude Code helper of the General has been running this long, Timon delivers one short notice to the General's conversation with the helper's name or type and how many minutes it has been running. The helper is not stopped; each helper is named at most once.",
+      "description": "20 min by default, 0 turns it off. When a background helper of the General (Claude Code) has been running this long, Timon delivers one short notice to the General's conversation with the helper's name or type and how many minutes it has been running. The helper is not stopped; each helper is named at most once.",
       "unit": "ms"
     },
     "TIMON_INTEGRATION_CLEANUP_ENABLED": {
@@ -986,7 +986,7 @@
     },
     "TIMON_GENERAL_FRESH_ON_PROJECT_MIN_TOKENS": {
       "label": "Fresh General chat when a new project starts (tokens)",
-      "description": "When a new project is created, or the General submits the first plan of a project that had none, and the General's context has grown by at least this many tokens since its session started (its rules and tools alone never count), Timon asks it at the next clean end of turn for the same handoff as at the context threshold, then continues in a fresh session. 0 turns it off. Never mid-turn, never twice for the same project, and never when the General has no session yet."
+      "description": "When a new project is created, or the General submits the first plan of a project that had none, and the General's conversation already belongs to another project and has grown by at least this many tokens since its session started (its rules and tools alone never count), Timon asks it at the next clean end of turn for the same handoff as at the context threshold, then continues in a fresh session. 0 turns it off. Never mid-turn, never twice for the same project, and never when the General has no session yet."
     },
     "TIMON_CONTEXT_MODE": {
       "label": "Context measurement (remote agents)",

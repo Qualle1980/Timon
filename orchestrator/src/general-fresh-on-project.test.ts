@@ -11,6 +11,7 @@ import { resolve } from './settings.js';
 import {
   GENERAL_FRESH_ON_PROJECT_MIN_DEFAULT,
   GENERAL_FRESH_ON_PROJECT_MIN_SETTING,
+  belongsToAnotherProject,
   clearFreshOnProjectForTest,
   freshOnProjectDue,
   generalFreshOnProjectMinTokens,
@@ -111,4 +112,11 @@ test('pending request remembers when it was queued', () => {
   notePendingFreshOnProject('m-since', 'shop', 5_000);
   assert.equal(pendingFreshOnProjectSince('m-since'), 5_000);
   assert.equal(pendingFreshOnProjectSince('nobody'), null);
+});
+
+test('belongsToAnotherProject: the project that is starting never counts against its own conversation', () => {
+  assert.equal(belongsToAnotherProject([], 'shop'), false, 'no project yet');
+  assert.equal(belongsToAnotherProject(['shop'], 'shop'), false, 'the route linked it just before asking');
+  assert.equal(belongsToAnotherProject(['salon'], 'shop'), true);
+  assert.equal(belongsToAnotherProject(['shop', 'salon'], 'shop'), true);
 });

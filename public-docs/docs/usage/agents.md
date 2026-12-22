@@ -209,6 +209,8 @@ A blocked task is reported to its orchestrator once, not again after a restart. 
 
 The General is also woken for its workers, without you asking it to check on them: when a worker it gave a task to has made no progress for 10 minutes while its turn is still running, and when a reviewed branch is ready for it to integrate. The General never integrates on its own: it puts the merge in front of you on an approval card. The card opens with the General's own summary (what lands, the checks it ran and their results, its recommendation), then names the branch, the base and the first 12 characters of the reviewed commit. Your yes holds for that commit only; if a review runs again on another commit before you answer, nothing is merged and the General has to ask again. Each such message says what happened and what it should do next, and comes once, not again after a restart. A silent worker is reported at most three times; after that the stop of a hung turn, 45 minutes of silence by default, takes over.
 
+The General is woken once as well when one of its own Claude Code helpers has been running in the background for 20 minutes, so it can tell you about the delay. The notice names the helper and how long it has run; the helper is not stopped. The delay is the setting **Long General helper before a notice** (`TIMON_GENERAL_HELPER_NOTICE_MS`, in milliseconds; 0 turns it off).
+
 To give the seat to another orchestrator, for example one you created yourself, right-click its avatar in the chat card and choose **Set as main orchestrator**, or run `timon agent set-main <name>` in a terminal (a mission cannot run it: the choice is yours). It must have the orchestrator role, belong to no project and not be temporary; Timon says why when it is refused. The change takes effect for the next recap.
 
 The agent that holds the seat cannot be removed: designate another orchestrator first, then remove the old one.
@@ -427,9 +429,11 @@ installed on the computer. Agents do not see them: a mission runs with its own
 Claude Code configuration, not yours, so these cards are marked **Not available
 in missions**. A project's skills (its `.claude/skills` folder) are different:
 Claude Code reads them by itself when a Claude Code agent works in that
-project, without going through Timon's catalogue. Other backends, such as
-Codex, do not read that folder, and a project skill cannot be attached to an
-agent.
+project, without going through Timon's catalogue. A mission can also read a
+skill of its own working folder with the `skill_get` tool and sees it in
+`skill_list`; a Timon skill of the same name comes first. Other backends, such as
+Codex, do not read that folder by themselves, and a project skill cannot be
+attached to an agent.
 
 A plugin's skill is named after its plugin, as in `code-review:review`. Timon
 finds the skills in the plugin's `skills` folder and in the folders its

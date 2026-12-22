@@ -59,6 +59,15 @@ export function idleFreshOnProjectDue(input: {
   return !input.hasLiveGeneral;
 }
 
+/**
+ * Whether a conversation is already filed under a project other than the one starting now. Only then is
+ * its context another job's: a conversation that belongs to no other project is where this very project
+ * came from, and a handoff would clear what was agreed for it.
+ */
+export function belongsToAnotherProject(linkedProjects: readonly string[], project: string): boolean {
+  return linkedProjects.some((linked) => linked !== project);
+}
+
 /** Projects that already queued or skipped a fresh-on-project handoff this process. */
 const firedProjects = new Set<string>();
 /** Mission → project slug waiting for the next clean end of turn, and when it was queued. */

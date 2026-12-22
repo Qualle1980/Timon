@@ -236,7 +236,9 @@ test('background_tasks_changed keeps a foreground Agent helper', () => {
   );
 });
 
-test('the helper notice setting defaults to 5 min and allows 0 (off)', () => {
+test('the helper notice setting defaults to 20 min and allows 0 (off)', () => {
+  // Below that nearly every builder (12 min on average) would wake the General.
+  assert.equal(GENERAL_HELPER_NOTICE_DEFAULT_MS, 20 * 60_000);
   const def = resolve(GENERAL_HELPER_NOTICE_SETTING)?.def;
   assert.ok(def, 'setting registered');
   assert.equal(def.default, GENERAL_HELPER_NOTICE_DEFAULT_MS);
@@ -264,4 +266,21 @@ test('helpersDueForNotice: only after the limit, once per helper, off at 0', () 
   markHelperNoticed(MID, 'slow');
   assert.deepEqual(helpersDueForNotice(MID, T0 + limit + 60_000, limit), [], 'once per helper');
   assert.deepEqual(helpersDueForNotice(MID, T0 + limit, 0), [], '0 turns it off');
+});
+
+test('helpersDueForNotice: only background helpers, never a foreground one or a background shell', () => {
+  const limit = 20 * 60_000;
+  // The General waits for a foreground helper in the same turn anyway.
+  emit('system', { subtype: 'task_started', task_id: 'front', task_type: 'local_agent', subagent_type: 'leser', description: 'Read', is_backgrounded: false }, T0);
+  emit('assistant', { message: { content: [{ type: 'tool_use', name: 'Agent', id: 'toolu_front', input: { description: 'Read' } }] } }, T0);
+  // A server a builder left running is a background task too, but no helper.
+  emit('system', { subtype: 'task_started', task_id: 'shell', task_type: 'local_bash', description: 'npm start', is_backgrounded: true }, T0);
+  emit('system', { subtype: 'task_started', task_id: 'back', task_type: 'local_agent', subagent_type: 'bauer', description: 'Build', is_backgrounded: true }, T0);
+  assert.deepEqual(helpersDueForNotice(MID, T0 + limit, limit).map((h) => h.task_id), ['back']);
+  // The full list from the CLI replaces the background rows: the shell stays a shell.
+  emit('system', { subtype: 'background_tasks_changed', tasks: [
+    { task_id: 'shell', task_type: 'local_bash', description: 'npm start', start_time: T0 },
+    { task_id: 'back', task_type: 'local_agent', subagent_type: 'bauer', description: 'Build', start_time: T0 },
+  ] }, T0 + 1);
+  assert.deepEqual(helpersDueForNotice(MID, T0 + limit, limit).map((h) => h.task_id), ['back']);
 });

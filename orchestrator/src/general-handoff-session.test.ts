@@ -19,8 +19,9 @@ const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
 
 const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning, setHandoffForTest, requestGeneralFreshOnProject } = await import('./agent.js');
-const { dbApi } = await import('./db.js');
+const { dbApi, generalStore } = await import('./db.js');
 const { setMainAgentName } = await import('./main-agent.js');
+const { invalidateSettingsCache } = await import('./settings.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
 
 const WORKDIR = mkdtempSync(join(tmpdir(), 'timon-handoff-session-'));
@@ -351,6 +352,8 @@ test('a new-project handoff is reported as new_project, not as the threshold', a
   const assistants = events(missionId, 'assistant').length;
   assert.equal(await sendToAgent(missionId, 'medium'), 'delivered');
   await until(() => events(missionId, 'assistant').length > assistants, 'the answer with its usage');
+  // The conversation already belongs to a project: its context is another job's, not this one's.
+  dbApi.linkProjectConversation('earlier-project', missionId);
   assert.equal(requestGeneralFreshOnProject('reason-project'), true);
   await until(() => events(missionId, 'context_compacted').length === 1, 'the in-place compaction is recorded');
   assert.equal(payloadOf(events(missionId, 'context_compacted')[0]!).reason, 'new_project');
@@ -365,6 +368,8 @@ test('a new-project handoff waits while a background helper runs and fires at th
   const assistants = events(missionId, 'assistant').length;
   assert.equal(await sendToAgent(missionId, 'medium-bg'), 'delivered');
   await until(() => events(missionId, 'assistant').length > assistants, 'the answer with its usage');
+  // The conversation already belongs to a project: its context is another job's, not this one's.
+  dbApi.linkProjectConversation('earlier-project', missionId);
   assert.equal(requestGeneralFreshOnProject('held-project'), true);
   await until(() => resultCount(missionId) === 3, 'the turn that leaves a helper running');
   await settle(600);
@@ -372,5 +377,43 @@ test('a new-project handoff waits while a background helper runs and fires at th
   assert.equal(await sendToAgent(missionId, 'bg-done'), 'delivered');
   await until(() => events(missionId, 'context_handoff_requested').length === 1, 'the handoff once no helper runs');
   assert.equal(payloadOf(events(missionId, 'context_handoff_requested')[0]!).reason, 'new_project');
+  killAgent(missionId, { source: 'test' });
+});
+
+test('a conversation that belongs to no other project keeps its context when it creates one', async () => {
+  // Measured: four runs were cleared 7 to 53 minutes in, right when the General created the project
+  // the conversation had been about all along.
+  mode('write');
+  const missionId = await general();
+  assert.equal(await sendToAgent(missionId, 'small'), 'delivered');
+  await until(() => resultCount(missionId) === 2, 'the first turn');
+  const assistants = events(missionId, 'assistant').length;
+  assert.equal(await sendToAgent(missionId, 'medium'), 'delivered');
+  await until(() => events(missionId, 'assistant').length > assistants, 'the answer with its usage');
+  // The route links the creating conversation to the new project before it asks.
+  dbApi.linkProjectConversation('born-here', missionId);
+  assert.equal(requestGeneralFreshOnProject('born-here'), false);
+  assert.equal(await sendToAgent(missionId, 'small'), 'delivered');
+  await until(() => resultCount(missionId) === 4, 'the next turn ends');
+  await settle(600);
+  assert.equal(events(missionId, 'context_handoff_requested').length, 0);
+  killAgent(missionId, { source: 'test' });
+});
+
+test('a long background helper is reported to the main conversation, which is no General mission', async () => {
+  // The notice asked only for General missions, whose table is empty on a normal install: it never came.
+  const missionId = await general();
+  assert.equal(generalStore.isGeneralMission(missionId), false);
+  process.env.TIMON_GENERAL_HELPER_NOTICE_MS = '1';
+  invalidateSettingsCache();
+  try {
+    assert.equal(await sendToAgent(missionId, 'medium-bg'), 'delivered');
+    await until(() => userTexts(missionId).some((t) => t.startsWith('Helper still running')), 'the notice');
+    await settle(600);
+    assert.equal(userTexts(missionId).filter((t) => t.startsWith('Helper still running')).length, 1, 'once per helper');
+  } finally {
+    delete process.env.TIMON_GENERAL_HELPER_NOTICE_MS;
+    invalidateSettingsCache();
+  }
   killAgent(missionId, { source: 'test' });
 });
