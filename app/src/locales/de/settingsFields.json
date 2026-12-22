@@ -939,6 +939,10 @@
       "label": "Unbeaufsichtigte Starts unter Windows",
       "description": "warn: Unbeaufsichtigte Missionen unter Windows dürfen ohne Zaun starten und tragen die Kennzeichnung UNFENCED. block: Unbeaufsichtigte Starts warten, bis ein Windows-Zaun bereit ist (E1). Ist nichts gesetzt, wählt eine Bereitschaftsbindung (auch eine veraltete) block; ohne eine solche warn. Wirkt nicht unter Linux oder macOS."
     },
+    "TIMON_GENERAL_SILENT_TURNS": {
+      "label": "Der General darf einen Zug ohne Meldung beenden",
+      "description": "Standardmäßig an. Ist ein Helfer oder Worker fertig und es gibt für dich nichts zu wissen oder zu entscheiden, antwortet der General nur mit dem Wort NO_UPDATE. Diese Antwort bleibt im Verlauf, erscheint aber nicht als Nachricht, macht keinen Ton und wird nicht vorgelesen. Aus: jede Antwort erscheint wie geschrieben."
+    },
     "TIMON_GENERAL_HELPER_NOTICE_MS": {
       "label": "Langer General-Helfer vor einer Mitteilung",
       "description": "Standardmäßig 20 min, 0 schaltet es aus. Wenn ein Hintergrund-Helfer des Generals (Claude Code) so lange läuft, liefert Timon eine kurze Mitteilung in die Unterhaltung des Generals mit dem Namen oder Typ des Helfers und wie viele Minuten er schon läuft. Der Helfer wird nicht gestoppt; jeder Helfer wird höchstens einmal genannt.",

@@ -8753,6 +8753,17 @@ export const dbApi = {
         ORDER BY id LIMIT ?`,
     ).all(agent, afterId, limit) as Array<{ id: string }>).map((r) => r.id);
   },
+  /** Whether the latest words of the mission's main chain were the General's quiet ending (`silent-answer.ts`). */
+  lastAnswerSilent(missionId: string): boolean {
+    const rows = lastAssistantEventsStmt.all(missionId, 20) as Array<{ payload: string }>;
+    for (const row of rows) {
+      const p = JSON.parse(row.payload) as { parent_tool_use_id?: unknown; timon_silent?: unknown; message?: { content?: unknown } };
+      const content = p.message?.content;
+      if (p.parent_tool_use_id || !Array.isArray(content) || !content.some((b) => (b as { type?: unknown })?.type === 'text')) continue;
+      return p.timon_silent === true;
+    }
+    return false;
+  },
   /** Raw assistant rows of a mission that call a Timon tool (`mcp__timon__*`), oldest first. */
   listTimonToolCallPayloads(missionId: string): string[] {
     return (db.prepare(

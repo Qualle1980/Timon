@@ -475,6 +475,27 @@ test('a finished turn sounds for an interactive mission of the viewer, never a t
   }
 });
 
+test('a turn that ended without a message rings nothing', () => {
+  const general = randomUUID();
+  dbApi.createMission(general, 'ada.agent', 'the General', undefined, ada.id);
+  const answer = (text: string, extra: Record<string, unknown> = {}): void => {
+    dbApi.insertEvent(general, 'assistant', { message: { role: 'assistant', content: [{ type: 'text', text }] }, ...extra });
+  };
+  const owner = fakeStream({ auth: adaAuth });
+  try {
+    answer('NO_UPDATE', { timon_silent: true });
+    let mark = owner.chunks.length;
+    bus.publish({ kind: 'turn_complete', missionId: general, outcome: 'completed' });
+    assert.doesNotMatch(owner.chunks.slice(mark).join(''), /event: mission_turn_done/);
+    answer('Done.');
+    mark = owner.chunks.length;
+    bus.publish({ kind: 'turn_complete', missionId: general, outcome: 'completed' });
+    assert.match(owner.chunks.slice(mark).join(''), /event: mission_turn_done/);
+  } finally {
+    owner.close();
+  }
+});
+
 test('a turn a wake-up opened rings nothing; the person\'s next message rings again (wrong: the General rang once per worker request it answered alone)', () => {
   const general = randomUUID();
   dbApi.createMission(general, 'ada.agent', 'the General', undefined, ada.id);
