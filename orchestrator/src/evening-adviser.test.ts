@@ -957,3 +957,23 @@ test('the note stays when the adviser could not look', async () => {
   await evening(() => 'adopt', { agent: () => null });
   assert.equal(dbApi.listActiveNotificationsByAnchorPrefix('/memory?run=', 'report').length, 1);
 });
+
+test('a commit older than the item is no evidence for it', async () => {
+  const { evidenceFor } = await import('./evening-todos.js');
+  const item = dbApi.insertProjectTodo({ project: 'todo-app', text: 'Younger than the commit' });
+  const commit = { hash: 'abcdef1234', at: item.created_at - 60_000, subject: 'older' };
+  assert.equal(evidenceFor(item, [commit], commit.hash), null);
+  assert.equal(evidenceFor(item, [{ ...commit, at: item.created_at }], commit.hash)?.hash, commit.hash);
+});
+
+test('what lies outside the scratch folders is not put aside', async () => {
+  const { parkLeftover } = await import('./leftover-park.js');
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'outside.csv', 'cache');
+  clock = Date.now();
+  const deps = leftoverDeps(cwd, fakeTrash(join(ROOT, 'outside-bin')));
+  const entry = deps.listLeftovers!().forgotten.find((e) => e.name === 'outside.csv')!;
+  const res = await parkLeftover(entry, { workDir: cwd, pathDeps: deps.pathDeps!(), scratchDirs: [], now: clock });
+  assert.deepEqual(res, { ok: false, reason: 'it lies outside the scratch folders' });
+  assert.equal(existsSync(path), true);
+});

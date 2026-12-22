@@ -103,3 +103,9 @@ test('from five closings of one kind they are one line', () => {
   assert.equal(done.structuredItems!.length, 5);
   assert.deepEqual(done.structuredItems![0], { type: 'night_done', what: 'incident', label: '', count: 5 });
 });
+
+test('"waiting" is cut after ten lines and still counts all', () => {
+  for (let i = 0; i < 12; i += 1) logFinish({ at: 10, kind: 'not_secured', subject: `w${i}`, label: `w${i}`, project: `w${i}`, reason: 'no git' });
+  const wait = topSections([], 0).find((s) => s.key === 'night_waiting')!;
+  assert.deepEqual([wait.count >= 12, wait.structuredItems!.length], [true, 10]);
+});

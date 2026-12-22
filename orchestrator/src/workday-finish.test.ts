@@ -169,3 +169,54 @@ test('the briefing is refreshed even when its opening parts cannot be built', as
   dbApi.setSetting(BRIEFING_LATEST_KEY, JSON.stringify({ day: localDay(NOW), createdAt: NOW, since: 0, sections: [broken] }));
   assert.equal(await refreshBriefingSection('jobs', NOW), true);
 });
+
+test('a task that is not blocked stays, even of a removed project', () => {
+  removed('gone-app');
+  task('runs', 'gone-app');
+  db.prepare(`UPDATE tasks SET status = 'RUNNING' WHERE id = 'runs'`).run();
+  assert.deepEqual(closeOld(NOW), []);
+  assert.equal(statusOf('runs'), 'RUNNING');
+});
+
+test('plans and incidents younger than seven days stay', () => {
+  removed('gone-app');
+  task('t', 'gone-app', NOW - 60_000);
+  plan('young', 'gone-app', NOW - STALE_AFTER_MS + 60_000);
+  incident('fresh', 'task:t|verification_cap', NOW - STALE_AFTER_MS + 60_000);
+  assert.deepEqual(closeOld(NOW), []);
+  assert.equal(planState('young'), 'open');
+  assert.equal(incidentState('fresh'), 'active');
+});
+
+test('what a plan and an incident were before is kept', () => {
+  removed('gone-app');
+  task('a', 'gone-app');
+  plan('p', 'gone-app');
+  incident('i', 'task:a|verification_cap');
+  closeOld(NOW);
+  const before = (subject: string) => finishSince(0).find((e) => e.subject === subject)!.before;
+  assert.deepEqual(before('p'), { state: 'open', report: null, report_requested_at: null });
+  assert.deepEqual(before('i'), { state: 'active' });
+});
+
+test('a half that fails does not cost the other', async () => {
+  removed('gone-app');
+  task('a', 'gone-app');
+  project('work');
+  const dir = mkdtempSync(join(tmpdir(), 'timon-half-'));
+  execFileSync('git', ['init', '-q', dir]);
+  writeFileSync(join(dir, 'a.txt'), 'x');
+  const work = () => [{ slug: 'work', cwd: dir }];
+  db.exec(`CREATE TRIGGER fail_close BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'closing broke'); END`);
+  try {
+    const first = await runEveningFinish({ stopped: () => false, projects: work, sameDrive: () => false });
+    assert.equal(first.state, 'failed');
+    assert.match(first.detail, /1 project\(s\) secured.*closing broke/);
+  } finally {
+    db.exec('DROP TRIGGER fail_close');
+  }
+  const second = await runEveningFinish({ stopped: () => false, projects: () => { throw new Error('list broke'); }, sameDrive: () => false });
+  assert.equal(second.state, 'failed');
+  assert.match(second.detail, /1 old item\(s\).*list broke/);
+  assert.equal(statusOf('a'), 'DONE');
+});
