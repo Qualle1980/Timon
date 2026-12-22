@@ -74,7 +74,8 @@
         "dream": "Dreaming",
         "adviser": "Adviser",
         "backup": "Backup",
-        "backupCheck": "Backup check"
+        "backupCheck": "Backup check",
+        "night": "Night shift"
       },
       "stepState": {
         "waiting": "Waiting",
@@ -169,7 +170,16 @@
         "checkCouldNot": "The check could not run",
         "checkNoSpace": "Skipped: not enough free space for the temporary copy",
         "checkNoArchive": "Nothing to check: the backup did not finish",
-        "checkMissing": "The archive is missing or empty"
+        "checkMissing": "The archive is missing or empty",
+        "nightOff": "The night shift is switched off",
+        "nightTrial": "Trial run: no night shift",
+        "nightNoTime": "Not enough time left for a night shift",
+        "nightReport": "Report written",
+        "nightNothingDone": "Nothing was done",
+        "nightNoReport": "No report",
+        "nightDone": "Finished, see the morning briefing",
+        "nightNotDone": "Not finished",
+        "nightMainChanged": "A main line of a project changed during the night"
       },
       "adviser": {
         "summary": {

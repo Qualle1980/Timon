@@ -90,6 +90,10 @@
     "setup_team_unavailable": "当前安装不支持团队设置。",
     "setup_team_preset_locked": "团队创建已开始。请继续创建已选团队。",
     "setup_team_instance_not_empty": "Timon 中已有你自己的智能体或工作内容。请选择“从零开始”，保留现有内容并完成设置。",
-    "setup_team_failed": "团队未能完整创建。请重试，从中断处继续。"
+    "setup_team_failed": "团队未能完整创建。请重试，从中断处继续。",
+    "night_shift_limit": "夜班不允许执行此操作。",
+    "night_shift_file_missing": "该文件不存在。",
+    "night_shift_invalid": "此答复无效。",
+    "night_shift_closed": "该结果已答复、已过期或未完成。"
   }
 }

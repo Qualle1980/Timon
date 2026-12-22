@@ -824,6 +824,10 @@
     "project_unknown": "Le projet {project} n'existe pas.",
     "project_chats_invalid": "Cette demande des chats d'un projet est invalide.",
     "not_a_conversation": "Seule une conversation avec l'agent principal peut être classée dans un projet.",
-    "project_delete_failed": "Le retrait des projets n'a pas pu être préparé."
+    "project_delete_failed": "Le retrait des projets n'a pas pu être préparé.",
+    "night_shift_limit": "L'équipe de nuit n'a pas le droit de faire cela.",
+    "night_shift_file_missing": "Ce fichier n'est pas là.",
+    "night_shift_invalid": "Cette réponse n'était pas valide.",
+    "night_shift_closed": "Ce résultat a déjà une réponse, a expiré ou n’est pas terminé."
   }
 }

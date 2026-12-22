@@ -623,6 +623,24 @@
         "toolErrors": "{count, plural, one {# tool error} other {# tool errors}}",
         "costlyShare": "consumption {pct}% of the usual"
       }
+    },
+    "nightShift": {
+      "state": {
+        "done": "Finished",
+        "partial": "Not finished",
+        "missing": "No result",
+        "report": "Report only, nothing was done"
+      },
+      "kind": {
+        "proposal": "Tonight's proposal",
+        "video": "Tonight's video"
+      },
+      "yes": "Yes",
+      "no": "No",
+      "todoProposal": "Night shift: take up the proposal",
+      "todoVideo": "Night shift: prepare the publishing package",
+      "failed": "The answer could not be sent.",
+      "changed": "Changed during the night, please check: {projects}"
     }
   }
 }

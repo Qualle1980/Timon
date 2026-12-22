@@ -160,6 +160,24 @@
     },
     "pendingApprovals": {
       "why": "为什么询问你：{reason}"
+    },
+    "nightShift": {
+      "state": {
+        "done": "已完成",
+        "partial": "未完成",
+        "missing": "没有结果",
+        "report": "仅报告，未做任何事"
+      },
+      "kind": {
+        "proposal": "今晚的建议",
+        "video": "今晚的视频"
+      },
+      "yes": "是",
+      "no": "否",
+      "todoProposal": "夜班：采纳这条建议",
+      "todoVideo": "夜班：准备发布材料",
+      "failed": "无法发送答复。",
+      "changed": "夜间发生了变化，请检查：{projects}"
     }
   }
 }

@@ -445,6 +445,24 @@
         "judgedFailure": "non terminé, selon le modèle",
         "costlyShare": "consommation à {pct} % de l’habituel"
       }
+    },
+    "nightShift": {
+      "state": {
+        "done": "Terminé",
+        "partial": "Pas terminé",
+        "missing": "Aucun résultat",
+        "report": "Rapport seulement, rien n'a été fait"
+      },
+      "kind": {
+        "proposal": "La proposition de la nuit",
+        "video": "La vidéo de la nuit"
+      },
+      "yes": "Oui",
+      "no": "Non",
+      "todoProposal": "Équipe de nuit : reprendre la proposition",
+      "todoVideo": "Équipe de nuit : préparer le paquet de publication",
+      "failed": "La réponse n'a pas pu être envoyée.",
+      "changed": "Modifié pendant la nuit, à vérifier : {projects}"
     }
   }
 }
