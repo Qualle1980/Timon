@@ -85,6 +85,8 @@ const INVENTORY: Record<string, Cls> = {
   'src/evening-todos.ts': 'S', // read-only `git rev-parse` and `git log` of a project's merged commits, fixed arguments
   'src/leftover-park.ts': 'S', // read-only `git ls-files`: is a leftover tracked?
   'src/project-snapshot.ts': 'S', // git reads the project; writes only into its own throwaway repository in the backup folder
+  'src/host/same-disk.ts': 'S', // one read-only PowerShell query of the disks and partitions, fixed script, with a time limit
+  'src/workday-finish.ts': 'S', // read-only git question whether a detached HEAD holds commits, fixed arguments
   'src/lessons.ts': 'S', // `git cat-file -e <sha>` with fixed arguments: is a lesson's commit in the repository
   'src/gitremote.ts': 'S',
   'src/grepai.ts': 'S',
