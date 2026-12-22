@@ -36,11 +36,11 @@ function fakeDeps() {
 
 const LONG = Array.from({ length: 30 }, (_, i) => `Das ist Satz Nummer ${i + 1} und er ist ein wenig l\u00e4nger.`).join(' ');
 
-test('splitting: a short first piece, longer later ones, always at sentence ends', () => {
+test('splitting: a short first piece, small later ones, always at sentence ends', () => {
   const pieces = splitForSpeech(LONG);
   assert.ok(pieces.length >= 3);
   assert.ok(pieces[0]!.length <= 150);
-  for (const p of pieces.slice(1)) assert.ok(p.length <= 600);
+  for (const p of pieces.slice(1)) assert.ok(p.length <= 240);
   for (const p of pieces) assert.match(p, /[.!?]$/);
   assert.equal(pieces.join(' '), LONG);
   // One sentence longer than the limit is cut at a space, not inside a word.
@@ -67,7 +67,7 @@ test('nothing is fetched until a reading starts', async () => {
   assert.equal(f.fetches.length, 0);
 });
 
-test('pieces: loading until the first sound; the first two are asked for at the click, two stay ahead, all queued at once', async () => {
+test('pieces: loading until the first sound; three are asked for at the click, more as they arrive, all queued at once', async () => {
   const f = fakeDeps();
   const reader = createReadAloud(f.deps);
   const total = splitForSpeech(LONG).length;
@@ -75,11 +75,11 @@ test('pieces: loading until the first sound; the first two are asked for at the 
   reader.start(LONG);
   await settle();
   assert.equal(reader.state, 'loading');
-  assert.equal(f.fetches.length, 2);
+  assert.equal(f.fetches.length, 3);
   f.fetches[0]!.d.resolve(new ArrayBuffer(8));
   await settle();
   assert.equal(f.plays.length, 1);
-  assert.equal(f.fetches.length, 3);
+  assert.equal(f.fetches.length, 4);
   assert.equal(reader.state, 'loading');
   f.plays[0]!.onStart();
   assert.equal(reader.state, 'speaking');
@@ -87,9 +87,12 @@ test('pieces: loading until the first sound; the first two are asked for at the 
   f.fetches[1]!.d.resolve(new ArrayBuffer(8));
   await settle();
   assert.equal(f.plays.length, 2);
-  assert.equal(f.fetches.length, Math.min(4, total));
+  assert.equal(f.fetches.length, Math.min(5, total));
   for (let i = 2; i < total; i += 1) {
     f.fetches[i]!.d.resolve(new ArrayBuffer(8));
+    await settle();
+    // What has been heard lets the making go on.
+    f.plays[i - 2]!.d.resolve();
     await settle();
   }
   assert.equal(f.plays.length, total);
@@ -98,12 +101,6 @@ test('pieces: loading until the first sound; the first two are asked for at the 
   assert.equal(reader.state, 'idle');
   assert.equal(reader.usedFallback, false);
   assert.deepEqual(f.browser, []);
-});
-
-test('splitting: later pieces grow step by step', () => {
-  const sizes = splitForSpeech(LONG).map((p) => p.length);
-  assert.ok(sizes[1]! > sizes[0]! * 0.9 || sizes.length < 3);
-  assert.ok(sizes[0]! <= 150 && sizes[1]! <= 300 && (sizes[2] ?? 0) <= 450);
 });
 
 test('the audio device is prepared synchronously inside start (the click), before any fetch answers', () => {
@@ -130,7 +127,7 @@ test('stop works at once: aborts the pending fetch, stops the sound, ends the st
   assert.ok(f.log.includes('stopPlayback') && f.log.includes('cancelBrowser'));
   await settle();
   // Nothing more is fetched or spoken after the stop.
-  assert.equal(f.fetches.length, 3);
+  assert.equal(f.fetches.length, 4);
   assert.deepEqual(f.browser, []);
   assert.equal(reader.state, 'idle');
 });
@@ -254,4 +251,105 @@ test('player: a stop while a piece is decoded keeps it silent, and the next read
   audio.decodes[1]!.resolve({ duration: 3 });
   await settle();
   assert.deepEqual(audio.started.map((s) => s.duration), [3]);
+});
+
+const BRIEFING = `Guten Morgen, Boss. ${Array.from({ length: 30 }, (_, i) => `Das ist Satz Nummer ${i + 1} und er ist ein wenig l\u00e4nger.`).join(' ')}`;
+
+/**
+ * Reads `text` on a fake clock: making a piece takes longer the longer it is, one piece (the one
+ * holding `slow`) takes three times as long, as after a rejected try. Returns the longest silence
+ * between the first and the last sound.
+ */
+async function longestSilence(text: string, slow: string): Promise<number> {
+  let now = 0;
+  const timers: Array<{ at: number; run: () => void }> = [];
+  const at = (time: number, run: () => void) => { timers.push({ at: time, run }); };
+  let playedUntil: number | null = null;
+  let longest = 0;
+  const reader = createReadAloud({
+    fetchPiece: (piece) => new Promise<ArrayBuffer>((resolve) => {
+      const ms = (1500 + piece.length * 30) * (piece.includes(slow) ? 3 : 1);
+      at(now + ms, () => resolve(new ArrayBuffer(piece.length)));
+    }),
+    play: (wav) => {
+      const startAt = Math.max(now, playedUntil ?? now);
+      if (playedUntil !== null) longest = Math.max(longest, startAt - playedUntil);
+      playedUntil = startAt + wav.byteLength * 65;
+      const end = playedUntil;
+      return new Promise<void>((resolve) => { at(end, resolve); });
+    },
+    stopPlayback: () => undefined,
+    speakBrowser: async () => undefined,
+    cancelBrowser: () => undefined,
+  });
+  reader.start(text);
+  await settle();
+  while (timers.length > 0) {
+    timers.sort((a, b) => a.at - b.at);
+    const timer = timers.shift()!;
+    now = timer.at;
+    timer.run();
+    await settle();
+  }
+  assert.equal(reader.state, 'idle');
+  assert.equal(reader.usedFallback, false);
+  return longest;
+}
+
+test('BUG 2026-12-22: no long silence after the first sentence, even when one piece is slow to make', async () => {
+  const silence = await longestSilence(BRIEFING, 'Satz Nummer 8 ');
+  assert.ok(silence <= 3000, `silent for ${silence} ms`);
+});
+
+test('splitting: the greeting goes first, the rest comes in small pieces without tiny fragments', () => {
+  const pieces = splitForSpeech(BRIEFING);
+  assert.ok(pieces[0]!.startsWith('Guten Morgen, Boss.') && pieces[0]!.length <= 60);
+  assert.ok(pieces[1]!.length <= 120);
+  for (const p of pieces.slice(2)) assert.ok(p.length <= 240, p);
+  for (const p of pieces.slice(1, -1)) assert.ok(p.length >= 40, p);
+  assert.equal(pieces.join(' '), BRIEFING);
+  const long = 'Heute steht im Plan, dass wir die Bilder sortieren, die alten Videos in den Papierkorb legen und danach gemeinsam die Rangliste ansehen.';
+  const mixed = `Hallo. ${long} Gut. ${long} Ja.`;
+  const cut = splitForSpeech(mixed);
+  assert.equal(cut.join(' '), mixed);
+  assert.equal(cut[0], 'Hallo.');
+  for (const p of cut.slice(1)) assert.ok(p.length >= 40, p);
+});
+
+test('fetch ahead: several pieces at the click, never more than three in the making, never far ahead of the sound', async () => {
+  const f = fakeDeps();
+  const reader = createReadAloud(f.deps);
+  const pieces = splitForSpeech(BRIEFING);
+  assert.ok(pieces.length >= 8);
+  reader.start(BRIEFING);
+  await settle();
+  assert.equal(f.fetches.length, 3);
+  // Answers out of order: the sound keeps the order of the text.
+  f.fetches[1]!.d.resolve(new ArrayBuffer(8));
+  await settle();
+  assert.equal(f.plays.length, 0);
+  assert.equal(f.fetches.length, 4);
+  for (let i = 0; i < f.fetches.length; i += 1) { f.fetches[i]!.d.resolve(new ArrayBuffer(8)); await settle(); }
+  // Nothing has ended yet, so the making stops a few pieces ahead instead of racing through the text.
+  assert.equal(f.fetches.length, 5);
+  assert.deepEqual(f.fetches.map((x) => x.text), pieces.slice(0, 5));
+  f.plays[0]!.d.resolve();
+  await settle();
+  assert.equal(f.fetches.length, 6);
+  reader.stop();
+  await settle();
+  assert.equal(f.fetches.length, 6);
+  assert.equal(f.fetches[5]!.signal.aborted, true);
+});
+
+test('fallback: the pieces still being made are given up when the browser voice takes over', async () => {
+  const f = fakeDeps();
+  const reader = createReadAloud(f.deps);
+  reader.start(BRIEFING);
+  await settle();
+  f.fetches[0]!.d.reject(new Error('read-aloud 502'));
+  await settle();
+  assert.deepEqual(f.browser, [splitForSpeech(BRIEFING).join(' ')]);
+  assert.equal(f.fetches.length, 3);
+  assert.ok(f.fetches.every((x) => x.signal.aborted));
 });

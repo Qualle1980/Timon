@@ -3,8 +3,8 @@
  * widget, the morning card and the briefing archive all go through this one module.
  *
  * The text is turned into natural speech (no markdown symbols, code, URLs or table grid), cut at
- * sentence ends into short first and longer later pieces, and each piece is fetched as WAV from the
- * daemon while the one before it plays, so sound starts quickly and does not stop between pieces.
+ * sentence ends into a very short first piece and small later ones, and the pieces are fetched as WAV
+ * from the daemon several ahead of the one playing, so sound starts quickly and does not stop.
  * Only when Gemini is off, has no key, or a piece finally fails, the rest is read with the
  * browser's own voice and the caller is told, so it can show a quiet hint.
  *
@@ -16,9 +16,21 @@ export type SpeechLabels = { code: string; table: string; link: string };
 
 const DEFAULT_LABELS: SpeechLabels = { code: 'Code block.', table: 'Table.', link: 'link' };
 
-/** First piece is short so the sound starts quickly; later ones are longer. */
-export const FIRST_PIECE_CHARS = 150;
-export const NEXT_PIECE_CHARS = 600;
+/**
+ * Piece sizes. The daemon answers only with a finished piece, so small pieces mean short waits:
+ * the first is little more than the greeting, the second is still small because it is made while
+ * only the greeting plays. Below `MIN` a piece sounds choppy, as every piece is its own voice session.
+ */
+export const FIRST_PIECE_CHARS = 60;
+export const SECOND_PIECE_CHARS = 120;
+export const NEXT_PIECE_CHARS = 200;
+const FIRST_SENTENCE_CHARS = 150;
+const MIN_PIECE_CHARS = 40;
+
+/** Pieces in the making at once: more would run into the voice service's limit on parallel sessions. */
+export const PIECES_IN_FLIGHT = 3;
+/** Pieces asked for beyond those already heard: a stop must not have paid for the whole text. */
+export const PIECES_AHEAD = 5;
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
@@ -108,26 +120,36 @@ function cutLong(sentence: string, limit: number): string[] {
   return parts;
 }
 
-/** Pieces for the voice: the first about `first` characters, each later one a step longer up to `next`, cut at sentence ends. */
-export function splitForSpeech(text: string, first: number = FIRST_PIECE_CHARS, next: number = NEXT_PIECE_CHARS): string[] {
+/** Pieces for the voice, cut at sentence ends (see the sizes above). */
+export function splitForSpeech(text: string): string[] {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return [];
   const sentences = clean.split(/(?<=[.!?\u2026])\s+/);
   const pieces: string[] = [];
   let current = '';
-  // Pieces grow (150, 300, 450, 600 ...): a long late piece must not take longer to make than the one before it takes to play.
-  const limit = () => Math.min(next, first * (pieces.length + 1));
-  for (const sentence of sentences) {
-    for (const part of cutLong(sentence, limit())) {
-      if (current && current.length + 1 + part.length > limit()) {
+  const limit = () => (pieces.length === 0 ? FIRST_PIECE_CHARS : pieces.length === 1 ? SECOND_PIECE_CHARS : NEXT_PIECE_CHARS);
+  const roomForSmall = NEXT_PIECE_CHARS + MIN_PIECE_CHARS;
+  for (const [n, sentence] of sentences.entries()) {
+    for (const part of cutLong(sentence, n === 0 ? FIRST_SENTENCE_CHARS : NEXT_PIECE_CHARS)) {
+      const joined = current ? `${current} ${part}` : part;
+      // A tiny rest (not the greeting) takes the next sentence along instead of standing alone.
+      const tiny = pieces.length > 0 && current.length < MIN_PIECE_CHARS && joined.length <= roomForSmall;
+      if (current && joined.length > limit() && !tiny) {
         pieces.push(current);
         current = part;
       } else {
-        current = current ? `${current} ${part}` : part;
+        current = joined;
       }
     }
   }
-  if (current) pieces.push(current);
+  if (current) {
+    const before = pieces[pieces.length - 1];
+    if (pieces.length > 1 && current.length < MIN_PIECE_CHARS && before!.length + 1 + current.length <= roomForSmall) {
+      pieces[pieces.length - 1] = `${before} ${current}`;
+    } else {
+      pieces.push(current);
+    }
+  }
   return pieces;
 }
 
@@ -178,13 +200,32 @@ export function createReadAloud(deps: ReadAloudDeps, onChange: () => void = () =
     if (state !== 'idle') { state = 'idle'; onChange(); }
   };
 
-  const go = async (pieces: string[], id: number, signal: AbortSignal) => {
-    const fetched = new Map<number, Promise<ArrayBuffer>>();
-    const fetchAt = (i: number) => {
-      if (i >= pieces.length) return undefined;
-      let p = fetched.get(i);
-      if (!p) { p = deps.fetchPiece(pieces[i]!, signal); p.catch(() => undefined); fetched.set(i, p); }
-      return p;
+  const go = async (pieces: string[], id: number, control: AbortController) => {
+    const { signal } = control;
+    const made = pieces.map(() => {
+      let resolve!: (wav: ArrayBuffer) => void;
+      let reject!: (e: unknown) => void;
+      const promise = new Promise<ArrayBuffer>((res, rej) => { resolve = res; reject = rej; });
+      promise.catch(() => undefined);
+      return { promise, resolve, reject };
+    });
+    let asked = 0;
+    let inFlight = 0;
+    let heard = 0;
+    let broken = false;
+    // Asks for the next pieces in text order, as far as both limits allow.
+    const pump = () => {
+      while (id === run && !broken && !signal.aborted
+        && asked < pieces.length && asked < heard + PIECES_AHEAD && inFlight < PIECES_IN_FLIGHT) {
+        const i = asked;
+        asked += 1;
+        inFlight += 1;
+        deps.fetchPiece(pieces[i]!, signal).then(
+          (wav) => { inFlight -= 1; made[i]!.resolve(wav); pump(); },
+          // Nothing after a failed piece is needed: the browser voice will read from there.
+          (error: unknown) => { inFlight -= 1; broken = true; made[i]!.reject(error); },
+        );
+      }
     };
     // One entry per piece handed to the player, in order; it settles when that piece's sound ended.
     const ended: Array<Promise<void>> = [];
@@ -193,22 +234,20 @@ export function createReadAloud(deps: ReadAloudDeps, onChange: () => void = () =
     const playBroke = new Promise<never>((_, reject) => { playFailed = reject; });
     playBroke.catch(() => undefined);
     try {
-      // The first two pieces are asked for at the click, and two stay ahead of the one playing: the
-      // daemon only answers with a finished piece, so a later piece must not start being made late.
-      fetchAt(0);
-      fetchAt(1);
+      // Several pieces are asked for at the click: a later piece must not start being made late.
+      pump();
       for (let i = 0; i < pieces.length; i += 1) {
-        const wav = await Promise.race([fetchAt(i)!, playBroke]);
+        const wav = await Promise.race([made[i]!.promise, playBroke]);
         if (id !== run) return;
         const done = deps.play(wav, () => set('speaking', id));
-        done.catch(playFailed);
+        done.then(() => { heard += 1; pump(); }, playFailed);
         ended.push(done);
-        fetchAt(i + 1);
-        fetchAt(i + 2);
       }
       for (const done of ended) await done;
     } catch {
       if (id !== run) return;
+      // Pieces still being made are of no use any more.
+      control.abort();
       // The Gemini voice is gone for the rest. What was heard stays heard: the browser voice starts at
       // the first piece that did not play to its end, so nothing is said twice and nothing is skipped.
       usedFallback = true;
@@ -240,7 +279,7 @@ export function createReadAloud(deps: ReadAloudDeps, onChange: () => void = () =
       const id = run;
       state = 'loading';
       onChange();
-      void go(pieces, id, abort.signal);
+      void go(pieces, id, abort);
     },
     stop,
     get state() { return state; },

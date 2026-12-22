@@ -16,7 +16,7 @@ let handler: Handler = (_req, res) => {
 };
 const server = createServer((req, res) => handler(req, res));
 
-let proxyJson!: (method: string, path: string, body?: unknown) => Promise<Response>;
+let proxyJson!: (method: string, path: string, body?: unknown, to?: { signal?: AbortSignal }) => Promise<Response>;
 
 test.before(async () => {
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', () => done()));
@@ -27,6 +27,18 @@ test.before(async () => {
 test.after(() => {
   server.closeAllConnections();
   server.close();
+});
+
+test('proxyJson gives the daemon call up when the caller\'s signal aborts', async () => {
+  const control = new AbortController();
+  let closed!: () => void;
+  const gone = new Promise<void>((done) => { closed = done; });
+  handler = (_req, res) => {
+    res.on('close', closed);
+    control.abort();
+  };
+  await assert.rejects(proxyJson('POST', '/test-abort', {}, { signal: control.signal }), /abort/i);
+  await gone;
 });
 
 test('proxyJson passes a JSON response through unchanged', async () => {
