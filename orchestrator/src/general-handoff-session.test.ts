@@ -425,22 +425,25 @@ test('a long background helper is reported to the main conversation, which is no
 });
 
 test('the General\'s quiet ending is stored as silent; anything more, and any other agent, is not', async () => {
-  const marks = async (missionId: string, said: string): Promise<unknown> => {
+  /** The person's message unless `wake`: then the turn is one Timon opened itself. */
+  const marks = async (missionId: string, said: string, wake = false): Promise<unknown> => {
     const before = resultCount(missionId);
-    assert.equal(await sendToAgent(missionId, `say ${said}`), 'delivered');
+    const origin = wake ? { kind: 'wake' as const, from: 'orchestrator-wake' } : undefined;
+    assert.equal(await sendToAgent(missionId, `say ${said}`, undefined, origin), 'delivered');
     await until(() => resultCount(missionId) === before + 1, `the answer to ${said}`);
     return payloadOf(events(missionId, 'assistant').at(-1)!).timon_silent ?? false;
   };
   const missionId = await general();
-  assert.equal(await marks(missionId, 'NO_UPDATE'), true);
+  assert.equal(await marks(missionId, 'NO_UPDATE'), false, 'the person asked: never quiet');
+  assert.equal(await marks(missionId, 'NO_UPDATE', true), true);
   assert.equal(dbApi.lastAnswerSilent(missionId), true);
-  assert.equal(await marks(missionId, 'NO_UPDATE, but the build failed'), false);
+  assert.equal(await marks(missionId, 'NO_UPDATE, but the build failed', true), false);
   assert.equal(dbApi.lastAnswerSilent(missionId), false);
 
   process.env.TIMON_GENERAL_SILENT_TURNS = '0';
   invalidateSettingsCache();
   try {
-    assert.equal(await marks(missionId, 'NO_UPDATE'), false, 'switched off');
+    assert.equal(await marks(missionId, 'NO_UPDATE', true), false, 'switched off');
   } finally {
     delete process.env.TIMON_GENERAL_SILENT_TURNS;
     invalidateSettingsCache();
@@ -449,5 +452,5 @@ test('the General\'s quiet ending is stored as silent; anything more, and any ot
   const worker = await spawnAgent(WORKER, 'hello');
   missions.push(worker);
   await until(() => resultCount(worker) === 1, 'the worker\'s first result');
-  assert.equal(await marks(worker, 'NO_UPDATE'), false);
+  assert.equal(await marks(worker, 'NO_UPDATE', true), false);
 });

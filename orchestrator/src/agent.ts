@@ -10073,8 +10073,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   }
   // The General's quiet ending (`silent-answer.ts`): kept in the thread's history, shown to nobody.
   if (type === 'assistant' && settingBool('TIMON_GENERAL_SILENT_TURNS') && isSilentAnswer(payload)
-    && isGeneralConversation(agent.missionId)) {
-    stored = { ...(payload as Record<string, unknown>), timon_silent: true };
+    && isGeneralConversation(agent.missionId) && !dbApi.personAwaitsAnswer(agent.missionId)) {
+    stored = { ...(stored as Record<string, unknown>), timon_silent: true };
   }
   const row = threadResult?.row ?? dbApi.insertEvent(agent.missionId, type, stored);
   // Thread-token turns are booked as deltas inside `insertThreadUsageResult`;
