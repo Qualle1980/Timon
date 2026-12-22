@@ -13,6 +13,7 @@ import { registerRoutes as registerAppRearmRoute } from '../web-app/routes.js';
 import { registerMaintenanceRoutes } from './maintenance-routes.js';
 import { registerShutdownRoute } from './shutdown-route.js';
 import { registerWorkdayEndRoutes } from './workday-end-routes.js';
+import { registerNightShiftRoutes } from './night-shift-routes.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/http',
@@ -43,4 +44,5 @@ export function apply(ctx: Context): void {
   registerMaintenanceRoutes(ctx.http.router());
   // Person-only end-of-workday (Feierabend): ordered background steps + guard contract.
   registerWorkdayEndRoutes(ctx.http.router());
+  registerNightShiftRoutes(ctx.http.router());
 }
