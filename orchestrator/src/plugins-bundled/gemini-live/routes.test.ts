@@ -567,3 +567,56 @@ test('read-aloud over a fake Live socket: A puts the script in the setup and sen
     wss.close();
   }
 });
+
+test('read-aloud judge: a short greeting survives one near-spelled word, an answer or a missing word does not', () => {
+  const pcm = Buffer.from([1, 0]);
+  const short = (transcript: string) => judgeRead('Guten Morgen, Boss.', { pcm, transcript }, { lenientShort: true }).ok;
+  assert.equal(short('Guten Morgen, Bos.'), true);
+  assert.equal(short('Guten Morgen Boss'), true);
+  assert.equal(short('Guten Morgen!'), false);
+  assert.equal(short('Guten Morgen, Chef.'), false);
+  assert.equal(short('Guten Morgen, Boss! Wie kann ich dir heute helfen?'), false);
+  // A number in the text may be heard as a word without counting as added.
+  assert.equal(judgeRead('Noch 3 Aufgaben.', { pcm, transcript: 'Noch drei Aufgaben.' }, { lenientShort: true }).ok, true);
+  // Without the option (speech files) the judge is as strict about words as before.
+  assert.equal(judgeRead('Guten Morgen, Boss.', { pcm, transcript: 'Guten Morgen, Bos.' }).ok, false);
+});
+
+test('read-aloud writes one line per piece with tries and coverage, never the text or the key', async () => {
+  const before = logged.length;
+  const text = `${READ_TEXT} Noch einer.`;
+  readQueue = [greetOnly, { ...readsOk, transcript: `${readsOk.transcript} noch einer` }];
+  assert.equal((await postRead({ text })).status, 200);
+  assert.equal((await postRead({ text })).status, 200);
+  const lines = logged.slice(before).filter((l) => l.includes('read-aloud piece'));
+  assert.equal(lines.length, 2);
+  assert.match(lines[0]!, new RegExp(`chars=${text.length} result=ok tries=2 strategy=B ms=\\d+ rejected=\\d+%$`));
+  assert.match(lines[1]!, /result=cached tries=0 /);
+  assert.ok(!lines.some((l) => l.includes('Boss') || l.includes('Aufgaben') || l.includes(KEY)));
+});
+
+test('read-aloud: a caller that leaves ends the voice session and no further try starts', async () => {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(wss, 'listening');
+  let opened!: () => void;
+  const open = new Promise<void>((done) => { opened = done; });
+  let ended!: () => void;
+  const end = new Promise<void>((done) => { ended = done; });
+  wss.on('connection', (ws) => { ws.on('close', () => ended()); ws.on('message', () => opened()); });
+  try {
+    const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`;
+    const control = new AbortController();
+    const strategies: string[] = [];
+    const run = readAloudWithFallback(KEY, null, 'Hallo Welt', (key, voice, strategy, text, style, signal) => {
+      strategies.push(strategy);
+      return liveReadTry(key, voice, strategy, text, url, style, signal);
+    }, undefined, { signal: control.signal });
+    await open;
+    control.abort();
+    await assert.rejects(run);
+    await end;
+    assert.deepEqual(strategies, ['A']);
+  } finally {
+    wss.close();
+  }
+});
