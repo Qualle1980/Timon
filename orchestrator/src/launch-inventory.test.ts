@@ -86,6 +86,8 @@ const INVENTORY: Record<string, Cls> = {
   'src/leftover-park.ts': 'S', // read-only `git ls-files`: is a leftover tracked?
   'src/project-snapshot.ts': 'S', // git reads the project; writes only into its own throwaway repository in the backup folder
   'src/host/same-disk.ts': 'S', // one read-only PowerShell query of the disks and partitions, fixed script, with a time limit
+  'src/night-shift.ts': 'S', // read-only `git for-each-ref` of the main branches before and after the night, fixed arguments
+  'src/night-shift-result.ts': 'S', // ffprobe reads the length and size of the night's video, fixed arguments, path checked first
   'src/workday-finish.ts': 'S', // read-only git question whether a detached HEAD holds commits, fixed arguments
   'src/lessons.ts': 'S', // `git cat-file -e <sha>` with fixed arguments: is a lesson's commit in the repository
   'src/gitremote.ts': 'S',
