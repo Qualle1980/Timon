@@ -19,8 +19,9 @@ const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
 
 const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning, setHandoffForTest, requestGeneralFreshOnProject } = await import('./agent.js');
-const { dbApi } = await import('./db.js');
+const { dbApi, generalStore } = await import('./db.js');
 const { setMainAgentName } = await import('./main-agent.js');
+const { invalidateSettingsCache } = await import('./settings.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
 
 const WORKDIR = mkdtempSync(join(tmpdir(), 'timon-handoff-session-'));
@@ -396,5 +397,23 @@ test('a conversation that belongs to no other project keeps its context when it 
   await until(() => resultCount(missionId) === 4, 'the next turn ends');
   await settle(600);
   assert.equal(events(missionId, 'context_handoff_requested').length, 0);
+  killAgent(missionId, { source: 'test' });
+});
+
+test('a long background helper is reported to the main conversation, which is no General mission', async () => {
+  // The notice asked only for General missions, whose table is empty on a normal install: it never came.
+  const missionId = await general();
+  assert.equal(generalStore.isGeneralMission(missionId), false);
+  process.env.TIMON_GENERAL_HELPER_NOTICE_MS = '1';
+  invalidateSettingsCache();
+  try {
+    assert.equal(await sendToAgent(missionId, 'medium-bg'), 'delivered');
+    await until(() => userTexts(missionId).some((t) => t.startsWith('Helper still running')), 'the notice');
+    await settle(600);
+    assert.equal(userTexts(missionId).filter((t) => t.startsWith('Helper still running')).length, 1, 'once per helper');
+  } finally {
+    delete process.env.TIMON_GENERAL_HELPER_NOTICE_MS;
+    invalidateSettingsCache();
+  }
   killAgent(missionId, { source: 'test' });
 });

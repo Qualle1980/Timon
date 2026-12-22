@@ -941,7 +941,7 @@
     },
     "TIMON_GENERAL_HELPER_NOTICE_MS": {
       "label": "Langer General-Helfer vor einer Mitteilung",
-      "description": "Standardmäßig 5 min, 0 schaltet es aus. Wenn ein Claude-Code-Helfer des Generals so lange läuft, liefert Timon eine kurze Mitteilung in die Unterhaltung des Generals mit dem Namen oder Typ des Helfers und wie viele Minuten er schon läuft. Der Helfer wird nicht gestoppt; jeder Helfer wird höchstens einmal genannt.",
+      "description": "Standardmäßig 20 min, 0 schaltet es aus. Wenn ein Hintergrund-Helfer des Generals (Claude Code) so lange läuft, liefert Timon eine kurze Mitteilung in die Unterhaltung des Generals mit dem Namen oder Typ des Helfers und wie viele Minuten er schon läuft. Der Helfer wird nicht gestoppt; jeder Helfer wird höchstens einmal genannt.",
       "unit": "ms"
     },
     "TIMON_INTEGRATION_CLEANUP_ENABLED": {

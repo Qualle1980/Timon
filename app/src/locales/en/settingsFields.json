@@ -941,7 +941,7 @@
     },
     "TIMON_GENERAL_HELPER_NOTICE_MS": {
       "label": "Long General helper before a notice",
-      "description": "5 min by default, 0 turns it off. When a Claude Code helper of the General has been running this long, Timon delivers one short notice to the General's conversation with the helper's name or type and how many minutes it has been running. The helper is not stopped; each helper is named at most once.",
+      "description": "20 min by default, 0 turns it off. When a background helper of the General (Claude Code) has been running this long, Timon delivers one short notice to the General's conversation with the helper's name or type and how many minutes it has been running. The helper is not stopped; each helper is named at most once.",
       "unit": "ms"
     },
     "TIMON_INTEGRATION_CLEANUP_ENABLED": {

@@ -5350,8 +5350,11 @@ function noteHandoffInput(agent: RunningAgent, text: string, origin: UserEventOr
 function noticeGeneralHelperOverruns(agent: RunningAgent, now: number = Date.now()): void {
   const limitMs = generalHelperNoticeMs();
   if (limitMs <= 0) return;
-  if (!generalStore.isGeneralMission(agent.missionId)) return;
-  for (const helper of helpersDueForNotice(agent.missionId, now, limitMs)) {
+  // Memory first: this runs on every stream event, the conversation check reads the database.
+  const due = helpersDueForNotice(agent.missionId, now, limitMs);
+  // The General is usually the person's conversation with the main agent, not a P13 General mission.
+  if (due.length === 0 || !isGeneralConversation(agent.missionId)) return;
+  for (const helper of due) {
     markHelperNoticed(agent.missionId, helper.task_id);
     const text = helperOverrunNoticeText(helper, now);
     void sendToAgent(agent.missionId, text, undefined, { kind: 'system', from: 'orchestrator' }).then((outcome) => {
@@ -7882,9 +7885,7 @@ function reapLeakedRegistryEntries(now: number): number {
 async function reapSweep(): Promise<void> {
   const now = Date.now();
   // Helpers that stay silent still age: name a long-running General helper once.
-  for (const live of running.values()) {
-    if (generalStore.isGeneralMission(live.missionId)) noticeGeneralHelperOverruns(live, now);
-  }
+  for (const live of running.values()) noticeGeneralHelperOverruns(live, now);
   let table: ProcessEntry[] | undefined;
   for (const live of running.values()) {
     if (live.turnActive || !live.cliBaselinePids || now - live.turnSince <= bgProbeAfterMs(live)) continue;
@@ -10082,7 +10083,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   noteHelperEvent(agent.missionId, type, stored);
   // The opt-in ceiling on tool calls per turn (off at 0, so nothing happens by default).
   if (type === 'assistant' || type === 'result') guardUsage(agent, noteSteps(agent.missionId, type, payload, settingNum('TIMON_MAX_STEPS_PER_TURN')));
-  if (generalStore.isGeneralMission(agent.missionId)) noticeGeneralHelperOverruns(agent);
+  noticeGeneralHelperOverruns(agent);
   // The General's context size: the last main-chain request's prompt, read at each model answer.
   if (type === 'assistant' && handoffApplies(agent)) {
     const tokens = contextTokensOfAssistant(payload);

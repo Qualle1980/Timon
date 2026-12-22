@@ -24,8 +24,8 @@ export type MissionHelper = {
 };
 
 export const GENERAL_HELPER_NOTICE_SETTING = 'TIMON_GENERAL_HELPER_NOTICE_MS';
-/** Default of `TIMON_GENERAL_HELPER_NOTICE_MS`: five minutes. */
-export const GENERAL_HELPER_NOTICE_DEFAULT_MS = 300_000;
+/** Default of `TIMON_GENERAL_HELPER_NOTICE_MS`: twenty minutes, well past a builder's usual run. */
+export const GENERAL_HELPER_NOTICE_DEFAULT_MS = 1_200_000;
 
 /** How long a General helper may run before one notice; 0 or less turns notices off. */
 export function generalHelperNoticeMs(): number {
@@ -35,7 +35,8 @@ export function generalHelperNoticeMs(): number {
 
 type HelperKind = 'bg' | 'fg';
 
-type HelperEntry = MissionHelper & { readonly kind: HelperKind };
+/** `task_type` as the CLI names it (`local_agent`, `local_bash`); null when the stream did not say. */
+type HelperEntry = MissionHelper & { readonly kind: HelperKind; readonly task_type: string | null };
 
 /** Missions whose helpers stay in memory, least recently touched evicted first. */
 export const HELPERS_CACHE_MAX = 500;
@@ -81,7 +82,7 @@ function touch(missionId: string): Map<string, HelperEntry> {
 }
 
 function publicOf(entry: HelperEntry): MissionHelper {
-  const { kind: _kind, ...rest } = entry;
+  const { kind: _kind, task_type: _taskType, ...rest } = entry;
   return rest;
 }
 
@@ -96,6 +97,7 @@ function upsert(missionId: string, entry: HelperEntry): void {
       tokens: entry.tokens ?? prev.tokens,
       description: entry.description || prev.description,
       subagent_type: entry.subagent_type || prev.subagent_type,
+      task_type: entry.task_type ?? prev.task_type,
     });
   } else {
     map.set(entry.task_id, entry);
@@ -133,6 +135,7 @@ function replaceBackground(missionId: string, tasks: unknown, now: number): void
     const started = finite(t.start_time) ?? now;
     upsert(missionId, {
       kind: 'bg',
+      task_type: str(t.task_type),
       task_id: taskId,
       subagent_type: str(t.subagent_type) ?? 'agent',
       description: shorten(str(t.description)) ?? '',
@@ -155,6 +158,7 @@ function noteSystem(missionId: string, payload: Json, now: number): void {
     if (!taskId) return;
     upsert(missionId, {
       kind: payload.is_backgrounded === false ? 'fg' : 'bg',
+      task_type: str(payload.task_type),
       task_id: taskId,
       subagent_type: str(payload.subagent_type) ?? 'agent',
       description: shorten(str(payload.description)) ?? '',
@@ -181,6 +185,7 @@ function noteSystem(missionId: string, payload: Json, now: number): void {
     } else {
       upsert(missionId, {
         kind: 'bg',
+        task_type: str(payload.task_type),
         task_id: taskId,
         subagent_type: str(payload.subagent_type) ?? 'agent',
         description: shorten(str(payload.description)) ?? '',
@@ -261,6 +266,7 @@ export function noteHelperEvent(missionId: string, type: string, payload: unknow
     for (const use of agentUses(p)) {
       upsert(missionId, {
         kind: 'fg',
+        task_type: null,
         task_id: use.id,
         subagent_type: use.subagent_type,
         description: use.description,
@@ -343,8 +349,9 @@ export function clearAllMissionHelpers(): void {
 }
 
 /**
- * Active helpers of `missionId` that have run at least `limitMs` and have not
- * been noticed yet. Empty when the feature is off (`limitMs` ≤ 0).
+ * Background helpers of `missionId` that have run at least `limitMs` and have not
+ * been noticed yet. Empty when the feature is off (`limitMs` ≤ 0). A foreground
+ * helper is waited for in the same turn, and a background shell is no helper.
  */
 export function helpersDueForNotice(
   missionId: string,
@@ -353,6 +360,8 @@ export function helpersDueForNotice(
 ): MissionHelper[] {
   if (limitMs <= 0) return [];
   return missionHelpers(missionId).filter((h) => {
+    const entry = byMission.get(missionId)?.get(h.task_id);
+    if (entry?.kind !== 'bg' || entry.task_type === 'local_bash') return false;
     if (noticedHelpers.has(noticeKey(missionId, h.task_id))) return false;
     return now - h.started_at >= limitMs;
   });
