@@ -123,7 +123,7 @@ function removeHelper(missionId: string, taskId: string): void {
 
 function isDoneStatus(status: unknown): boolean {
   const s = typeof status === 'string' ? status.toLowerCase() : '';
-  return s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'canceled' || s === 'error';
+  return s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'canceled' || s === 'error' || s === 'killed' || s === 'stopped';
 }
 
 /** Replace every background helper with the list from `background_tasks_changed`. */

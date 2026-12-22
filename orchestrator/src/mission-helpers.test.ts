@@ -311,3 +311,15 @@ test('the model also reaches a helper the list announced first', () => {
   emit('assistant', { parent_tool_use_id: 'toolu_c', message: { model: 'claude-haiku-5-5', content: [] } }, T0 + 2);
   assert.equal(missionHelpers(MID)[0]?.model, 'claude-haiku-5-5');
 });
+
+test('a helper that was killed or stopped is over: no row, no overrun notice', () => {
+  clearMissionHelpers(MID);
+  for (const id of ['k1', 's1']) {
+    emit('system', { subtype: 'task_started', task_id: id, task_type: 'local_agent', subagent_type: 'bauer', description: 'Build', is_backgrounded: true });
+  }
+  assert.equal(missionHelpers(MID).length, 2);
+  emit('system', { subtype: 'task_updated', task_id: 'k1', patch: { status: 'killed' } }, T0 + 1);
+  emit('system', { subtype: 'task_notification', task_id: 's1', status: 'stopped' }, T0 + 2);
+  assert.deepEqual(missionHelpers(MID), []);
+  assert.deepEqual(helpersDueForNotice(MID, 1, T0 + 3_600_000), []);
+});
