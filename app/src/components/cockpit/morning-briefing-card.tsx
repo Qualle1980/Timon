@@ -10,6 +10,7 @@ import { ChevronDown, Sunrise } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
+import { NightShiftRow, useNightItem } from './night-shift-row';
 import {
   MORNING_SECTION_KEYS,
   TOP_SECTION_KEYS,
@@ -100,6 +101,7 @@ export function MorningBriefingCard(): ReactElement | null {
   // Folded on every opening: the briefing must not cover the board unasked.
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const night = useNightItem();
   // Shown in the fixed footer, so it is seen without scrolling the list.
   const [trashStatus, setTrashStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const allDeleteItems = useMemo(() => (row ? toDeleteItems(row.briefing) : []), [row]);
@@ -236,11 +238,17 @@ export function MorningBriefingCard(): ReactElement | null {
     }
   }
 
-  if (!row) return null;
+  const nightRow = night.item ? <NightShiftRow item={night.item} onDecided={night.next} onStale={night.reload} /> : null;
+
+  if (!row) {
+    // Without a briefing to carry it, only what still asks for an answer or warns stays on the board.
+    if (!night.item || (!night.item.canDecide && night.item.changed.length === 0)) return null;
+    return <div className="max-h-[60dvh] min-w-0 shrink-0 overflow-y-auto px-2 md:px-3">{nightRow}</div>;
+  }
 
   if (!open) {
     return (
-      <div className="flex min-w-0 shrink-0 px-2 md:px-3">
+      <div className="flex min-w-0 shrink-0 flex-col items-start gap-1 px-2 md:px-3">
         <button
           type="button"
           aria-expanded={false}
@@ -252,6 +260,8 @@ export function MorningBriefingCard(): ReactElement | null {
           <span className="truncate">{t('cockpit.briefing.morning.open', { day: row.day })}</span>
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
         </button>
+        {/* In sight without opening the briefing: a question or a warning of the night must not wait behind a click. */}
+        {nightRow ? <div className="max-h-[40dvh] w-full max-w-3xl overflow-y-auto">{nightRow}</div> : null}
       </div>
     );
   }
@@ -334,6 +344,7 @@ export function MorningBriefingCard(): ReactElement | null {
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {topSections.map(renderSection)}
+        {nightRow}
         {topSections.length === 0 ? below : (
           <details className="space-y-3" data-testid="briefing-more" open={hasUnread(sections.filter((s) => !TOP_SECTION_KEYS.includes(s.key)).map((s) => s.section))}>
             <summary className="cursor-pointer text-sm font-medium text-muted-foreground">{t('cockpit.briefing.morning.more')}</summary>

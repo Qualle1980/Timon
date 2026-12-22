@@ -74,7 +74,8 @@
         "dream": "Réflexion",
         "adviser": "Conseiller",
         "backup": "Sauvegarde",
-        "backupCheck": "Vérification de la sauvegarde"
+        "backupCheck": "Vérification de la sauvegarde",
+        "night": "Équipe de nuit"
       },
       "stepState": {
         "waiting": "En attente",
@@ -169,7 +170,17 @@
         "checkCouldNot": "La vérification n’a pas pu s’exécuter",
         "checkNoSpace": "Ignorée : pas assez d’espace libre pour la copie temporaire",
         "checkNoArchive": "Rien à vérifier : la sauvegarde ne s’est pas terminée",
-        "checkMissing": "L’archive est absente ou vide"
+        "checkMissing": "L’archive est absente ou vide",
+        "nightOff": "L'équipe de nuit est désactivée",
+        "nightTrial": "Essai : pas d'équipe de nuit",
+        "nightNoTime": "Pas assez de temps pour l'équipe de nuit",
+        "nightReport": "Rapport écrit",
+        "nightNothingDone": "Rien n'a été fait",
+        "nightNoReport": "Aucun rapport",
+        "nightDone": "Terminé, voir le point du matin",
+        "nightNotDone": "Pas terminé",
+        "nightMainChanged": "La branche principale d'un projet a changé pendant la nuit",
+        "nightPrepared": "Proposition préparée, voir le point du matin"
       },
       "adviser": {
         "summary": {

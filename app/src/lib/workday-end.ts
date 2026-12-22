@@ -3,7 +3,7 @@
  */
 
 export type WorkdayStepId =
-  | 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'unsaved' | 'finish' | 'news' | 'memory' | 'dream' | 'adviser' | 'backup' | 'backup-check';
+  | 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'unsaved' | 'finish' | 'news' | 'memory' | 'dream' | 'adviser' | 'night' | 'backup' | 'backup-check';
 export type WorkdayStepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'timeout';
 export type WorkdayRunState = 'running' | 'ready' | 'cancelled' | 'interrupted';
 
@@ -165,7 +165,7 @@ const REASONS: ReadonlyArray<[RegExp, string]> = [
   [/interrupted by daemon restart/, 'interrupted'],
   [/^cancelled$/, 'cancelled'],
   [/time is kept for the backup/, 'keptForBackup'],
-  [/2-hour limit/, 'runLimit'],
+  [/2-hour limit|run reached its time limit/, 'runLimit'],
 ];
 
 /** A known reason: its locale key under `maintenance.workdayEnd.reasons` and the numbers in its sentence. */
@@ -217,6 +217,16 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^adviser: (\d+) open item\(s\) would be closed as built \(report only\)$/, 'adviserWouldClose', ['items']],
   [/^adviser: all (\d+) call\(s\) failed$/, 'adviserAllFailed', ['calls']],
   [/^adviser: (\d+) of (\d+) call\(s\) failed$/, 'adviserSomeFailed', ['failed', 'calls']],
+  [/^night shift is off/, 'nightOff', []],
+  [/^trial run: no night shift$/, 'nightTrial', []],
+  [/^not enough time left for a night shift$/, 'nightNoTime', []],
+  [/^report written$/, 'nightReport', []],
+  [/^nothing was done$/, 'nightNothingDone', []],
+  [/^no report: /, 'nightNoReport', []],
+  [/^finished: /, 'nightDone', []],
+  [/^proposal prepared: /, 'nightPrepared', []],
+  [/^not finished/, 'nightNotDone', []],
+  [/^main line of .+ changed during the night$/, 'nightMainChanged', []],
   [/^no repositories are watched/, 'newsNoWatch', []],
   [/^GitHub could not be read(?: \(.*\))?$/, 'newsGithub', []],
   [/^no new release since the last look$/, 'newsNone', []],
@@ -272,7 +282,7 @@ function generalReasonKey(text: string): string | null {
  * Every known reason a step's detail holds, in order. The thinking steps tell several things in one detail
  * (joined with "; "), each mapped on its own; a sentence not known is left out, the daemon's wording is only a hint.
  */
-const MULTI_SENTENCE_STEPS: ReadonlySet<WorkdayStepId> = new Set(['memory', 'dream', 'adviser', 'unsaved', 'finish', 'news', 'backup-check']);
+const MULTI_SENTENCE_STEPS: ReadonlySet<WorkdayStepId> = new Set(['memory', 'dream', 'adviser', 'night', 'unsaved', 'finish', 'news', 'backup-check']);
 
 export function stepReasons(step: WorkdayStep): StepReason[] {
   if (!MULTI_SENTENCE_STEPS.has(step.id)) {
@@ -368,6 +378,7 @@ export const STEP_LABEL: Record<WorkdayStepId, string> = {
   memory: 'maintenance.workdayEnd.steps.memory',
   dream: 'maintenance.workdayEnd.steps.dream',
   adviser: 'maintenance.workdayEnd.steps.adviser',
+  night: 'maintenance.workdayEnd.steps.night',
   finish: 'maintenance.workdayEnd.steps.finish',
   backup: 'maintenance.workdayEnd.steps.backup',
   'backup-check': 'maintenance.workdayEnd.steps.backupCheck',

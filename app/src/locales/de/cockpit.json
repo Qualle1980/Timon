@@ -628,6 +628,24 @@
         "toolErrors": "{count, plural, one {# Werkzeugfehler} other {# Werkzeugfehler}}",
         "costlyShare": "Verbrauch {pct} % des Üblichen"
       }
+    },
+    "nightShift": {
+      "state": {
+        "done": "Fertig",
+        "partial": "Nicht fertig",
+        "missing": "Kein Ergebnis",
+        "report": "Nur Bericht, nichts wurde getan"
+      },
+      "kind": {
+        "proposal": "Vorschlag der Nacht",
+        "video": "Video der Nacht"
+      },
+      "yes": "Ja",
+      "no": "Nein",
+      "todoProposal": "Nachtschicht: Vorschlag umsetzen",
+      "todoVideo": "Nachtschicht: Veröffentlichungspaket vorbereiten",
+      "failed": "Die Antwort konnte nicht gesendet werden.",
+      "changed": "In der Nacht geändert, bitte prüfen: {projects}"
     }
   }
 }

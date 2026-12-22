@@ -67,7 +67,7 @@ export const API_AREAS = [
   'background-model-calls', 'backup', 'bots', 'briefing', 'browser', 'capabilities', 'chat', 'company', 'computer', 'devices', 'docker', 'doctor', 'dreams', 'evaluations', 'events', 'experience',
   'files', 'general', 'gemini-live', 'git', 'git-remote', 'global-instructions', 'google', 'gpt-live', 'graph', 'grepai', 'groups',
   'health', 'host', 'human', 'integrations', 'invitations', 'islands', 'jobs', 'kanban', 'layout', 'lessons', 'license', 'machines',
-  'mail', 'maintenance', 'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'notifications',
+  'mail', 'maintenance', 'mcp', 'mcp-apps', 'memory', 'messages', 'mission-titles', 'missions', 'native-browser', 'nav', 'navigate', 'night-shift', 'notifications',
   'onboarding', 'orchestrator', 'own-scratch-leftovers', 'partners', 'permissions', 'pipelines', 'places', 'plans', 'plugin-connections', 'plugins', 'prefs', 'previews', 'project-notices', 'project-todo',
   'projects', 'push', 'roles', 'routines', 'secrets', 'series', 'settings', 'setup', 'skill-attachments',
   'skill-weights', 'skills', 'stats', 'stop', 'stream', 'tasks', 'teams', 'telemetry', 'terminal', 'todo-outcomes',

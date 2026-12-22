@@ -74,7 +74,8 @@
         "dream": "Vorausdenken",
         "adviser": "Berater",
         "backup": "Sicherung",
-        "backupCheck": "Sicherungsprüfung"
+        "backupCheck": "Sicherungsprüfung",
+        "night": "Nachtschicht"
       },
       "stepState": {
         "waiting": "Wartend",
@@ -169,7 +170,17 @@
         "checkCouldNot": "Die Prüfung konnte nicht laufen",
         "checkNoSpace": "Übersprungen: zu wenig freier Platz für die vorübergehende Kopie",
         "checkNoArchive": "Nichts zu prüfen: die Sicherung wurde nicht fertig",
-        "checkMissing": "Das Archiv fehlt oder ist leer"
+        "checkMissing": "Das Archiv fehlt oder ist leer",
+        "nightOff": "Die Nachtschicht ist ausgeschaltet",
+        "nightTrial": "Probelauf: keine Nachtschicht",
+        "nightNoTime": "Nicht genug Zeit für eine Nachtschicht",
+        "nightReport": "Bericht geschrieben",
+        "nightNothingDone": "Es wurde nichts getan",
+        "nightNoReport": "Kein Bericht",
+        "nightDone": "Fertig, siehe Morgenbericht",
+        "nightNotDone": "Nicht fertig",
+        "nightMainChanged": "Der Hauptstand eines Projekts hat sich in der Nacht geändert",
+        "nightPrepared": "Vorschlag vorbereitet, siehe Morgenbericht"
       },
       "adviser": {
         "summary": {

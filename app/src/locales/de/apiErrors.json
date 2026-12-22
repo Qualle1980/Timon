@@ -934,6 +934,10 @@
     "not_a_conversation": "Nur ein Gespräch mit dem Hauptagenten kann einem Projekt zugeordnet werden.",
     "project_delete_failed": "Das Entfernen der Projekte konnte nicht vorbereitet werden.",
     "own_scratch_list_failed": "Die Resteliste konnte nicht erstellt werden.",
-    "own_scratch_notice_not_found": "Kein Rest-Hinweis zum Weglegen."
+    "own_scratch_notice_not_found": "Kein Rest-Hinweis zum Weglegen.",
+    "night_shift_limit": "Das darf die Nachtschicht nicht.",
+    "night_shift_file_missing": "Diese Datei ist nicht da.",
+    "night_shift_invalid": "Diese Antwort war ungültig.",
+    "night_shift_closed": "Dieses Ergebnis ist schon beantwortet, verfallen oder nicht fertig."
   }
 }

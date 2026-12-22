@@ -7,11 +7,12 @@
 /**
  * `unsaved`, `finish`, `news`, `memory`, `dream` and `adviser` come after the steps that tidy up and before the backup: if time runs out,
  * only they are cut. `adviser` follows `dream`, so that it sees the proposals the two thinking steps just made.
+ * `night` (off by default, `night-shift.ts`) comes after all of them and before the backup, so the backup holds its result.
  * `backup-check` follows the backup and has its own reserved time.
  */
 export const WORKDAY_END_STEPS = [
-  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'finish', 'news', 'memory', 'dream', 'adviser', 'backup',
-  'backup-check',
+  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'finish', 'news', 'memory', 'dream', 'adviser', 'night',
+  'backup', 'backup-check',
 ] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
 
@@ -213,12 +214,14 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   memory: 20 * 60_000,
   dream: 30 * 60_000,
   adviser: 15 * 60_000,
+  /** Added to the run limit when the night shift is on, so that no other step pays for it (`nightShiftExtraMs`). */
+  night: 120 * 60_000,
   backup: 20 * 60_000,
   /** Reserved after the backup: the backup stops that much before the run limit, so the check is never the step that is cut. */
   'backup-check': 5 * 60_000,
 };
 
-/** Whole run ends after this, even if a step is still going. */
+/** Whole run ends after this, even if a step is still going; the night shift adds its own time on top. */
 export const RUN_LIMIT_MS = 2 * 60 * 60_000;
 
 /** Contract file refresh while a run is active. */

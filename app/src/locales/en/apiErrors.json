@@ -948,6 +948,10 @@
     "not_a_conversation": "Only a conversation with the main agent can be filed under a project.",
     "project_delete_failed": "The project removal could not be prepared.",
     "own_scratch_list_failed": "The leftover list could not be built.",
-    "own_scratch_notice_not_found": "No leftover notice to dismiss."
+    "own_scratch_notice_not_found": "No leftover notice to dismiss.",
+    "night_shift_limit": "The night shift may not do this.",
+    "night_shift_file_missing": "That file is not there.",
+    "night_shift_invalid": "This answer was not valid.",
+    "night_shift_closed": "This result is already answered, expired or not finished."
   }
 }
