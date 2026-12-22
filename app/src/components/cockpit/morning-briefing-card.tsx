@@ -238,7 +238,7 @@ export function MorningBriefingCard(): ReactElement | null {
     }
   }
 
-  const nightRow = night.item ? <NightShiftRow item={night.item} onDecided={night.clear} onStale={night.reload} /> : null;
+  const nightRow = night.item ? <NightShiftRow item={night.item} onDecided={night.next} onStale={night.reload} /> : null;
 
   if (!row) {
     // Without a briefing to carry it, only what still asks for an answer or warns stays on the board.
@@ -248,7 +248,7 @@ export function MorningBriefingCard(): ReactElement | null {
 
   if (!open) {
     return (
-      <div className="flex min-w-0 shrink-0 px-2 md:px-3">
+      <div className="flex min-w-0 shrink-0 flex-col items-start gap-1 px-2 md:px-3">
         <button
           type="button"
           aria-expanded={false}
@@ -260,6 +260,8 @@ export function MorningBriefingCard(): ReactElement | null {
           <span className="truncate">{t('cockpit.briefing.morning.open', { day: row.day })}</span>
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
         </button>
+        {/* In sight without opening the briefing: a question or a warning of the night must not wait behind a click. */}
+        {nightRow ? <div className="max-h-[40dvh] w-full max-w-3xl overflow-y-auto">{nightRow}</div> : null}
       </div>
     );
   }

@@ -224,6 +224,7 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^nothing was done$/, 'nightNothingDone', []],
   [/^no report: /, 'nightNoReport', []],
   [/^finished: /, 'nightDone', []],
+  [/^proposal prepared: /, 'nightPrepared', []],
   [/^not finished/, 'nightNotDone', []],
   [/^main line of .+ changed during the night$/, 'nightMainChanged', []],
   [/^no repositories are watched/, 'newsNoWatch', []],

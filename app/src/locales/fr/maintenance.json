@@ -179,7 +179,8 @@
         "nightNoReport": "Aucun rapport",
         "nightDone": "Terminé, voir le point du matin",
         "nightNotDone": "Pas terminé",
-        "nightMainChanged": "La branche principale d'un projet a changé pendant la nuit"
+        "nightMainChanged": "La branche principale d'un projet a changé pendant la nuit",
+        "nightPrepared": "Proposition préparée, voir le point du matin"
       },
       "adviser": {
         "summary": {

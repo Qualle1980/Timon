@@ -37,7 +37,7 @@ const KIND_KEY: Record<NightItem['kind'], string> = {
   video_question: 'cockpit.nightShift.kind.video',
 };
 
-export function useNightItem(): { item: NightItem | null; clear: () => void; reload: () => void } {
+export function useNightItem(): { item: NightItem | null; next: () => void; reload: () => void } {
   const [item, setItem] = useState<NightItem | null>(null);
   const load = useCallback(async () => {
     try {
@@ -49,7 +49,8 @@ export function useNightItem(): { item: NightItem | null; clear: () => void; rel
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
-  return { item, clear: () => setItem(null), reload: () => { void load(); } };
+  // After an answer the line empties at once, then shows what waited behind it.
+  return { item, next: () => { setItem(null); void load(); }, reload: () => { void load(); } };
 }
 
 export function NightShiftRow({ item, onDecided, onStale }: { item: NightItem; onDecided: () => void; onStale: () => void }): ReactElement {

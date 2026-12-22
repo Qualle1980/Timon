@@ -179,7 +179,8 @@
         "nightNoReport": "No report",
         "nightDone": "Finished, see the morning briefing",
         "nightNotDone": "Not finished",
-        "nightMainChanged": "A main line of a project changed during the night"
+        "nightMainChanged": "A main line of a project changed during the night",
+        "nightPrepared": "Proposal prepared, see the morning briefing"
       },
       "adviser": {
         "summary": {
