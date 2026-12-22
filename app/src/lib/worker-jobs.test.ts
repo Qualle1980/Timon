@@ -202,6 +202,7 @@ test('helpers are mapped; missing helpers are none', () => {
           started_at: 200,
           step: 'Running npm test',
           tokens: 900,
+          model: 'claude-sonnet-5-6',
         },
         {
           task_id: 'h1',
@@ -227,6 +228,7 @@ test('helpers are mapped; missing helpers are none', () => {
       startedAt: 100,
       step: null,
       tokens: null,
+      model: null,
     },
     {
       taskId: 'h2',
@@ -235,6 +237,7 @@ test('helpers are mapped; missing helpers are none', () => {
       startedAt: 200,
       step: 'Running npm test',
       tokens: 900,
+      model: 'Sonnet 5.6',
     },
   ]);
 });
@@ -319,4 +322,13 @@ test('missionRunStart: the running turn, else the mission\'s start', () => {
   assert.equal(missionRunStart({ started_at: 1, turn_active: false, turn_started_at: 50 }), 1, 'no turn running');
   assert.equal(missionRunStart({ started_at: 1, turn_active: true, turn_started_at: null }), 1);
   assert.equal(missionRunStart({ started_at: 1 }), 1, 'an older daemon');
+});
+
+test('a helper row names the model that answered, with its version', () => {
+  const rows = workerJobHelpers(mission({ id: 'v', agent_name: 'coder', started_at: 1, helpers: [
+    { task_id: 'a', subagent_type: 'bauer', description: '', started_at: 1, model: 'claude-sonnet-5-6' },
+    { task_id: 'b', subagent_type: 'leser', description: '', started_at: 2, model: 'gpt-5.5' },
+    { task_id: 'c', subagent_type: 'leser', description: '', started_at: 3 },
+  ] }));
+  assert.deepEqual(rows.map((r) => r.model), ['Sonnet 5.6', 'gpt-5.5', null]);
 });

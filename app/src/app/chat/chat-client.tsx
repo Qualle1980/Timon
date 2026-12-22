@@ -187,6 +187,7 @@ import {
 import { readerFollowsBottom, scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
 import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
 import { composerModelAlias } from '@/lib/composer-model-alias';
+import { answeredModel } from '@/lib/model-version';
 import { TopBar } from '@/components/topbar';
 import { estConflitMicro, interdireVisualiseur, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
@@ -4822,6 +4823,14 @@ export function ChatClient({
       const recovered = lineOnOutput(retryLineRef.current?.line ?? null);
       if (recovered) showRetryLine(recovered, meta.timestamp);
       const blocks = payload.message?.content || [];
+      // The model that really answered (sub-agent events left above): the composer names its version.
+      const answered: unknown = payload.message?.model;
+      if (typeof answered === 'string') {
+        setLiveStats((s) => {
+          const model = answeredModel(s.model, answered);
+          return model === s.model ? s : { ...s, model };
+        });
+      }
       // Markdown sources: the bubble converts them when it is drawn.
       const textBlocks: string[] = [];
       const newTools: ToolUse[] = [];

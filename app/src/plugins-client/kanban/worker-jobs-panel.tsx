@@ -481,6 +481,11 @@ export function WorkerJobCardRow({
                   <span className="shrink-0 font-medium text-foreground" data-worker-job-helper-role="">
                     {h.role}
                   </span>
+                  {h.model && (
+                    <span className="shrink-0 text-muted-foreground" data-worker-job-helper-model="">
+                      {h.model}
+                    </span>
+                  )}
                   {h.description && (
                     <span className="min-w-0 flex-1 truncate text-muted-foreground" data-worker-job-helper-desc="">
                       {h.description}

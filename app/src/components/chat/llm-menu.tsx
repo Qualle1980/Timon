@@ -27,6 +27,7 @@ import {
   type BackendCatalog,
   type BackendName,
 } from '@/lib/backends';
+import { reportedModelName } from '@/lib/model-version';
 import { thinkingBarFor, thinkingLabel, thinkingValues } from '@/lib/thinking-bar';
 import { cn } from '@/lib/utils';
 import { t } from '@/lib/i18n';
@@ -77,7 +78,10 @@ export function LlmMenu({
   align = 'start',
   confirm = true,
   target = null,
+  reportedModel,
 }: {
+  /** The model the runtime reports behind the selection, to name its version. */
+  reportedModel?: string | null;
   /** The trigger — the model name in the composer bar. A `<button>`: the
    *  picker hands it its ref, click and ARIA attributes. */
   children: TriggerElement;
@@ -256,6 +260,7 @@ export function LlmMenu({
   return (
     <ModelPickerPopover
       value={value}
+      valueLabel={reportedModelName(valueModel ?? '', reportedModel) ?? undefined}
       onChange={choose}
       target={target}
       footer={footer}
