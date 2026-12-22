@@ -39,6 +39,11 @@ export function briefingSpokenSummary(
   const unwell = items.filter((i) => i.type === 'health_check').length;
   if (unwell > 0) parts.push(t('cockpit.briefing.spoken.health', { count: unwell }));
 
+  // A leftover that is gone without a trace in the Recycle Bin comes before everything else of
+  // the evening: counts only, the paths stay on the card.
+  const lost = items.filter((i) => i.type === 'workday_lost').length;
+  if (lost > 0) parts.push(t('cockpit.briefing.spoken.lost', { count: lost }));
+
   // Evening run.
   const steps = items.filter((i): i is Extract<BriefingStructuredItem, { type: 'workday_step' }> => i.type === 'workday_step');
   const failed = steps.filter((s) => s.state === 'failed' || s.state === 'timeout');
@@ -57,6 +62,9 @@ export function briefingSpokenSummary(
   // Recycle bin.
   const trashed = items.filter((i) => i.type === 'workday_trashed').length;
   if (trashed > 0) parts.push(t('cockpit.briefing.spoken.trashed', { count: trashed }));
+  let noBin = 0;
+  for (const i of items) if (i.type === 'workday_no_bin') noBin += i.count;
+  if (noBin > 0) parts.push(t('cockpit.briefing.spoken.noBin', { count: noBin }));
 
   // Open: unsaved work per project, blocked tasks, approvals.
   const open: string[] = [];

@@ -48,3 +48,16 @@ test('the archive summary shows section names, not the raw keys', () => {
   assert.equal(archiveSummaryText('something odd'), 'something odd');
   assert.ok(!/^empty$/.test(archiveSummaryText('empty')));
 });
+
+test('a lost leftover is listed with its whole path, and a drive without a Recycle Bin by its name (Wrong: only "adviser: failed")', () => {
+  const lost = structuredLine({ type: 'workday_lost', name: 'build.log', path: 'E:\\work\\cache\\tmp\\build.log', important: true });
+  assert.equal(lost.important, true);
+  assert.ok(lost.text.includes('E:\\work\\cache\\tmp\\build.log'), lost.text);
+  assert.match(lost.text, /not in the Recycle Bin, maybe deleted for good/);
+  const noBin = structuredLine({ type: 'workday_no_bin', drives: 'E:', count: 12, important: true });
+  assert.equal(noBin.important, true);
+  assert.equal(noBin.text, 'On E: there is no working Recycle Bin: 12 leftovers were not moved.');
+  assert.equal(structuredLine({ type: 'workday_no_bin', drives: '', count: 1 }).text, 'On one drive there is no working Recycle Bin: 1 leftover was not moved.');
+  // Both are marked even when the stored item says nothing about it.
+  assert.equal(structuredLine({ type: 'workday_lost', name: 'x', path: 'E:\\x' }).important, true);
+});

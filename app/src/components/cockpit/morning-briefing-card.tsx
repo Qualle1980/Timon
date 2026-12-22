@@ -19,7 +19,7 @@ import {
 } from '@/lib/briefing';
 import { sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
 import { briefingSpokenSummary } from '@/lib/briefing-spoken';
-import { applyTrashResults, trashablePath, type TrashProblem } from '@/lib/briefing-trash';
+import { applyTrashResults, lostPaths, trashablePath, type TrashProblem } from '@/lib/briefing-trash';
 import { t } from '@/lib/i18n';
 import { useBriefingSpeech } from '@/lib/use-briefing-speech';
 
@@ -43,16 +43,18 @@ function DeleteRow({
 }): ReactElement {
   const name = item.labelDe || item.name;
   const reason = item.reasonDe || item.reason;
+  // Gone without a record in the Recycle Bin: there is nothing left to move, only to look for.
+  const gone = problem?.kind === 'lost';
   return (
     <label
-      className={`flex items-start gap-2 rounded-xl bg-card/80 px-3 py-2 ${path ? 'cursor-pointer' : 'opacity-80'}`}
+      className={`flex items-start gap-2 rounded-xl bg-card/80 px-3 py-2 ${path && !gone ? 'cursor-pointer' : 'opacity-80'}`}
       data-testid="briefing-delete-row"
     >
       <input
         type="checkbox"
         className="mt-1 size-4 accent-primary"
-        checked={path !== null && selected}
-        disabled={path === null}
+        checked={path !== null && !gone && selected}
+        disabled={path === null || gone}
         onChange={onToggle}
         data-testid="briefing-delete-item"
       />
@@ -65,8 +67,9 @@ function DeleteRow({
           </span>
         ) : null}
         {problem ? (
-          <span className="block text-xs text-destructive" role="alert" data-testid="briefing-delete-problem">
+          <span className={`block text-xs text-destructive ${gone ? 'font-semibold' : ''}`} role="alert" data-testid="briefing-delete-problem">
             {t(`cockpit.briefing.morning.trashRow.${problem.kind}`, { detail: problem.detail })}
+            {gone && path ? <span className="block break-all font-normal">{path}</span> : null}
           </span>
         ) : null}
       </span>
@@ -209,9 +212,14 @@ export function MorningBriefingCard(): ReactElement | null {
         for (const p of paths) delete next[p];
         return { ...next, ...outcome.problems };
       });
-      setSelected((prev) => new Set([...prev].filter((p) => outcome.problems[p])));
+      // What stayed keeps its tick for another try; what is gone has nothing left to try.
+      const lost = lostPaths(outcome);
+      setSelected((prev) => new Set([...prev].filter((p) => outcome.problems[p] && !lost.includes(p))));
       const failed = Object.keys(outcome.problems).length;
-      if (failed === 0) {
+      if (lost.length > 0) {
+        // Said before anything else, and never as "it stayed": it may be deleted for good.
+        setTrashStatus({ kind: 'error', text: t('cockpit.briefing.morning.trashLost', { count: lost.length }) });
+      } else if (failed === 0) {
         setTrashStatus({ kind: 'ok', text: t('cockpit.briefing.morning.trashDone', { count: outcome.moved.length }) });
       } else {
         setTrashStatus({

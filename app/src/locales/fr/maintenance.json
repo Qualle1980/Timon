@@ -175,6 +175,10 @@
         "show": "Afficher {count, plural, one {# décision} other {# décisions}}",
         "hide": "Masquer le détail",
         "waiting": "{count, plural, one {# règle attend} other {# règles attendent}} le prochain soir",
+        "lost": "{count, plural, one {# reste a disparu, mais la corbeille n’en garde aucune trace : il est peut-être supprimé définitivement.} other {# restes ont disparu, mais la corbeille n’en garde aucune trace : ils sont peut-être supprimés définitivement.}}",
+        "lostStop": "Timon ne met plus rien à la corbeille sur ce lecteur jusqu’à son redémarrage.",
+        "noBin": "Sur {drives}, aucune corbeille ne fonctionne : {count, plural, one {# reste n’a pas été déplacé} other {# restes n’ont pas été déplacés}}.",
+        "someDrive": "un lecteur",
         "kind": {
           "rule": "Règle",
           "leftover": "Reste",
@@ -188,6 +192,7 @@
           "ask": "Question pour vous",
           "trash": "À la corbeille",
           "leave": "Laissé",
+          "lost": "Disparu, pas dans la corbeille",
           "keep": "Gardée"
         }
       },

@@ -25,6 +25,10 @@ export type BriefingStructuredItem =
   | { type: 'mail_unrated'; count: number; important?: boolean }
   | { type: 'workday_step'; id: string; state: string; detail: string; important?: boolean }
   | { type: 'workday_trashed'; name: string; path?: string; bytes?: number; reason?: string; reasonDe?: string; important?: boolean }
+  /** A leftover that vanished without a record in the Recycle Bin: it may be deleted for good. */
+  | { type: 'workday_lost'; name: string; path: string; important?: boolean }
+  /** Leftovers that stayed because the Recycle Bin of their drive cannot be relied on. */
+  | { type: 'workday_no_bin'; drives: string; count: number; important?: boolean }
   | { type: 'workday_unsaved'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
   | { type: 'workday_news'; repo: string; tag: string; title: string; why: string; effort: string; url: string; important?: boolean }
   | { type: 'workday_dream'; title: string; kind: string; href: string; important?: boolean }

@@ -175,6 +175,10 @@
         "show": "Show {count, plural, one {# decision} other {# decisions}}",
         "hide": "Hide details",
         "waiting": "{count, plural, one {# rule waits} other {# rules wait}} for the next evening",
+        "lost": "{count, plural, one {# leftover is gone, but the Recycle Bin has no entry for it: it may be deleted for good.} other {# leftovers are gone, but the Recycle Bin has no entry for them: they may be deleted for good.}}",
+        "lostStop": "Timon moves nothing more to the Recycle Bin on that drive until it is restarted.",
+        "noBin": "On {drives} there is no working Recycle Bin: {count, plural, one {# leftover was} other {# leftovers were}} not moved.",
+        "someDrive": "one drive",
         "kind": {
           "rule": "Rule",
           "leftover": "Leftover",
@@ -188,6 +192,7 @@
           "ask": "Asked you",
           "trash": "In the Recycle Bin",
           "leave": "Left",
+          "lost": "Gone, not in the Recycle Bin",
           "keep": "Kept"
         }
       },

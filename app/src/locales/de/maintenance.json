@@ -175,6 +175,10 @@
         "show": "{count, plural, one {# Entscheidung} other {# Entscheidungen}} zeigen",
         "hide": "Einzelheiten ausblenden",
         "waiting": "{count, plural, one {# Regel wartet} other {# Regeln warten}} auf den nächsten Abend",
+        "lost": "{count, plural, one {# Rest ist weg, aber im Papierkorb steht nichts davon: Er ist vielleicht endgültig gelöscht.} other {# Reste sind weg, aber im Papierkorb steht nichts davon: Sie sind vielleicht endgültig gelöscht.}}",
+        "lostStop": "Timon legt auf diesem Laufwerk nichts mehr in den Papierkorb, bis es neu gestartet wird.",
+        "noBin": "Auf {drives} gibt es keinen funktionierenden Papierkorb: {count, plural, one {# Rest wurde} other {# Reste wurden}} nicht verschoben.",
+        "someDrive": "einem Laufwerk",
         "kind": {
           "rule": "Regel",
           "leftover": "Rest",
@@ -188,6 +192,7 @@
           "ask": "Frage an dich",
           "trash": "Im Papierkorb",
           "leave": "Liegen gelassen",
+          "lost": "Weg, nicht im Papierkorb",
           "keep": "Behalten"
         }
       },

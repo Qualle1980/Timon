@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { lookup, readLocaleDictionary } from '../../scripts/build-locales.mjs';
 import { translate } from './i18n-core';
 import {
+  adviserBinTrouble,
   adviserEntries,
   adviserSummaryParts,
   countdownSeconds,
@@ -345,4 +346,59 @@ test('the step list of the panel names the adviser', () => {
   assert.match(source, /STEP_LABEL\[step\.id\]/);
   assert.match(source, /workday-adviser-toggle/);
   assert.match(source, /aria-expanded=\{open\}/);
+});
+
+test('trouble with the Recycle Bin is never folded away: lost leftovers with their paths, a drive without a bin by its name (Wrong: "0 leftovers moved" and nothing else)', () => {
+  type Adviser = NonNullable<NonNullable<WorkdayStep['result']>['adviser']>;
+  const adviser = (over: Partial<Adviser> = {}): WorkdayStep => step({
+    id: 'adviser', state: 'failed',
+    result: {
+      adviser: {
+        rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
+        leftovers: { trashed: 3, left: 0, asked: 0, unchecked: 5 },
+        ideas: { dropped: 0, kept: 0 },
+        asked: 0, waitingRules: 0, entries: [],
+        ...over,
+      },
+    },
+  });
+  assert.equal(adviserBinTrouble(step({ id: 'adviser', state: 'done' })), null, 'a run stored before the adviser existed');
+  assert.equal(adviserBinTrouble(adviser()), null, 'a run stored before losses were counted');
+  assert.equal(adviserBinTrouble(adviser({ leftovers: { trashed: 3, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 0 }, lostEntries: [], noBinDrives: [] })), null);
+  assert.deepEqual(
+    adviserBinTrouble(adviser({
+      leftovers: { trashed: 3, left: 0, asked: 0, unchecked: 5, lost: 1, noBin: 0 },
+      lostEntries: [{ path: 'E:\\work\\tmp\\a.log', name: 'a.log' }], noBinDrives: ['E:'],
+    })),
+    { lost: 1, lostPaths: ['E:\\work\\tmp\\a.log'], noBin: 0, drives: 'E:' },
+  );
+  assert.deepEqual(
+    adviserBinTrouble(adviser({ leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 60 }, noBinDrives: ['E:', 'F:'] })),
+    { lost: 0, lostPaths: [], noBin: 60, drives: 'E:, F:' },
+  );
+  // A list stored without its count still counts: nothing lost is ever shown as nothing.
+  assert.equal(adviserBinTrouble(adviser({ lostEntries: [{ path: 'E:\\x', name: 'x' }] }))?.lost, 1);
+
+  const root = join(process.cwd(), 'src', 'locales');
+  for (const tag of ['en', 'de', 'fr']) {
+    const dictionary = readLocaleDictionary(join(root, tag));
+    const layer = [{ tag, dictionary }];
+    for (const count of [1, 2]) {
+      const lost = translate(layer, 'maintenance.workdayEnd.adviser.lost', { count }) ?? '';
+      assert.ok(lost.length > 0 && !/[{}]/.test(lost), `${tag}: lost renders: ${lost}`);
+      assert.match(lost, new RegExp(`\\b${count}\\b`), `${tag}: ${lost}`);
+    }
+    const noBin = translate(layer, 'maintenance.workdayEnd.adviser.noBin', { drives: 'E:', count: 60 }) ?? '';
+    assert.ok(!/[{}]/.test(noBin) && /\b60\b/.test(noBin) && noBin.includes('E:'), `${tag}: ${noBin}`);
+    for (const key of ['lostStop', 'someDrive', 'decision.lost']) {
+      assert.equal(typeof lookup(dictionary, `maintenance.workdayEnd.adviser.${key}`), 'string', `${tag}: ${key}`);
+    }
+  }
+
+  // The panel shows it as an alert above the folded decisions, each path on its own line.
+  const source = readFileSync(join(process.cwd(), 'src', 'components', 'cockpit', 'workday-end-panel.tsx'), 'utf8');
+  assert.match(source, /role="alert" data-testid="workday-adviser-lost"/);
+  assert.match(source, /data-testid="workday-adviser-lost-path"/);
+  assert.match(source, /data-testid="workday-adviser-no-bin"/);
+  assert.ok(source.indexOf('workday-adviser-lost') < source.indexOf('workday-adviser-toggle'), 'not behind the fold');
 });
