@@ -25,6 +25,7 @@ import {
 import { judgeUsage } from './evaluation-judge.js';
 import { runEveningAdviser, type AdviserHooks, type AdviserResult, type AdviserStepResult } from './evening-adviser.js';
 import { runEveningNews, type NewsHooks, type NewsStepResult } from './upstream-news.js';
+import { runEveningFinish, type FinishHooks, type FinishStepResult } from './workday-finish.js';
 import { runEveningUnsaved, type UnsavedHooks, type UnsavedStepResult } from './unsaved-work.js';
 import { runHourlyMissionPurge } from './plugins-bundled/missions/purge.js';
 import {
@@ -149,6 +150,7 @@ export type WorkdayEndDeps = {
   runNoteLinks?: (opts: { deadlineMs: number }) => Promise<NoteLinksReport>;
   runUnsaved?: (hooks: UnsavedHooks) => Promise<UnsavedStepResult>;
   runNews?: (hooks: NewsHooks) => Promise<NewsStepResult>;
+  runFinish?: (hooks: FinishHooks) => Promise<FinishStepResult>;
   runMemory?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runDream?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runAdviser?: (hooks: AdviserHooks) => Promise<AdviserStepResult>;
@@ -641,6 +643,27 @@ async function stepUnsaved(run: WorkdayRun, epoch: number, runDeadline: number):
 }
 
 /**
+ * The `finish` step: closes what is certainly dead (`workday-finish.ts`).
+ * A failure never stops the other steps or the shutdown.
+ */
+async function stepFinish(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  const runPass = deps().runFinish ?? runEveningFinish;
+  const outcome = await withStepTimeout(STEP_LIMIT_MS.finish, runDeadline, async (deadline) =>
+    runPass({ stopped: () => stopped(run) || nowMs() >= deadline, now: nowMs }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    finishStep(run, 'finish', epoch, 'timeout', 'time limit reached');
+    return;
+  }
+  if (outcome.error) {
+    finishStep(run, 'finish', epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(run, 'finish', epoch, value.state, value.detail, { done: value.done, total: value.total });
+}
+
+/**
  * The `news` step: the release notes of the watched repositories since the last look, reviewed by one model call
  * without tools when the person allowed it (`upstream-news.ts`). A failure never stops the shutdown.
  */
@@ -917,6 +940,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'cli-update') await stepCliUpdate(run, epoch, bound);
       else if (id === 'note-links') await stepNoteLinks(run, epoch, bound);
       else if (id === 'unsaved') await stepUnsaved(run, epoch, bound);
+      else if (id === 'finish') await stepFinish(run, epoch, bound);
       else if (id === 'news') await stepNews(run, epoch, bound);
       else if (id === 'memory' || id === 'dream') await stepThinking(run, epoch, bound, id);
       else if (id === 'adviser') await stepAdviser(run, epoch, bound);

@@ -10,6 +10,7 @@
  */
 import { dbApi } from './db.js';
 import { latestWorkdayRun } from './workday-end-store.js';
+import { securedSince } from './workday-finish-log.js';
 import type { WorkdayRun, WorkdayStep } from './workday-end-types.js';
 
 export type WorkdayStructuredItem =
@@ -31,6 +32,8 @@ export type WorkdayStructuredItem =
     reason?: string;
     reasonDe?: string;
     labelDe?: string;
+    /** An unanswered question: the day from which the entry is put aside. */
+    parksOn?: string;
     important?: boolean;
   };
 
@@ -56,6 +59,7 @@ type NamedEntry = {
   reason?: string;
   reasonDe?: string;
   labelDe?: string;
+  parksOn?: string;
 };
 
 function adviserRaw(step: WorkdayStep | undefined): Record<string, unknown> | null {
@@ -186,6 +190,7 @@ export function toDeletePairs(adviser: Record<string, unknown> | null): { text: 
           ...(typeof e.reason === 'string' ? { reason: e.reason } : {}),
           ...(typeof e.reasonDe === 'string' ? { reasonDe: e.reasonDe } : {}),
           ...(typeof e.labelDe === 'string' ? { labelDe: e.labelDe } : {}),
+          ...(typeof e.parksOn === 'string' ? { parksOn: e.parksOn } : {}),
           important: true,
         },
       };
@@ -260,9 +265,11 @@ export function collectWorkdayBriefing(
   pairs.push(...trashedPairs(adviser));
   pairs.push(...noBinPairs(adviser));
 
-  const unsaved = run.steps.find((s) => s.id === 'unsaved')?.result?.unsaved;
+  const unsavedStep = run.steps.find((s) => s.id === 'unsaved');
+  const unsaved = unsavedStep?.result?.unsaved;
   if (unsaved) {
-    for (const p of unsaved.projects) {
+    const secured = securedSince(Date.parse(unsavedStep!.startedAt ?? run.startedAt));
+    for (const p of unsaved.projects.filter((u) => !secured.has(u.slug))) {
       const text = p.state === 'unreadable'
         ? `${p.slug}: could not be read`
         : `${p.slug}: ${p.uncommitted} uncommitted, ${p.noRemote ? 'no remote' : `${p.unpushed ?? 0} not on remote`}`;
@@ -283,7 +290,7 @@ export function collectWorkdayBriefing(
 
   const news = run.steps.find((s) => s.id === 'news')?.result?.news;
   if (news) {
-    for (const p of news.proposals) {
+    for (const p of news.proposals.filter((n) => n.related)) {
       pairs.push({
         text: `${p.title} (${p.repo} ${p.tag}${p.pr ? ` #${p.pr}` : ''}): ${p.why}`,
         structured: {

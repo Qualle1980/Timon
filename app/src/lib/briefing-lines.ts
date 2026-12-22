@@ -21,9 +21,45 @@ function effortLabel(effort: string): string {
   return effort;
 }
 
+type NightItem = Extract<BriefingStructuredItem, { type: 'night_done' | 'night_waiting' }>;
+
+/** A line of the night: the sentence, with the reason and what is missing from a copy. */
+function nightText(item: NightItem): string {
+  const omitted = { ignored: item.leftOut || item.ignored ? item.ignored ?? 0 : 0, leftOut: item.leftOut ?? 0 };
+  const partly = omitted.ignored > 0 || omitted.leftOut > 0;
+  if (item.type === 'night_done') {
+    if (item.count) return t(`cockpit.briefing.line.doneMany.${item.what}`, { count: item.count });
+    if (item.what === 'secured' && partly) return t('cockpit.briefing.line.done.securedPartly', { label: item.label, ...omitted });
+    if (item.what === 'parked' && item.to) return t('cockpit.briefing.line.done.parkedTo', { label: item.label, to: item.to });
+    return t(`cockpit.briefing.line.done.${item.what}`, { label: item.label });
+  }
+  const parts = [t(`cockpit.briefing.line.waiting.${item.what}`, { label: item.label, because: item.because ?? '' })];
+  if (item.why) parts.push(t(`cockpit.briefing.line.why.${item.why}`));
+  if (partly) parts.push(t('cockpit.briefing.line.omitted', omitted));
+  return parts.join('. ');
+}
+
+/** Whether a folded part holds a section that could not be read: then it must not stay folded. */
+export function hasUnread(sections: readonly { ok: boolean }[]): boolean {
+  return sections.some((s) => !s.ok);
+}
+
 export function structuredLine(item: BriefingStructuredItem): BriefingLine {
   const important = item.important === true;
   switch (item.type) {
+    case 'only_you': {
+      const what = item.of
+        ? structuredLine(item.of).text
+        : t(`cockpit.briefing.line.onlyYou.${item.advice}`, { count: item.count ?? 0, title: item.section ? sectionLabel(item.section) : item.title ?? '' });
+      return { text: t('cockpit.briefing.line.onlyYouAdvised', { what, advice: t(`cockpit.briefing.advice.${item.advice}`) }), important: true, item };
+    }
+    case 'only_you_more':
+      return { text: t('cockpit.briefing.line.onlyYouMore', { count: item.count }), important: false, item };
+    case 'night_done':
+    case 'night_waiting': {
+      const text = nightText(item);
+      return { text: item.project ? `${text} (${item.project})` : text, important: false, item };
+    }
     case 'health_summary':
       return { text: healthSummaryLine(item), important: false, item };
     case 'health_check':
@@ -152,10 +188,11 @@ export function structuredLine(item: BriefingStructuredItem): BriefingLine {
     case 'workday_to_delete': {
       const name = item.labelDe || item.name;
       const deleteReason = item.reasonDe || item.reason;
+      const line = deleteReason
+        ? t('cockpit.briefing.line.toDeleteReason', { name, reason: deleteReason })
+        : t('cockpit.briefing.line.toDelete', { name });
       return {
-        text: deleteReason
-          ? t('cockpit.briefing.line.toDeleteReason', { name, reason: deleteReason })
-          : t('cockpit.briefing.line.toDelete', { name }),
+        text: item.parksOn ? `${line}. ${t('cockpit.briefing.line.parksOn', { day: item.parksOn })}` : line,
         important: true,
         item,
       };
@@ -172,6 +209,9 @@ export function sectionLines(section: BriefingSection): BriefingLine[] {
 
 export function sectionLabel(key: string): string {
   switch (key) {
+    case 'only_you': return t('cockpit.briefing.section.onlyYou');
+    case 'night_done': return t('cockpit.briefing.section.nightDone');
+    case 'night_waiting': return t('cockpit.briefing.section.nightWaiting');
     case 'health': return t('cockpit.briefing.section.health');
     case 'approvals': return t('cockpit.briefing.section.approvals');
     case 'blocked': return t('cockpit.briefing.section.blocked');

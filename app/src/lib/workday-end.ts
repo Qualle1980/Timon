@@ -3,7 +3,7 @@
  */
 
 export type WorkdayStepId =
-  | 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'unsaved' | 'news' | 'memory' | 'dream' | 'adviser' | 'backup' | 'backup-check';
+  | 'missions' | 'judge' | 'cleanup' | 'cli-update' | 'note-links' | 'unsaved' | 'finish' | 'news' | 'memory' | 'dream' | 'adviser' | 'backup' | 'backup-check';
 export type WorkdayStepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'timeout';
 export type WorkdayRunState = 'running' | 'ready' | 'cancelled' | 'interrupted';
 
@@ -20,15 +20,16 @@ export type WorkdayStep = {
 };
 
 /** What the evening adviser decided (the daemon's `AdviserStepSummary`). A run stored before it existed has none. */
-export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea' | 'note'; decision: string; label: string; reason: string };
+export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea' | 'note' | 'todo'; decision: string; label: string; reason: string };
 export type AdviserResult = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
   /**
    * `lost`: leftovers that vanished without a record in the Recycle Bin. `noBin`: leftovers not
    * moved because the Recycle Bin of their drive cannot be relied on. Absent in an older run.
    */
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number };
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number };
   ideas: { dropped: number; kept: number };
+  todos?: { closed: number; kept: number; wouldClose?: number };
   /** Absent in a run stored before the adviser looked at vault duplicates. */
   notes?: { applied: number; dropped: number; asked: number };
   asked: number;
@@ -194,6 +195,13 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^time limit reached before the first call$/, 'timeLimitFirst', []],
   [/^time limit reached$/, 'thinkingTimeLimit', []],
   [/^nothing to think about$/, 'dreamNothing', []],
+  [/^(\d+) old item\(s\) of removed or test projects closed$/, 'finishClosed', ['items']],
+  [/^nothing old to close$/, 'finishNothing', []],
+  [/^(\d+) project\(s\) secured$/, 'finishSecured', ['projects']],
+  [/^(\d+) project\(s\) copied only to the same drive$/, 'finishSameDrive', ['projects']],
+  [/^(\d+) project\(s\) could not be secured$/, 'finishNotSecured', ['projects']],
+  [/^(\d+) project\(s\) not looked at$/, 'finishNotLooked', ['projects']],
+  [/^(\d+) file\(s\) left out of the copies$/, 'finishLeftOut', ['files']],
   [/^no project is a git repository$/, 'unsavedNoRepo', []],
   [/^nothing unsaved in (\d+) project\(s\)$/, 'unsavedNothing', ['projects']],
   [/^(\d+) of (\d+) project\(s\) with unsaved work$/, 'unsavedSome', ['withWork', 'projects']],
@@ -204,6 +212,9 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^not allowed \(evaluation_judge is not in/, 'adviserNotAllowed', []],
   [/^adviser: not allowed \(evaluation_judge was withdrawn\)$/, 'adviserWithdrawn', []],
   [/^nothing waits for the adviser$/, 'adviserNothing', []],
+  [/^adviser: (\d+) leftover\(s\) put aside without an answer$/, 'adviserParked', ['parked']],
+  [/^adviser: (\d+) open item\(s\) closed as built$/, 'adviserBuilt', ['items']],
+  [/^adviser: (\d+) open item\(s\) would be closed as built \(report only\)$/, 'adviserWouldClose', ['items']],
   [/^adviser: all (\d+) call\(s\) failed$/, 'adviserAllFailed', ['calls']],
   [/^adviser: (\d+) of (\d+) call\(s\) failed$/, 'adviserSomeFailed', ['failed', 'calls']],
   [/^no repositories are watched/, 'newsNoWatch', []],
@@ -261,7 +272,7 @@ function generalReasonKey(text: string): string | null {
  * Every known reason a step's detail holds, in order. The thinking steps tell several things in one detail
  * (joined with "; "), each mapped on its own; a sentence not known is left out, the daemon's wording is only a hint.
  */
-const MULTI_SENTENCE_STEPS: ReadonlySet<WorkdayStepId> = new Set(['memory', 'dream', 'adviser', 'unsaved', 'news', 'backup-check']);
+const MULTI_SENTENCE_STEPS: ReadonlySet<WorkdayStepId> = new Set(['memory', 'dream', 'adviser', 'unsaved', 'finish', 'news', 'backup-check']);
 
 export function stepReasons(step: WorkdayStep): StepReason[] {
   if (!MULTI_SENTENCE_STEPS.has(step.id)) {
@@ -295,7 +306,7 @@ export function unsavedSummary(step: WorkdayStep): { total: number; unreadable: 
 }
 
 /** One figure of the adviser's summary line: its locale key under `maintenance.workdayEnd.adviser.summary` and the count. */
-export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'left' | 'ideasDropped' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
+export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'parked' | 'left' | 'ideasDropped' | 'built' | 'wouldClose' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
 
 /**
  * The figures of the adviser's one-line summary ("12 rules adopted, 9 dropped, 99 leftovers in the
@@ -309,8 +320,11 @@ export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
     { key: 'adopted', count: r.rules.adopted },
     { key: 'dropped', count: r.rules.dropped },
     { key: 'trashed', count: r.leftovers.trashed },
+    { key: 'parked', count: r.leftovers.parked ?? 0 },
     { key: 'left', count: r.leftovers.left },
     { key: 'ideasDropped', count: r.ideas.dropped },
+    { key: 'built', count: r.todos?.closed ?? 0 },
+    { key: 'wouldClose', count: r.todos?.wouldClose ?? 0 },
     { key: 'notesApplied', count: r.notes?.applied ?? 0 },
     { key: 'notesDropped', count: r.notes?.dropped ?? 0 },
     { key: 'asked', count: r.asked },
@@ -354,6 +368,7 @@ export const STEP_LABEL: Record<WorkdayStepId, string> = {
   memory: 'maintenance.workdayEnd.steps.memory',
   dream: 'maintenance.workdayEnd.steps.dream',
   adviser: 'maintenance.workdayEnd.steps.adviser',
+  finish: 'maintenance.workdayEnd.steps.finish',
   backup: 'maintenance.workdayEnd.steps.backup',
   'backup-check': 'maintenance.workdayEnd.steps.backupCheck',
 };

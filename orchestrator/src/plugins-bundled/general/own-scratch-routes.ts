@@ -14,7 +14,7 @@ import type { Router } from 'express';
 import { z } from 'zod';
 import { existsSync } from 'node:fs';
 import { apiError } from '../../api-error.js';
-import { adviserConfigured, leftoverAdviserView } from '../../evening-adviser.js';
+import { adviserConfigured, answerLeftoversKept, leftoverAdviserView } from '../../evening-adviser.js';
 import { carryOut, defaultDeps as defaultPathDeps } from '../../general-path-delete.js';
 import { isGeneralConversation } from '../../general-conversation.js';
 import { mainAgentName } from '../../main-agent.js';
@@ -151,7 +151,10 @@ export function registerOwnScratchRoutes(app: Router): void {
       res.status(403).json(apiError('cross_site_refused', 'cross-site request refused'));
       return;
     }
+    // Dismissing is the answer "leave it": for what the line showed, it holds for good.
+    const shown = liveForgotten().live?.entries ?? [];
     const ok = dismissLeftoversNotice();
+    if (ok) answerLeftoversKept(shown);
     if (!ok) {
       res.status(404).json(apiError('own_scratch_notice_not_found', 'no leftover notice to dismiss'));
       return;

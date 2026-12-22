@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { collectWorkdayBriefing, toDeletePairs } from './briefing-workday.js';
 import { createWorkdayRun, saveWorkdayRun } from './workday-end-store.js';
+import { defaultBriefingSources } from './daily-briefing.js';
+import { logFinish } from './workday-finish-log.js';
 
 test('toDeletePairs prefers askedEntries, else ask/left leftover notes', () => {
   const fromList = toDeletePairs({
@@ -63,7 +65,7 @@ test('collectWorkdayBriefing builds workday and to_delete from a finished run', 
   step('news', 'done', '1 proposal', {
     news: {
       repos: 1, releases: 1,
-      proposals: [{ repo: 'ai-timon/timon', tag: 'v1', title: 'Faster boot', why: 'helps cold start', effort: 'small', url: 'https://github.com/ai-timon/timon/releases/tag/v1' }],
+      proposals: [{ repo: 'ai-timon/timon', tag: 'v1', title: 'Faster boot', why: 'helps cold start', effort: 'small', related: 'Start is slow', url: 'https://github.com/ai-timon/timon/releases/tag/v1' }],
     },
   });
   step('adviser', 'done', 'leftovers decided', {
@@ -167,4 +169,21 @@ test('the path of a leftover the adviser asked about survives the stored run and
   const item = toDelete?.structuredItems.find((i) => i.type === 'workday_to_delete');
   assert.ok(item && item.type === 'workday_to_delete');
   assert.equal(item.path, path);
+});
+
+test('a project the same run has just secured is no longer listed as unsaved', async () => {
+  const at = new Date().toISOString();
+  const run = createWorkdayRun({ probe: true, startedAt: at, deadlineAt: at });
+  const projects = ['saved', 'left', 'half'].map((slug) => ({ slug, state: 'unsaved', uncommitted: 1, unpushed: 0, noRemote: false }));
+  Object.assign(run.steps.find((s) => s.id === 'unsaved')!, {
+    state: 'done', startedAt: at, endedAt: at, result: { unsaved: { checked: 3, clean: 0, unreadable: 0, noRemote: 0, projects } },
+  });
+  saveWorkdayRun({ ...run, state: 'ready', endedAt: at });
+  const now = Date.parse(at) + 1000;
+  logFinish({ at: now, kind: 'secured', subject: 'saved.bundle', label: 'saved', project: 'saved', reason: 'copy checked' });
+  logFinish({ at: now, kind: 'not_secured', subject: 'half', label: 'half', project: 'half', reason: 'same disk' });
+  const slugs = (items: { type: string; slug?: string }[] | undefined) => (items ?? []).flatMap((i) => (i.slug ? [i.slug] : []));
+  assert.deepEqual(slugs(collectWorkdayBriefing(0).workday?.structuredItems as { type: string; slug?: string }[]), ['left', 'half']);
+  const section = await defaultBriefingSources.unsaved!(0, now);
+  assert.deepEqual(slugs(section?.structuredItems as { type: string; slug?: string }[]), ['left', 'half']);
 });

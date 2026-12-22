@@ -12,6 +12,7 @@
  *
  * Off by default (`TIMON_BRIEFING`): a person switches it on.
  */
+import { topSections, type TopStructuredItem } from './briefing-top.js';
 import { updateBriefingArchive, upsertBriefingArchive } from './briefings-store.js';
 import { collectWorkdayBriefing, type WorkdayStructuredItem } from './briefing-workday.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
@@ -28,6 +29,7 @@ import { listPending } from './permissions.js';
 import { readContinue } from './project-continue.js';
 import { listProjects } from './projects.js';
 import { latestWorkdayRun } from './workday-end-store.js';
+import { securedSince } from './workday-finish-log.js';
 import type { WorkdayStep, WorkdayStepId } from './workday-end-types.js';
 import { settingBool, settingStr } from './settings.js';
 import { configuredVaultRoot, listVaultProposals } from './vault.js';
@@ -47,7 +49,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'workday' | 'to_delete';
+type LaterSectionKey = 'only_you' | 'night_done' | 'night_waiting' | 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'workday' | 'to_delete';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -81,7 +83,8 @@ export type BriefingStructuredItem =
   | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact'; state: string; recent: number; importantCount: number }
   | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact'; from: string; subject: string; summary: string; level: number; needsReply: boolean; badge?: 'security' | 'today' | 'overdue' | 'important'; due?: string | null; important?: boolean }
   | { type: 'mail_unrated'; count: number; important?: boolean }
-  | WorkdayStructuredItem;
+  | WorkdayStructuredItem
+  | TopStructuredItem;
 
 export type BriefingSection = {
   key: BriefingSectionKey;
@@ -312,7 +315,9 @@ export const defaultBriefingSources: BriefingSources = {
     if (step.state === 'failed') throw new Error(step.detail || 'the repositories could not be read');
     const result = step.result?.unsaved;
     if (!result) return null;
-    return cappedStructured(result.projects.map((p) => ({
+    // The same run secures after it looked: what it has copied since is not unsaved any more.
+    const secured = securedSince(step.startedAt ? Date.parse(step.startedAt) : since);
+    return cappedStructured(result.projects.filter((p) => !secured.has(p.slug)).map((p) => ({
       text: p.state === 'unreadable'
         ? `${p.slug}: could not be read`
         : `${p.slug}: ${p.uncommitted} uncommitted file(s), ${p.noRemote ? 'no remote' : `${p.unpushed ?? 0} commit(s) not on the remote`}`,
@@ -334,7 +339,10 @@ export const defaultBriefingSources: BriefingSources = {
     const result = step.result?.news;
     // Skipped (not allowed, nothing watched) or cut: nothing was reviewed, so there is nothing to report.
     if (!result) return null;
-    return cappedStructured(result.proposals.map((p) => ({
+    // Only what concerns something open: the rest stays stored with the run.
+    const relevant = result.proposals.filter((p) => p.related);
+    if (result.proposals.length > 0 && relevant.length === 0) return null;
+    return cappedStructured(relevant.map((p) => ({
       text: `${p.title} (${p.repo} ${p.tag}, effort ${p.effort}): ${p.why} ${p.url}`,
       structured: { type: 'news_proposal' as const, ...p },
     })));
@@ -428,6 +436,12 @@ export async function collectBriefing(since: number, now: number, sources: Brief
       error: (err as Error).message || 'unreadable',
     });
   }
+  try {
+    sections.unshift(...topSections(sections, since));
+  } catch (err) {
+    // The briefing stands without its opening parts.
+    console.warn(`[briefing] the opening parts could not be built (${(err as Error).message})`);
+  }
   return { day: localDay(now), createdAt: now, since, sections };
 }
 
@@ -445,6 +459,7 @@ export function latestBriefing(): Briefing | null {
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
+  only_you: 'only you', night_done: 'finished overnight', night_waiting: 'waiting',
   health: 'state of Timon', continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit', mail: 'mail',
   workday: 'end of day', to_delete: 'should be deleted',
 };
@@ -483,7 +498,18 @@ export async function refreshBriefingSection(key: LaterSectionKey, now = Date.no
     // Read again inside the write: a briefing made meanwhile must not be lost.
     const briefing = latestBriefing();
     if (!briefing || briefing.day !== localDay(now)) return false;
-    const sections = [...briefing.sections.filter((s) => s.key !== key), ...(section ? [section] : [])];
+    const read = [...briefing.sections.filter((s) => s.key !== key), ...(section ? [section] : [])];
+    // The opening parts are built from the sections, so a late deadline still reaches them.
+    const rest = read.filter((s) => !['only_you', 'night_done', 'night_waiting'].includes(s.key));
+    let top: BriefingSection[];
+    try {
+      top = topSections(rest, briefing.since);
+    } catch (err) {
+      // The late section must still arrive; the opening parts stay as they were.
+      console.error('[briefing] the opening parts could not be rebuilt', (err as Error).message);
+      top = briefing.sections.filter((s) => !rest.includes(s) && s.key !== key);
+    }
+    const sections = [...top, ...rest];
     const next = { ...briefing, sections };
     dbApi.setSetting(BRIEFING_LATEST_KEY, JSON.stringify(next));
     updateBriefingArchive(next);

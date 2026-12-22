@@ -48,7 +48,7 @@ host.spawn = (() => {
   return child;
 }) as unknown as typeof host.spawn;
 
-const { setSetting, invalidateSettingsCache } = await import('./settings.js');
+const { setSetting, invalidateSettingsCache, settingNum } = await import('./settings.js');
 const { dbApi, db } = await import('./db.js');
 const { backendNames } = await import('./backends/index.js');
 const { clearBackendCooldown } = await import('./backend-fallback.js');
@@ -558,4 +558,29 @@ test('a timer pass and an evening pass of one job never overlap', async () => {
   assert.equal(second.busy, true);
   assert.equal((await first).busy, false);
   assert.equal(launches, 1);
+});
+
+/* ---------------- nothing new left open ---------------- */
+
+const proposalNotes = (): number => dbApi.listActiveNotificationsByAnchorPrefix('/memory?run=', 'report').length;
+
+test('memory: no "rules wait" note while the evening adviser looks at them the same night', async () => {
+  const before = proposalNotes();
+  allow('memory_synth', 'evaluation_judge');
+  configure({ TIMON_EVALUATION_DAILY_MODEL_CALLS: '10' });
+  process.env.TIMON_WORKDAY_END_TASK = 'TestGuard';
+  fact('quiet-app');
+  answer = '[{"action":"new","kind":"pitfall","text":"Quiet rule.","tier":"normal","rule_scope":"project"}]';
+  await runEveningMemory({ stopped: () => false, spacingMs: 0 });
+  assert.ok(dbApi.listPendingProposals().length > 0, 'the proposal is stored');
+  assert.equal(proposalNotes(), before, 'no note about it');
+  delete process.env.TIMON_WORKDAY_END_TASK;
+});
+
+test('opportunities (business ideas) are off unless the person switches them on', () => {
+  db.prepare(`DELETE FROM settings WHERE key = 'TIMON_DREAM_OPP_MAX'`).run();
+  invalidateSettingsCache();
+  assert.equal(settingNum('TIMON_DREAM_OPP_MAX'), 0);
+  configure({ TIMON_DREAM_OPP_MAX: '1' });
+  assert.equal(settingNum('TIMON_DREAM_OPP_MAX'), 1);
 });

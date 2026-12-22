@@ -486,7 +486,7 @@
     },
     "TIMON_DREAM_OPP_MAX": {
       "label": "每晚寻找的外部机会数",
-      "description": "每晚通过网络搜索寻找的外部机会数量。设为 0 可禁用此阶段。"
+      "description": "每晚通过网络搜索寻找的商业创意数量。默认值 0 表示关闭此阶段；此前的默认值为 3。"
     },
     "TIMON_DREAM_MIN_PRIORITY": {
       "label": "项目最低优先级",

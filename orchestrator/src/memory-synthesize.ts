@@ -15,6 +15,7 @@
 import { daemonMessage } from './daemon-message.js';
 import { randomUUID } from 'node:crypto';
 import { db, dbApi, type LearningRow, type MemoryRuleRow } from './db.js';
+import { adviserConfigured } from './evening-adviser.js';
 import { loadConfig, type AgentConfig } from './agent.js';
 import { readMeta } from './projects.js';
 import { oneShotPrompt } from './summary.js';
@@ -298,8 +299,9 @@ async function curateProject(slug: string | null, requestedBy: ModelCallRequeste
     console.log(`[memory-curate] ${label}: ${rows.length} facts → all rejected (${stats.rejected})`);
     return { kind: 'answered', proposals: 0 };
   }
-  // Digest: proposals wait for a person on /memory.
-  if (stats.proposed > 0) {
+  // Digest: proposals wait for a person on /memory. With the evening adviser set up they do not:
+  // it decides them the same night, and what is delicate gets its own card.
+  if (stats.proposed > 0 && !adviserConfigured()) {
     dbApi.createNotification({
       id: randomUUID(),
       type: 'report',

@@ -181,6 +181,7 @@ function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
       title: e.title.slice(0, 200),
       why: typeof e.why === 'string' ? e.why.slice(0, 400) : '',
       effort: typeof e.effort === 'string' && EFFORTS.has(e.effort) ? e.effort as NewsProposal['effort'] : 'medium',
+      ...(typeof e.related === 'string' && e.related ? { related: e.related.slice(0, 160) } : {}),
       ...(typeof e.pr === 'number' && Number.isInteger(e.pr) && e.pr > 0 && e.pr < 10_000_000 ? { pr: e.pr } : {}),
       url: e.url.slice(0, 500),
     });
@@ -188,7 +189,7 @@ function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
   return { repos: count(N.repos), releases: count(N.releases), proposals };
 }
 
-const ADVISER_KINDS: ReadonlySet<string> = new Set(['rule', 'leftover', 'idea', 'note']);
+const ADVISER_KINDS: ReadonlySet<string> = new Set(['rule', 'leftover', 'idea', 'note', 'todo']);
 
 function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -205,7 +206,7 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
       const e = item as Record<string, unknown>;
       if (typeof e.kind !== 'string' || !ADVISER_KINDS.has(e.kind) || typeof e.decision !== 'string') continue;
       entries.push({
-        kind: e.kind as 'rule' | 'leftover' | 'idea' | 'note',
+        kind: e.kind as 'rule' | 'leftover' | 'idea' | 'note' | 'todo',
         decision: e.decision.slice(0, 20),
         label: typeof e.label === 'string' ? e.label.slice(0, 200) : '',
         reason: typeof e.reason === 'string' ? e.reason.slice(0, 200) : '',
@@ -225,8 +226,10 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
       // A result stored before the adviser counted losses and drives without a Recycle Bin has neither.
       ...(typeof leftovers.lost === 'number' ? { lost: count(leftovers.lost) } : {}),
       ...(typeof leftovers.noBin === 'number' ? { noBin: count(leftovers.noBin) } : {}),
+      ...(typeof leftovers.parked === 'number' ? { parked: count(leftovers.parked) } : {}),
     },
     ideas: { dropped: count(ideas.dropped), kept: count(ideas.kept) },
+    ...(A.todos && typeof A.todos === 'object' ? { todos: { closed: count(part(A.todos).closed), kept: count(part(A.todos).kept) } } : {}),
     // A result stored before the adviser looked at vault duplicates has no such part.
     ...(A.notes && typeof A.notes === 'object' ? { notes: { applied: count(notes.applied), dropped: count(notes.dropped), asked: count(notes.asked) } } : {}),
     asked: count(A.asked),
@@ -238,6 +241,13 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
         const e = part(item);
         return typeof e.path === 'string' && typeof e.name === 'string'
           ? [{ path: e.path, name: e.name, bytes: count(e.bytes) }] : [];
+      }),
+    } : {}),
+    ...(Array.isArray(A.parkedEntries) ? {
+      parkedEntries: A.parkedEntries.flatMap((item: unknown) => {
+        const e = part(item);
+        return typeof e.path === 'string' && typeof e.name === 'string' && typeof e.to === 'string'
+          ? [{ path: e.path, name: e.name.slice(0, 200), to: e.to }] : [];
       }),
     } : {}),
     // Never cut: a shortened path would name another entry.

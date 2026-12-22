@@ -6,7 +6,8 @@
  * `npm test -- src/evening-adviser.test.ts`
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
@@ -25,6 +26,8 @@ const { buildProtectionContext } = await import('./general-path-delete.js');
 const { listOwnScratchLeftovers, RECENT_MAX_MS } = await import('./own-scratch-list.js');
 const { OWN_SCRATCH_NAMES, nodeDisk } = await import('./path-delete-rules.js');
 const { driveOf, resetTrashGuardForTest } = await import('./trash-guard.js');
+const { saveLeftoversNotice, dismissLeftoversNotice } = await import('./own-scratch-leftovers-store.js');
+const { topSections } = await import('./briefing-top.js');
 type JudgeAsk = import('./evaluation-judge.js').JudgeAsk;
 
 const DAY = 86_400_000;
@@ -41,9 +44,11 @@ function configure(reasons = 'evaluation_judge', cap = '100'): void {
 
 beforeEach(() => {
   db.exec(`DELETE FROM memory_proposals; DELETE FROM memory_rules; DELETE FROM dream_proposals; DELETE FROM adviser_decisions;
-    DELETE FROM adviser_calls; DELETE FROM adviser_asked; DELETE FROM adviser_runs; DELETE FROM memory_audit`);
+    DELETE FROM adviser_calls; DELETE FROM project_todo; DELETE FROM leftover_answers; DELETE FROM adviser_asked; DELETE FROM adviser_runs; DELETE FROM memory_audit`);
   clock += DAY * 2;
   configure();
+  // The two first runs that would close an item only report; most tests are about what follows.
+  dbApi.setSetting('evening.todo_close_reports', '2');
   // A loss stops its drive until the daemon restarts: no test inherits the stop of another.
   resetTrashGuardForTest();
 });
@@ -54,7 +59,7 @@ function propose(text: string, over: Partial<Parameters<typeof dbApi.insertPropo
   return dbApi.insertProposal({ scope: 'global', kind: 'pitfall', text, source: 'synthesis', ...over });
 }
 
-type Decide = (id: string, message: string) => string | { decision: string; reason?: string; text_de?: string; label_de?: string; reason_de?: string };
+type Decide = (id: string, message: string) => string | { commit?: string; decision: string; reason?: string; text_de?: string; label_de?: string; reason_de?: string };
 
 /** Runs the step with a model that answers per id; returns what it was asked. */
 async function evening(decide: Decide, extra: Partial<import('./evening-adviser.js').AdviserDeps> = {}, h = hooks()) {
@@ -604,7 +609,287 @@ test('the adviser reads one list and reviews all its batches, protecting registe
   }
 });
 
+/* ---------------- one question each, and an end without the person ---------------- */
+
+const ASK_ALL = () => ({ decision: 'ask', reason: 'could be the owner\'s' });
+const questions = (r: Awaited<ReturnType<typeof evening>>['result']) => r.result!.askedEntries.filter((e) => e.kind === 'leftover');
+const listOf = (cwd: string) => listOwnScratchLeftovers({}, { context: () => ctxFor(cwd), resolveWorkDir: () => cwd, now }).forgotten;
+/** Every file below `dir`, as paths relative to it. */
+const filesBelow = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }) : [])
+  .filter((d) => d.isFile()).map((d) => join(d.parentPath, d.name));
+
+test('a leftover is asked about once: the next evening does not ask again', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'export.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'once-bin'));
+  clock = Date.now();
+  assert.equal(questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result).length, 1);
+  clock += DAY;
+  const second = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(second.asked.length, 0, 'the model is asked once');
+  assert.equal(second.result.result!.leftovers.asked, 0);
+  assert.equal(existsSync(path), true);
+});
+
+test('an open question stays in front of the person every morning, with the day it will be put aside', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'open-export.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'open-bin'));
+  clock = Date.now();
+  const first = questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result)[0]!;
+  const due = new Date(now() + A.PARK_AFTER_MS);
+  const day = [due.getFullYear(), due.getMonth() + 1, due.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+  assert.equal(first.parksOn, day);
+  clock += DAY;
+  const second = questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result);
+  assert.deepEqual(second.map((e) => [e.label, e.reason, e.path, e.parksOn]), [[first.label, first.reason, first.path, day]]);
+  // A mission at work in the folder moves nothing, and hides nothing either.
+  clock += DAY * 5;
+  const busy = await evening(ASK_ALL, leftoverDeps(cwd, trash, true));
+  assert.equal(questions(busy.result).length, 1);
+  assert.equal(existsSync(path), true);
+});
+
+test('an answer "leave it" holds for the same leftover for good, and a changed one is a new question', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'kept-export.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'kept-bin'));
+  clock = Date.now();
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  A.answerLeftoversKept(listOf(cwd), now());
+  assert.equal(A.leftoverAdviserView(listOf(cwd)[0]!, now()), 'done');
+  clock += 10 * DAY;
+  const later = await evening(() => 'trash', leftoverDeps(cwd, trash));
+  assert.equal(later.asked.length, 0);
+  assert.equal(existsSync(path), true, 'never moved after "leave it"');
+  writeFileSync(path, 'other content, another size');
+  old(path);
+  clock = Date.now() + 11 * DAY;
+  assert.equal(questions((await evening(ASK_ALL, leftoverDeps(cwd, trash))).result).length, 1);
+});
+
+test('no answer for three days: moved to "Aufgehoben" with a note of where it came from, never deleted, not asked again', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'receipt.csv', 'cache');
+  let from = '';
+  const trash = fakeTrash(join(ROOT, 'park-bin'));
+  clock = Date.now();
+  from = listOf(cwd)[0]!.path;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  clock += 2 * DAY;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true, 'two days are not three');
+  clock += DAY + 1000;
+  const done = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), false);
+  const parked = filesBelow(join(cwd, 'Aufgehoben'));
+  assert.equal(parked.filter((f) => f.endsWith('receipt.csv')).length, 1);
+  const note = JSON.parse(readFileSync(parked.find((f) => f.endsWith('.json'))!, 'utf8')) as { from: string };
+  assert.equal(note.from, from);
+  assert.equal(done.result.result!.leftovers.parked, 1);
+  assert.equal(done.result.result!.parkedEntries[0]!.path, from);
+  assert.equal(trash.moved.length, 0, 'the Recycle Bin is not used');
+  assert.equal(done.asked.length, 0);
+});
+
+test('a leftover that git tracks stays where it is, is noted quietly and not asked again', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'tracked.csv', 'cache');
+  // The repository lies above the scratch folder, where the delete protection does not look.
+  for (const args of [['init', '-q'], ['add', '-f', 'cache/tracked.csv']]) execFileSync('git', ['-C', cwd, ...args]);
+  old(path);
+  const trash = fakeTrash(join(ROOT, 'tracked-bin'));
+  clock = Date.now();
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  clock += 4 * DAY;
+  const r = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true);
+  assert.equal(r.result.result!.leftovers.parked, 0);
+  assert.equal(questions(r.result).length, 0);
+  assert.equal(A.leftoverAdviserView(listOf(cwd)[0]!, now()), 'done');
+});
+
+/** A question as the version before stored it: a decision, no answer. */
+function legacyQuestion(cwd: string, ageMs: number): void {
+  db.prepare(`INSERT INTO adviser_decisions (at, day, kind, subject, decision, reason, reason_de) VALUES (?, '2026-01-01', 'leftover', ?, 'ask', 'x', 'x')`)
+    .run(clock - ageMs, A.leftoverKey(listOf(cwd).find((e) => e.name.startsWith('legacy'))!));
+}
+
+test('a question asked before answers were stored starts its three days now: shown, not moved at once', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'legacy.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'legacy-bin'));
+  clock = Date.now();
+  legacyQuestion(cwd, 30 * DAY);
+  const first = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true, 'never moved on the first run of the new version');
+  assert.equal(first.asked.length, 0);
+  assert.equal(questions(first.result).length, 1);
+  clock += A.PARK_AFTER_MS - 1000;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true);
+  clock += 2000;
+  const done = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), false);
+  assert.equal(done.result.result!.leftovers.parked, 1);
+  assert.equal(questions(done.result).length, 0);
+  // Put aside is said with the place it is in now.
+  const line = topSections([], 0).find((x) => x.key === 'night_done')!.structuredItems!.find((i) => i.type === 'night_done' && i.what === 'parked' && i.label === 'legacy.csv');
+  assert.ok(line && line.type === 'night_done' && line.to === done.result.result!.parkedEntries[0]!.to);
+});
+
+test('a question asked before whose line was dismissed counts as "leave it"', async () => {
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'legacy-dismissed.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'legacy-dismissed-bin'));
+  clock = Date.now();
+  legacyQuestion(cwd, 30 * DAY);
+  saveLeftoversNotice(listOwnScratchLeftovers({}, { context: () => ctxFor(cwd), resolveWorkDir: () => cwd, now }));
+  dismissLeftoversNotice();
+  const first = await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(questions(first.result).length, 0);
+  clock += 10 * DAY;
+  await evening(ASK_ALL, leftoverDeps(cwd, trash));
+  assert.equal(existsSync(path), true);
+});
+
+test('what changed since the question, or what the delete protection keeps, is not put aside', async () => {
+  const cwd = workFolder();
+  const changed = makeLeftover(cwd, 'changed.csv', 'cache');
+  const kept = makeLeftover(cwd, 'protected.csv', 'cache');
+  const trash = fakeTrash(join(ROOT, 'refuse-bin'));
+  clock = Date.now();
+  const deps = leftoverDeps(cwd, trash);
+  await evening(ASK_ALL, deps);
+  clock += 4 * DAY;
+  // The list is the one of the question; on the disk one has changed and one is protected now.
+  const list = deps.listLeftovers!();
+  writeFileSync(changed, 'y'.repeat(10));
+  await evening(ASK_ALL, {
+    ...deps,
+    listLeftovers: () => list,
+    pathDeps: () => ({ ...trash.pathDeps(cwd)(), context: () => ({ ...ctxFor(cwd), configured: [list.forgotten.find((e) => e.name === 'protected.csv')!.path] }) }),
+  });
+  assert.equal(existsSync(changed), true, 'changed');
+  assert.equal(existsSync(kept), true, 'protected');
+  const reasons = db.prepare(`SELECT reason FROM adviser_decisions WHERE decision = 'stays' ORDER BY reason`).all() as { reason: string }[];
+  assert.deepEqual(reasons.map((r) => r.reason), ['it changed', 'the delete protection keeps it']);
+});
+
+/* ---------------- open items whose work is merged ---------------- */
+
+/** A registered project with a repository and these commits, oldest first. */
+function repoProject(slug: string, subjects: readonly string[]): string {
+  const cwd = mkdtempSync(join(ROOT, 'repo-'));
+  const git = (...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  for (const subject of subjects) git('commit', '-q', '--allow-empty', '-m', subject);
+  dbApi.upsertProject(slug, { kind: 'product', status: 'active', cwd });
+  return cwd;
+}
+
+const todoOf = (project: string, text: string) => dbApi.insertProjectTodo({ project, text });
+const hashIn = (message: string, subject: string): string => new RegExp('^\\* ([0-9a-f]+) .*' + subject, 'm').exec(message)![1]!;
+
+test('an open item is closed only when the adviser names a commit of its project that was offered', async () => {
+  db.exec('DELETE FROM project_todo; DELETE FROM workday_finish_log');
+  const built = todoOf('todo-app', 'Block holidays in the calendar');
+  const open = todoOf('todo-app', 'Translate the legal texts');
+  const invented = todoOf('todo-app', 'Mark refunded bookings');
+  const testing = todoOf('todo-app', 'Try it on the phone');
+  db.prepare(`UPDATE project_todo SET progress = 'to_test' WHERE id = ?`).run(testing.id);
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('todo-app', ['feat: block holidays in the calendar']);
+  clock = Date.now();
+  const { asked, result } = await evening((id, message) => {
+    if (id === `t${built.id}`) return { decision: 'close', commit: hashIn(message, 'holidays'), reason: 'built' };
+    return id === `t${invented.id}` ? { decision: 'close', commit: 'abcdef123456', reason: 'surely' } : { decision: 'keep' };
+  });
+  assert.equal(asked.length, 1);
+  assert.ok(!asked[0]!.message.includes(`[t${testing.id}]`), 'what waits for the person\'s test is not offered');
+  const status = (id: number) => dbApi.getProjectTodo(id)!.status;
+  assert.deepEqual([status(built.id), status(open.id), status(invented.id), status(testing.id)], ['done', 'open', 'open', 'open']);
+  assert.match(dbApi.getProjectTodo(built.id)!.notes!, /Closed by the evening run.*block holidays/);
+  assert.equal(result.result!.todos.closed, 1);
+  // Nothing new in the repository: not asked again.
+  clock += DAY;
+  assert.equal((await evening(() => 'keep')).asked.length, 0);
+});
+
+test('a paused item, and everything of its project, is never offered', async () => {
+  db.exec('DELETE FROM project_todo');
+  todoOf('film', 'Continue the film (paused since 22.12.)');
+  todoOf('film', 'Cut the opening');
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('film', ['feat: cut the opening']);
+  clock = Date.now();
+  assert.equal((await evening(() => 'keep')).asked.length, 0);
+});
+
+test('the first two runs that would close something only say so; the third one closes', async () => {
+  db.exec('DELETE FROM project_todo; DELETE FROM workday_finish_log');
+  dbApi.setSetting('evening.todo_close_reports', '0');
+  dbApi.setSetting('evening.todo_close_reported_at', '0');
+  const mine = dbApi.insertProjectTodo({ project: 'owned-app', text: 'Export the invoices', ownerUserId: 'owner' });
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('owned-app', ['feat: export the invoices']);
+  const close = (id: string, message: string) => (id === `t${mine.id}` ? { decision: 'close', commit: hashIn(message, 'invoices'), reason: 'built' } : { decision: 'keep' });
+  const statusNow = (): string => dbApi.getProjectTodo(mine.id)!.status;
+  clock = Date.now();
+  // A run with nothing to close does not count.
+  await evening(() => 'keep');
+  db.exec(`DELETE FROM adviser_decisions; DELETE FROM adviser_asked`);
+  for (const run of [1, 2]) {
+    clock += DAY;
+    const { result } = await evening(close);
+    assert.equal(statusNow(), 'open', `run ${run}`);
+    assert.equal(result.result!.todos.wouldClose, 1);
+    assert.equal(result.result!.todos.closed, 0);
+    assert.match(result.detail, /1 open item\(s\) would be closed/);
+  }
+  const line = topSections([], 0).find((x) => x.key === 'night_waiting')!.structuredItems!.find((i) => i.type === 'night_waiting' && i.what === 'would_close');
+  assert.ok(line && line.type === 'night_waiting' && line.label === 'Export the invoices' && /invoices/.test(line.because ?? ''), JSON.stringify(line));
+  // A second run of the same evening, also past midnight: nobody has read the report yet.
+  clock += 3 * 3_600_000;
+  await evening(close);
+  assert.equal(statusNow(), 'open');
+  assert.equal(dbApi.getAllSettings()['evening.todo_close_reports'], '2');
+  clock += DAY;
+  const third = await evening(close);
+  assert.equal(statusNow(), 'done');
+  assert.equal(third.result.result!.todos.closed, 1);
+});
+
+test('the items of two accounts are never put into one question', async () => {
+  db.exec('DELETE FROM project_todo');
+  dbApi.insertProjectTodo({ project: 'two-owners', text: 'Mine alone', ownerUserId: 'a' });
+  dbApi.insertProjectTodo({ project: 'two-owners', text: 'Theirs alone', ownerUserId: 'b' });
+  dbApi.insertProjectTodo({ project: 'two-owners', text: 'Of nobody' });
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('two-owners', ['feat: something']);
+  clock = Date.now();
+  const { asked } = await evening(() => 'keep');
+  assert.match(asked[0]!.message, /Of nobody/);
+  assert.ok(!/alone/.test(asked[0]!.message), 'no operator says whose install this is: owned items of two accounts stay out');
+});
+
+test('a commit on a work branch is not merged work', async () => {
+  db.exec('DELETE FROM project_todo');
+  todoOf('branch-app', 'Add the export');
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  const cwd = repoProject('branch-app', ['chore: base']);
+  const git = (...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args]);
+  git('branch', '-M', 'main');
+  git('checkout', '-q', '-b', 'feature');
+  git('commit', '-q', '--allow-empty', '-m', 'feat: add the export');
+  clock = Date.now();
+  const { asked } = await evening(() => 'keep');
+  assert.match(asked[0]!.message, /chore: base/);
+  assert.ok(!asked[0]!.message.includes('feat: add the export'));
+});
+
 /* ---------------- ideas ---------------- */
+
 
 test('weak ideas may be dropped, the rest kept; an idea is never adopted or started', async () => {
   const weak = dbApi.insertDreamProposal({ kind: 'opportunity', project: null, title: 'Do something big', body: 'Think about it.', rationale: null });
@@ -663,4 +948,38 @@ test('acceptMemoryProposal stays the one door: the stale and core-lowering check
   assert.equal(dbApi.proposalStale(dbApi.getProposal(id)!), true);
   acceptMemoryProposal(dbApi.getProposal(id)!, 'accepted', A.ADVISER_ACTOR);
   assert.equal(statusOf(id), 'pending', 'a stale proposal is not accepted by anyone');
+});
+
+test('the "rules wait" note of the night synthesis is closed once the adviser looked at every proposal', async () => {
+  propose('Run the linter before committing.');
+  dbApi.createNotification({ id: 'note-1', type: 'report', title: 'Memory proposals', body: 'x', anchor: '/memory?run=abc' });
+  await evening(() => ({ decision: 'adopt', reason: 'fine' }));
+  assert.equal(dbApi.listActiveNotificationsByAnchorPrefix('/memory?run=', 'report').length, 0);
+});
+
+test('the note stays when the adviser could not look', async () => {
+  propose('Run the linter before pushing.');
+  dbApi.createNotification({ id: 'note-2', type: 'report', title: 'Memory proposals', body: 'x', anchor: '/memory?run=def' });
+  await evening(() => 'adopt', { agent: () => null });
+  assert.equal(dbApi.listActiveNotificationsByAnchorPrefix('/memory?run=', 'report').length, 1);
+});
+
+test('a commit older than the item is no evidence for it', async () => {
+  const { evidenceFor } = await import('./evening-todos.js');
+  const item = dbApi.insertProjectTodo({ project: 'todo-app', text: 'Younger than the commit' });
+  const commit = { hash: 'abcdef1234', at: item.created_at - 60_000, subject: 'older' };
+  assert.equal(evidenceFor(item, [commit], commit.hash), null);
+  assert.equal(evidenceFor(item, [{ ...commit, at: item.created_at }], commit.hash)?.hash, commit.hash);
+});
+
+test('what lies outside the scratch folders is not put aside', async () => {
+  const { parkLeftover } = await import('./leftover-park.js');
+  const cwd = workFolder();
+  const path = makeLeftover(cwd, 'outside.csv', 'cache');
+  clock = Date.now();
+  const deps = leftoverDeps(cwd, fakeTrash(join(ROOT, 'outside-bin')));
+  const entry = deps.listLeftovers!().forgotten.find((e) => e.name === 'outside.csv')!;
+  const res = await parkLeftover(entry, { workDir: cwd, pathDeps: deps.pathDeps!(), scratchDirs: [], now: clock });
+  assert.deepEqual(res, { ok: false, reason: 'it lies outside the scratch folders' });
+  assert.equal(existsSync(path), true);
 });

@@ -1,5 +1,9 @@
 {
   "settingsFields": {
+    "TIMON_PROJECT_BACKUP_DIR": {
+      "label": "Ordner für Projektkopien",
+      "description": "Beim Feierabend wird jedes Projekt mit Arbeit, die es sonst nirgends gibt, samt nicht committeter und neuer Dateien als geprüftes Git-Bündel in diesen Ordner kopiert; das Projekt selbst wird nur gelesen, hochgeladen wird nichts. Ignorierte Dateien und alles, was nach Zugangsdaten aussieht, werden nie kopiert und benannt. Leer (Standard) = der Ordner backup-projekte im Timon-Verzeichnis. Als gesichert gilt es nur auf einer anderen physischen Festplatte als das Projekt; eine virtuelle Festplatte zählt als die, auf der ihre Datei liegt."
+    },
     "TIMON_TODO_OUTCOME_ENABLED": {
       "label": "Ideenergebnisse",
       "description": "Zeigt bei Ideen im Backlog den Ergebnisblock an und nimmt Abschluss, öffentliche Notiz und Duplikatverweis entgegen. Gedacht für eine Community-Feedback-Konfiguration (ein Bot übermittelt Ergebnisse an die Urheber der Ideen); standardmäßig aus."
@@ -403,6 +407,10 @@
       "label": "Unverbundene Notizen am Feierabend verknüpfen",
       "description": "Beim Feierabend prüft TIMON vor der nächtlichen Sicherung Notizen ohne Link. Mit einem prüfbaren Grund (dasselbe Projekt und ein vorhandener Projektindex, oder eine benannte Notiz oder ein Issue das existiert) kann es einen Wikilink in seinem eigenen markierten Block am Ende der Notiz setzen; der übrige Text bleibt wie geschrieben. Aus (Standard) = der Schritt meldet nur, was verknüpft würde, und schreibt nichts. Einschalten, nachdem du eine Vorschau geprüft hast."
     },
+    "TIMON_PARKED_DIR": {
+      "label": "Ordner für aufgehobene Reste",
+      "description": "Ein Rest, nach dem der Abendberater gefragt hat und auf den drei Tage keine Antwort kam, wird in diesen Ordner verschoben (nie gelöscht), mit einem Vermerk, woher er stammt. Leer (Standard) = der Ordner „Aufgehoben“ im Arbeitsordner des Generals. Er muss auf demselben Laufwerk liegen."
+    },
     "TIMON_VAULT_DUPES_WEEKLY": {
       "label": "Wöchentliche Prüfung des Vaults auf doppelte Notizen",
       "description": "Einmal pro Woche sucht Timon im Vault nach Notizen, die wahrscheinlich dasselbe sagen, und legt dir höchstens zehn Vorschläge an: Eine Kopie wird zum Markieren als ersetzt (gilt: nein) vorgeschlagen, eine ähnliche Notiz zum Vergleichen, zwei Notizen, die sich widersprechen könnten, werden als Konflikt markiert. Gelöscht wird nichts, und keine Notiz ändert sich, bevor du freigibst. Ein Paar, das du abgelehnt hast, wird nicht erneut vorgeschlagen, solange beide Notizen gleich bleiben. Aus (Standard) = es läuft keine Prüfung."
@@ -550,7 +558,7 @@
     },
     "TIMON_DREAM_OPP_MAX": {
       "label": "Externe Chancen pro Nacht",
-      "description": "Anzahl der pro Nacht gesuchten externen Chancen (Websuche). 0 schaltet diese Phase aus."
+      "description": "Anzahl der pro Nacht gesuchten Geschäftsideen (Websuche). 0, der Standard, schaltet diese Phase aus; früher war der Wert 3."
     },
     "TIMON_DREAM_MIN_PRIORITY": {
       "label": "Mindestpriorität des Projekts",

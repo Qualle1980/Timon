@@ -62,6 +62,7 @@
       "duration": "Durée {minutes} min {seconds} s",
       "count": "{done} sur {total}",
       "steps": {
+        "finish": "Terminer ce qui reste",
         "missions": "Missions",
         "judge": "Évaluation",
         "cleanup": "Nettoyage",
@@ -84,6 +85,16 @@
         "timeout": "Délai dépassé"
       },
       "reasons": {
+        "adviserWouldClose": "{items, plural, one {# point ouvert serait fermé} other {# points ouverts seraient fermés}} comme réalisé (signalé seulement pour le moment)",
+        "finishNotLooked": "{projects, plural, one {# projet non examiné} other {# projets non examinés}}",
+        "finishSecured": "{projects, plural, one {# projet sauvegardé} other {# projets sauvegardés}}",
+        "finishSameDrive": "{projects, plural, one {# projet copié seulement sur le même disque physique} other {# projets copiés seulement sur le même disque physique}}",
+        "finishNotSecured": "{projects, plural, one {# projet n’a pas pu être sauvegardé} other {# projets n’ont pas pu être sauvegardés}}",
+        "finishLeftOut": "{files, plural, one {# fichier absent des copies} other {# fichiers absents des copies}}",
+        "adviserBuilt": "{items, plural, one {# point ouvert fermé} other {# points ouverts fermés}} : le travail est déjà intégré",
+        "finishClosed": "{items, plural, one {# ancien élément} other {# anciens éléments}} de projets supprimés ou de test fermés",
+        "finishNothing": "Rien d’ancien à fermer",
+        "adviserParked": "{parked, plural, one {# reste mis de côté} other {# restes mis de côté}} dans Aufgehoben, sans réponse depuis trois jours",
         "judgeOff": "L’évaluation par le modèle est désactivée",
         "nothingToJudge": "Rien à évaluer : aucune tâche, aucun lancement ni aucune règle n’attendait",
         "judgeLimit": "La limite quotidienne d’évaluations par le modèle est atteinte",
@@ -162,6 +173,9 @@
       },
       "adviser": {
         "summary": {
+          "wouldClose": "{count, plural, one {# point serait fermé} other {# points seraient fermés}}",
+          "built": "{count, plural, one {# point réalisé fermé} other {# points réalisés fermés}}",
+          "parked": "{count, plural, one {# reste mis de côté} other {# restes mis de côté}}",
           "adopted": "{count, plural, one {# règle adoptée} other {# règles adoptées}}",
           "dropped": "{count, plural, one {# écartée} other {# écartées}}",
           "trashed": "{count, plural, one {# reste} other {# restes}} à la corbeille",
@@ -180,12 +194,15 @@
         "noBin": "Sur {drives}, aucune corbeille ne fonctionne : {count, plural, one {# reste n’a pas été déplacé} other {# restes n’ont pas été déplacés}}.",
         "someDrive": "un lecteur",
         "kind": {
+          "todo": "Point ouvert",
           "rule": "Règle",
           "leftover": "Reste",
           "idea": "Idée",
           "note": "Note du coffre"
         },
         "decision": {
+          "would_close": "Serait fermé (signalement seul)",
+          "close": "Fermé, déjà réalisé",
           "adopt": "Adoptée",
           "apply": "Appliqué",
           "drop": "Écartée",

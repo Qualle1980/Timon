@@ -179,6 +179,17 @@
       "noReason": "No reason given"
     },
     "briefing": {
+      "advice": {
+        "notes": "open and decide",
+        "error": "look into it first",
+        "deadline": "do this first",
+        "mail": "answer it",
+        "health": "look at it today",
+        "approve": "open and decide",
+        "rules": "open Memory and decide",
+        "leftovers": "answer, or it is put aside after three days",
+        "test": "try it and tick it off"
+      },
       "title": "Briefing",
       "refresh": "Refresh",
       "refreshing": "Refreshing…",
@@ -189,6 +200,9 @@
       "unreadable": "The briefing could not be read.",
       "notAvailable": "not available",
       "section": {
+        "onlyYou": "Only you",
+        "nightDone": "Finished overnight",
+        "nightWaiting": "I am waiting",
         "approvals": "Waiting for you",
         "blocked": "Blocked tasks",
         "missions": "Missions ended",
@@ -205,6 +219,53 @@
         "toDelete": "Should this go?"
       },
       "line": {
+        "why": {
+          "no_space": "There is not enough free space for the copy",
+          "too_large": "It is too large to copy",
+          "failed": "The copy failed",
+          "same_drive": "The copy lies on the same physical disk as the project",
+          "paused": "It is paused and was not opened",
+          "unreadable": "It could not be read",
+          "no_git": "It has no Git repository"
+        },
+        "doneMany": {
+          "todo": "{count, plural, one {# built item closed} other {# built items closed}}",
+          "incident": "{count, plural, one {# incident closed} other {# incidents closed}}",
+          "plan": "{count, plural, one {# plan closed} other {# plans closed}}",
+          "task": "{count, plural, one {# lock closed} other {# locks closed}}"
+        },
+        "omitted": "Not in the copy: {ignored, plural, one {# ignored folder or file} other {# ignored folders or files}}, {leftOut, plural, one {# file left out} other {# files left out}}",
+        "parksOn": "It will be put aside from {day}",
+        "onlyYou": {
+          "notes": "{count, plural, one {# question about a vault note} other {# questions about vault notes}}",
+          "error": "Failed or not read: {title}",
+          "deadline": "{title}",
+          "mail": "{title}",
+          "health": "{title}",
+          "approve": "{count, plural, one {# approval waits} other {# approvals wait}}",
+          "rules": "{count, plural, one {# memory rule waits} other {# memory rules wait}}",
+          "leftovers": "{count, plural, one {# leftover: delete it?} other {# leftovers: delete them?}}",
+          "test": "Ready to test: {title}"
+        },
+        "onlyYouAdvised": "{what}. Suggestion: {advice}",
+        "onlyYouMore": "{count, plural, one {# more below} other {# more below}}",
+        "done": {
+          "parkedTo": "Put aside: {label}, now in {to}",
+          "securedPartly": "Code secured: {label}. Not in the copy: {ignored, plural, one {# ignored folder or file} other {# ignored folders or files}}, {leftOut, plural, one {# file left out} other {# files left out}}",
+          "task": "Lock closed: {label}",
+          "plan": "Plan closed: {label}",
+          "incident": "Incident closed: {label}",
+          "todo": "Already built, closed: {label}",
+          "parked": "Put aside: {label}",
+          "secured": "Secured: {label}",
+          "trashed": "To the Recycle Bin: {label}"
+        },
+        "waiting": {
+          "would_close": "Would close: {label}, because: {because}",
+          "paused": "Paused: {label}",
+          "blocked": "Blocked: {label}",
+          "not_secured": "Not secured: {label}"
+        },
         "healthOk": "Everything is fine ({count, plural, one {# check} other {# checks}})",
         "healthUnknown": "Nothing wrong found ({count, plural, one {# check} other {# checks}}), {unknown} could not be measured",
         "healthWrong": "{wrong, plural, one {# check needs} other {# checks need}} a look",
@@ -258,6 +319,7 @@
         "copyText": "Please look at this proposal from the release notes of {repo} {tag}: {title}. {why} Source: {url}"
       },
       "spoken": {
+        "onlyYou": "{count, plural, one {# decision is yours} other {# decisions are yours}}.",
         "health": "Timon needs a look: {count, plural, one {one check is} other {# checks are}} not fine.",
         "greeting": "Good morning, boss.",
         "eveningDone": "Last evening everything is done.",
@@ -281,6 +343,7 @@
         "nothingOpen": "Nothing else is open."
       },
       "morning": {
+        "more": "Everything else",
         "title": "Morning briefing",
         "day": "{day}",
         "archiveLink": "All briefings",

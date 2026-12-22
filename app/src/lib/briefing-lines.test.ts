@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readLocaleDictionary } from '../../scripts/build-locales.mjs';
 import { translate } from './i18n-core';
-import { archiveSummaryText, structuredLine, sectionLines } from './briefing-lines.js';
+import { archiveSummaryText, hasUnread, structuredLine, sectionLines } from './briefing-lines.js';
 import { trashPathsOf, toDeleteItems, type Briefing } from './briefing.js';
 
 test('important dream and to_delete lines are marked', () => {
@@ -86,6 +86,59 @@ test('what the briefing says about a lost leftover and a drive without a Recycle
       const text = translate(layer, key, vars) ?? '';
       assert.ok(text.length > 0 && !/[{}]/.test(text), `${tag}: ${key} renders: ${text}`);
       for (const piece of shown) assert.ok(text.includes(piece), `${tag}: ${key} shows ${piece}: ${text}`);
+    }
+  }
+});
+
+test('"Secured" stands without an addition only when nothing was left out', () => {
+  const done = (more: { leftOut?: number; ignored?: number }) => structuredLine({ type: 'night_done', what: 'secured', label: 'shop', ...more }).text;
+  assert.equal(done({}), 'Secured: shop');
+  assert.equal(done({ leftOut: 2, ignored: 1 }), 'Code secured: shop. Not in the copy: 1 ignored folder or file, 2 files left out');
+});
+
+test('a summed line, the new place, the reason for no copy and what would be closed are told', () => {
+  assert.equal(structuredLine({ type: 'night_done', what: 'task', label: '', count: 6 }).text, '6 locks closed');
+  assert.equal(structuredLine({ type: 'night_done', what: 'parked', label: 'old.csv', to: 'D:\\w\\Aufgehoben\\old.csv' }).text, 'Put aside: old.csv, now in D:\\w\\Aufgehoben\\old.csv');
+  assert.equal(structuredLine({ type: 'night_waiting', what: 'not_secured', label: 'shop', why: 'same_drive' }).text,
+    'Not secured: shop. The copy lies on the same physical disk as the project');
+  assert.equal(structuredLine({ type: 'night_waiting', what: 'would_close', label: 'Export', because: 'commit abc "export"' }).text,
+    'Would close: Export, because: commit abc "export"');
+  for (const why of ['no_git', 'unreadable', 'paused', 'failed', 'too_large', 'no_space'] as const) {
+    const text = structuredLine({ type: 'night_waiting', what: 'not_secured', label: 'shop', why }).text;
+    assert.ok(text.startsWith('Not secured: shop. ') && !text.includes('cockpit.'), text);
+  }
+});
+
+test('what went wrong and the adviser\'s own questions read as sentences', () => {
+  const section = structuredLine({ type: 'only_you', advice: 'error', section: 'mail' }).text;
+  assert.ok(/mail/i.test(section) && !section.includes('cockpit.'), section);
+  const notes = structuredLine({ type: 'only_you', advice: 'notes', count: 2 }).text;
+  assert.ok(notes.includes('2') && !notes.includes('cockpit.'), notes);
+});
+
+test('what will be put aside says from which day', () => {
+  const text = structuredLine({ type: 'workday_to_delete', name: 'old.tmp', parksOn: '2026-12-25' }).text;
+  assert.match(text, /put aside from 2026-12-25/);
+});
+
+test('the rest is unfolded when one of its sections could not be read', () => {
+  assert.equal(hasUnread([{ ok: true }, { ok: false }]), true);
+  assert.equal(hasUnread([{ ok: true }]), false);
+});
+
+test('the new lines read in every language that has them', () => {
+  const root = join(process.cwd(), 'src', 'locales');
+  const keys = [
+    'advice.error', 'advice.notes', 'line.onlyYou.error', 'line.onlyYou.notes', 'line.parksOn',
+    'line.done.securedPartly', 'line.done.parkedTo', 'line.doneMany.task', 'line.doneMany.plan', 'line.doneMany.incident', 'line.doneMany.todo',
+    'line.waiting.would_close', 'line.omitted',
+    ...['no_git', 'unreadable', 'paused', 'same_drive', 'failed', 'too_large', 'no_space'].map((w) => `line.why.${w}`),
+  ];
+  for (const tag of ['en', 'de', 'fr', 'zh-CN']) {
+    const layer = [{ tag, dictionary: readLocaleDictionary(join(root, tag)) }];
+    for (const key of [...keys, 'section.onlyYou', 'section.nightDone', 'section.nightWaiting', 'line.done.secured', 'morning.more']) {
+      const text = translate(layer, `cockpit.briefing.${key}`, { count: 2, label: 'L', because: 'B', day: 'D', ignored: 1, leftOut: 2, to: 'T', omitted: 'O', title: 'X' }) ?? '';
+      assert.ok(text.length > 0 && !/[{}]/.test(text), `${tag}: ${key} renders: ${text}`);
     }
   }
 });

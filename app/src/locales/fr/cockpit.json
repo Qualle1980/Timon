@@ -144,6 +144,17 @@
       "noReason": "Aucune raison donnée"
     },
     "briefing": {
+      "advice": {
+        "notes": "ouvrir et décider",
+        "error": "à regarder en premier",
+        "deadline": "à faire en premier",
+        "mail": "répondre",
+        "health": "à regarder aujourd’hui",
+        "approve": "ouvrir et décider",
+        "rules": "décider dans Mémoire",
+        "leftovers": "répondre, sinon mis de côté dans trois jours",
+        "test": "essayer et cocher"
+      },
       "title": "Briefing",
       "refresh": "Refaire",
       "refreshing": "En cours…",
@@ -154,6 +165,9 @@
       "unreadable": "Le briefing n'a pas pu être lu.",
       "notAvailable": "indisponible",
       "section": {
+        "onlyYou": "Rien que toi",
+        "nightDone": "Terminé pendant la nuit",
+        "nightWaiting": "En attente",
         "approvals": "Vous attend",
         "blocked": "Tâches bloquées",
         "missions": "Missions terminées",
@@ -165,6 +179,53 @@
         "news": "Propositions issues des notes de version"
       },
       "line": {
+        "why": {
+          "no_space": "Il n'y a pas assez d'espace libre pour la copie",
+          "too_large": "Il est trop volumineux pour être copié",
+          "failed": "La copie a échoué",
+          "same_drive": "La copie est sur le même disque physique que le projet",
+          "paused": "Il est en pause et n'a pas été ouvert",
+          "unreadable": "Il n'a pas pu être lu",
+          "no_git": "Il n'a pas de dépôt Git"
+        },
+        "doneMany": {
+          "todo": "{count, plural, one {# point réalisé fermé} other {# points réalisés fermés}}",
+          "incident": "{count, plural, one {# incident fermé} other {# incidents fermés}}",
+          "plan": "{count, plural, one {# plan fermé} other {# plans fermés}}",
+          "task": "{count, plural, one {# blocage fermé} other {# blocages fermés}}"
+        },
+        "omitted": "Absents de la copie : {ignored, plural, one {# dossier ou fichier ignoré} other {# dossiers ou fichiers ignorés}}, {leftOut, plural, one {# fichier écarté} other {# fichiers écartés}}",
+        "parksOn": "Sera mis de côté à partir du {day}",
+        "onlyYou": {
+          "notes": "{count, plural, one {# question sur une note du coffre} other {# questions sur des notes du coffre}}",
+          "error": "Échec ou non lu : {title}",
+          "deadline": "{title}",
+          "mail": "{title}",
+          "health": "{title}",
+          "approve": "{count, plural, one {# validation attend} other {# validations attendent}}",
+          "rules": "{count, plural, one {# règle attend} other {# règles attendent}}",
+          "leftovers": "{count, plural, one {# reste : supprimer ?} other {# restes : supprimer ?}}",
+          "test": "Prêt à tester : {title}"
+        },
+        "onlyYouAdvised": "{what}. Conseil : {advice}",
+        "onlyYouMore": "{count, plural, one {# de plus en dessous} other {# de plus en dessous}}",
+        "done": {
+          "parkedTo": "Mis de côté : {label}, maintenant dans {to}",
+          "securedPartly": "Code sauvegardé : {label}. Absents de la copie : {ignored, plural, one {# dossier ou fichier ignoré} other {# dossiers ou fichiers ignorés}}, {leftOut, plural, one {# fichier écarté} other {# fichiers écartés}}",
+          "task": "Blocage fermé : {label}",
+          "plan": "Plan fermé : {label}",
+          "incident": "Incident fermé : {label}",
+          "todo": "Déjà construit, fermé : {label}",
+          "parked": "Mis de côté : {label}",
+          "secured": "Sauvegardé : {label}",
+          "trashed": "À la corbeille : {label}"
+        },
+        "waiting": {
+          "would_close": "Fermerait : {label}, parce que : {because}",
+          "paused": "En pause : {label}",
+          "blocked": "Bloqué : {label}",
+          "not_secured": "Non sauvegardé : {label}"
+        },
         "missionStatus": "{count} {status}",
         "missionEnded": "{status} : {name}",
         "projectActivity": "{slug} : {commits} commit(s), dernier « {subject} »",
@@ -192,6 +253,7 @@
         "copyText": "Merci d’examiner cette proposition issue des notes de version de {repo} {tag} : {title}. {why} Source : {url}"
       },
       "morning": {
+        "more": "Tout le reste",
         "open": "Briefing du matin du {day}, non lu",
         "collapse": "Replier"
       }
