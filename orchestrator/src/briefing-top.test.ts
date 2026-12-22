@@ -94,3 +94,12 @@ test('the open items of the one owner are shown to that account alone, and two a
   assert.equal(alone.length, 2);
   assert.ok(!(JSON.stringify(alone).includes('Their') && JSON.stringify(alone).includes('Try the calendar')));
 });
+
+test('from five closings of one kind they are one line', () => {
+  for (let i = 0; i < 5; i += 1) logFinish({ at: 10, kind: 'incident', subject: `i${i}`, label: `Incident ${i}`, project: 'gone', reason: 'removed' });
+  for (let i = 0; i < 4; i += 1) logFinish({ at: 10, kind: 'plan', subject: `p${i}`, label: `Plan ${i}`, project: 'gone', reason: 'removed' });
+  const done = topSections([], 0).find((s) => s.key === 'night_done')!;
+  assert.equal(done.count, 9, 'the figure counts what was closed, not the lines');
+  assert.equal(done.structuredItems!.length, 5);
+  assert.deepEqual(done.structuredItems![0], { type: 'night_done', what: 'incident', label: '', count: 5 });
+});

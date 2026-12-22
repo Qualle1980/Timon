@@ -29,6 +29,7 @@ import { listPending } from './permissions.js';
 import { readContinue } from './project-continue.js';
 import { listProjects } from './projects.js';
 import { latestWorkdayRun } from './workday-end-store.js';
+import { securedSince } from './workday-finish-log.js';
 import type { WorkdayStep, WorkdayStepId } from './workday-end-types.js';
 import { settingBool, settingStr } from './settings.js';
 import { configuredVaultRoot, listVaultProposals } from './vault.js';
@@ -314,7 +315,9 @@ export const defaultBriefingSources: BriefingSources = {
     if (step.state === 'failed') throw new Error(step.detail || 'the repositories could not be read');
     const result = step.result?.unsaved;
     if (!result) return null;
-    return cappedStructured(result.projects.map((p) => ({
+    // The same run secures after it looked: what it has copied since is not unsaved any more.
+    const secured = securedSince(step.startedAt ? Date.parse(step.startedAt) : since);
+    return cappedStructured(result.projects.filter((p) => !secured.has(p.slug)).map((p) => ({
       text: p.state === 'unreadable'
         ? `${p.slug}: could not be read`
         : `${p.slug}: ${p.uncommitted} uncommitted file(s), ${p.noRemote ? 'no remote' : `${p.unpushed ?? 0} commit(s) not on the remote`}`,

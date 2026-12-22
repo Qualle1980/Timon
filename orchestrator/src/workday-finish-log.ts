@@ -45,6 +45,16 @@ export function logFinish(e: Omit<FinishEntry, 'before'> & { before?: unknown })
     e.before === undefined ? null : JSON.stringify(e.before));
 }
 
+/** The projects whose latest answer since `since` is a safe copy: no list calls them unsaved any more. */
+export function securedSince(since: number): Set<string> {
+  const out = new Set<string>();
+  for (const e of finishSince(since)) {
+    if (e.kind === 'secured') out.add(e.label);
+    else if (e.kind === 'not_secured') out.delete(e.label);
+  }
+  return out;
+}
+
 export function finishSince(since: number): FinishEntry[] {
   return (select.all(since) as (Omit<FinishEntry, 'before'> & { before_json: string | null })[])
     .map(({ before_json, ...e }) => ({ ...e, before: before_json ? JSON.parse(before_json) as unknown : null }));

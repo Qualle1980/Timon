@@ -10,6 +10,7 @@
  */
 import { dbApi } from './db.js';
 import { latestWorkdayRun } from './workday-end-store.js';
+import { securedSince } from './workday-finish-log.js';
 import type { WorkdayRun, WorkdayStep } from './workday-end-types.js';
 
 export type WorkdayStructuredItem =
@@ -264,9 +265,11 @@ export function collectWorkdayBriefing(
   pairs.push(...trashedPairs(adviser));
   pairs.push(...noBinPairs(adviser));
 
-  const unsaved = run.steps.find((s) => s.id === 'unsaved')?.result?.unsaved;
+  const unsavedStep = run.steps.find((s) => s.id === 'unsaved');
+  const unsaved = unsavedStep?.result?.unsaved;
   if (unsaved) {
-    for (const p of unsaved.projects) {
+    const secured = securedSince(Date.parse(unsavedStep!.startedAt ?? run.startedAt));
+    for (const p of unsaved.projects.filter((u) => !secured.has(u.slug))) {
       const text = p.state === 'unreadable'
         ? `${p.slug}: could not be read`
         : `${p.slug}: ${p.uncommitted} uncommitted, ${p.noRemote ? 'no remote' : `${p.unpushed ?? 0} not on remote`}`;

@@ -24,7 +24,7 @@ export type TopStructuredItem =
   /** `of`: the line this is about; without it `about` and `count` or `title` say it. */
   | { type: 'only_you'; advice: Advice; of?: BriefingStructuredItem; title?: string; count?: number; section?: string; important?: boolean }
   | { type: 'only_you_more'; count: number; important?: boolean }
-  | ({ type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; to?: string; important?: boolean } & Omitted)
+  | ({ type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; to?: string; count?: number; important?: boolean } & Omitted)
   | ({ type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured' | 'would_close'; label: string; project?: string; why?: NotSecuredWhy; because?: string; important?: boolean } & Omitted);
 
 type Line = { text: string; structured: TopStructuredItem };
@@ -175,6 +175,24 @@ function finished(sections: readonly BriefingSection[], since: number, who: Audi
   return { lines: out, owned };
 }
 
+/** From this many closings of one kind on they are one line with their number. */
+const SUMMED_FROM = 5;
+const CLOSINGS = ['task', 'plan', 'incident', 'todo'] as const;
+
+/** Keeps the report short: many closings of one kind stand as one line, at the place of the first. */
+function summed(lines: readonly Line[]): Line[] {
+  let out = [...lines];
+  for (const what of CLOSINGS) {
+    const same = (l: Line): boolean => l.structured.type === 'night_done' && l.structured.what === what;
+    const count = out.filter(same).length;
+    if (count < SUMMED_FROM) continue;
+    const at = out.findIndex(same);
+    out = out.filter((l) => !same(l));
+    out.splice(at, 0, { text: `${count} ${what}(s) closed`, structured: { type: 'night_done', what, label: '', count } });
+  }
+  return out;
+}
+
 /** `reports` are never cut: the person must see every item the evening will soon close by itself. */
 function waiting(since: number, who: Audience): Part & { reports: Line[] } {
   let owned = false;
@@ -221,7 +239,7 @@ export function topSections(sections: readonly BriefingSection[], since: number)
   if (shown.length === 0 && done.lines.length === 0 && waits.length === 0) return [];
   const own = (has: boolean): string | undefined => (has ? who.owner : undefined);
   const out = [section('only_you', urgent.length + rest.length, shown, own(owned))];
-  if (done.lines.length > 0) out.push(section('night_done', done.lines.length, done.lines.slice(0, DONE_MAX), own(done.owned)));
+  if (done.lines.length > 0) out.push(section('night_done', done.lines.length, summed(done.lines).slice(0, DONE_MAX), own(done.owned)));
   if (waits.length > 0) out.push(section('night_waiting', wait.reports.length + wait.lines.length, waits, own(wait.owned)));
   return out;
 }
