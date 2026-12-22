@@ -1,6 +1,6 @@
 /**
  * The three parts the morning briefing opens with: what only the person can decide (at most three
- * lines, deadlines first and never dropped), what was finished overnight, and what waits. Built from
+ * lines; what went wrong and what has a deadline is never dropped), what was finished overnight, and what waits. Built from
  * the sections already read, so nothing is left out: everything else stays below them.
  */
 import { dbApi } from './db.js';
@@ -8,19 +8,20 @@ import type { BriefingSection, BriefingStructuredItem } from './daily-briefing.j
 import { PAUSE_WORDS } from './evening-todos.js';
 import { finishSince, type FinishEntry, type NotSecuredWhy } from './workday-finish-log.js';
 import { latestWorkdayRun } from './workday-end-store.js';
+import type { WorkdayRun } from './workday-end-types.js';
 
 export const ONLY_YOU_MAX = 3;
 const DONE_MAX = 30;
 const WAITING_MAX = 10;
 
-export type Advice = 'deadline' | 'mail' | 'health' | 'approve' | 'rules' | 'leftovers' | 'test';
+export type Advice = 'deadline' | 'mail' | 'health' | 'approve' | 'rules' | 'leftovers' | 'test' | 'error' | 'notes';
 
 /** What a copy does not hold; absent when it holds everything. */
 type Omitted = { leftOut?: number; ignored?: number };
 
 export type TopStructuredItem =
   /** `of`: the line this is about; without it `about` and `count` or `title` say it. */
-  | { type: 'only_you'; advice: Advice; of?: BriefingStructuredItem; title?: string; count?: number; important?: boolean }
+  | { type: 'only_you'; advice: Advice; of?: BriefingStructuredItem; title?: string; count?: number; section?: string; important?: boolean }
   | { type: 'only_you_more'; count: number; important?: boolean }
   | ({ type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; to?: string; important?: boolean } & Omitted)
   | ({ type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured'; label: string; project?: string; why?: NotSecuredWhy; important?: boolean } & Omitted);
@@ -31,9 +32,38 @@ function section(key: 'only_you' | 'night_done' | 'night_waiting', count: number
   return { key, ok: true, count, items: lines.map((l) => l.text), structuredItems: lines.map((l) => l.structured), ...(ownerUserId ? { ownerUserId } : {}) };
 }
 
-/** Decisions only the person can make, the ones with a deadline first. */
-function decisions(sections: readonly BriefingSection[]): { urgent: Line[]; rest: Line[]; ownerUserId?: string } {
-  const urgent: Line[] = [];
+/** The finished end-of-day run the briefing reports on; null when there is none since `since`. */
+function reportedRun(since: number): WorkdayRun | null {
+  const run = latestWorkdayRun();
+  return run?.endedAt && run.state !== 'cancelled' && Date.parse(run.endedAt) >= since ? run : null;
+}
+
+/** What went wrong: it stands at the top whatever else waits, and is never cut. */
+function failures(sections: readonly BriefingSection[], since: number): Line[] {
+  const out: Line[] = [];
+  const error = (text: string, over: { of?: BriefingStructuredItem; section?: string }): void => {
+    out.push({ text, structured: { type: 'only_you', advice: 'error', ...over, important: true } });
+  };
+  for (const item of sections.find((s) => s.key === 'workday')?.structuredItems ?? []) {
+    if (item.type === 'workday_lost') error(`gone without a trace: ${item.path}`, { of: item });
+    else if (item.type === 'workday_no_bin') error(`no Recycle Bin: ${item.count} leftover(s)`, { of: item });
+  }
+  // Read from the run itself: not every step has a line of its own below.
+  const failed = reportedRun(since)?.steps.filter((s) => s.state === 'failed' || s.state === 'timeout') ?? [];
+  for (const step of failed) {
+    error(`${step.id}: ${step.detail || step.state}`, { of: { type: 'workday_step', id: step.id, state: step.state, detail: step.detail || step.state, important: true } });
+  }
+  const said = new Set<string>(failed.map((s) => s.id));
+  for (const s of sections) {
+    if (!s.ok && !said.has(s.key)) error(`${s.key} could not be read`, { section: s.key });
+  }
+  return out;
+}
+
+/** Decisions only the person can make: what went wrong first, then what has a deadline. */
+function decisions(sections: readonly BriefingSection[], since: number): { urgent: Line[]; rest: Line[]; ownerUserId?: string } {
+  const deadlines: Line[] = [];
+  const red: Line[] = [];
   const rest: Line[] = [];
   let owner: string | undefined;
   /** One account's own lines only ever join a part that account alone reads. */
@@ -51,27 +81,30 @@ function decisions(sections: readonly BriefingSection[]): { urgent: Line[]; rest
     if (m.type !== 'mail_important') continue;
     const pressing = m.badge === 'overdue' || m.badge === 'today' || m.badge === 'security' || !!m.due;
     const line: Line = { text: `${m.from}: ${m.subject}`, structured: { type: 'only_you', advice: pressing ? 'deadline' : 'mail', of: m, important: true } };
-    if (pressing) urgent.push(line);
+    if (pressing) deadlines.push(line);
     else if (m.needsReply) mail.push(line);
   }
   for (const h of of('health')) {
-    if (h.type === 'health_check' && h.status === 'red') rest.push({ text: h.text, structured: { type: 'only_you', advice: 'health', of: h, important: true } });
+    if (h.type === 'health_check' && h.status === 'red') red.push({ text: h.text, structured: { type: 'only_you', advice: 'health', of: h, important: true } });
   }
-  const approvals = sections.find((s) => s.key === 'approvals');
-  if (approvals?.ok && approvals.count > 0) {
-    rest.push({ text: `${approvals.count} approval(s) wait`, structured: { type: 'only_you', advice: 'approve', count: approvals.count, important: true } });
-  }
-  rest.push(...mail);
   const asked = latestWorkdayRun()?.steps.find((s) => s.id === 'adviser')?.result?.adviser?.askedEntries ?? [];
-  const rules = asked.filter((e) => 'kind' in e && e.kind === 'rule').length;
+  const askedOf = (kind: string): number => asked.filter((e) => 'kind' in e && e.kind === kind).length;
+  const approvals = sections.find((s) => s.key === 'approvals');
+  // A vault question of the adviser is one of the approvals: said once, by its own name.
+  const notes = approvals?.ok ? Math.min(askedOf('note'), approvals.count) : askedOf('note');
+  const waiting = approvals?.ok ? approvals.count - notes : 0;
+  if (waiting > 0) rest.push({ text: `${waiting} approval(s) wait`, structured: { type: 'only_you', advice: 'approve', count: waiting, important: true } });
+  rest.push(...mail);
+  const rules = askedOf('rule');
   if (rules > 0) rest.push({ text: `${rules} memory rule(s) wait`, structured: { type: 'only_you', advice: 'rules', count: rules } });
+  if (notes > 0) rest.push({ text: `${notes} vault note question(s)`, structured: { type: 'only_you', advice: 'notes', count: notes } });
   const leftovers = sections.find((s) => s.key === 'to_delete')?.count ?? 0;
   if (leftovers > 0) rest.push({ text: `${leftovers} leftover(s): delete?`, structured: { type: 'only_you', advice: 'leftovers', count: leftovers } });
   for (const todo of dbApi.listProjectTodo({ status: 'open', limit: 1000 })) {
     if (todo.progress !== 'to_test' || (todo.owner_user_id ?? null) !== null) continue;
     rest.push({ text: `test: ${todo.text}`, structured: { type: 'only_you', advice: 'test', title: todo.text.slice(0, 160) } });
   }
-  return { urgent, rest, ...(owner ? { ownerUserId: owner } : {}) };
+  return { urgent: [...failures(sections, since), ...red, ...deadlines], rest, ...(owner ? { ownerUserId: owner } : {}) };
 }
 
 /** One entry per thing, the latest one: a later run's answer replaces an earlier one. */
@@ -135,7 +168,7 @@ function waiting(since: number): Line[] {
 
 /** Empty when there is nothing to say in any of the three. */
 export function topSections(sections: readonly BriefingSection[], since: number): BriefingSection[] {
-  const { urgent, rest, ownerUserId } = decisions(sections);
+  const { urgent, rest, ownerUserId } = decisions(sections, since);
   const shown = [...urgent, ...rest.slice(0, Math.max(0, ONLY_YOU_MAX - urgent.length))];
   const more = urgent.length + rest.length - shown.length;
   if (more > 0) shown.push({ text: `${more} more below`, structured: { type: 'only_you_more', count: more } });

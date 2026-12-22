@@ -11,13 +11,14 @@ import type { BriefingSection, BriefingStructuredItem } from './daily-briefing.j
 const { db, dbApi } = await import('./db.js');
 const { topSections } = await import('./briefing-top.js');
 const { logFinish } = await import('./workday-finish-log.js');
+const { createWorkdayRun, saveWorkdayRun } = await import('./workday-end-store.js');
 
 const mail = (subject: string, over: Partial<Extract<BriefingStructuredItem, { type: 'mail_important' }>> = {}): BriefingStructuredItem =>
   ({ type: 'mail_important', account: 'gmail', from: 'a', subject, summary: '', level: 2, needsReply: true, ...over });
 const mails = (...items: BriefingStructuredItem[]): BriefingSection => ({ key: 'mail', ok: true, count: items.length, items: [], structuredItems: items, ownerUserId: 'owner' });
 const approvals: BriefingSection = { key: 'approvals', ok: true, count: 4, items: [], structuredItems: [] };
 
-beforeEach(() => db.exec('DELETE FROM tasks; DELETE FROM project_todo; DELETE FROM workday_finish_log'));
+beforeEach(() => db.exec('DELETE FROM tasks; DELETE FROM project_todo; DELETE FROM workday_finish_log; DELETE FROM workday_end_runs'));
 
 test('at most three decisions, deadlines first and never dropped, the rest counted', () => {
   dbApi.insertProjectTodo({ project: 'p', text: 'Try the calendar' });
@@ -42,4 +43,38 @@ test('what was closed or secured is listed as done, what waits as waiting; nothi
   const parts = topSections([], 0);
   assert.deepEqual(parts.map((s) => [s.key, s.count]), [['only_you', 0], ['night_done', 1], ['night_waiting', 2]]);
   assert.deepEqual(topSections([], 100).map((s) => s.key), ['only_you', 'night_waiting']);
+});
+
+/** A finished end-of-day run with these steps. */
+function ranEvening(steps: Record<string, { state: string; detail?: string; result?: object }>): void {
+  const at = new Date().toISOString();
+  const run = createWorkdayRun({ probe: true, startedAt: at, deadlineAt: at });
+  for (const [id, over] of Object.entries(steps)) Object.assign(run.steps.find((s) => s.id === id)!, { startedAt: at, endedAt: at, ...over });
+  saveWorkdayRun({ ...run, state: 'ready', endedAt: at });
+}
+
+test('what went wrong is at the top and never cut, however many deadlines wait', () => {
+  ranEvening({ backup: { state: 'failed', detail: 'disk full' }, dream: { state: 'timeout' }, finish: { state: 'done' } });
+  const sections: BriefingSection[] = [
+    approvals,
+    mails(mail('due1', { badge: 'today' }), mail('due2', { badge: 'today' }), mail('due3', { badge: 'today' })),
+    { key: 'health', ok: true, count: 1, items: [], structuredItems: [{ type: 'health_check', id: 'backup' as never, status: 'red', text: 'The backup failed', message: {} as never }] },
+    { key: 'vault', ok: false, count: 0, items: [], error: 'no vault configured' },
+    { key: 'workday', ok: true, count: 2, items: [], structuredItems: [
+      { type: 'workday_lost', name: 'a', path: 'D:\\a' },
+      { type: 'workday_no_bin', drives: 'E:', count: 2 },
+    ] },
+  ];
+  const [only] = topSections(sections, 0);
+  const lines = only!.structuredItems!.map((i) => (i.type === 'only_you' ? `${i.advice}:${i.of?.type ?? i.section ?? ''}` : i.type));
+  assert.deepEqual(lines, [
+    'error:workday_lost', 'error:workday_no_bin', 'error:workday_step', 'error:workday_step', 'error:vault', 'health:health_check',
+    'deadline:mail_important', 'deadline:mail_important', 'deadline:mail_important', 'only_you_more',
+  ]);
+});
+
+test('a question of the adviser that is no rule is counted at the top', () => {
+  ranEvening({ adviser: { state: 'done', result: { adviser: { askedEntries: [{ kind: 'note', decision: 'ask', label: 'n', reason: 'r' }] } } } });
+  const [only] = topSections([], 0);
+  assert.deepEqual(only!.structuredItems, [{ type: 'only_you', advice: 'notes', count: 1 }]);
 });
