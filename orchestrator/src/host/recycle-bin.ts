@@ -4,17 +4,21 @@
  *
  * Windows: the shell's Recycle Bin through .NET (`Microsoft.VisualBasic.FileIO`), run by a
  * hidden PowerShell that gets its work in an environment variable: a path is never pasted into
- * the command text. The shell has two ways to destroy what it was asked to recycle, and both
- * are shut before the call:
- *  - an item the bin cannot take (bigger than its capacity, a path past MAX_PATH, a drive
- *    whose bin is off or that is not a fixed disk, a policy that skips the bin) is deleted
- *    for good by the shell without a word once its dialogs are silenced. `preflight` refuses
- *    those from the drive's own settings, and `run` repeats it right before the move.
- *  - the cap used is a quarter of the bin's capacity, so a bin that is already full never
- *    decides the matter.
- * After the move the script checks that the path is gone AND that the bin holds a record of it
- * (the `$I` file the shell writes next to the recycled item); a path that vanished without a
- * record is reported as such, never as a success.
+ * the command text. With its dialogs silenced the shell destroys what it cannot recycle, without
+ * a word. Three things stand against that:
+ *  - the settings: an item the bin cannot take (bigger than its capacity, a path past MAX_PATH,
+ *    a drive whose bin is off or that is not a fixed disk, a policy that skips the bin) is
+ *    refused from the drive's own settings, before a card and again right before the move. The
+ *    cap used is a quarter of the bin's capacity, so a bin that is already full never decides.
+ *  - the proof: settings do not tell whether this account has a bin on the drive at all. A
+ *    volume whose root it may not write to has none, and the shell then deletes for good (seen
+ *    live: hundreds of entries in four evenings). So before anything moves, an empty file of
+ *    Timon's own is made next to the item, sent to the bin and looked for there. No record:
+ *    nothing is moved. A bin folder that exists is no proof and is never taken for one.
+ *  - the check after each move: the path must be gone AND the bin must hold a record of it (the
+ *    `$I` file the shell writes next to the recycled item, with the item itself beside it). A
+ *    path that vanished without a record is reported as lost, never as a success, and nothing
+ *    more is moved on that drive.
  *
  * Linux: `gio trash`, which fails rather than deleting where it cannot trash. macOS: the Finder.
  * Neither was run on this change (no such machine); both are checked afterwards by the path
@@ -34,7 +38,19 @@ export type TrashItem = {
   longestPath: number;
 };
 
-export type TrashOutcome = { path: string; ok: boolean; error?: string };
+export type TrashOutcome = {
+  path: string;
+  ok: boolean;
+  error?: string;
+  /** The path is gone and the trash holds no record of it: it may have been deleted for good. */
+  lost?: true;
+  /** Refused because the Recycle Bin of its drive cannot be relied on (none, switched off, a test file not taken). */
+  noBin?: true;
+  /** Not tried: an earlier item of this call was lost on the same drive. */
+  stopped?: true;
+  /** It was no longer there when its turn came: nothing was moved. */
+  missing?: true;
+};
 
 /** Injected by the tests; the daemon passes `moveToTrash`. */
 export type TrashFn = (items: TrashItem[]) => Promise<TrashOutcome[]>;
@@ -55,7 +71,8 @@ export function trashSupport(platform: NodeJS.Platform = process.platform): { su
 /**
  * The PowerShell that checks (`TIMON_TRASH_MODE=check`) or moves (`run`) the items of
  * `TIMON_TRASH_ITEMS` (JSON). It answers one base64 line of UTF-8 JSON: an array of
- * `{ path, ok, error }`. Exported for the tests, which read it, never run it on another OS.
+ * `{ path, ok, error, lost, noBin, stopped, missing }`. Exported for the tests, which read it,
+ * never run it on another OS.
  */
 export const WINDOWS_TRASH_SCRIPT = `
 $ErrorActionPreference = 'Stop'
@@ -72,16 +89,88 @@ function Get-PolicyValue($hive, $name) {
   try { return (Get-ItemProperty -LiteralPath ($hive + ':\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer') -Name $name -ErrorAction Stop).$name } catch { return $null }
 }
 
-# Why the shell could not be trusted to recycle this item, or $null when it can.
+# The folder in which the shell keeps what this account recycled on the drive of the path.
+function Get-BinDir($path) {
+  return (Join-Path ([IO.Path]::GetPathRoot($path)) ('$Recycle.Bin\\' + $sid))
+}
+
+# The name of the record the bin holds of the path deleted after $since (the $I file the shell
+# writes next to the recycled item), or $null when it holds none. A record whose item does not
+# lie beside it (the $R twin) proves nothing and does not count.
+function Find-BinRecord($path, $since) {
+  $dir = Get-BinDir $path
+  if (-not (Test-Path -LiteralPath $dir)) { return $null }
+  foreach ($f in Get-ChildItem -LiteralPath $dir -Force -Filter '$I*' -ErrorAction SilentlyContinue) {
+    if ($f.LastWriteTime -lt $since) { continue }
+    try {
+      $b = [IO.File]::ReadAllBytes($f.FullName)
+      $ver = [BitConverter]::ToInt64($b, 0)
+      if ($ver -eq 2) { $text = [Text.Encoding]::Unicode.GetString($b, 28, [BitConverter]::ToInt32($b, 24) * 2) }
+      else { $text = [Text.Encoding]::Unicode.GetString($b, 24, $b.Length - 24) }
+      if ($text.TrimEnd([char]0) -ieq $path -and (Test-Path -LiteralPath (Join-Path $dir ('$R' + $f.Name.Substring(2))))) { return $f.Name }
+    } catch { }
+  }
+  return $null
+}
+
+# Takes away what a test of the bin left behind: the test file itself when the shell did not take
+# it, or its pair in the bin (the $I record and the $R file beside it). The only place of this
+# script that deletes for good, and only an empty file whose name this very run made up.
+function Remove-BinProbe($probe, $record) {
+  try {
+    if (-not $record) {
+      $own = New-Object IO.FileInfo -ArgumentList $probe
+      if ($own.Exists -and $own.Length -eq 0) { [IO.File]::Delete($own.FullName) }
+      return
+    }
+    $dir = Get-BinDir $probe
+    $kept = New-Object IO.FileInfo -ArgumentList (Join-Path $dir ('$R' + $record.Substring(2)))
+    if (-not $kept.Exists -or $kept.Length -ne 0) { return }
+    [IO.File]::Delete($kept.FullName)
+    [IO.File]::Delete((Join-Path $dir $record))
+  } catch { }
+}
+
+# What the test of each folder told: $null when the bin took a test file from it, else why not.
+$binProof = @{}
+
+# Proves that the Recycle Bin takes a file from this very folder: an empty file made here is sent
+# to the bin and its record is looked for. A bin folder that exists proves nothing, and on a drive
+# where this account has no bin the shell deletes for good without a word: only this test tells.
+function Test-BinWorks($dir) {
+  $key = $dir.ToLowerInvariant()
+  if ($binProof.ContainsKey($key)) { return $binProof[$key] }
+  $why = $null
+  $probe = Join-Path $dir ('timon-bin-probe-' + [guid]::NewGuid().ToString('N') + '.tmp')
+  try { ([IO.File]::Open($probe, [IO.FileMode]::CreateNew)).Dispose() }
+  catch { $why = 'the Recycle Bin of this drive could not be tested: no test file could be created next to the item' }
+  if (-not $why) {
+    $since = (Get-Date).AddSeconds(-5)
+    try { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($probe, 'OnlyErrorDialogs', 'SendToRecycleBin') } catch { }
+    if (Test-Path -LiteralPath $probe) {
+      $why = 'the Recycle Bin of this drive did not take a test file'
+      Remove-BinProbe $probe $null
+    } else {
+      $record = Find-BinRecord $probe $since
+      if ($record) { Remove-BinProbe $probe $record }
+      else { $why = 'this drive has no working Recycle Bin for this account: Windows would delete for good' }
+    }
+  }
+  $binProof[$key] = $why
+  return $why
+}
+
+# Why the shell could not be trusted to recycle this item, or $null when it can. noBin marks a
+# refusal that holds for the whole drive (its bin cannot be relied on), not for this item alone.
 function Get-BinRefusal($it) {
   $path = [string]$it.path
-  if ($path.Length -lt 4 -or $path.StartsWith('\\\\') -or $path[1] -ne ':' -or $path[2] -ne '\\') { return 'not a local drive path' }
+  if ($path.Length -lt 4 -or $path.StartsWith('\\\\') -or $path[1] -ne ':' -or $path[2] -ne '\\') { return @{ why = 'not a local drive path'; noBin = $false } }
   $root = [IO.Path]::GetPathRoot($path)
   $drive = New-Object IO.DriveInfo($root)
-  if ($drive.DriveType -ne [IO.DriveType]::Fixed) { return 'the drive is not a fixed local disk, so it has no Recycle Bin that can be relied on' }
-  if (-not $drive.IsReady) { return 'the drive is not ready' }
-  if ([int]$it.longestPath -gt ${WINDOWS_RECYCLE_MAX_PATH}) { return 'a path inside it is too long for the Recycle Bin: Windows would delete it for good' }
-  if ((Get-PolicyValue 'HKLM' 'NoRecycleFiles') -eq 1 -or (Get-PolicyValue 'HKCU' 'NoRecycleFiles') -eq 1) { return 'a policy of this computer turns the Recycle Bin off' }
+  if ($drive.DriveType -ne [IO.DriveType]::Fixed) { return @{ why = 'the drive is not a fixed local disk, so it has no Recycle Bin that can be relied on'; noBin = $true } }
+  if (-not $drive.IsReady) { return @{ why = 'the drive is not ready'; noBin = $true } }
+  if ([int]$it.longestPath -gt ${WINDOWS_RECYCLE_MAX_PATH}) { return @{ why = 'a path inside it is too long for the Recycle Bin: Windows would delete it for good'; noBin = $false } }
+  if ((Get-PolicyValue 'HKLM' 'NoRecycleFiles') -eq 1 -or (Get-PolicyValue 'HKCU' 'NoRecycleFiles') -eq 1) { return @{ why = 'a policy of this computer turns the Recycle Bin off'; noBin = $true } }
   $capacity = [double]$drive.TotalSize * 0.05
   # The bin's own settings. Which volume this is must be known: without it "delete at once" cannot
   # be ruled out, and the shell would then delete for good.
@@ -91,61 +180,80 @@ function Get-BinRefusal($it) {
     $vol = Get-CimInstance Win32_Volume -Filter ("DriveLetter='" + $letter + "'") -ErrorAction Stop
     $id = if ($vol -and $vol.DeviceID -match '(\\{[0-9A-Fa-f-]+\\})') { $Matches[1] } else { $null }
   } catch { $id = $null }
-  if (-not $id) { return 'the volume of this drive could not be identified, so its Recycle Bin settings cannot be checked' }
+  if (-not $id) { return @{ why = 'the volume of this drive could not be identified, so its Recycle Bin settings cannot be checked'; noBin = $true } }
   # A global "delete at once" setting, where one exists.
   foreach ($k in @($bb, ($bb + '\\Volume'))) {
     if (Test-Path -LiteralPath $k) {
       $g = Get-ItemProperty -LiteralPath $k
-      if ($g.NukeOnDelete -eq 1) { return 'the Recycle Bin is set to delete at once' }
+      if ($g.NukeOnDelete -eq 1) { return @{ why = 'the Recycle Bin is set to delete at once'; noBin = $true } }
     }
   }
   # The key of this drive is missing when its bin was never used: the defaults then stand.
   $key = $bb + '\\Volume\\' + $id
   if (Test-Path -LiteralPath $key) {
     $props = Get-ItemProperty -LiteralPath $key
-    if ($props.NukeOnDelete -eq 1) { return 'the Recycle Bin of this drive is set to delete at once' }
+    if ($props.NukeOnDelete -eq 1) { return @{ why = 'the Recycle Bin of this drive is set to delete at once'; noBin = $true } }
     if ($props.MaxCapacity -gt 0) { $capacity = [double]$props.MaxCapacity * 1MB }
   }
   $limit = [math]::Floor($capacity / 4)
-  if ([double]$it.bytes -gt $limit) { return ('too big for the Recycle Bin of this drive (' + [math]::Round([double]$it.bytes / 1MB) + ' MB, at most ' + [math]::Round($limit / 1MB) + ' MB): Windows would delete it for good') }
+  if ([double]$it.bytes -gt $limit) { return @{ why = ('too big for the Recycle Bin of this drive (' + [math]::Round([double]$it.bytes / 1MB) + ' MB, at most ' + [math]::Round($limit / 1MB) + ' MB): Windows would delete it for good'); noBin = $false } }
+  # The settings allow it: now the bin itself is asked. Always before a move. Before a card only
+  # where this account has no bin folder on the drive yet, so that a mere check of a healthy
+  # drive leaves no trace; the move that follows a yes asks again in any case.
+  if ($mode -eq 'run' -or -not (Test-Path -LiteralPath (Get-BinDir $path))) {
+    $why = Test-BinWorks ([IO.Path]::GetDirectoryName($path))
+    if ($why) { return @{ why = $why; noBin = $true } }
+  }
   return $null
 }
 
-# True when the bin of this drive holds a record of the path deleted after $since.
-function Test-BinRecord($path, $since) {
-  $dir = Join-Path ([IO.Path]::GetPathRoot($path)) ('$Recycle.Bin\\' + $sid)
-  if (-not (Test-Path -LiteralPath $dir)) { return $false }
-  foreach ($f in Get-ChildItem -LiteralPath $dir -Force -Filter '$I*' -ErrorAction SilentlyContinue) {
-    if ($f.LastWriteTime -lt $since) { continue }
-    try {
-      $b = [IO.File]::ReadAllBytes($f.FullName)
-      $ver = [BitConverter]::ToInt64($b, 0)
-      if ($ver -eq 2) { $text = [Text.Encoding]::Unicode.GetString($b, 28, [BitConverter]::ToInt32($b, 24) * 2) }
-      else { $text = [Text.Encoding]::Unicode.GetString($b, 24, $b.Length - 24) }
-      if ($text.TrimEnd([char]0) -ieq $path) { return $true }
-    } catch { }
-  }
-  return $false
-}
+# Drives on which a path vanished without a record during this run: nothing more is moved there.
+$lostRoots = @{}
+$lostText = 'the path is gone but the Recycle Bin holds no record of it: it may have been deleted for good'
 
 foreach ($it in $items) {
   $path = [string]$it.path
+  $tried = $false
   try {
-    $why = Get-BinRefusal $it
-    if ($why) { [void]$results.Add(@{ path = $path; ok = $false; error = $why }); continue }
-    if ($mode -ne 'run') { [void]$results.Add(@{ path = $path; ok = $true }); continue }
-    $since = (Get-Date).AddSeconds(-5)
-    if ($it.kind -eq 'directory') {
-      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
-    } else {
-      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+    $root = ([string][IO.Path]::GetPathRoot($path)).ToUpperInvariant()
+    if ($lostRoots.ContainsKey($root)) {
+      [void]$results.Add(@{ path = $path; ok = $false; stopped = $true; error = 'not moved: an earlier item on this drive vanished without a record in the Recycle Bin, so nothing more is moved there' })
+      continue
     }
-    if (Test-Path -LiteralPath $path) { [void]$results.Add(@{ path = $path; ok = $false; error = 'the path is still there after the move' }); continue }
-    if (Test-BinRecord $path $since) { [void]$results.Add(@{ path = $path; ok = $true }) }
-    else { [void]$results.Add(@{ path = $path; ok = $false; error = 'the path is gone but the Recycle Bin holds no record of it: it may have been deleted for good' }) }
+    $no = Get-BinRefusal $it
+    if ($no) { [void]$results.Add(@{ path = $path; ok = $false; error = $no.why; noBin = $no.noBin }); continue }
+    if ($mode -ne 'run') { [void]$results.Add(@{ path = $path; ok = $true }); continue }
+    if (-not (Test-Path -LiteralPath $path)) { [void]$results.Add(@{ path = $path; ok = $false; missing = $true; error = 'it is no longer there: nothing was moved' }); continue }
+    $since = (Get-Date).AddSeconds(-5)
+    $failure = $null
+    $tried = $true
+    try {
+      if ($it.kind -eq 'directory') {
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+      } else {
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+      }
+    } catch { $failure = [string]$_.Exception.Message }
+    # What the disk and the bin show decides, not whether the shell complained.
+    if (Test-Path -LiteralPath $path) {
+      $text = if ($failure) { $failure + ' (it is still there)' } else { 'the path is still there after the move' }
+      [void]$results.Add(@{ path = $path; ok = $false; error = $text })
+      continue
+    }
+    if (Find-BinRecord $path $since) { [void]$results.Add(@{ path = $path; ok = $true }); continue }
+    $lostRoots[$root] = $true
+    [void]$results.Add(@{ path = $path; ok = $false; lost = $true; error = $lostText })
   } catch {
-    $left = if (Test-Path -LiteralPath $path) { ' (it is still there)' } else { '' }
-    [void]$results.Add(@{ path = $path; ok = $false; error = ([string]$_.Exception.Message + $left) })
+    $message = [string]$_.Exception.Message
+    $there = $true
+    try { $there = Test-Path -LiteralPath $path } catch { }
+    if ($tried -and -not $there) {
+      $lostRoots[$root] = $true
+      [void]$results.Add(@{ path = $path; ok = $false; lost = $true; error = $lostText })
+    } else {
+      $left = if ($there) { ' (it is still there)' } else { '' }
+      [void]$results.Add(@{ path = $path; ok = $false; error = ($message + $left) })
+    }
   }
 }
 $json = ConvertTo-Json -InputObject @($results) -Compress -Depth 4
@@ -205,7 +313,8 @@ async function windowsRun(items: TrashItem[], mode: 'check' | 'run', deps: Trash
     if (mode === 'check') return { path: it.path, ok: false, error: 'the Recycle Bin of this drive could not be checked' };
     return exists(it.path)
       ? { path: it.path, ok: false, error: out.timedOut ? 'moving it to the Recycle Bin took too long and was stopped; it is still there' : 'moving it to the Recycle Bin failed; it is still there' }
-      : { path: it.path, ok: false, error: 'the path is gone but its move was not confirmed: look in the Recycle Bin before trusting it' };
+      // Gone, and nothing confirmed that the bin took it: a loss until someone finds it there.
+      : { path: it.path, ok: false, lost: true, error: 'the path is gone but its move was not confirmed: look in the Recycle Bin before trusting it' };
   });
 }
 
@@ -217,9 +326,17 @@ function parseAnswer(stdout: string): TrashOutcome[] | null {
     if (!Array.isArray(raw)) return null;
     const out: TrashOutcome[] = [];
     for (const r of raw) {
-      const e = r as { path?: unknown; ok?: unknown; error?: unknown } | null;
+      const e = r as { path?: unknown; ok?: unknown; error?: unknown; lost?: unknown; noBin?: unknown; stopped?: unknown; missing?: unknown } | null;
       if (!e || typeof e.path !== 'string') return null;
-      out.push({ path: e.path, ok: e.ok === true, ...(typeof e.error === 'string' ? { error: e.error } : {}) });
+      const ok = e.ok === true;
+      out.push({
+        path: e.path, ok, ...(typeof e.error === 'string' ? { error: e.error } : {}),
+        // A flag beside a success would contradict it: only a refusal or a failure carries one.
+        ...(!ok && e.lost === true ? { lost: true as const } : {}),
+        ...(!ok && e.noBin === true ? { noBin: true as const } : {}),
+        ...(!ok && e.stopped === true ? { stopped: true as const } : {}),
+        ...(!ok && e.missing === true ? { missing: true as const } : {}),
+      });
     }
     return out;
   } catch {
