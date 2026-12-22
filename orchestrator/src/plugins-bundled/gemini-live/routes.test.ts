@@ -60,6 +60,7 @@ registerUserRoutes(app, { setupPolicy: 'free' });
 registerSecretRoutes(app);
 registerRoutes(app, {
   now: () => NOW,
+  cacheDir: join(process.env.TIMON_HOME!, 'read-cache'),
   fetch: async (url, init) => {
     sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) as Record<string, unknown> });
     return new Response(JSON.stringify(upstream.body), { status: upstream.status });
@@ -590,7 +591,7 @@ test('read-aloud writes one line per piece with tries and coverage, never the te
   assert.equal((await postRead({ text })).status, 200);
   const lines = logged.slice(before).filter((l) => l.includes('read-aloud piece'));
   assert.equal(lines.length, 2);
-  assert.match(lines[0]!, new RegExp(`chars=${text.length} result=ok tries=2 strategy=B ms=\\d+ rejected=\\d+%$`));
+  assert.match(lines[0]!, new RegExp(`chars=${text.length} by=click result=ok tries=2 strategy=B ms=\\d+ rejected=\\d+%$`));
   assert.match(lines[1]!, /result=cached tries=0 /);
   assert.ok(!lines.some((l) => l.includes('Boss') || l.includes('Aufgaben') || l.includes(KEY)));
 });

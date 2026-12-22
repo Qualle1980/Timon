@@ -22,6 +22,7 @@ import { rejectIfDenied, requireAuth } from '../../users/identity.js';
 import { apiError } from '../../api-error.js';
 import { GEMINI_LIVE_VOICES } from './voices.js';
 import { registerSpeechFilesRoutes } from './speech-files-routes.js';
+import { createReadPieces, NoAudioError, type ReadPiece, type ReadPieces } from './read-pieces.js';
 
 /** Vault entry the key is read from. Fixed: the settings UI writes it there. */
 export const GEMINI_LIVE_SECRET = 'GEMINI_API_KEY';
@@ -261,8 +262,8 @@ export async function liveReadAloud(key: string, voice: string, text: string, sa
 
 export function registerRoutes(
   router: Router,
-  deps: { fetch?: LiveFetch; now?: () => number; sample?: LiveSampler; read?: ReadSampler } = {},
-): void {
+  deps: { fetch?: LiveFetch; now?: () => number; sample?: LiveSampler; read?: ReadSampler; cacheDir?: string } = {},
+): ReadPieces {
   const doFetch: LiveFetch = deps.fetch ?? ((url, init) => fetch(url, init));
   const speakSample: LiveSampler = deps.sample ?? ((key, voice, text) => liveSampleDetailed(key, voice, text));
   const readTry: ReadSampler = deps.read ?? ((key, voice, strategy, text, style, signal) => liveReadTry(key, voice, strategy, text, LIVE_WS_URL, style, signal));
@@ -366,8 +367,8 @@ export function registerRoutes(
 
   // Reads a text aloud in the conversation's voice, for every read-aloud button of the app. Same gate
   // as a session: it spends the key. The text and the key never reach a log.
-  // One line per piece says where a waiting time came from: tries, their coverage, milliseconds.
-  const reads = new Map<string, ReadAloudResult & { wav: Buffer }>();
+  // One line per piece (`read-pieces.ts`) says where a waiting time came from: tries, their coverage, milliseconds.
+  const pieces = createReadPieces({ read: readTry, now, dir: deps.cacheDir });
   router.post('/api/gemini-live/read-aloud', async (req: Request, res: Response) => {
     if (!requireAuth(req, res)) return;
     if (rejectIfDenied(req, res, 'missions:spawn')) return;
@@ -378,49 +379,30 @@ export function registerRoutes(
     if (!key) { res.status(409).json(apiError('gemini_live_no_key', `no ${GEMINI_LIVE_SECRET} in the secrets vault`, { secret: GEMINI_LIVE_SECRET })); return; }
 
     const voice = geminiLiveVoice(settingStr(GEMINI_LIVE_VOICE_SETTING));
-    const cacheKey = `${voice ?? ''}\u0000${parsed.data.text}`;
-    let hit = reads.get(cacheKey);
-    const started = now();
-    const rejected: string[] = [];
-    const logPiece = (outcome: string, tries: number, strategy: ReadStrategy | null): void => {
-      console.log(`[gemini-live] read-aloud piece chars=${parsed.data.text.length} result=${outcome} tries=${tries}`
-        + ` strategy=${strategy ?? 'none'} ms=${now() - started} rejected=${rejected.join(',') || 'none'}`);
-    };
-    if (hit) logPiece('cached', 0, hit.strategy);
-    if (!hit) {
-      // A stopped reading closes the request: its voice session must not go on spending the quota.
-      const left = new AbortController();
-      res.on('close', () => { if (!res.writableFinished) left.abort(); });
-      let result: ReadAloudResult;
-      try {
-        result = await readAloudWithFallback(key, voice, parsed.data.text, readTry, undefined, {
-          signal: left.signal,
-          lenientShort: true,
-          onReject: (why) => { rejected.push(why); },
-        });
-      } catch (error) {
-        if (left.signal.aborted) { logPiece('aborted', rejected.length, null); return; }
-        logPiece(error instanceof SampleIncompleteError ? 'incomplete' : 'failed', rejected.length, null);
-        if (error instanceof SampleIncompleteError) {
-          console.warn(`[gemini-live] read-aloud covered only ${Math.round(error.coverage * 100)}% of the text`);
-          res.status(502).json(apiError('gemini_live_incomplete', 'Google did not read the whole text aloud'));
-          return;
-        }
-        const code = error instanceof LiveSampleError ? error.closeCode : null;
-        console.warn(`[gemini-live] read-aloud failed${code === null ? '' : `: close ${code}`}`);
-        res.status(502).json(apiError('gemini_live_refused', 'Google refused the read-aloud', { status: code ?? 0 }));
+    // A stopped reading closes the request: its voice session must not go on spending the quota.
+    const left = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) left.abort(); });
+    let piece: ReadPiece;
+    try {
+      piece = await pieces.get({ key, voice, text: parsed.data.text, signal: left.signal, by: 'click' });
+    } catch (error) {
+      if (left.signal.aborted) return;
+      if (error instanceof NoAudioError) { res.status(502).json(apiError('gemini_live_no_audio', 'Google returned no audio')); return; }
+      if (error instanceof SampleIncompleteError) {
+        console.warn(`[gemini-live] read-aloud covered only ${Math.round(error.coverage * 100)}% of the text`);
+        res.status(502).json(apiError('gemini_live_incomplete', 'Google did not read the whole text aloud'));
         return;
       }
-      if (result.pcm.length === 0) { logPiece('no_audio', rejected.length + 1, result.strategy); res.status(502).json(apiError('gemini_live_no_audio', 'Google returned no audio')); return; }
-      logPiece('ok', rejected.length + 1, result.strategy);
-      hit = { ...result, wav: asWav(result.pcm) };
-      if (reads.size >= MAX_READS) reads.delete(reads.keys().next().value as string);
-      reads.set(cacheKey, hit);
+      const code = error instanceof LiveSampleError ? error.closeCode : null;
+      console.warn(`[gemini-live] read-aloud failed${code === null ? '' : `: close ${code}`}`);
+      res.status(502).json(apiError('gemini_live_refused', 'Google refused the read-aloud', { status: code ?? 0 }));
+      return;
     }
-    res.setHeader('X-Timon-Read-Coverage', String(Math.round(hit.coverage * 100)));
-    res.setHeader('X-Timon-Read-Strategy', hit.strategy);
-    res.status(200).type('audio/wav').send(hit.wav);
+    res.setHeader('X-Timon-Read-Coverage', String(Math.round(piece.coverage * 100)));
+    res.setHeader('X-Timon-Read-Strategy', piece.strategy);
+    res.status(200).type('audio/wav').send(piece.wav);
   });
+  return pieces;
 }
 
 const MAX_SAMPLES = 64;
@@ -530,8 +512,6 @@ export const READ_MIN_COVERAGE = 0.9;
 const READ_MAX_GROWTH = 1.5;
 const READ_GROWTH_SLACK_WORDS = 6;
 
-/** Spoken pieces kept for a second listening; they are small, so a whole briefing fits. */
-const MAX_READS = 64;
 const ReadBody = z.object({ text: z.string().trim().min(1).max(READ_ALOUD_MAX_CHARS) }).strict();
 
 export type ReadStrategy = 'A' | 'B';

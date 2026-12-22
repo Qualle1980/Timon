@@ -24,6 +24,7 @@ import { latestBriefing, localDay, runDailyBriefing, sectionsFor } from '../../d
 import { settingBool } from '../../settings.js';
 import { isPersonAuth } from '../../users/identity.js';
 import { isNonSameOriginMutation } from '../http/auth.js';
+import { rememberBriefingReader } from '../../briefing-reader.js';
 
 function personOnly(req: Request, res: Response): boolean {
   if (isPersonAuth(req.auth) && req.auth.user) return true;
@@ -50,6 +51,7 @@ function archivePayload(row: NonNullable<ReturnType<typeof getBriefingArchiveByI
 export function registerBriefingRoutes(app: Router): void {
   app.get('/api/briefing', (req, res) => {
     if (!personOnly(req, res)) return;
+    rememberBriefingReader(req.auth!.user!.id, req.query.locale);
     res.json({ enabled: settingBool('TIMON_BRIEFING'), briefing: forReader(latestBriefing(), req) });
   });
 
@@ -66,6 +68,7 @@ export function registerBriefingRoutes(app: Router): void {
 
   app.get('/api/briefing/unseen', (req, res) => {
     if (!personOnly(req, res)) return;
+    rememberBriefingReader(req.auth!.user!.id, req.query.locale);
     const row = unseenBriefingForDay(localDay(Date.now()));
     res.json({
       enabled: settingBool('TIMON_BRIEFING'),

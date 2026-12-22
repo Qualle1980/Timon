@@ -18,6 +18,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ModuleManifest } from '../../kernel/registry.js';
 import { registerRoutes } from './routes.js';
+import { startBriefingPreload } from './briefing-preload.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/gemini-live',
@@ -29,5 +30,6 @@ export const name = manifest.name;
 export const inject = manifest.inject;
 
 export function apply(ctx: Context): void {
-  registerRoutes(ctx.http.router());
+  const pieces = registerRoutes(ctx.http.router());
+  ctx.effect(() => startBriefingPreload({ pieces }));
 }

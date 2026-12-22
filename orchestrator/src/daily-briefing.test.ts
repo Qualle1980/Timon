@@ -161,6 +161,16 @@ test('only a signed-in person reads the briefing; anonymous and token requests a
   assert.equal((ok.body.briefing as { day: string }).day, localDay(at(6)));
 });
 
+test('reading the briefing records who reads it and in which language, for the read-aloud made ahead', async () => {
+  const { briefingReader } = await import('./briefing-reader.js');
+  await call({ kind: 'session' }, 'GET', '/api/briefing?locale=de');
+  assert.equal(briefingReader()?.locale, 'de');
+  await call({ kind: 'session' }, 'GET', '/api/briefing/unseen?locale=pt-BR');
+  assert.equal(briefingReader()?.locale, 'pt-BR');
+  await call({ kind: 'session' }, 'GET', '/api/briefing?locale=%3Cx%3E');
+  assert.equal(briefingReader()?.locale, 'pt-BR');
+});
+
 test('a run writes the archive and archive routes mark seen without deleting', async () => {
   reset();
   const made = await runDailyBriefing(at(9), { sources: sources() });
