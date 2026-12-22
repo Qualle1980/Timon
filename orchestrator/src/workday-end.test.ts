@@ -938,7 +938,7 @@ const stateOf = (id: string): string => latestWorkdayRun()!.steps.find((s) => s.
 const stepOf = (id: string) => latestWorkdayRun()!.steps.find((s) => s.id === id)!;
 
 test('thinking steps: memory then dream run after note-links and before the backup, with their own limits', () => {
-  assert.deepEqual([...WORKDAY_END_STEPS].slice(-5), ['memory', 'dream', 'adviser', 'backup', 'backup-check']);
+  assert.deepEqual([...WORKDAY_END_STEPS].slice(-6), ['memory', 'dream', 'adviser', 'night', 'backup', 'backup-check']);
   assert.equal(STEP_LIMIT_MS.memory, 20 * 60_000);
   assert.equal(STEP_LIMIT_MS.dream, 30 * 60_000);
   assert.equal(STEP_LIMIT_MS.adviser, 15 * 60_000);
@@ -1397,4 +1397,139 @@ test('a cancel that does not reach the guard stays an error', async () => {
   assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
   locked = true;
   assert.throws(() => cancelWorkdayEnd(), /EPERM/);
+});
+
+/* ---- the night shift step ---- */
+
+const nightStore = await import('./night-shift-store.js');
+const { runNightShift } = await import('./night-shift.js');
+type NightDeps = NonNullable<Parameters<typeof runNightShift>[1]>;
+
+/** A conversation stand-in that never ends by itself; `stopped` names what was ended. */
+function nightStandIn(stopped: string[], started: string[]): NightDeps {
+  return {
+    conversation: {
+      start: async (input) => { started.push(input.missionId); },
+      send: async () => {},
+      busy: () => true,
+      stop: (id) => { stopped.push(id); },
+      answer: () => '',
+      trouble: () => null,
+    },
+    mode: () => 'on',
+    now: () => clock,
+    sleep: (ms) => new Promise((resolve) => { sleepers.push({ at: clock + ms, resolve }); }),
+    root: () => join(process.env.TIMON_HOME!, 'night-test'),
+    workspace: () => null,
+    channelBook: () => '',
+    projects: () => [],
+    mainLines: async () => ({}),
+    paused: () => new Set<string>(),
+  };
+}
+
+const hoursToDeadline = (): number => (Date.parse(latestWorkdayRun()!.deadlineAt) - Date.parse(latestWorkdayRun()!.startedAt)) / 3_600_000;
+
+test('night step: switched off it does nothing, and the run keeps its two hours', async () => {
+  setEnv('TIMON_NIGHT_SHIFT', null);
+  withDeps({ runBackup: backupStub('night-off.tar.gz') });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.deepEqual([stateOf('night'), stepOf('night').detail], ['skipped', 'night shift is off (TIMON_NIGHT_SHIFT)']);
+  assert.equal(hoursToDeadline(), 2);
+});
+
+test('night step: on, the run gets two hours more, the earlier steps keep their time, and dispatch stays held', async () => {
+  setEnv('TIMON_NIGHT_SHIFT', 'on');
+  const order: string[] = [];
+  withDeps({
+    // Past the time of the earlier steps: they are cut as before, the night still gets its turn.
+    runJudge: async () => { clock += 101 * 60_000; return { detail: 'slow', done: 0, total: 0 }; },
+    runMemory: async () => { order.push('memory'); return { state: 'done', detail: 'x', done: null, total: null }; },
+    runNight: async (hooks) => {
+      order.push('night');
+      assert.equal(workdayEndAllowsDispatch(), false, 'no new task starts beside the night');
+      assert.ok(hooks.deadline - clock > 100 * 60_000 && hooks.deadline - clock <= 120 * 60_000);
+      return { state: 'done', detail: 'finished', done: null, total: null };
+    },
+    runBackup: async () => { order.push('backup'); return backupStub('night-on.tar.gz')(); },
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  assert.equal(hoursToDeadline(), 4);
+  assert.deepEqual(order, ['night', 'backup']);
+  assert.equal(stateOf('memory'), 'timeout');
+  setEnv('TIMON_NIGHT_SHIFT', null);
+});
+
+test('night step: its time runs out, the conversation is stopped, backup and ready still follow', async () => {
+  setEnv('TIMON_NIGHT_SHIFT', 'on');
+  nightStore.resetNightShiftForTest();
+  const stopped: string[] = [];
+  const started: string[] = [];
+  withDeps({
+    runNight: (hooks) => runNightShift(hooks, nightStandIn(stopped, started)),
+    runBackup: backupStub('night-limit.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  for (let i = 0; i < 400 && latestWorkdayRun()?.state !== 'ready'; i += 1) {
+    advance(60_000);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(latestWorkdayRun()?.state, 'ready');
+  assert.equal(stateOf('night'), 'timeout');
+  assert.deepEqual(stopped, started);
+  assert.equal(stateOf('backup'), 'done');
+  setEnv('TIMON_NIGHT_SHIFT', null);
+});
+
+test('night step: a step that hangs is cut by the run, the night stopped, and the backup runs', async () => {
+  setEnv('TIMON_NIGHT_SHIFT', 'on');
+  const aborted: string[] = [];
+  withDeps({
+    runNight: () => new Promise(() => {}),
+    abortNight: (reason) => { aborted.push(reason); },
+    nightLimitMs: 50,
+    runBackup: backupStub('night-hang.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  for (let i = 0; i < 200 && latestWorkdayRun()?.state !== 'ready'; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(latestWorkdayRun()?.state, 'ready');
+  assert.equal(stateOf('night'), 'timeout');
+  assert.equal(aborted.length, 1);
+  assert.equal(stateOf('backup'), 'done');
+  setEnv('TIMON_NIGHT_SHIFT', null);
+});
+
+test('night step: a cancel by the person stops the conversation at once', async () => {
+  setEnv('TIMON_NIGHT_SHIFT', 'on');
+  nightStore.resetNightShiftForTest();
+  const stopped: string[] = [];
+  const started: string[] = [];
+  withDeps({
+    runNight: (hooks) => runNightShift(hooks, nightStandIn(stopped, started)),
+    runBackup: backupStub('night-cancel.tar.gz'),
+  });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => started.length === 1, 'the night started');
+  assert.equal(cancelWorkdayEnd().ok, true);
+  assert.deepEqual(stopped, started, 'stopped within the cancel itself');
+  assert.equal(nightStore.morningNight(clock)!.state, 'missing');
+  await flush();
+  setEnv('TIMON_NIGHT_SHIFT', null);
+});
+
+test('night step: a restart of the daemon in the night closes the night as not finished', async () => {
+  nightStore.resetNightShiftForTest();
+  const row = nightStore.createNightRun({ runId: 'r', missionId: 'gone', kind: 'video_idea', mode: 'on', folder: '', continuedFrom: null, startedAt: clock });
+  recoverWorkdayEndOnBoot();
+  assert.equal(nightStore.getNightRun(row.id)!.state, 'missing');
+});
+
+test('night step: a run stored before the step existed still opens', async () => {
+  const id = `old-${clock}`;
+  db.prepare(`INSERT INTO workday_end_runs (id, state, probe, started_at, ended_at, deadline_at, steps_json, report_dismissed)
+    VALUES (?, 'ready', 0, ?, ?, ?, ?, 0)`).run(id, new Date(clock).toISOString(), new Date(clock).toISOString(), new Date(clock).toISOString(),
+    JSON.stringify([{ id: 'adviser', state: 'done' }, { id: 'backup', state: 'done' }]));
+  assert.deepEqual(getWorkdayRun(id)!.steps.map((s) => s.id), ['adviser', 'backup']);
 });

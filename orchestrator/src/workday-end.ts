@@ -24,6 +24,7 @@ import {
 } from './evening-thinking.js';
 import { judgeUsage } from './evaluation-judge.js';
 import { runEveningAdviser, type AdviserHooks, type AdviserResult, type AdviserStepResult } from './evening-adviser.js';
+import { abortNightShift, nightShiftExtraMs, recoverNightShiftOnBoot, runNightShift, type NightHooks, type NightStepResult } from './night-shift.js';
 import { runEveningNews, type NewsHooks, type NewsStepResult } from './upstream-news.js';
 import { runEveningFinish, type FinishHooks, type FinishStepResult } from './workday-finish.js';
 import { runEveningUnsaved, type UnsavedHooks, type UnsavedStepResult } from './unsaved-work.js';
@@ -154,6 +155,10 @@ export type WorkdayEndDeps = {
   runMemory?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runDream?: (hooks: EveningHooks) => Promise<EveningStepResult>;
   runAdviser?: (hooks: AdviserHooks) => Promise<AdviserStepResult>;
+  runNight?: (hooks: NightHooks) => Promise<NightStepResult>;
+  /** Stops a night at once; tests watch it. */
+  abortNight?: (reason: string) => void;
+  nightLimitMs?: number;
   runBackup?: () => Promise<{ out: string; bytes: number }>;
   /** Row counts of the live main tables, read just before and after the backup; tests name them. */
   rowCounts?: () => Record<string, number>;
@@ -753,6 +758,38 @@ async function stepAdviser(run: WorkdayRun, epoch: number, runDeadline: number):
   );
 }
 
+function abortNight(reason: string): void {
+  try {
+    (deps().abortNight ?? abortNightShift)(reason);
+  } catch (err) {
+    console.error(`[workday-end] night shift not stopped: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * The `night` step: the General's one thing for the night (`night-shift.ts`). Cut like every step;
+ * a night that did not end by itself is stopped here, and the backup and the power-off follow.
+ */
+async function stepNight(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
+  const runPass = deps().runNight ?? runNightShift;
+  const outcome = await withStepTimeout(deps().nightLimitMs ?? STEP_LIMIT_MS.night, runDeadline, async (deadline) =>
+    // A minute short of the step's own limit: the night closes itself and reads its result in time.
+    runPass({ runId: run.id, deadline: deadline - 60_000, stopped: () => stopped(run), probe: run.probe }));
+  if (stopped(run)) return;
+  if (outcome.timedOut) {
+    abortNight('time limit reached');
+    finishStep(run, 'night', epoch, 'timeout', 'time limit reached; not finished');
+    return;
+  }
+  if (outcome.error) {
+    abortNight('the night shift failed');
+    finishStep(run, 'night', epoch, 'failed', outcome.error);
+    return;
+  }
+  const value = outcome.value!;
+  finishStep(run, 'night', epoch, value.state, value.detail);
+}
+
 /** Moves the nightly backup past the coming night: the one just made covers it. */
 export function defaultAdvanceBackupNextRun(): void {
   const row = dbApi.getRoutine(BACKUP_ROUTINE_ID);
@@ -901,6 +938,8 @@ async function runSteps(run: WorkdayRun): Promise<void> {
   // and the backup stops early enough that its check does.
   const afterBackup = runDeadline - STEP_LIMIT_MS['backup-check'];
   const beforeBackup = afterBackup - STEP_LIMIT_MS.backup;
+  // The time the night shift added to this run belongs to it alone: the other steps end where they did before.
+  const nightExtra = Math.max(0, runDeadline - Date.parse(run.startedAt) - RUN_LIMIT_MS);
   let made: BackupMade | null = null;
   const heartbeat = setInterval(() => {
     if (stopped(run)) return;
@@ -912,13 +951,14 @@ async function runSteps(run: WorkdayRun): Promise<void> {
   try {
     for (const id of WORKDAY_END_STEPS) {
       if (stopped(run)) break;
-      const bound = id === 'backup-check' ? runDeadline : id === 'backup' ? afterBackup : beforeBackup;
+      const bound = id === 'backup-check' ? runDeadline : id === 'backup' ? afterBackup
+        : id === 'night' ? beforeBackup : beforeBackup - nightExtra;
       if (nowMs() >= runDeadline) {
         // Mark remaining waiting steps as timeout/skipped under the run limit.
         for (const step of run.steps) {
           if (step.state === 'waiting') {
             step.state = 'timeout';
-            step.detail = 'run reached the 2-hour limit';
+            step.detail = nightExtra > 0 ? 'run reached its time limit' : 'run reached the 2-hour limit';
             step.endedAt = new Date(nowMs()).toISOString();
           }
         }
@@ -944,6 +984,7 @@ async function runSteps(run: WorkdayRun): Promise<void> {
       else if (id === 'news') await stepNews(run, epoch, bound);
       else if (id === 'memory' || id === 'dream') await stepThinking(run, epoch, bound, id);
       else if (id === 'adviser') await stepAdviser(run, epoch, bound);
+      else if (id === 'night') await stepNight(run, epoch, bound);
       else if (id === 'backup') made = await stepBackup(run, epoch, bound);
       else if (id === 'backup-check') await stepBackupCheck(run, epoch, bound, made);
     }
@@ -987,7 +1028,7 @@ export async function startWorkdayEnd(opts: { probe: boolean }): Promise<StartWo
   }
 
   const startedAtMs = nowMs();
-  const deadlineAt = new Date(startedAtMs + RUN_LIMIT_MS).toISOString();
+  const deadlineAt = new Date(startedAtMs + RUN_LIMIT_MS + nightShiftExtraMs(opts.probe)).toISOString();
   const run = createWorkdayRun({
     probe: opts.probe,
     startedAt: new Date(startedAtMs).toISOString(),
@@ -1073,6 +1114,7 @@ export function cancelWorkdayEnd(): { ok: true; run: WorkdayRun | null } | { ok:
     return { ok: true, run };
   }
   disarmRelease();
+  abortNight('cancelled by the person');
   run.state = 'cancelled';
   run.endedAt = new Date(nowMs()).toISOString();
   for (const step of run.steps) {
@@ -1104,6 +1146,11 @@ export function recoverWorkdayEndOnBoot(): WorkdayRun[] {
   activeRunId = null;
   stepEpoch += 1;
   bootAtMs = nowMs();
+  try {
+    recoverNightShiftOnBoot();
+  } catch (err) {
+    console.error(`[workday-end] night shift not recovered: ${(err as Error).message}`);
+  }
   const unfinished = listUnfinishedWorkdayRuns();
   const out: WorkdayRun[] = [];
   for (const run of unfinished) {
