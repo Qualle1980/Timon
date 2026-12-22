@@ -986,7 +986,7 @@
     },
     "TIMON_GENERAL_FRESH_ON_PROJECT_MIN_TOKENS": {
       "label": "Frischer General-Chat beim Start eines neuen Projekts (Token)",
-      "description": "Wenn ein neues Projekt angelegt wird, oder der General den ersten Plan eines Projekts einreicht, das noch keinen hatte, und der Kontext des Generals seit Sitzungsbeginn um mindestens so viele Token gewachsen ist (seine Regeln und Werkzeuge allein zählen nie), bittet Timon ihn am nächsten sauberen Rundenende um dieselbe Übergabe wie bei der Kontextschwelle und macht dann in einer frischen Sitzung weiter. 0 schaltet das aus. Nie mitten in einer Runde, nie zweimal für dasselbe Projekt, und nie wenn der General noch keine Sitzung hat."
+      "description": "Wenn ein neues Projekt angelegt wird, oder der General den ersten Plan eines Projekts einreicht, das noch keinen hatte, und die Unterhaltung des Generals schon zu einem anderen Projekt gehört und seit Sitzungsbeginn um mindestens so viele Token gewachsen ist (seine Regeln und Werkzeuge allein zählen nie), bittet Timon ihn am nächsten sauberen Rundenende um dieselbe Übergabe wie bei der Kontextschwelle und macht dann in einer frischen Sitzung weiter. 0 schaltet das aus. Nie mitten in einer Runde, nie zweimal für dasselbe Projekt, und nie wenn der General noch keine Sitzung hat."
     },
     "TIMON_CONTEXT_MODE": {
       "label": "Kontextmessung (Remote-Agenten)",

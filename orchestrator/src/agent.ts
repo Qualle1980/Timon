@@ -189,7 +189,7 @@ import {
   type HandoffEvent, type HandoffPhase, type HandoffRequestInput,
 } from './general-handoff.js';
 import {
-  freshOnProjectDue, freshOnProjectHeldBack, generalFreshOnProjectMinTokens, idleFreshOnProjectDue, markProjectFreshFired,
+  belongsToAnotherProject, freshOnProjectDue, freshOnProjectHeldBack, generalFreshOnProjectMinTokens, idleFreshOnProjectDue, markProjectFreshFired,
   notePendingFreshOnProject, peekPendingFreshOnProject, pendingFreshOnProjectSince, projectFreshAlreadyFired, takePendingFreshOnProject,
 } from './general-fresh-on-project.js';
 import { closeLaunchSeal, openLaunchSeal } from './backends/launch-seal.js';
@@ -5129,7 +5129,7 @@ function requestGeneralHandoff(
   const next = nextHandoffState({ state: 'normal', reminders: 0 }, 'threshold');
   if (next.action !== 'request') return;
   const requestId = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-  const request: HandoffRequestInput = { requestId, used: tokens, limit, pct: (tokens / limit) * 100, handoffDir: dir };
+  const request: HandoffRequestInput = { requestId, used: tokens, limit, pct: (tokens / limit) * 100, handoffDir: dir, reason };
   agent.handoff = {
     state: next.state, requestId, requestedAt: Date.now(), reason, dir, request, reminders: next.reminders,
     turnSeen: false, overdue: false, lateMessages: [],
@@ -5251,7 +5251,8 @@ function onGeneralTurnEndForHandoff(agent: RunningAgent): void {
  * A new project was created, or the General submitted the first plan of a project that had none:
  * when a live General already has a session and a large enough context, queue the same handoff as
  * the threshold path with reason `new_project` for the next clean end of turn. Never mid-turn,
- * never twice for the same project. When no General is live (idle-released or never started), arm
+ * never twice for the same project, and never for a conversation that belongs to no other project
+ * (that conversation is the project's own history). When no General is live (idle-released or never started), arm
  * a fresh start immediately so the person's next message cannot resume the old session. Returns
  * whether a handoff was queued or an idle fresh start was armed.
  */
@@ -5267,6 +5268,8 @@ export function requestGeneralFreshOnProject(project: string): boolean {
   for (const [missionId, live] of running) {
     if (!handoffApplies(live)) continue;
     hasLiveGeneral = true;
+    // The project routes file the conversation under the new project before they ask, so it is "another" that counts.
+    if (!belongsToAnotherProject(dbApi.projectsOfConversation(missionId), slug)) continue;
     const hasSession = !!(live.session || dbApi.getMission(missionId)?.session_id);
     if (!freshOnProjectDue({
       tokens: live.contextTokens,

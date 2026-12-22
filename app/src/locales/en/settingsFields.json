@@ -986,7 +986,7 @@
     },
     "TIMON_GENERAL_FRESH_ON_PROJECT_MIN_TOKENS": {
       "label": "Fresh General chat when a new project starts (tokens)",
-      "description": "When a new project is created, or the General submits the first plan of a project that had none, and the General's context has grown by at least this many tokens since its session started (its rules and tools alone never count), Timon asks it at the next clean end of turn for the same handoff as at the context threshold, then continues in a fresh session. 0 turns it off. Never mid-turn, never twice for the same project, and never when the General has no session yet."
+      "description": "When a new project is created, or the General submits the first plan of a project that had none, and the General's conversation already belongs to another project and has grown by at least this many tokens since its session started (its rules and tools alone never count), Timon asks it at the next clean end of turn for the same handoff as at the context threshold, then continues in a fresh session. 0 turns it off. Never mid-turn, never twice for the same project, and never when the General has no session yet."
     },
     "TIMON_CONTEXT_MODE": {
       "label": "Context measurement (remote agents)",

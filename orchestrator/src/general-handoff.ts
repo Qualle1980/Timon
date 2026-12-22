@@ -220,6 +220,8 @@ export type HandoffRequestInput = {
   readonly pct: number;
   /** The folder the handoff is written to (`<working folder>/handoff`). */
   readonly handoffDir: string;
+  /** Why it is asked; unset reads as the context threshold. */
+  readonly reason?: 'handoff_threshold' | 'new_project';
 };
 
 function kTokens(tokens: number): string {
@@ -233,8 +235,12 @@ function kTokens(tokens: number): string {
  */
 export function handoffRequestPrompt(input: HandoffRequestInput): string {
   const file = join(input.handoffDir, 'JJJJ-MM-TT-HHMM.md');
+  const size = `${kTokens(input.used)} von ${kTokens(input.limit)} Tokens (${Math.round(input.pct)} %)`;
+  const why = input.reason === 'new_project'
+    ? `Ein neues Projekt beginnt. Damit es nicht auf dem Kontext deiner bisherigen Arbeit aufbaut (${size}), übergibst du jetzt an eine frische Sitzung.`
+    : `Dein Kontext ist bei ${size}. Bevor er voll wird, übergibst du jetzt an eine frische Sitzung.`;
   return [
-    `${handoffRequestMarker(input.requestId)} Dein Kontext ist bei ${kTokens(input.used)} von ${kTokens(input.limit)} Tokens (${Math.round(input.pct)} %). Bevor er voll wird, übergibst du jetzt an eine frische Sitzung. Keine neue Arbeit in diesem Zug, keine neuen Worker.`,
+    `${handoffRequestMarker(input.requestId)} ${why} Keine neue Arbeit in diesem Zug, keine neuen Worker.`,
     '1. Laufende eigene Hintergrund-Befehle beenden oder abwarten und ihr Ergebnis notieren.',
     `2. Schreibe die Datei ${file} (Datum und Uhrzeit von jetzt) mit GENAU diesen Überschriften:`,
     '   ## Auftrag            (das Ziel deiner Person in ihren Worten, ihre Entscheidungen und Regeln aus dieser Arbeit, wörtlich)',
