@@ -8,9 +8,10 @@
  * Never taken into the snapshot: ignored files, anything that looks like credentials (by name or by
  * content), very large files and nested repositories. They are named, so they are not thought saved.
  */
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { execFileHost } from './host/index.js';
+import { sameDiskProbe } from './host/same-disk.js';
 import { scanForSecrets } from './vault.js';
 
 export const BUNDLES_KEPT = 7;
@@ -36,11 +37,9 @@ export type SnapshotOptions = {
   cwd: string;
   backupDir: string;
   now: number;
-  /** Tests stand in for "is this another drive". */
-  sameDrive?: (a: string, b: string) => boolean;
+  /** Whether both lie on one physical disk; a run hands in one probe for all its projects. */
+  sameDrive?: (a: string, b: string) => boolean | Promise<boolean>;
 };
-
-const defaultSameDrive = (a: string, b: string): boolean => statSync(a).dev === statSync(b).dev;
 
 async function git(args: string[]): Promise<string> {
   const { stdout } = await execFileHost('git', args, { timeout: GIT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 });
@@ -140,7 +139,7 @@ export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotRe
     const headTree = head ? (await git([...inRoot, 'rev-parse', `${head}^{tree}`])).trim() : null;
     const fingerprint = JSON.stringify([head, tree, [...refs].sort()]);
     const name = safeName(opts.slug);
-    const state = (opts.sameDrive ?? defaultSameDrive)(root, opts.backupDir) ? 'same_drive' as const : 'secured' as const;
+    const state = await (opts.sameDrive ?? sameDiskProbe())(root, opts.backupDir) ? 'same_drive' as const : 'secured' as const;
     const stamp = join(opts.backupDir, `${name}.last.json`);
     try {
       const last = JSON.parse(readFileSync(stamp, 'utf8')) as { fingerprint?: string; file?: string };

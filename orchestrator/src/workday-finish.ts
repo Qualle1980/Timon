@@ -11,6 +11,7 @@ import { db, dbApi } from './db.js';
 import { pausedProjects } from './evening-todos.js';
 import { gitUnsaved } from './git.js';
 import { execFileHost } from './host/index.js';
+import { sameDiskProbe } from './host/same-disk.js';
 import { TIMON_HOME } from './paths.js';
 import { snapshotProject } from './project-snapshot.js';
 import { settingStr } from './settings.js';
@@ -113,7 +114,7 @@ export type FinishHooks = {
   now?: () => number;
   /** Tests name the projects and the copy; the defaults are the registered projects and git. */
   projects?: () => ReadonlyArray<{ slug: string; cwd: string }>;
-  sameDrive?: (a: string, b: string) => boolean;
+  sameDrive?: (a: string, b: string) => boolean | Promise<boolean>;
 };
 
 export function projectBackupDir(): string {
@@ -148,6 +149,8 @@ async function looseHead(cwd: string): Promise<boolean> {
  */
 async function secureWork(now: number, hooks: FinishHooks): Promise<Secured> {
   const out: Secured = { secured: 0, sameDrive: 0, failed: 0, unseen: 0, leftOut: 0, stoppedEarly: false };
+  // One question to the system about its disks, whatever the number of projects.
+  const sameDrive = hooks.sameDrive ?? sameDiskProbe();
   const paused = pausedProjects();
   const seen = new Set<string>();
   const notSecured = (slug: string, why: NotSecuredWhy, reason: string, omitted: { leftOut?: number; ignored?: number } = {}): void =>
@@ -165,7 +168,7 @@ async function secureWork(now: number, hooks: FinishHooks): Promise<Secured> {
       continue;
     }
     if (!(work.uncommitted > 0 || (work.unpushed ?? 0) > 0 || work.noRemote) && !(await looseHead(cwd))) continue;
-    const r = await snapshotProject({ slug, cwd, backupDir: projectBackupDir(), now, ...(hooks.sameDrive ? { sameDrive: hooks.sameDrive } : {}) });
+    const r = await snapshotProject({ slug, cwd, backupDir: projectBackupDir(), now, sameDrive });
     const named = r.leftOut.length > 0 ? `; not in the copy: ${r.leftOut.join(', ')}` : '';
     const omitted = { leftOut: r.leftOutCount, ignored: r.ignored };
     out.leftOut += r.leftOutCount;
@@ -175,7 +178,7 @@ async function secureWork(now: number, hooks: FinishHooks): Promise<Secured> {
         before: { unchanged: r.unchanged, ...omitted } });
     } else if (r.state === 'same_drive') {
       out.sameDrive += 1;
-      notSecured(slug, 'same_drive', `copied, but only to the same drive as the project${named}`, omitted);
+      notSecured(slug, 'same_drive', `copied, but only to the same physical disk as the project${named}`, omitted);
     } else {
       out.failed += 1;
       notSecured(slug, r.state as NotSecuredWhy, `${'reason' in r ? r.reason : ''}${named}`, omitted);
