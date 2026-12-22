@@ -12,6 +12,7 @@ import { changedSince, compareKey, inspectPath, isWithin, pathApiFor, protection
 import { requestPermission } from './permissions.js';
 import { agentsOfProject, removeProjectInBatches, type RemovedAgent } from './project-removal.js';
 import { taskProjectSlug } from './task-project.js';
+import { moveToTrashChecked, trashPreflightChecked } from './trash-guard.js';
 
 export const PROJECT_DELETE_TOOL = 'mcp__timon__project_delete';
 export const MAX_PROJECTS = 50;
@@ -158,9 +159,15 @@ async function carryOut(review: Review, general: General, deleteFolders: boolean
         const changed = changedSince(before.snapshot, current.snapshot);
         if (changed) throw new Error(changed);
         const item = toTrashItem(current.snapshot);
-        const [result] = await deps.trash([item]);
-        if (!result?.ok) throw new Error(result?.error ?? 'The Recycle Bin did not confirm the move.');
-        if (absent(item.path, deps, deps.context(general).platform) !== 'missing') {
+        const platform = deps.context(general).platform;
+        // Through the one door to the trash: it reads the disk afterwards, and a folder that
+        // vanished without a record stops the drive and reaches the person (`trash-guard.ts`).
+        const [moved] = await moveToTrashChecked([current.snapshot], deps, platform);
+        if (moved?.outcome === 'lost') {
+          throw new Error(`THE WORKING FOLDER IS GONE WITHOUT A RECORD IN THE RECYCLE BIN (${moved.detail}). The project stays listed, Timon moves nothing more on that drive until it is restarted, and the person got an alert: tell the person now`);
+        }
+        if (moved?.outcome !== 'trashed') throw new Error(moved?.detail ?? 'The Recycle Bin did not confirm the move.');
+        if (absent(item.path, deps, platform) !== 'missing') {
           throw new Error('The move reported success but the folder could not be verified gone.');
         }
         detail = 'working folder moved to the Recycle Bin and verified gone';
@@ -208,7 +215,7 @@ export async function requestProjectDelete(
       const folder = folderState(state.project, general, deleteFolders, deps);
       if (folder.state === 'trash') {
         folder.warnings = await deps.git(folder.snapshot.path);
-        const [answer] = await deps.preflight([toTrashItem(folder.snapshot)]);
+        const [answer] = await trashPreflightChecked([toTrashItem(folder.snapshot)], deps.preflight, deps.context(general).platform);
         if (!answer?.ok) throw new Error(answer?.error ?? 'The Recycle Bin could not confirm it can take the folder.');
       }
       reviews.push({ ...state, folder });

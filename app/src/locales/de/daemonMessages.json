@@ -261,6 +261,10 @@
       "title": "Nächtliche Sicherung fehlgeschlagen",
       "body": "Nach {attempts} Versuchen aufgegeben; der nächste Versuch ist beim nächsten geplanten Lauf. Letzter Fehler: {error}. Es gibt noch keine erfolgreiche Sicherung."
     },
+    "trash_lost": {
+      "title": "Timon legt auf {drive} nichts mehr in den Papierkorb",
+      "body": "{count, plural, one {Ein Eintrag sollte auf {drive} in den Papierkorb. Er ist weg, aber im Papierkorb steht nichts davon: Er ist vielleicht endgültig gelöscht.} other {# Einträge sollten auf {drive} in den Papierkorb. Sie sind weg, aber im Papierkorb steht nichts davon: Sie sind vielleicht endgültig gelöscht.}} Timon legt auf {drive} nichts mehr in den Papierkorb, bis es neu gestartet wird. Sieh zuerst im Papierkorb nach.\n{paths}{more, plural, =0 {} other {\n… und # weitere, sie stehen im Audit-Protokoll.}}"
+    },
     "backup_check_failed": {
       "title": "Prüfung der Sicherung fehlgeschlagen",
       "body": "Die eben erstellte Sicherung hat ihre Prüfung nicht bestanden: {detail}. Das Archiv und die älteren Sicherungen wurden behalten; mach eine neue Sicherung und sieh dir diese an, bevor du dich darauf verlässt."

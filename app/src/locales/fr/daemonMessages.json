@@ -261,6 +261,10 @@
       "title": "La sauvegarde nocturne a échoué",
       "body": "Abandon après {attempts} tentatives ; la prochaine tentative aura lieu à la prochaine exécution planifiée. Dernière erreur : {error}. Il n’y a pas encore de sauvegarde réussie."
     },
+    "trash_lost": {
+      "title": "Timon ne met plus rien à la Corbeille sur {drive}",
+      "body": "{count, plural, one {Un élément a été envoyé à la Corbeille sur {drive}. Il a disparu, mais la Corbeille n’en garde aucune trace : il est peut-être supprimé définitivement.} other {# éléments ont été envoyés à la Corbeille sur {drive}. Ils ont disparu, mais la Corbeille n’en garde aucune trace : ils sont peut-être supprimés définitivement.}} Timon ne met plus rien à la Corbeille sur {drive} jusqu’à son redémarrage. Regardez d’abord dans la Corbeille.\n{paths}{more, plural, =0 {} other {\n… et # de plus, listés dans le journal d’audit.}}"
+    },
     "backup_check_failed": {
       "title": "La vérification de la sauvegarde a échoué",
       "body": "La sauvegarde qui vient d’être faite n’a pas passé sa vérification : {detail}. L’archive et les sauvegardes plus anciennes ont été conservées ; faites une nouvelle sauvegarde et examinez celle-ci avant de vous y fier."

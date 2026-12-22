@@ -1,7 +1,8 @@
 /**
  * Briefing section built from the last end-of-workday run: what finished,
- * what went to the Recycle Bin, unsaved work, news, dreams (with a link to
- * /dreams), backup, and leftovers still waiting on the owner.
+ * what went to the Recycle Bin, what vanished without a record there, unsaved
+ * work, news, dreams (with a link to /dreams), backup, and leftovers still
+ * waiting on the owner.
  *
  * Reads optional fields another worker may add on `result.adviser`
  * (`trashedEntries`, `askedEntries`, `labelDe`, `reasonDe`) and works when
@@ -14,6 +15,10 @@ import type { WorkdayRun, WorkdayStep } from './workday-end-types.js';
 export type WorkdayStructuredItem =
   | { type: 'workday_step'; id: string; state: string; detail: string; important?: boolean }
   | { type: 'workday_trashed'; name: string; path?: string; bytes?: number; reason?: string; reasonDe?: string; important?: boolean }
+  /** A leftover that vanished without a record in the Recycle Bin: it may be deleted for good. */
+  | { type: 'workday_lost'; name: string; path: string; important?: boolean }
+  /** Leftovers that stayed because the Recycle Bin of their drive cannot be relied on. */
+  | { type: 'workday_no_bin'; drives: string; count: number; important?: boolean }
   | { type: 'workday_unsaved'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
   | { type: 'workday_news'; repo: string; tag: string; title: string; why: string; effort: string; url: string; important?: boolean }
   | { type: 'workday_dream'; title: string; kind: string; href: string; important?: boolean }
@@ -91,6 +96,36 @@ function stepLine(step: WorkdayStep): { text: string; structured: WorkdayStructu
       ...(important ? { important: true } : {}),
     },
   };
+}
+
+/** Leftovers that vanished without a record in the Recycle Bin: first in the list, with their paths. */
+function lostPairs(adviser: Record<string, unknown> | null): { text: string; structured: WorkdayStructuredItem }[] {
+  if (!adviser || !Array.isArray(adviser.lostEntries)) return [];
+  const out: { text: string; structured: WorkdayStructuredItem }[] = [];
+  for (const item of adviser.lostEntries) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as { path?: unknown; name?: unknown };
+    if (typeof e.path !== 'string' || !e.path) continue;
+    const name = typeof e.name === 'string' && e.name ? e.name : e.path;
+    out.push({
+      text: `gone without a record in the Recycle Bin, maybe deleted for good: ${e.path}`,
+      structured: { type: 'workday_lost', name, path: e.path, important: true },
+    });
+  }
+  return out;
+}
+
+/** One line for the leftovers that stayed because their drive has no Recycle Bin that can be relied on. */
+function noBinPairs(adviser: Record<string, unknown> | null): { text: string; structured: WorkdayStructuredItem }[] {
+  if (!adviser) return [];
+  const leftovers = adviser.leftovers && typeof adviser.leftovers === 'object' ? adviser.leftovers as { noBin?: unknown } : {};
+  const count = typeof leftovers.noBin === 'number' && leftovers.noBin > 0 ? Math.floor(leftovers.noBin) : 0;
+  if (count === 0) return [];
+  const drives = (Array.isArray(adviser.noBinDrives) ? adviser.noBinDrives : []).filter((d): d is string => typeof d === 'string' && d.length > 0).join(', ');
+  return [{
+    text: `no working Recycle Bin on ${drives || 'the drive'}: ${count} leftover(s) not moved`,
+    structured: { type: 'workday_no_bin', drives, count, important: true },
+  }];
 }
 
 /** Leftovers the adviser already moved; prefer `trashedEntries`, else entry notes with decision trash. */
@@ -220,7 +255,10 @@ export function collectWorkdayBriefing(
 
   const adviserStep = run.steps.find((s) => s.id === 'adviser');
   const adviser = adviserRaw(adviserStep);
+  // What may be gone for good comes before everything else of the evening.
+  pairs.unshift(...lostPairs(adviser));
   pairs.push(...trashedPairs(adviser));
+  pairs.push(...noBinPairs(adviser));
 
   const unsaved = run.steps.find((s) => s.id === 'unsaved')?.result?.unsaved;
   if (unsaved) {

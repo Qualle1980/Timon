@@ -7,7 +7,7 @@
  */
 import './test-home.js';
 import '../tests/helpers/all-backends.js';
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,6 +32,10 @@ const {
   PATH_DELETE_TOOL, PATH_DELETE_WAKE_WORD, requestPathDelete, setPathDeleteDepsForTest, answerMessage, buildProtectionContext,
 } = await import('./general-path-delete.js');
 const { registerPathDeleteRoutes } = await import('./plugins-bundled/general/path-delete-routes.js');
+const { driveOf, resetTrashGuardForTest } = await import('./trash-guard.js');
+
+// A loss stops its drive until the daemon restarts: no test inherits the stop of another.
+beforeEach(() => resetTrashGuardForTest());
 
 const GENERAL = 'Jarvis';
 upsertAgent({ name: GENERAL, system_prompt: 'the General', config: { backend: 'grok', model: 'grok-4.6', role: 'orchestrator', skills: [], mcp_servers: [], memory_scope: 'NONE' } });
@@ -43,8 +47,11 @@ const ctx = () => ({
 });
 
 type Calls = { preflight: number; trash: string[][] };
-/** A trash that really removes, like the OS would; `lie` reports success and leaves the path. */
-function fakeTrash(calls: Calls, mode: 'ok' | 'lie' | 'fail' = 'ok'): void {
+/**
+ * A trash that really removes, like the OS would; `lie` reports success and leaves the path;
+ * `lose` removes the path and says the Recycle Bin holds no record of it.
+ */
+function fakeTrash(calls: Calls, mode: 'ok' | 'lie' | 'fail' | 'lose' = 'ok'): void {
   setPathDeleteDepsForTest({
     context: ctx,
     preflight: async (items) => { calls.preflight++; return items.map((i) => ({ path: i.path, ok: true })); },
@@ -52,6 +59,10 @@ function fakeTrash(calls: Calls, mode: 'ok' | 'lie' | 'fail' = 'ok'): void {
       calls.trash.push(items.map((i) => i.path));
       return items.map((i) => {
         if (mode === 'fail') return { path: i.path, ok: false, error: 'the Recycle Bin said no' };
+        if (mode === 'lose') {
+          rmSync(i.path, { recursive: true, force: true });
+          return { path: i.path, ok: false, lost: true as const, error: 'the path is gone but the Recycle Bin holds no record of it: it may have been deleted for good' };
+        }
         if (mode === 'ok') rmSync(i.path, { recursive: true, force: true });
         return { path: i.path, ok: true };
       });
@@ -193,6 +204,47 @@ test('a trash that reports success but leaves the path is never reported as done
   const message = await answerOf(g.missionId);
   assert.match(message, /still there/);
   assert.doesNotMatch(message, /moved to the Recycle Bin \(checked/);
+});
+
+test('a path that vanished without a record is told as lost, the person is alerted with the path, and nothing claims it can be restored (Wrong: "NOT deleted" next to "nothing was deleted for good")', async () => {
+  fakeTrash({ preflight: 0, trash: [] }, 'lose');
+  const g = general();
+  const a = makeDir('a');
+  await requestPathDelete(g, [a], '');
+  resolvePermission(cardOf(g.missionId)!.id, { behavior: 'allow' }, 'user');
+  const message = await answerOf(g.missionId);
+  assert.match(message, /GONE WITHOUT A RECORD IN THE RECYCLE BIN/);
+  assert.match(message, /may have been deleted for good/);
+  assert.doesNotMatch(message, /Nothing was deleted for good/);
+  assert.doesNotMatch(message, /NOT deleted/);
+  assert.match(message, /Tell the person now/);
+  const alert = dbApi.listNotifications({ limit: 200 }).find((n) => n.source === 'trash' && (n.body ?? '').includes(a));
+  assert.ok(alert, 'the person is told, not only the General');
+  assert.equal(alert.urgent, 1);
+  assert.ok(dbApi.listAuditLog(200).some((e) => e.action === 'path_delete.lost' && e.target === a));
+  assert.ok(dbApi.listAuditLog(200).some((e) => e.action === 'trash.lost' && e.target === a));
+});
+
+test('after a loss, the next request on that drive is refused before a card and nothing reaches the trash (Wrong: the person is asked again and the next folder follows)', async () => {
+  const calls: Calls = { preflight: 0, trash: [] };
+  fakeTrash(calls, 'lose');
+  const g = general();
+  const a = makeDir('a');
+  const b = makeDir('b');
+  await requestPathDelete(g, [a], '');
+  resolvePermission(cardOf(g.missionId)!.id, { behavior: 'allow' }, 'user');
+  await answerOf(g.missionId);
+  const asked = calls.preflight;
+  const again = await requestPathDelete(g, [b], 'the next one');
+  assert.equal(again.status, 'refused');
+  if (again.status === 'refused') {
+    assert.match(again.refused[0]!.reason, /moves nothing more on that drive until it is restarted/);
+    assert.ok(again.refused[0]!.reason.includes(driveOf(b)));
+  }
+  assert.equal(calls.preflight, asked, 'the trash is not even asked');
+  assert.equal(cardOf(g.missionId), undefined, 'no card');
+  assert.deepEqual(calls.trash, [[a]]);
+  assert.ok(existsSync(b));
 });
 
 test('a failed move is told with its reason, and nothing is claimed (Wrong: failure reported as success)', async () => {

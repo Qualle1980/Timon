@@ -19,6 +19,7 @@ import { responseErrorMessage } from '@/lib/api-error';
 import { t } from '@/lib/i18n';
 import { useMe } from '@/hooks/use-me';
 import {
+  adviserBinTrouble,
   adviserEntries,
   adviserSummaryParts,
   countdownSeconds,
@@ -103,21 +104,40 @@ function UnsavedDetails({ step }: { step: WorkdayStep }): ReactElement | null {
 /**
  * What the adviser decided: one line with the figures, and the decisions with their reasons folded
  * behind it, as the unsaved projects are. A run stored before the adviser existed has neither.
+ * Trouble with the Recycle Bin is never folded: a leftover that vanished without a record there
+ * is shown at once, with its path.
  */
 function AdviserDetails({ step }: { step: WorkdayStep }): ReactElement | null {
   const [open, setOpen] = useState(false);
   const listId = useId();
   const parts = adviserSummaryParts(step);
   const entries = adviserEntries(step);
+  const trouble = adviserBinTrouble(step);
   const waiting = step.result?.adviser?.waitingRules ?? 0;
   if (!step.result?.adviser) return null;
   return (
     <div>
-      <div className="text-xs text-foreground/90" data-testid="workday-adviser-summary">
-        {parts.length === 0
-          ? t('maintenance.workdayEnd.adviser.summary.nothing')
-          : parts.map((p) => t(`maintenance.workdayEnd.adviser.summary.${p.key}`, { count: p.count })).join(', ')}
-      </div>
+      {trouble && trouble.lost > 0 ? (
+        <div className="my-1 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert" data-testid="workday-adviser-lost">
+          <div className="font-semibold">{t('maintenance.workdayEnd.adviser.lost', { count: trouble.lost })}</div>
+          {trouble.lostPaths.map((path) => (
+            <div key={path} className="break-all" data-testid="workday-adviser-lost-path">{path}</div>
+          ))}
+          <div>{t('maintenance.workdayEnd.adviser.lostStop')}</div>
+        </div>
+      ) : null}
+      {trouble && trouble.noBin > 0 ? (
+        <div className="text-xs font-semibold text-foreground" data-testid="workday-adviser-no-bin">
+          {t('maintenance.workdayEnd.adviser.noBin', { drives: trouble.drives || t('maintenance.workdayEnd.adviser.someDrive'), count: trouble.noBin })}
+        </div>
+      ) : null}
+      {parts.length > 0 || !trouble ? (
+        <div className="text-xs text-foreground/90" data-testid="workday-adviser-summary">
+          {parts.length === 0
+            ? t('maintenance.workdayEnd.adviser.summary.nothing')
+            : parts.map((p) => t(`maintenance.workdayEnd.adviser.summary.${p.key}`, { count: p.count })).join(', ')}
+        </div>
+      ) : null}
       {waiting > 0 ? (
         <div className="text-xs text-muted-foreground">{t('maintenance.workdayEnd.adviser.waiting', { count: waiting })}</div>
       ) : null}

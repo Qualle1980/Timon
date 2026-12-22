@@ -131,6 +131,15 @@ export function structuredLine(item: BriefingStructuredItem): BriefingLine {
         item,
       };
     }
+    case 'workday_lost':
+      // The whole path, never only the name: the person has to know where to look.
+      return { text: t('cockpit.briefing.line.workdayLost', { path: item.path || item.name }), important: true, item };
+    case 'workday_no_bin':
+      return {
+        text: t('cockpit.briefing.line.workdayNoBin', { drives: item.drives || t('cockpit.briefing.line.workdayNoBinDrive'), count: item.count }),
+        important: true,
+        item,
+      };
     case 'workday_dream':
       return {
         text: t('cockpit.briefing.line.workdayDream', { title: item.title, kind: item.kind }),

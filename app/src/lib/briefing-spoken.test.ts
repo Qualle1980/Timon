@@ -77,3 +77,18 @@ test('a busy day stays short', () => {
   assert.match(text, /2 new ideas from last night\./);
   assert.match(text, /Careful: the backup failed\./);
 });
+
+test('a leftover gone without a trace in the Recycle Bin is said first, as a count and without its path (Wrong: only "not everything ran")', () => {
+  const text = briefingSpokenSummary([section('workday', [
+    { type: 'workday_lost', name: 'build.log', path: 'E:\\work\\cache\\tmp\\build.log', important: true },
+    { type: 'workday_lost', name: 'old.zip', path: 'E:\\work\\cache\\tmp\\old.zip', important: true },
+    { type: 'workday_no_bin', drives: 'E:', count: 12, important: true },
+    { type: 'workday_step', id: 'adviser', state: 'failed', detail: 'adviser: 2 leftover(s) vanished without a Recycle Bin record' },
+  ])], []);
+  assert.match(text, /^Good morning, boss\. Careful: 2 leftovers are gone without an entry in the Recycle Bin, maybe deleted for good\. The paths are on the card\./);
+  assert.match(text, /12 leftovers were not moved, because a drive has no working Recycle Bin\./);
+  for (const bad of ['build.log', 'old.zip', 'E:', '\\']) assert.ok(!text.includes(bad), `${bad} in: ${text}`);
+  // Nothing of it without the items.
+  const calm = briefingSpokenSummary([section('workday', [done('adviser')])], []);
+  assert.ok(!/Careful|not moved/.test(calm), calm);
+});

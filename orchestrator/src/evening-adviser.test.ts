@@ -6,7 +6,7 @@
  * `npm test -- src/evening-adviser.test.ts`
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
@@ -24,6 +24,7 @@ const { acceptMemoryProposal } = await import('./memory-session-fence.js');
 const { buildProtectionContext } = await import('./general-path-delete.js');
 const { listOwnScratchLeftovers, RECENT_MAX_MS } = await import('./own-scratch-list.js');
 const { OWN_SCRATCH_NAMES, nodeDisk } = await import('./path-delete-rules.js');
+const { driveOf, resetTrashGuardForTest } = await import('./trash-guard.js');
 type JudgeAsk = import('./evaluation-judge.js').JudgeAsk;
 
 const DAY = 86_400_000;
@@ -43,6 +44,8 @@ beforeEach(() => {
     DELETE FROM adviser_calls; DELETE FROM adviser_asked; DELETE FROM adviser_runs; DELETE FROM memory_audit`);
   clock += DAY * 2;
   configure();
+  // A loss stops its drive until the daemon restarts: no test inherits the stop of another.
+  resetTrashGuardForTest();
 });
 
 const hooks = (over: Partial<Parameters<typeof A.runEveningAdviser>[0]> = {}) => ({ stopped: () => false, ...over });
@@ -471,6 +474,91 @@ test('the trash is the only way out: with no trash that works, the entry stays',
   const { result } = await evening(() => 'trash', noBin);
   assert.equal(existsSync(log), true, 'never a fall back to deleting');
   assert.equal(result.result!.leftovers.trashed, 0);
+});
+
+test('on a drive whose Recycle Bin cannot be relied on the model is not asked, nothing moves, and the report names the drive (Wrong: calls are spent on what cannot move, and "0 moved" reads as if all were well)', async () => {
+  const cwd = workFolder();
+  const log = makeLeftover(cwd, 'build.log');
+  const other = makeLeftover(cwd, 'old.tmp');
+  clock = Date.now();
+  let moves = 0;
+  const probes: string[][] = [];
+  const deps = {
+    ...leftoverDeps(cwd, fakeTrash(join(ROOT, 'bin5b'))),
+    pathDeps: () => ({
+      context: () => ctxFor(cwd), disk: nodeDisk,
+      trash: async (items: { path: string }[]) => { moves++; return items.map((it) => ({ path: it.path, ok: true })); },
+      preflight: async (items: { path: string }[]) => {
+        probes.push(items.map((it) => it.path));
+        return items.map((it) => ({ path: it.path, ok: false, noBin: true as const, error: 'this drive has no working Recycle Bin for this account: Windows would delete for good' }));
+      },
+    }),
+  };
+  const { asked, result } = await evening(() => 'trash', deps);
+  assert.equal(asked.length, 0, 'no model call for what cannot be moved');
+  assert.equal(moves, 0);
+  assert.equal(probes.length, 1, 'the drive is asked once, not once per entry');
+  assert.ok(existsSync(log) && existsSync(other));
+  assert.equal(result.result!.leftovers.noBin, 2);
+  assert.equal(result.result!.leftovers.trashed, 0);
+  assert.deepEqual(result.result!.noBinDrives, [driveOf(log)]);
+  assert.equal(result.state, 'done');
+  assert.match(result.detail, /no working Recycle Bin on .+, 2 leftover\(s\) not moved/);
+  // Nothing was decided about them: once the drive has a bin they are offered again.
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM adviser_decisions WHERE kind = 'leftover'`).get() as { n: number }).n, 0);
+});
+
+test('a leftover that vanished without a record in the Recycle Bin ends the moving at once, is reported with its path and reaches the person (Wrong: "unchecked", a zero in the report, and the next batch follows)', async () => {
+  const cwd = workFolder();
+  const all: string[] = [];
+  for (let i = 0; i <= A.LEFTOVER_BATCH_MAX; i++) all.push(makeLeftover(cwd, 'old-' + i + '.log'));
+  clock = Date.now();
+  const calls: string[][] = [];
+  let lost = '';
+  const deps = {
+    ...leftoverDeps(cwd, fakeTrash(join(ROOT, 'bin5c'))),
+    pathDeps: () => ({
+      context: () => ctxFor(cwd), disk: nodeDisk,
+      // As the host does: the first path vanishes without a record, the rest of the drive is not tried.
+      trash: async (items: { path: string }[]) => {
+        calls.push(items.map((it) => it.path));
+        return items.map((it, i) => {
+          if (i > 0) return { path: it.path, ok: false, stopped: true as const, error: 'not moved: an earlier item on this drive vanished without a record in the Recycle Bin, so nothing more is moved there' };
+          lost = it.path;
+          rmSync(it.path);
+          return { path: it.path, ok: false, lost: true as const, error: 'the path is gone but the Recycle Bin holds no record of it: it may have been deleted for good' };
+        });
+      },
+      preflight: async (items: { path: string }[]) => items.map((it) => ({ path: it.path, ok: true })),
+    }),
+  };
+  const { asked, result } = await evening(() => 'trash', deps);
+  assert.equal(asked.length, 1, 'the second batch is not even put to the model');
+  assert.equal(calls.length, 1);
+  assert.equal(all.filter((path) => !existsSync(path)).length, 1, 'one path is gone and no other');
+  const r = result.result!;
+  assert.equal(r.leftovers.lost, 1);
+  assert.equal(r.leftovers.trashed, 0);
+  assert.deepEqual(r.lostEntries, [{ path: lost, name: lost.split(/[\\/]/).pop() }]);
+  assert.deepEqual(r.noBinDrives, [driveOf(lost)]);
+  assert.equal(result.state, 'failed', 'a loss is never a quiet "done"');
+  assert.match(result.detail, /1 leftover\(s\) vanished without a Recycle Bin record/);
+  const entry = r.entries.find((e) => e.kind === 'leftover' && e.decision === 'lost');
+  assert.ok(entry?.reasonDe, 'the report has words for it in German too');
+  const row = db.prepare(`SELECT decision, reason FROM adviser_decisions WHERE kind = 'leftover' AND decision = 'lost'`).get() as { decision: string; reason: string } | undefined;
+  assert.match(row?.reason ?? '', /holds no record of it/);
+  const alert = dbApi.listNotifications({ limit: 200 }).find((n) => n.source === 'trash' && (n.body ?? '').includes(lost));
+  assert.ok(alert, 'the person is told at once, with the path');
+  assert.equal(alert.urgent, 1);
+  // The same evening, asked again: the drive stays stopped, the model is not asked, nothing moves.
+  const again = await evening(() => 'trash', deps);
+  assert.equal(again.asked.length, 0);
+  assert.equal(calls.length, 1);
+  // The first batch was put to the model today and is not offered twice a day; the one entry of
+  // the second batch is, and the stopped drive refuses it before any question.
+  assert.equal(again.result.result!.leftovers.noBin, 1);
+  assert.deepEqual(again.result.result!.noBinDrives, [driveOf(lost)]);
+  assert.equal(all.filter((path) => !existsSync(path)).length, 1);
 });
 
 test('a leftover the adviser finds possibly valuable is handed to the person', async () => {

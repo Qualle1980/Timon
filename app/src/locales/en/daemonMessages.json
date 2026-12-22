@@ -263,6 +263,10 @@
       "title": "Nightly backup failed",
       "body": "Gave up after {attempts} attempts; the next try is at the next scheduled run. Last error: {error}. There is no successful backup yet."
     },
+    "trash_lost": {
+      "title": "Timon stopped moving things to the Recycle Bin on {drive}",
+      "body": "{count, plural, one {One item was sent to the Recycle Bin on {drive}. It is gone, but the Recycle Bin has no entry for it: it may be deleted for good.} other {# items were sent to the Recycle Bin on {drive}. They are gone, but the Recycle Bin has no entry for them: they may be deleted for good.}} Timon moves nothing more to the Recycle Bin on {drive} until it is restarted. Look in the Recycle Bin first.\n{paths}{more, plural, =0 {} other {\n… and # more, listed in the audit log.}}"
+    },
     "backup_check_failed": {
       "title": "Backup check failed",
       "body": "The backup just made did not pass its check: {detail}. The archive and the older backups were kept; make a new backup and look at this one before relying on it."

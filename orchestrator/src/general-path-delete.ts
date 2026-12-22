@@ -5,9 +5,9 @@
  * General does not get around it. It asks Timon instead. The call opens an approval card only a
  * person can answer (`PERSON_ONLY_TOOLS`, never a remembered rule) and returns at once
  * (`waiting_for_person`). On Allow the daemon checks everything again, moves exactly the paths
- * the card showed into the trash (never a final delete: `host/recycle-bin.ts`), checks that they
- * are gone, and wakes the General with the result per path. A second call with the same paths
- * while the card is open opens no second card.
+ * the card showed into the trash (never a final delete: `host/recycle-bin.ts`, through the one
+ * door of `trash-guard.ts`), checks that they are gone, and wakes the General with the result per
+ * path. A second call with the same paths while the card is open opens no second card.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -22,6 +22,7 @@ import { settingStr } from './settings.js';
 import { messageDateTime } from './message-dates.js';
 import { WAKE_SENDER } from './user-origin.js';
 import { moveToTrash, trashPreflight, type TrashFn, type TrashItem, type TrashOutcome } from './host/recycle-bin.js';
+import { moveToTrashChecked, trashPreflightChecked } from './trash-guard.js';
 import { slotCacheRuntimeNames } from './backends/package-cache-env.js';
 import {
   OWN_CACHE_EXTRA_RUNTIME_NAMES, OWN_SCRATCH_NAMES,
@@ -165,8 +166,12 @@ export function openDeletionCard(missionId: string, key: string, tool = PATH_DEL
   return null;
 }
 
-/** What happened to one path after the person answered. */
-export type PathResult = { path: string; outcome: 'trashed' | 'failed' | 'refused' | 'changed'; detail?: string };
+/**
+ * What happened to one path after the person answered. `lost`: it is gone, or gone in part,
+ * without the trash confirming the move (`trash-guard.ts`). `noBin`: nothing was moved because
+ * the trash of its whole drive cannot be relied on.
+ */
+export type PathResult = { path: string; outcome: 'trashed' | 'failed' | 'refused' | 'changed' | 'lost'; detail?: string; noBin?: true };
 
 export function tellGeneral(general: { agent: string; missionId: string }, title: string, body: string, wakeWord = PATH_DELETE_WAKE_WORD): void {
   dbApi.enqueueMessage({
@@ -197,18 +202,24 @@ export function answerMessage(
   }
   const lines = results.map((r) => {
     const word = r.outcome === 'trashed' ? 'moved to the Recycle Bin (checked: gone)'
+      : r.outcome === 'lost' ? `GONE WITHOUT A RECORD IN THE RECYCLE BIN: ${r.detail}`
       : r.outcome === 'changed' ? `NOT deleted, it changed since the card: ${r.detail}`
       : r.outcome === 'refused' ? `NOT deleted, refused: ${r.detail}`
       : `NOT deleted: ${r.detail}`;
     return `- ${r.path}: ${word}`;
   });
   const done = results.filter((r) => r.outcome === 'trashed').length;
+  const lost = results.filter((r) => r.outcome === 'lost').length;
   return {
-    title: done === results.length ? 'the paths were moved to the Recycle Bin' : `${done} of ${results.length} paths moved to the Recycle Bin`,
+    title: lost > 0 ? `${lost} of ${results.length} paths vanished without a record in the Recycle Bin`
+      : done === results.length ? 'the paths were moved to the Recycle Bin' : `${done} of ${results.length} paths moved to the Recycle Bin`,
     body: `${PATH_DELETE_WAKE_WORD} The person allowed it at ${when}.\n${lines.join('\n')}\n`
-      + 'Nothing was deleted for good: what moved can be restored from the Recycle Bin. '
+      // The promise "nothing for good" is only made when every path is accounted for.
+      + (lost > 0
+        ? 'What is marked GONE may be deleted for good: the Recycle Bin holds no record of it. Timon moves nothing more on that drive until it is restarted, and the person got an alert. Tell the person now, with these paths, and do not try to delete anything else there. '
+        : 'Nothing was deleted for good: what moved can be restored from the Recycle Bin. ')
       + (newCard ? 'For the paths that changed, a new card is open for the person: do not call path_delete for them again. ' : '')
-      + 'Report it to the person in one line and go on with the job.',
+      + (lost > 0 ? 'Then go on with the job.' : 'Report it to the person in one line and go on with the job.'),
   };
 }
 
@@ -232,23 +243,9 @@ export async function carryOut(snapshots: PathSnapshot[], deps: PathDeleteDeps, 
     if (diff) { results.push({ path: before.path, outcome: 'changed', detail: diff }); changed.push(before.path); continue; }
     ready.push(now.snapshot);
   }
-  if (ready.length > 0 && !stopped?.()) {
-    const items = ready.map(toTrashItem);
-    let outcomes: TrashOutcome[];
-    try { outcomes = await deps.trash(items); } catch (err) {
-      console.error(`[path-delete] the move failed: ${(err as Error).message}`);
-      outcomes = items.map((it) => ({ path: it.path, ok: false, error: 'the move stopped with an unexpected error (see the daemon log)' }));
-    }
-    for (const snap of ready) {
-      const out = outcomes.find((o) => o.path === snap.path);
-      // The tool's word is not enough: the disk must show the path gone.
-      let present = true;
-      try { deps.disk.lstat(snap.path); } catch { present = false; }
-      if (out?.ok && !present) results.push({ path: snap.path, outcome: 'trashed' });
-      else if (out?.ok && present) results.push({ path: snap.path, outcome: 'failed', detail: 'the move reported success but the path is still there' });
-      else results.push({ path: snap.path, outcome: 'failed', detail: out?.error ?? 'no answer for this path' });
-    }
-  }
+  // The tool's word is not enough: the one door to the trash reads the disk afterwards, stops
+  // the drive when something vanished without a record and tells the person (`trash-guard.ts`).
+  if (ready.length > 0 && !stopped?.()) results.push(...await moveToTrashChecked(ready, deps, ctx.platform));
   return { results, changed };
 }
 
@@ -280,8 +277,8 @@ export async function requestPathDelete(
   }
   if (refused.length === 0) {
     // The trash itself must be able to take them: on Windows the shell would delete for good
-    // what the Recycle Bin cannot hold.
-    const asked = await deps.preflight(snapshots.map(toTrashItem));
+    // what the Recycle Bin cannot hold, and everything on a drive where the account has no bin.
+    const asked = await trashPreflightChecked(snapshots.map(toTrashItem), deps.preflight, ctx.platform);
     for (const a of asked) if (!a.ok) refused.push({ path: a.path, reason: a.error ?? 'the trash cannot take it' });
   }
   if (refused.length > 0) return { status: 'refused', refused };

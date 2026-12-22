@@ -23,13 +23,21 @@ export type WorkdayStep = {
 export type AdviserEntry = { kind: 'rule' | 'leftover' | 'idea' | 'note'; decision: string; label: string; reason: string };
 export type AdviserResult = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number };
+  /**
+   * `lost`: leftovers that vanished without a record in the Recycle Bin. `noBin`: leftovers not
+   * moved because the Recycle Bin of their drive cannot be relied on. Absent in an older run.
+   */
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number };
   ideas: { dropped: number; kept: number };
   /** Absent in a run stored before the adviser looked at vault duplicates. */
   notes?: { applied: number; dropped: number; asked: number };
   asked: number;
   waitingRules: number;
   entries: AdviserEntry[];
+  /** The leftovers that vanished without a record in the Recycle Bin, with their real paths. */
+  lostEntries?: { path: string; name: string }[];
+  /** The drives whose Recycle Bin cannot be relied on, as the person names them. */
+  noBinDrives?: string[];
 };
 
 export type UnsavedProject = {
@@ -313,6 +321,25 @@ export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
 /** The decisions behind the summary, to unfold: none for a run that has none stored. */
 export function adviserEntries(step: WorkdayStep): AdviserEntry[] {
   return step.result?.adviser?.entries ?? [];
+}
+
+/**
+ * What went wrong with the Recycle Bin in the adviser's step, or null when nothing did. It is
+ * never folded away with the decisions: `lost` counts leftovers that are gone without a record
+ * in the bin (their paths in `lostPaths`), `noBin` the ones that stayed because the bin of
+ * their drive cannot be relied on (`drives` names those drives, empty when none was stored).
+ */
+export type AdviserBinTrouble = { lost: number; lostPaths: string[]; noBin: number; drives: string };
+
+export function adviserBinTrouble(step: WorkdayStep): AdviserBinTrouble | null {
+  const r = step.result?.adviser;
+  if (!r) return null;
+  const lostPaths = (r.lostEntries ?? []).map((e) => e.path).filter((p) => typeof p === 'string' && p.length > 0);
+  // The count and the list are stored apart: the larger one is what the person must hear of.
+  const lost = Math.max(r.leftovers.lost ?? 0, lostPaths.length);
+  const noBin = r.leftovers.noBin ?? 0;
+  if (lost === 0 && noBin === 0) return null;
+  return { lost, lostPaths, noBin, drives: (r.noBinDrives ?? []).filter((d) => d.length > 0).join(', ') };
 }
 
 /** Translation keys of the step names and states (the end-of-day box and the morning briefing). */
