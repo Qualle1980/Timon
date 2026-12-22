@@ -187,6 +187,8 @@ import {
 import { readerFollowsBottom, scrollOnBlockResize } from '@/lib/chat-scroll-anchor';
 import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
 import { composerModelAlias } from '@/lib/composer-model-alias';
+import { answeredModel } from '@/lib/model-version';
+import { isSilentPayload, visibleStreamText } from '@/lib/silent-answer';
 import { TopBar } from '@/components/topbar';
 import { estConflitMicro, interdireVisualiseur, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
@@ -2007,7 +2009,8 @@ export function ChatClient({
      arrives — that one is authoritative and enters `messages`. An
      un-flushed buffer would show the same text twice, which is worse than
      no streaming at all. */
-  const [streamText, setStreamText] = useState('');
+  const [rawStreamText, setStreamText] = useState('');
+  const streamText = visibleStreamText(rawStreamText);
   const streamPresentation = useMemo(() => {
     let motionQuery: MediaQueryList | undefined;
     return createStreamPresentation(setStreamText, {
@@ -2596,6 +2599,7 @@ export function ChatClient({
         });
         return;
       }
+      setLiveStats((s) => (s.model === null || s.model === model ? s : { ...s, model: null }));
       toast.success(i18n('chatPage.modelLabel', { model }), {
         description: switchEffectLabel(j?.status as ModelSwitchStatus, j?.reason),
       });
@@ -4143,9 +4147,9 @@ export function ChatClient({
       // away. History replay plays back these events in order, so the
       // last switch wins — consistent with model_override in the DB.
       setMissionModel(p.model);
-      if (p.status === 'applied') {
-        setLiveStats((s) => (s.model === p.model ? s : { ...s, model: p.model! }));
-      }
+      // Whatever answered before the switch no longer names the selection (the chip reads this).
+      const observed = p.status === 'applied' ? model : null;
+      setLiveStats((s) => (s.model === observed ? s : { ...s, model: observed }));
       return;
     }
     // Backend switch mid-mission (POST /api/missions/:id/backend). Same
@@ -4822,6 +4826,14 @@ export function ChatClient({
       const recovered = lineOnOutput(retryLineRef.current?.line ?? null);
       if (recovered) showRetryLine(recovered, meta.timestamp);
       const blocks = payload.message?.content || [];
+      // The model that really answered (sub-agent events left above): the composer names its version.
+      const answered: unknown = payload.message?.model;
+      if (typeof answered === 'string') {
+        setLiveStats((s) => {
+          const model = answeredModel(s.model, answered);
+          return model === s.model ? s : { ...s, model };
+        });
+      }
       // Markdown sources: the bubble converts them when it is drawn.
       const textBlocks: string[] = [];
       const newTools: ToolUse[] = [];
@@ -4829,8 +4841,9 @@ export function ChatClient({
       let lastTool: string | null = null;
       let hasText = false;
       let hasSubagentCall = false;
+      const silent = isSilentPayload(payload);
       for (const b of blocks) {
-        if (b.type === 'text' && b.text) {
+        if (b.type === 'text' && b.text && !silent) {
           // Whitespace alone converted to nothing: it must not open a step.
           if (b.text.trim()) textBlocks.push(b.text);
           hasText = true;

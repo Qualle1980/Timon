@@ -21,6 +21,8 @@ export type MissionHelper = {
   readonly step: string | null;
   /** Total tokens when the stream reported them; null when unknown. */
   readonly tokens: number | null;
+  /** The model that answered the helper first (not the one ordered); null until it answered. */
+  readonly model: string | null;
 };
 
 export const GENERAL_HELPER_NOTICE_SETTING = 'TIMON_GENERAL_HELPER_NOTICE_MS';
@@ -36,7 +38,12 @@ export function generalHelperNoticeMs(): number {
 type HelperKind = 'bg' | 'fg';
 
 /** `task_type` as the CLI names it (`local_agent`, `local_bash`); null when the stream did not say. */
-type HelperEntry = MissionHelper & { readonly kind: HelperKind; readonly task_type: string | null };
+type HelperEntry = MissionHelper & {
+  readonly kind: HelperKind;
+  readonly task_type: string | null;
+  /** The `Agent` call that started it: the helper's own messages name it as their parent. */
+  readonly tool_use_id: string | null;
+};
 
 /** Missions whose helpers stay in memory, least recently touched evicted first. */
 export const HELPERS_CACHE_MAX = 500;
@@ -82,7 +89,7 @@ function touch(missionId: string): Map<string, HelperEntry> {
 }
 
 function publicOf(entry: HelperEntry): MissionHelper {
-  const { kind: _kind, task_type: _taskType, ...rest } = entry;
+  const { kind: _kind, task_type: _taskType, tool_use_id: _toolUseId, ...rest } = entry;
   return rest;
 }
 
@@ -98,6 +105,8 @@ function upsert(missionId: string, entry: HelperEntry): void {
       description: entry.description || prev.description,
       subagent_type: entry.subagent_type || prev.subagent_type,
       task_type: entry.task_type ?? prev.task_type,
+      tool_use_id: entry.tool_use_id ?? prev.tool_use_id,
+      model: prev.model ?? entry.model,
     });
   } else {
     map.set(entry.task_id, entry);
@@ -114,12 +123,13 @@ function removeHelper(missionId: string, taskId: string): void {
 
 function isDoneStatus(status: unknown): boolean {
   const s = typeof status === 'string' ? status.toLowerCase() : '';
-  return s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'canceled' || s === 'error';
+  return s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'canceled' || s === 'error' || s === 'killed' || s === 'stopped';
 }
 
 /** Replace every background helper with the list from `background_tasks_changed`. */
 function replaceBackground(missionId: string, tasks: unknown, now: number): void {
   const map = touch(missionId);
+  const before = new Map(map);
   for (const [id, entry] of [...map.entries()]) {
     if (entry.kind === 'bg') map.delete(id);
   }
@@ -133,15 +143,18 @@ function replaceBackground(missionId: string, tasks: unknown, now: number): void
     const taskId = str(t.task_id);
     if (!taskId) continue;
     const started = finite(t.start_time) ?? now;
+    const known = before.get(taskId);
     upsert(missionId, {
       kind: 'bg',
       task_type: str(t.task_type),
+      tool_use_id: known?.tool_use_id ?? null,
+      model: known?.model ?? null,
       task_id: taskId,
       subagent_type: str(t.subagent_type) ?? 'agent',
       description: shorten(str(t.description)) ?? '',
       started_at: started,
-      step: null,
-      tokens: null,
+      step: known?.step ?? null,
+      tokens: known?.tokens ?? null,
     });
   }
   if ((byMission.get(missionId)?.size ?? 0) === 0) byMission.delete(missionId);
@@ -159,6 +172,8 @@ function noteSystem(missionId: string, payload: Json, now: number): void {
     upsert(missionId, {
       kind: payload.is_backgrounded === false ? 'fg' : 'bg',
       task_type: str(payload.task_type),
+      tool_use_id: str(payload.tool_use_id),
+      model: null,
       task_id: taskId,
       subagent_type: str(payload.subagent_type) ?? 'agent',
       description: shorten(str(payload.description)) ?? '',
@@ -186,6 +201,8 @@ function noteSystem(missionId: string, payload: Json, now: number): void {
       upsert(missionId, {
         kind: 'bg',
         task_type: str(payload.task_type),
+        tool_use_id: str(payload.tool_use_id),
+        model: null,
         task_id: taskId,
         subagent_type: str(payload.subagent_type) ?? 'agent',
         description: shorten(str(payload.description)) ?? '',
@@ -249,6 +266,19 @@ function toolResultIds(payload: Json): string[] {
   return ids;
 }
 
+/** A helper's own message names the model that answers it; the first one stays. */
+function noteAnswerModel(missionId: string, payload: Json): void {
+  const parent = str(payload.parent_tool_use_id);
+  if (!parent) return;
+  const model = str(record(payload.message)?.model);
+  // `<synthetic>` marks a message the CLI wrote itself.
+  if (!model || model.startsWith('<')) return;
+  const map = byMission.get(missionId);
+  for (const [id, entry] of map ?? []) {
+    if (entry.model === null && (entry.tool_use_id === parent || id === parent)) map!.set(id, { ...entry, model });
+  }
+}
+
 /**
  * Feeds one stored stream event (`processEvent`, after `insertEvent`).
  * `now` is injectable for tests.
@@ -263,10 +293,13 @@ export function noteHelperEvent(missionId: string, type: string, payload: unknow
   }
 
   if (type === 'assistant') {
+    noteAnswerModel(missionId, p);
     for (const use of agentUses(p)) {
       upsert(missionId, {
         kind: 'fg',
         task_type: null,
+        tool_use_id: use.id,
+        model: null,
         task_id: use.id,
         subagent_type: use.subagent_type,
         description: use.description,

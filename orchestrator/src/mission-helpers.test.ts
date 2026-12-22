@@ -48,6 +48,7 @@ test('task_started → progress → complete', () => {
     started_at: T0,
     step: null,
     tokens: null,
+    model: null,
   }]);
 
   emit('system', {
@@ -64,6 +65,7 @@ test('task_started → progress → complete', () => {
     started_at: T0,
     step: 'Opening the page',
     tokens: 1200,
+    model: null,
   }]);
 
   emit('system', {
@@ -283,4 +285,41 @@ test('helpersDueForNotice: only background helpers, never a foreground one or a 
     { task_id: 'back', task_type: 'local_agent', subagent_type: 'bauer', description: 'Build', start_time: T0 },
   ] }, T0 + 1);
   assert.deepEqual(helpersDueForNotice(MID, T0 + limit, limit).map((h) => h.task_id), ['back']);
+});
+
+test('a helper carries the model that really answered it: the first answer, kept from then on', () => {
+  emit('assistant', { message: { model: 'claude-opus-5-6', content: [{ type: 'tool_use', name: 'Agent', id: 'toolu_b', input: { description: 'Build' } }] } });
+  emit('system', { subtype: 'task_started', task_id: 'a1', tool_use_id: 'toolu_b', task_type: 'local_agent', subagent_type: 'bauer', description: 'Build', is_backgrounded: true }, T0 + 1);
+  const model = (): string | null | undefined => missionHelpers(MID).find((h) => h.task_id === 'a1')?.model;
+  assert.equal(model(), null, 'nothing answered yet: the main turn that started it is no helper answer');
+  const answer = (name: string): void => emit('assistant', { parent_tool_use_id: 'toolu_b', message: { model: name, content: [] } }, T0 + 2);
+  answer('<synthetic>');
+  assert.equal(model(), null, 'a message the CLI made up names no model');
+  answer('claude-sonnet-5-6');
+  assert.equal(model(), 'claude-sonnet-5-6');
+  answer('claude-haiku-5-5');
+  assert.equal(model(), 'claude-sonnet-5-6', 'a later model does not overwrite');
+  // The CLI's full list replaces the background rows and names no tool_use id: nothing is lost by it.
+  emit('system', { subtype: 'background_tasks_changed', tasks: [{ task_id: 'a1', task_type: 'local_agent', subagent_type: 'bauer', description: 'Build', start_time: T0 + 1 }] }, T0 + 3);
+  assert.equal(model(), 'claude-sonnet-5-6');
+  assert.equal(missionHelperFields(MID, true).helpers.find((h) => h.task_id === 'a1')?.model, 'claude-sonnet-5-6');
+});
+
+test('the model also reaches a helper the list announced first', () => {
+  emit('system', { subtype: 'background_tasks_changed', tasks: [{ task_id: 'a2', task_type: 'local_agent', subagent_type: 'leser', description: 'Read', start_time: T0 }] });
+  emit('system', { subtype: 'task_started', task_id: 'a2', tool_use_id: 'toolu_c', task_type: 'local_agent', subagent_type: 'leser', description: 'Read', is_backgrounded: true }, T0 + 1);
+  emit('assistant', { parent_tool_use_id: 'toolu_c', message: { model: 'claude-haiku-5-5', content: [] } }, T0 + 2);
+  assert.equal(missionHelpers(MID)[0]?.model, 'claude-haiku-5-5');
+});
+
+test('a helper that was killed or stopped is over: no row, no overrun notice', () => {
+  clearMissionHelpers(MID);
+  for (const id of ['k1', 's1']) {
+    emit('system', { subtype: 'task_started', task_id: id, task_type: 'local_agent', subagent_type: 'bauer', description: 'Build', is_backgrounded: true });
+  }
+  assert.equal(missionHelpers(MID).length, 2);
+  emit('system', { subtype: 'task_updated', task_id: 'k1', patch: { status: 'killed' } }, T0 + 1);
+  emit('system', { subtype: 'task_notification', task_id: 's1', status: 'stopped' }, T0 + 2);
+  assert.deepEqual(missionHelpers(MID), []);
+  assert.deepEqual(helpersDueForNotice(MID, 1, T0 + 3_600_000), []);
 });

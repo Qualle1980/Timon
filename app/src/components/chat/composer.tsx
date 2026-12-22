@@ -54,6 +54,7 @@ import type { GptLiveState } from '@/lib/gpt-live/use-gpt-live';
 import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
 import { LlmMenu, type SwitchContextChoice } from '@/components/chat/llm-menu';
+import { chipModelName } from '@/lib/model-version';
 import { ChatAppearanceButton, useChatAppearance } from './chat-appearance-menu';
 import { SetupComposer } from './setup-composer';
 import { PendingImageStack } from './pending-image-stack';
@@ -1194,6 +1195,8 @@ function ComposerSettingsPills({
   const appearance = useChatAppearance();
   const [effortBusy, setEffortBusy] = useState(false);
   const modelShort = effModel.replace(/^claude-/, '').replace(/-\d{8}$/, '');
+  // Once the runtime has said which version is behind `opus`, the chip says it too.
+  const shownModel = chipModelName(liveStats.model, modelShort);
 
   // The current pair may not be cataloged (versioned slug, custom
   // provider with no list): we then display `backend · model` rather than
@@ -1206,10 +1209,10 @@ function ComposerSettingsPills({
   // account the catalogue no longer lists reads as unavailable, not as its id.
   const effEntry = catalog.backends.find((b) => b.id === effBackend);
   const llmLabel = !catalogued && effBackend
-    ? `${isAccountInstance(effBackend) ? backendLabel(catalog, effBackend) : effBackend} · ${modelShort}`
+    ? `${isAccountInstance(effBackend) ? backendLabel(catalog, effBackend) : effBackend} · ${shownModel}`
     : effEntry?.account
-      ? `${modelShort} · ${effEntry.account.name}`
-      : modelShort;
+      ? `${shownModel} · ${effEntry.account.name}`
+      : shownModel;
   const hasOverride =
     !!pendingBackendOverride
     || (!!pendingModelOverride && pendingModelOverride !== agent.model);
@@ -1238,6 +1241,7 @@ function ComposerSettingsPills({
         <LlmMenu
           backend={effBackend}
           model={effModel}
+          reportedModel={liveStats.model}
           reasoningEffort={reasoningEffort ?? null}
           onReasoningEffort={setEffort}
           onPick={applyLlm}

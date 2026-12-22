@@ -69,6 +69,20 @@ test('the General\'s appended prompt stays under 15 000 characters and keeps eve
   assert.equal(prompt.includes('timon.submit(object)'), false, 'ui_render detail is on demand');
 });
 
+test('the General is told how to end a turn without a message; nobody else, and not when switched off', () => {
+  assert.match(promptOf(GENERAL), /`NO_UPDATE`/);
+  assert.doesNotMatch(promptOf(WORKER), /NO_UPDATE/);
+  assert.doesNotMatch(promptOf(PILOT), /NO_UPDATE/);
+  process.env.TIMON_GENERAL_SILENT_TURNS = '0';
+  invalidateSettingsCache();
+  try {
+    assert.doesNotMatch(promptOf(GENERAL), /NO_UPDATE/);
+  } finally {
+    delete process.env.TIMON_GENERAL_SILENT_TURNS;
+    invalidateSettingsCache();
+  }
+});
+
 test('a worker and another orchestrator keep the whole preamble', () => {
   const worker = promptOf(WORKER);
   for (const detail of ['timon-browser', 'chat_show_media', 'terminal_propose', 'NEVER start a process that does not end']) {

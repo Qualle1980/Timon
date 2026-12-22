@@ -41,6 +41,8 @@ export type ModelPickerContextValue = {
   target: CatalogTarget | null;
   /** The surface's own settings, rendered under the list (the composer's thinking and context). */
   footer?: ReactNode;
+  /** Names the selected row instead of the catalogue's label. */
+  valueLabel?: string;
   /** No pick possible; favourites stay usable — they are the account's, not the form's. */
   disabled: boolean;
   /** Focus the search on mount: in a popover, on request in a panel — never on a touch screen, where it would open the soft keyboard. */

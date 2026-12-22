@@ -939,6 +939,10 @@
       "label": "Unattended launches on Windows",
       "description": "warn: unattended missions on Windows may start without a fence and carry the UNFENCED label. block: unattended launches wait until a Windows fence is ready (E1). When unset, a readiness binding (even stale) selects block; without one, warn. Has no effect on Linux or macOS."
     },
+    "TIMON_GENERAL_SILENT_TURNS": {
+      "label": "The General may end a turn without a message",
+      "description": "On by default. When a helper or worker finished and there is nothing for you to know or decide, the General answers with the single word NO_UPDATE. That answer is kept in the history but draws no message, plays no sound and is not read aloud. Off, every answer is shown as written."
+    },
     "TIMON_GENERAL_HELPER_NOTICE_MS": {
       "label": "Long General helper before a notice",
       "description": "20 min by default, 0 turns it off. When a background helper of the General (Claude Code) has been running this long, Timon delivers one short notice to the General's conversation with the helper's name or type and how many minutes it has been running. The helper is not stopped; each helper is named at most once.",

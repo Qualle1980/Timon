@@ -7,6 +7,7 @@
 import { formatTokens } from '@/lib/agent-injections';
 import { t } from '@/lib/i18n';
 import { shortModelName } from '@/lib/kanban-card';
+import { modelVersionName } from '@/lib/model-version';
 import { ALL_FILTER, isProjectlessAgent } from '@/lib/kanban-filters';
 
 /** States of a helper started outside Timon. The raw code stays the wire value. */
@@ -29,6 +30,8 @@ export type WorkerJobHelper = {
   started_at: number;
   step?: string | null;
   tokens?: number | null;
+  /** The model that answered the helper; null or absent until it did. */
+  model?: string | null;
 };
 
 /**
@@ -109,6 +112,8 @@ export type WorkerJobHelperCard = {
   startedAt: number;
   step: string | null;
   tokens: number | null;
+  /** With its version (`Sonnet 5.6`) where the slug names one; null while unknown. */
+  model: string | null;
 };
 
 export type WorkerJobCard = {
@@ -218,6 +223,7 @@ export function workerJobHelpers(m: WorkerJobMission): WorkerJobHelperCard[] {
       startedAt,
       step: typeof h.step === 'string' && h.step.trim() ? h.step.trim() : null,
       tokens: finiteNumber(h.tokens ?? null),
+      model: h.model ? modelVersionName(h.model) ?? shortModelName(h.model) : null,
     });
   }
   return rows.sort((a, b) => a.startedAt - b.startedAt || a.taskId.localeCompare(b.taskId));

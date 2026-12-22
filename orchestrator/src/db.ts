@@ -4639,6 +4639,15 @@ const latestTurnEdgeStmt = db.prepare(
     WHERE mission_id = ? AND type IN ('result', 'user', 'turn_retry_abandoned')
     ORDER BY id DESC LIMIT 1`,
 );
+/** Inputs Timon writes by itself when work comes back: only a turn they started may end quietly. */
+const RETURN_INPUT_KINDS = new Set(['wake', 'mission_return', 'task_return']);
+// The main chain's latest inputs, answers and turn ends. A corrupt row stays in: it reads as waiting.
+const quietTurnRowsStmt = db.prepare(
+  `SELECT type, payload FROM events
+    WHERE mission_id = ? AND type IN ('user', 'assistant', 'result')
+      AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.parent_tool_use_id') END IS NULL
+    ORDER BY id DESC LIMIT 400`,
+);
 // Last assistant events of a mission, newest first. Bounded on purpose: the
 // final report is within the last few turns, and an unbounded scan would read
 // every assistant payload of a long mission.
@@ -8752,6 +8761,43 @@ export const dbApi = {
           AND routine_id IS NULL AND workflow_run_id IS NULL AND COALESCE(source_channel, '') <> 'wake' AND id > ?
         ORDER BY id LIMIT ?`,
     ).all(agent, afterId, limit) as Array<{ id: string }>).map((r) => r.id);
+  },
+  /** Whether the latest words of the mission's main chain were the General's quiet ending (`silent-answer.ts`). */
+  lastAnswerSilent(missionId: string): boolean {
+    const rows = lastAssistantEventsStmt.all(missionId, 20) as Array<{ payload: string }>;
+    for (const row of rows) {
+      const p = JSON.parse(row.payload) as { parent_tool_use_id?: unknown; timon_silent?: unknown; message?: { content?: unknown } };
+      const content = p.message?.content;
+      if (p.parent_tool_use_id || !Array.isArray(content) || !content.some((b) => (b as { type?: unknown })?.type === 'text')) continue;
+      return p.timon_silent === true;
+    }
+    return false;
+  },
+  /**
+   * Whether the person (or anyone who is not Timon's own return of work) still waits for shown words:
+   * they wrote in the running turn, or earlier with no shown answer since. Unknown reads as waiting.
+   */
+  personAwaitsAnswer(missionId: string): boolean {
+    const rows = quietTurnRowsStmt.all(missionId) as Array<{ type: string; payload: string }>;
+    let earlierTurn = false;
+    for (const row of rows) {
+      let p: { uuid?: unknown; isSynthetic?: unknown; timon_silent?: unknown; origin?: { kind?: unknown } | null; message?: { content?: unknown } };
+      try { p = JSON.parse(row.payload); } catch { return true; }
+      const content = p.message?.content;
+      const blocks = Array.isArray(content) ? content as Array<{ type?: unknown; text?: unknown }> : [];
+      if (row.type === 'result') { earlierTurn = true; continue; }
+      if (row.type === 'assistant') {
+        const shown = p.timon_silent !== true && blocks.some((b) => b?.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '');
+        if (shown && earlierTurn) return false;
+        continue;
+      }
+      // The CLI's own rows (a helper's notification, a replay) and tool results are no input.
+      if (p.uuid !== undefined || p.isSynthetic === true) continue;
+      if (blocks.some((b) => b?.type === 'tool_result')) continue;
+      const kind = p.origin?.kind;
+      if (typeof kind !== 'string' || !RETURN_INPUT_KINDS.has(kind)) return true;
+    }
+    return true;
   },
   /** Raw assistant rows of a mission that call a Timon tool (`mcp__timon__*`), oldest first. */
   listTimonToolCallPayloads(missionId: string): string[] {

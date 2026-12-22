@@ -97,6 +97,8 @@ export type ModelPickerProps = {
   footer?: ReactNode;
   /** No pick possible (rows, inherit, typed slug); stars stay usable — they are the account's, not the form's. */
   disabled?: boolean;
+  /** Names the selected row instead of the catalogue's label (the version that really answered). */
+  valueLabel?: string;
 };
 
 type CoreProps = Omit<ModelPickerProps, 'target'> & {
@@ -119,6 +121,7 @@ function PickerCore({
   targeted,
   footer,
   disabled,
+  valueLabel,
   autoFocusSearch,
   className,
 }: CoreProps): React.ReactElement {
@@ -288,7 +291,7 @@ function PickerCore({
             <PickerRowView
               key={row.key}
               id={rowDomId(baseId, row.key)}
-              label={row.label}
+              label={row.selected && valueLabel ? valueLabel : row.label}
               account={row.account}
               detail={row.pending ? row.vendor : row.vendor ? `${row.vendor} · ${row.slug}` : row.slug}
               title={row.hint}
@@ -526,6 +529,7 @@ export function ProductModelPicker(): React.ReactElement | null {
       targeted={!!host.target}
       footer={host.footer}
       disabled={host.disabled}
+      valueLabel={host.valueLabel}
       autoFocusSearch={host.autoFocusSearch}
       className={host.className}
     />
@@ -569,6 +573,7 @@ function hostValue(
     // An empty target reads the inventory: it is no mission to speak of.
     target: catalogTargetQuery(props.target) ? props.target ?? null : null,
     footer: props.footer,
+    valueLabel: props.valueLabel,
     disabled,
     onChange: (pick) => {
       const ok = acceptsPick(catalog, pick, {

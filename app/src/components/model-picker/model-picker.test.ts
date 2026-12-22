@@ -180,6 +180,13 @@ test('opens on the value\'s provider; the selected row is marked; a pick hands t
   });
 });
 
+test('the selected row can be named by the version that answered; the other rows keep their label', async () => {
+  await withPanel(daemon(), { value: { backend: 'claude', model: 'opus' }, valueLabel: 'Opus 5.6' }, async (m) => {
+    assert.equal(m.row('Opus 5.6')?.getAttribute('aria-pressed'), 'true');
+    assert.ok(m.row('Haiku'));
+  });
+});
+
 test('a model added this week carries its badge; a provider\'s limits and own permissions head its list', async () => {
   await withPanel(daemon(), { value: { backend: 'codex', model: 'gpt-5.5' } }, async (m) => {
     assert.ok(m.row('GPT-5.5')?.textContent?.includes('New'));
