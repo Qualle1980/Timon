@@ -6,7 +6,7 @@
 import { dbApi } from './db.js';
 import type { BriefingSection, BriefingStructuredItem } from './daily-briefing.js';
 import { PAUSE_WORDS } from './evening-todos.js';
-import { finishSince, type FinishEntry, type NotSecuredWhy } from './workday-finish-log.js';
+import { finishSince, saidBefore, type FinishEntry, type NotSecuredWhy } from './workday-finish-log.js';
 import { seatOwner } from './jobs-briefing.js';
 import { latestWorkdayRun } from './workday-end-store.js';
 import type { WorkdayRun } from './workday-end-types.js';
@@ -205,8 +205,14 @@ function waiting(since: number, who: Audience): Part & { reports: Line[] } {
     text: `${what}: ${label}`,
     structured: { type: 'night_waiting', what, label: label.slice(0, 160), ...(project && project !== label ? { project } : {}) },
   });
-  const notSecured = latest(since).filter((e) => e.kind === 'not_secured').map((e): Line => {
-    const why = (e.before as { why?: NotSecuredWhy } | null)?.why;
+  const whyOf = (e: FinishEntry): NotSecuredWhy | undefined => (e.before as { why?: NotSecuredWhy } | null)?.why;
+  // A lasting state is said once, not every morning; a copy that failed is said each time.
+  const lasting = (e: FinishEntry): boolean => {
+    const why = whyOf(e);
+    return (why === 'no_git' || why === 'paused') && saidBefore(e.label, why, since);
+  };
+  const notSecured = latest(since).filter((e) => e.kind === 'not_secured' && !lasting(e)).map((e): Line => {
+    const why = whyOf(e);
     return {
       text: `not_secured: ${e.label} (${e.reason})`,
       structured: { type: 'night_waiting', what: 'not_secured', label: e.label, ...(why ? { why } : {}), ...omittedOf(e) },

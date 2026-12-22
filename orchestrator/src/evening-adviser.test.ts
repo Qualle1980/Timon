@@ -829,6 +829,7 @@ test('a paused item, and everything of its project, is never offered', async () 
 test('the first two runs that would close something only say so; the third one closes', async () => {
   db.exec('DELETE FROM project_todo; DELETE FROM workday_finish_log');
   dbApi.setSetting('evening.todo_close_reports', '0');
+  dbApi.setSetting('evening.todo_close_reported_at', '0');
   const mine = dbApi.insertProjectTodo({ project: 'owned-app', text: 'Export the invoices', ownerUserId: 'owner' });
   db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
   repoProject('owned-app', ['feat: export the invoices']);
@@ -848,6 +849,11 @@ test('the first two runs that would close something only say so; the third one c
   }
   const line = topSections([], 0).find((x) => x.key === 'night_waiting')!.structuredItems!.find((i) => i.type === 'night_waiting' && i.what === 'would_close');
   assert.ok(line && line.type === 'night_waiting' && line.label === 'Export the invoices' && /invoices/.test(line.because ?? ''), JSON.stringify(line));
+  // A second run of the same evening, also past midnight: nobody has read the report yet.
+  clock += 3 * 3_600_000;
+  await evening(close);
+  assert.equal(statusNow(), 'open');
+  assert.equal(dbApi.getAllSettings()['evening.todo_close_reports'], '2');
   clock += DAY;
   const third = await evening(close);
   assert.equal(statusNow(), 'done');

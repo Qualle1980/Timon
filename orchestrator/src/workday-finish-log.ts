@@ -55,6 +55,12 @@ export function securedSince(since: number): Set<string> {
   return out;
 }
 
+/** Whether the entry just before `since` about this project already said the same `why`. */
+export function saidBefore(label: string, why: NotSecuredWhy, since: number): boolean {
+  const last = finishSince(0).filter((e) => e.at < since && e.label === label && (e.kind === 'secured' || e.kind === 'not_secured')).at(-1);
+  return last?.kind === 'not_secured' && (last.before as { why?: NotSecuredWhy } | null)?.why === why;
+}
+
 export function finishSince(since: number): FinishEntry[] {
   return (select.all(since) as (Omit<FinishEntry, 'before'> & { before_json: string | null })[])
     .map(({ before_json, ...e }) => ({ ...e, before: before_json ? JSON.parse(before_json) as unknown : null }));

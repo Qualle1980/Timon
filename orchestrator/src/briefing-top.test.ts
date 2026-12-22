@@ -109,3 +109,16 @@ test('"waiting" is cut after ten lines and still counts all', () => {
   const wait = topSections([], 0).find((s) => s.key === 'night_waiting')!;
   assert.deepEqual([wait.count >= 12, wait.structuredItems!.length], [true, 10]);
 });
+
+test('a lasting reason for no copy is said once; a failed copy and a changed reason are said again', () => {
+  const night = (at: number, label: string, why: string): void => logFinish({ at, kind: 'not_secured', subject: label, label, project: label, reason: why, before: { why } });
+  const names = (since: number): string[] => (topSections([], since).find((s) => s.key === 'night_waiting')?.structuredItems ?? [])
+    .flatMap((i) => (i.type === 'night_waiting' && i.what === 'not_secured' ? [i.label] : []));
+  for (const label of ['plain', 'film']) night(10, label, 'no_git');
+  night(10, 'broken', 'failed');
+  assert.deepEqual(names(5), ['plain', 'film', 'broken']);
+  night(20, 'plain', 'no_git');
+  night(20, 'film', 'paused');
+  night(20, 'broken', 'failed');
+  assert.deepEqual(names(15), ['film', 'broken']);
+});

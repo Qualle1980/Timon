@@ -104,16 +104,25 @@ export function closeTodo(todo: ProjectTodoRow, commit: Commit, now: number): vo
 /** The runs that only report what they would close, before the evening closes by itself. */
 export const REPORT_ONLY_RUNS = 2;
 const REPORTS_KEY = 'evening.todo_close_reports';
+const REPORTED_AT_KEY = 'evening.todo_close_reported_at';
+/** Runs closer together than this are the same evening, also across midnight. */
+const SAME_EVENING_MS = 12 * 3_600_000;
 
 const reportsSoFar = (): number => Number(dbApi.getAllSettings()[REPORTS_KEY] ?? 0) || 0;
 
-export function reportOnly(): boolean {
-  return reportsSoFar() < REPORT_ONLY_RUNS;
+const reportedThisEvening = (now: number): boolean =>
+  now - (Number(dbApi.getAllSettings()[REPORTED_AT_KEY] ?? 0) || 0) < SAME_EVENING_MS;
+
+/** Also true for a later run of an evening that reported: the person has not seen that report yet. */
+export function reportOnly(now: number): boolean {
+  return reportsSoFar() < REPORT_ONLY_RUNS || reportedThisEvening(now);
 }
 
-/** One run that reported something counts, however many items it named. */
-export function countReportRun(): void {
+/** One evening that reported something counts once, however many runs and items it had. */
+export function countReportRun(now: number): void {
+  if (reportedThisEvening(now)) return;
   dbApi.setSetting(REPORTS_KEY, String(reportsSoFar() + 1));
+  dbApi.setSetting(REPORTED_AT_KEY, String(now));
 }
 
 /** What a run in the reporting phase would have closed: written down, nothing changed. */

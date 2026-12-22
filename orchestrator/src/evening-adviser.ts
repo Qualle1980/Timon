@@ -1149,12 +1149,12 @@ function todoQuestion(batch: TodoBatch): string {
 }
 
 async function reviewTodos(ctx: RunCtx): Promise<void> {
-  const only = reportOnly();
+  const only = reportOnly(ctx.deps.now());
   try {
     await reviewTodoBatches(ctx, only);
   } finally {
     // One count per run, also when a later batch failed: this one has reported.
-    if (only && ctx.result.todos.wouldClose > 0) countReportRun();
+    if (only && ctx.result.todos.wouldClose > 0) countReportRun(ctx.deps.now());
   }
 }
 
