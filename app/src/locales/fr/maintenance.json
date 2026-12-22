@@ -62,6 +62,7 @@
       "duration": "Durée {minutes} min {seconds} s",
       "count": "{done} sur {total}",
       "steps": {
+        "finish": "Terminer ce qui reste",
         "missions": "Missions",
         "judge": "Évaluation",
         "cleanup": "Nettoyage",
@@ -84,6 +85,9 @@
         "timeout": "Délai dépassé"
       },
       "reasons": {
+        "adviserBuilt": "{items, plural, one {# point ouvert fermé} other {# points ouverts fermés}} : le travail est déjà intégré",
+        "finishClosed": "{items, plural, one {# ancien élément} other {# anciens éléments}} de projets supprimés ou de test fermés",
+        "finishNothing": "Rien d’ancien à fermer",
         "adviserParked": "{parked, plural, one {# reste mis de côté} other {# restes mis de côté}} dans Aufgehoben, sans réponse depuis trois jours",
         "judgeOff": "L’évaluation par le modèle est désactivée",
         "nothingToJudge": "Rien à évaluer : aucune tâche, aucun lancement ni aucune règle n’attendait",
@@ -163,6 +167,7 @@
       },
       "adviser": {
         "summary": {
+          "built": "{count, plural, one {# point réalisé fermé} other {# points réalisés fermés}}",
           "parked": "{count, plural, one {# reste mis de côté} other {# restes mis de côté}}",
           "adopted": "{count, plural, one {# règle adoptée} other {# règles adoptées}}",
           "dropped": "{count, plural, one {# écartée} other {# écartées}}",
@@ -182,12 +187,14 @@
         "noBin": "Sur {drives}, aucune corbeille ne fonctionne : {count, plural, one {# reste n’a pas été déplacé} other {# restes n’ont pas été déplacés}}.",
         "someDrive": "un lecteur",
         "kind": {
+          "todo": "Point ouvert",
           "rule": "Règle",
           "leftover": "Reste",
           "idea": "Idée",
           "note": "Note du coffre"
         },
         "decision": {
+          "close": "Fermé, déjà réalisé",
           "adopt": "Adoptée",
           "apply": "Appliqué",
           "drop": "Écartée",

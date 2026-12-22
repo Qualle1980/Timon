@@ -5,12 +5,12 @@
  */
 
 /**
- * `unsaved`, `news`, `memory`, `dream` and `adviser` come after the steps that tidy up and before the backup: if time runs out,
+ * `unsaved`, `finish`, `news`, `memory`, `dream` and `adviser` come after the steps that tidy up and before the backup: if time runs out,
  * only they are cut. `adviser` follows `dream`, so that it sees the proposals the two thinking steps just made.
  * `backup-check` follows the backup and has its own reserved time.
  */
 export const WORKDAY_END_STEPS = [
-  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'news', 'memory', 'dream', 'adviser', 'backup',
+  'missions', 'judge', 'cleanup', 'cli-update', 'note-links', 'unsaved', 'finish', 'news', 'memory', 'dream', 'adviser', 'backup',
   'backup-check',
 ] as const;
 export type WorkdayStepId = (typeof WORKDAY_END_STEPS)[number];
@@ -80,7 +80,7 @@ export const NEWS_PROPOSALS_MAX = 5;
 
 /** What the evening adviser decided: counts per kind and the decisions with their reasons (`evening-adviser.ts`). */
 export type AdviserStepEntry = {
-  kind: 'rule' | 'leftover' | 'idea' | 'note';
+  kind: 'rule' | 'leftover' | 'idea' | 'note' | 'todo';
   decision: string;
   label: string;
   reason: string;
@@ -100,6 +100,8 @@ export type AdviserStepSummary = {
    */
   leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number };
   ideas: { dropped: number; kept: number };
+  /** Open items closed with a merged commit as evidence. Absent in an older result. */
+  todos?: { closed: number; kept: number };
   /** Vault duplicate proposals. Absent in a result stored before the adviser looked at them. */
   notes?: { applied: number; dropped: number; asked: number };
   asked: number;
@@ -206,6 +208,7 @@ export const STEP_LIMIT_MS: Readonly<Record<WorkdayStepId, number>> = {
   'cli-update': 15 * 60_000,
   'note-links': 10 * 60_000,
   unsaved: 5 * 60_000,
+  finish: 9 * 60_000,
   news: 8 * 60_000,
   memory: 20 * 60_000,
   dream: 30 * 60_000,

@@ -189,7 +189,7 @@ function parseNews(raw: unknown): WorkdayStepResult['news'] | undefined {
   return { repos: count(N.repos), releases: count(N.releases), proposals };
 }
 
-const ADVISER_KINDS: ReadonlySet<string> = new Set(['rule', 'leftover', 'idea', 'note']);
+const ADVISER_KINDS: ReadonlySet<string> = new Set(['rule', 'leftover', 'idea', 'note', 'todo']);
 
 function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -206,7 +206,7 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
       const e = item as Record<string, unknown>;
       if (typeof e.kind !== 'string' || !ADVISER_KINDS.has(e.kind) || typeof e.decision !== 'string') continue;
       entries.push({
-        kind: e.kind as 'rule' | 'leftover' | 'idea' | 'note',
+        kind: e.kind as 'rule' | 'leftover' | 'idea' | 'note' | 'todo',
         decision: e.decision.slice(0, 20),
         label: typeof e.label === 'string' ? e.label.slice(0, 200) : '',
         reason: typeof e.reason === 'string' ? e.reason.slice(0, 200) : '',
@@ -229,6 +229,7 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
       ...(typeof leftovers.parked === 'number' ? { parked: count(leftovers.parked) } : {}),
     },
     ideas: { dropped: count(ideas.dropped), kept: count(ideas.kept) },
+    ...(A.todos && typeof A.todos === 'object' ? { todos: { closed: count(part(A.todos).closed), kept: count(part(A.todos).kept) } } : {}),
     // A result stored before the adviser looked at vault duplicates has no such part.
     ...(A.notes && typeof A.notes === 'object' ? { notes: { applied: count(notes.applied), dropped: count(notes.dropped), asked: count(notes.asked) } } : {}),
     asked: count(A.asked),

@@ -62,6 +62,7 @@
       "duration": "Took {minutes} min {seconds} s",
       "count": "{done} of {total}",
       "steps": {
+        "finish": "Finish what is left over",
         "missions": "Missions",
         "judge": "Evaluation",
         "cleanup": "Cleanup",
@@ -84,6 +85,9 @@
         "timeout": "Timed out"
       },
       "reasons": {
+        "adviserBuilt": "{items, plural, one {# open item} other {# open items}} closed: the work is already merged",
+        "finishClosed": "{items, plural, one {# old item} other {# old items}} of removed or test projects closed",
+        "finishNothing": "Nothing old to close",
         "adviserParked": "{parked, plural, one {# leftover} other {# leftovers}} put aside in Aufgehoben, no answer for three days",
         "judgeOff": "Model judgement is switched off",
         "nothingToJudge": "Nothing to judge: no job, run or wording was waiting",
@@ -163,6 +167,7 @@
       },
       "adviser": {
         "summary": {
+          "built": "{count, plural, one {# built item closed} other {# built items closed}}",
           "parked": "{count, plural, one {# leftover} other {# leftovers}} put aside",
           "adopted": "{count, plural, one {# rule adopted} other {# rules adopted}}",
           "dropped": "{count} dropped",
@@ -182,12 +187,14 @@
         "noBin": "On {drives} there is no working Recycle Bin: {count, plural, one {# leftover was} other {# leftovers were}} not moved.",
         "someDrive": "one drive",
         "kind": {
+          "todo": "Open item",
           "rule": "Rule",
           "leftover": "Leftover",
           "idea": "Idea",
           "note": "Vault note"
         },
         "decision": {
+          "close": "Closed, already built",
           "adopt": "Adopted",
           "apply": "Applied",
           "drop": "Dropped",

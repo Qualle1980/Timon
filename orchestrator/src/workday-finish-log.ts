@@ -1,0 +1,48 @@
+/**
+ * What the evening closed, put aside or secured, each with its reason and what was there before, so
+ * that every step can be taken back. The morning report reads "done overnight" from here.
+ */
+import { db } from './db.js';
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS workday_finish_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  label TEXT NOT NULL,
+  project TEXT,
+  reason TEXT NOT NULL,
+  before_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workday_finish_log_at ON workday_finish_log(at);
+`);
+
+export type FinishKind = 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'not_secured';
+
+export type FinishEntry = {
+  at: number;
+  kind: FinishKind;
+  subject: string;
+  label: string;
+  project: string | null;
+  reason: string;
+  before: unknown;
+};
+
+const insert = db.prepare(
+  `INSERT INTO workday_finish_log (at, kind, subject, label, project, reason, before_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+);
+const select = db.prepare(
+  `SELECT at, kind, subject, label, project, reason, before_json FROM workday_finish_log WHERE at >= ? ORDER BY id`,
+);
+
+export function logFinish(e: Omit<FinishEntry, 'before'> & { before?: unknown }): void {
+  insert.run(e.at, e.kind, e.subject, e.label.slice(0, 200), e.project, e.reason.slice(0, 400),
+    e.before === undefined ? null : JSON.stringify(e.before));
+}
+
+export function finishSince(since: number): FinishEntry[] {
+  return (select.all(since) as (Omit<FinishEntry, 'before'> & { before_json: string | null })[])
+    .map(({ before_json, ...e }) => ({ ...e, before: before_json ? JSON.parse(before_json) as unknown : null }));
+}

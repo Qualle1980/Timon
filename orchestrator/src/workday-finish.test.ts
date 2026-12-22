@@ -1,0 +1,78 @@
+/**
+ * What the evening closes by itself: only old leftovers of projects that are certainly gone or marked
+ * as test, with what was there before kept. Temporary TIMON_HOME.
+ *
+ * `npm test -- src/workday-finish.test.ts`
+ */
+import './test-home.js';
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+
+const { db, dbApi } = await import('./db.js');
+const { closeOld, STALE_AFTER_MS } = await import('./workday-finish.js');
+const { finishSince } = await import('./workday-finish-log.js');
+
+const NOW = Date.now();
+const OLD = NOW - STALE_AFTER_MS - 60_000;
+
+function project(slug: string, kind = 'product'): void {
+  dbApi.upsertProject(slug, { kind, status: 'active', speech: 'x' });
+}
+function removed(slug: string): void {
+  dbApi.insertAuditLog({ actor: 'daemon', action: 'project_delete.removed', target: `job-1 ${slug}: removed from Timon; 0 agent(s) moved to agent trash; working folder kept` });
+}
+function task(id: string, projectSlug: string | null, at = OLD, deps: string[] = []): void {
+  dbApi.createTask(id, `Task ${id}`, 'worker', { project: projectSlug, deps });
+  db.prepare(`UPDATE tasks SET status = 'BLOCKED', blocked_reason = 'why', done_comment = 'agent words', updated_at = ?, created_at = ? WHERE id = ?`).run(at, at, id);
+}
+function plan(id: string, projectSlug: string, at = OLD): void {
+  db.prepare(`INSERT INTO plans (id, project, title, state, created_at, updated_at) VALUES (?, ?, ?, 'open', ?, ?)`).run(id, projectSlug, `Plan ${id}`, at, at);
+}
+function incident(id: string, group: string, at = OLD): void {
+  db.prepare(`INSERT INTO supervision_incidents (id, signal, owner_user_id, group_key, state, started_at, updated_at) VALUES (?, 'S1', 'u', ?, 'active', ?, ?)`).run(id, group, at, at);
+}
+const statusOf = (id: string): string => dbApi.getTask(id)!.status;
+const planState = (id: string): string => (db.prepare('SELECT state FROM plans WHERE id = ?').get(id) as { state: string }).state;
+const incidentState = (id: string): string => (db.prepare('SELECT state FROM supervision_incidents WHERE id = ?').get(id) as { state: string }).state;
+
+beforeEach(() => {
+  db.exec(`DELETE FROM tasks; DELETE FROM plans; DELETE FROM supervision_incidents; DELETE FROM projects; DELETE FROM audit_log; DELETE FROM workday_finish_log`);
+});
+
+test('old locks, plans and incidents of removed and test projects are closed, with a note and what was there before', () => {
+  removed('gone-app');
+  project('try-app', 'test');
+  task('a', 'gone-app');
+  task('b', 'try-app');
+  plan('p', 'gone-app');
+  incident('i', 'task:a|verification_cap');
+  const closed = closeOld(NOW);
+  assert.deepEqual([statusOf('a'), statusOf('b'), planState('p'), incidentState('i')], ['DONE', 'DONE', 'closed', 'resolved']);
+  assert.equal(closed.length, 4);
+  assert.match(dbApi.getTask('a')!.done_comment!, /agent words[\s\S]*Closed by the evening run/);
+  const entry = finishSince(0).find((e) => e.subject === 'a')!;
+  assert.deepEqual(entry.before, { status: 'BLOCKED', blocked_reason: 'why', done_comment: 'agent words' });
+  assert.ok((db.prepare(`SELECT report_requested_at AS r FROM plans WHERE id = 'p'`).get() as { r: number | null }).r, 'the General is not woken for a report');
+});
+
+test('nothing is closed that is young, of a living project, of unknown origin or still awaited', () => {
+  project('live-app');
+  removed('back-again');
+  project('back-again');
+  removed('gone-app');
+  task('young', 'gone-app', NOW - 60_000);
+  task('live', 'live-app');
+  task('recreated', 'back-again');
+  task('unknown', 'never-heard-of');
+  task('none', null);
+  task('awaited', 'gone-app');
+  task('waiting', 'live-app', OLD, ['awaited']);
+  plan('lp', 'live-app');
+  incident('li', 'task:live|verification_cap');
+  incident('other', 'some.agent');
+  assert.deepEqual(closeOld(NOW), []);
+  for (const id of ['young', 'live', 'recreated', 'unknown', 'none', 'awaited']) assert.equal(statusOf(id), 'BLOCKED', id);
+  assert.equal(planState('lp'), 'open');
+  assert.equal(incidentState('li'), 'active');
+  assert.equal(incidentState('other'), 'active');
+});

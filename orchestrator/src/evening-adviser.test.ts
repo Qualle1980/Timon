@@ -55,7 +55,7 @@ function propose(text: string, over: Partial<Parameters<typeof dbApi.insertPropo
   return dbApi.insertProposal({ scope: 'global', kind: 'pitfall', text, source: 'synthesis', ...over });
 }
 
-type Decide = (id: string, message: string) => string | { decision: string; reason?: string; text_de?: string; label_de?: string; reason_de?: string };
+type Decide = (id: string, message: string) => string | { commit?: string; decision: string; reason?: string; text_de?: string; label_de?: string; reason_de?: string };
 
 /** Runs the step with a model that answers per id; returns what it was asked. */
 async function evening(decide: Decide, extra: Partial<import('./evening-adviser.js').AdviserDeps> = {}, h = hooks()) {
@@ -698,6 +698,56 @@ test('a question asked before answers were stored counts as asked: not repeated,
   assert.equal(questions(r.result).length, 0);
   assert.equal(existsSync(path), false);
   assert.equal(r.result.result!.leftovers.parked, 1);
+});
+
+/* ---------------- open items whose work is merged ---------------- */
+
+/** A registered project with a repository and these commits, oldest first. */
+function repoProject(slug: string, subjects: readonly string[]): string {
+  const cwd = mkdtempSync(join(ROOT, 'repo-'));
+  const git = (...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  for (const subject of subjects) git('commit', '-q', '--allow-empty', '-m', subject);
+  dbApi.upsertProject(slug, { kind: 'product', status: 'active', cwd });
+  return cwd;
+}
+
+const todoOf = (project: string, text: string) => dbApi.insertProjectTodo({ project, text });
+const hashIn = (message: string, subject: string): string => new RegExp('^\\* ([0-9a-f]+) .*' + subject, 'm').exec(message)![1]!;
+
+test('an open item is closed only when the adviser names a commit of its project that was offered', async () => {
+  db.exec('DELETE FROM project_todo; DELETE FROM workday_finish_log');
+  const built = todoOf('todo-app', 'Block holidays in the calendar');
+  const open = todoOf('todo-app', 'Translate the legal texts');
+  const invented = todoOf('todo-app', 'Mark refunded bookings');
+  const testing = todoOf('todo-app', 'Try it on the phone');
+  db.prepare(`UPDATE project_todo SET progress = 'to_test' WHERE id = ?`).run(testing.id);
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('todo-app', ['feat: block holidays in the calendar']);
+  clock = Date.now();
+  const { asked, result } = await evening((id, message) => {
+    if (id === `t${built.id}`) return { decision: 'close', commit: hashIn(message, 'holidays'), reason: 'built' };
+    return id === `t${invented.id}` ? { decision: 'close', commit: 'abcdef123456', reason: 'surely' } : { decision: 'keep' };
+  });
+  assert.equal(asked.length, 1);
+  assert.ok(!asked[0]!.message.includes(`[t${testing.id}]`), 'what waits for the person\'s test is not offered');
+  const status = (id: number) => dbApi.getProjectTodo(id)!.status;
+  assert.deepEqual([status(built.id), status(open.id), status(invented.id), status(testing.id)], ['done', 'open', 'open', 'open']);
+  assert.match(dbApi.getProjectTodo(built.id)!.notes!, /Closed by the evening run.*block holidays/);
+  assert.equal(result.result!.todos.closed, 1);
+  // Nothing new in the repository: not asked again.
+  clock += DAY;
+  assert.equal((await evening(() => 'keep')).asked.length, 0);
+});
+
+test('a paused item, and everything of its project, is never offered', async () => {
+  db.exec('DELETE FROM project_todo');
+  todoOf('film', 'Continue the film (paused since 22.12.)');
+  todoOf('film', 'Cut the opening');
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('film', ['feat: cut the opening']);
+  clock = Date.now();
+  assert.equal((await evening(() => 'keep')).asked.length, 0);
 });
 
 /* ---------------- ideas ---------------- */

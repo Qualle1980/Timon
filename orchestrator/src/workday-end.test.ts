@@ -1175,7 +1175,7 @@ test('news step: runs after unsaved and before the memory, stores its proposals,
   await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
   assert.deepEqual(order, ['unsaved', 'news', 'memory']);
   assert.deepEqual(stepOf('news').result?.news, result);
-  assert.deepEqual(WORKDAY_END_STEPS.slice(5, 8), ['unsaved', 'news', 'memory']);
+  assert.deepEqual(WORKDAY_END_STEPS.slice(5, 9), ['unsaved', 'finish', 'news', 'memory']);
 
   resetWorkdayEndForTest();
   clock += 3_600_000;

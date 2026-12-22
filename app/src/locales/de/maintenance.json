@@ -62,6 +62,7 @@
       "duration": "Dauer {minutes} Min. {seconds} s",
       "count": "{done} von {total}",
       "steps": {
+        "finish": "Offenes abschließen",
         "missions": "Missionen",
         "judge": "Bewertung",
         "cleanup": "Aufräumen",
@@ -84,6 +85,9 @@
         "timeout": "Zeitüberschreitung"
       },
       "reasons": {
+        "adviserBuilt": "{items, plural, one {# offener Punkt} other {# offene Punkte}} geschlossen: die Arbeit ist schon eingespielt",
+        "finishClosed": "{items, plural, one {# alter Eintrag} other {# alte Einträge}} entfernter oder Testprojekte geschlossen",
+        "finishNothing": "Nichts Altes zu schließen",
         "adviserParked": "{parked, plural, one {# Rest} other {# Reste}} ohne Antwort seit drei Tagen nach „Aufgehoben“ verschoben",
         "judgeOff": "Bewertung durch das Modell ist aus",
         "nothingToJudge": "Nichts zu bewerten: Es wartete kein Auftrag, kein Lauf und keine Regel",
@@ -163,6 +167,7 @@
       },
       "adviser": {
         "summary": {
+          "built": "{count, plural, one {# erledigter Punkt geschlossen} other {# erledigte Punkte geschlossen}}",
           "parked": "{count, plural, one {# Rest} other {# Reste}} aufgehoben",
           "adopted": "{count, plural, one {# Regel übernommen} other {# Regeln übernommen}}",
           "dropped": "{count} verworfen",
@@ -182,12 +187,14 @@
         "noBin": "Auf {drives} gibt es keinen funktionierenden Papierkorb: {count, plural, one {# Rest wurde} other {# Reste wurden}} nicht verschoben.",
         "someDrive": "einem Laufwerk",
         "kind": {
+          "todo": "Offener Punkt",
           "rule": "Regel",
           "leftover": "Rest",
           "idea": "Idee",
           "note": "Vault-Notiz"
         },
         "decision": {
+          "close": "Geschlossen, schon gebaut",
           "adopt": "Übernommen",
           "apply": "Angewendet",
           "drop": "Verworfen",
