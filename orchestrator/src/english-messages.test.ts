@@ -107,6 +107,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     'Seit mehr als einem Tag unver\u00e4ndert und keinem registrierten Arbeitsprojekt zugeordnet.',
     'Der Eintrag k\u00f6nnte ein pers\u00f6nliches Dokument oder ein Export sein.',
     'Der alte tempor\u00e4re Eintrag wurde in den Papierkorb verschoben.',
+    'Der Eintrag ist weg, aber im Papierkorb steht nichts davon: Er ist vielleicht endg\u00fcltig gel\u00f6scht.',
     'Die Notizen haben sich seit dem Vorschlag ge\u00e4ndert.',
     'Der Vault hat die \u00c4nderung abgelehnt.',
     'Nicht der Markierung wert.',

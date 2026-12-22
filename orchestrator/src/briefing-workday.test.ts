@@ -99,6 +99,42 @@ test('collectWorkdayBriefing builds workday and to_delete from a finished run', 
   assert.equal(toDelete.structuredItems[0]?.important, true);
 });
 
+test('a leftover that vanished without a record comes first, with its path, and a drive without a Recycle Bin is named (Wrong: the morning says nothing, or only a count)', () => {
+  const lost = process.platform === 'win32' ? 'E:\\work\\cache\\tmp\\build.log' : '/w/cache/tmp/build.log';
+  const run = createWorkdayRun({ probe: true, startedAt: new Date('2026-12-18T18:00:00').toISOString(), deadlineAt: new Date('2026-12-18T20:00:00').toISOString() });
+  const missions = run.steps.find((x) => x.id === 'missions')!;
+  missions.state = 'done';
+  missions.detail = '1 stopped';
+  missions.endedAt = '2026-12-18T18:10:00.000Z';
+  const step = run.steps.find((x) => x.id === 'adviser')!;
+  step.state = 'failed';
+  step.detail = 'adviser: 1 leftover(s) vanished without a Recycle Bin record, nothing more is moved on E:';
+  step.startedAt = run.startedAt;
+  step.endedAt = '2026-12-18T18:30:00.000Z';
+  step.result = {
+    adviser: {
+      rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
+      leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 12, lost: 1, noBin: 12 },
+      ideas: { dropped: 0, kept: 0 },
+      asked: 0,
+      waitingRules: 0,
+      entries: [{ kind: 'leftover', decision: 'lost', label: 'build.log', reason: 'it vanished without a record in the Recycle Bin: it may have been deleted for good' }],
+      lostEntries: [{ path: lost, name: 'build.log' }],
+      noBinDrives: ['E:'],
+    },
+  };
+  run.state = 'ready';
+  run.endedAt = '2026-12-18T18:40:00.000Z';
+  saveWorkdayRun(run);
+
+  const { workday } = collectWorkdayBriefing(Date.parse('2026-12-18T00:00:00Z'));
+  assert.ok(workday);
+  assert.deepEqual(workday.structuredItems[0], { type: 'workday_lost', name: 'build.log', path: lost, important: true });
+  assert.ok(workday.items[0]!.includes(lost), 'the plain line names the path too');
+  assert.deepEqual(workday.structuredItems.find((i) => i.type === 'workday_no_bin'), { type: 'workday_no_bin', drives: 'E:', count: 12, important: true });
+  assert.match(workday.items.join('\n'), /no working Recycle Bin on E:: 12 leftover\(s\) not moved/);
+});
+
 test('collectWorkdayBriefing returns null when there is no finished run in range', () => {
   const { workday, toDelete } = collectWorkdayBriefing(Date.now() + 86_400_000);
   assert.equal(workday, null);

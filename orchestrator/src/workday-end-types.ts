@@ -91,7 +91,12 @@ export type AdviserStepEntry = {
 
 export type AdviserStepSummary = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number };
+  /**
+   * `lost`: leftovers that vanished without a record in the Recycle Bin. `noBin`: leftovers not
+   * moved because the Recycle Bin of their drive cannot be relied on. Both are absent in a result
+   * stored before the adviser counted them.
+   */
+  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number };
   ideas: { dropped: number; kept: number };
   /** Vault duplicate proposals. Absent in a result stored before the adviser looked at them. */
   notes?: { applied: number; dropped: number; asked: number };
@@ -100,6 +105,10 @@ export type AdviserStepSummary = {
   entries: ReadonlyArray<AdviserStepEntry>;
   askedEntries?: ReadonlyArray<AdviserStepEntry>;
   trashedEntries?: ReadonlyArray<{ path: string; name: string; bytes: number }>;
+  /** Leftovers that vanished without a record in the Recycle Bin, with their real paths. */
+  lostEntries?: ReadonlyArray<{ path: string; name: string }>;
+  /** The drives whose Recycle Bin cannot be relied on, as the person names them (`E:`). */
+  noBinDrives?: ReadonlyArray<string>;
 };
 
 export const ADVISER_ENTRIES_MAX = 60;

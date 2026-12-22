@@ -220,7 +220,12 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
   };
   return {
     rules: { adopted: count(rules.adopted), dropped: count(rules.dropped), asked: count(rules.asked), waiting: count(rules.waiting) },
-    leftovers: { trashed: count(leftovers.trashed), left: count(leftovers.left), asked: count(leftovers.asked), unchecked: count(leftovers.unchecked) },
+    leftovers: {
+      trashed: count(leftovers.trashed), left: count(leftovers.left), asked: count(leftovers.asked), unchecked: count(leftovers.unchecked),
+      // A result stored before the adviser counted losses and drives without a Recycle Bin has neither.
+      ...(typeof leftovers.lost === 'number' ? { lost: count(leftovers.lost) } : {}),
+      ...(typeof leftovers.noBin === 'number' ? { noBin: count(leftovers.noBin) } : {}),
+    },
     ideas: { dropped: count(ideas.dropped), kept: count(ideas.kept) },
     // A result stored before the adviser looked at vault duplicates has no such part.
     ...(A.notes && typeof A.notes === 'object' ? { notes: { applied: count(notes.applied), dropped: count(notes.dropped), asked: count(notes.asked) } } : {}),
@@ -234,6 +239,17 @@ function parseAdviser(raw: unknown): WorkdayStepResult['adviser'] | undefined {
         return typeof e.path === 'string' && typeof e.name === 'string'
           ? [{ path: e.path, name: e.name, bytes: count(e.bytes) }] : [];
       }),
+    } : {}),
+    // Never cut: a shortened path would name another entry.
+    ...(Array.isArray(A.lostEntries) ? {
+      lostEntries: A.lostEntries.flatMap((item: unknown) => {
+        const e = part(item);
+        return typeof e.path === 'string' && e.path.length > 0 && e.path.length <= 4000 && typeof e.name === 'string'
+          ? [{ path: e.path, name: e.name.slice(0, 200) }] : [];
+      }),
+    } : {}),
+    ...(Array.isArray(A.noBinDrives) ? {
+      noBinDrives: A.noBinDrives.filter((d: unknown): d is string => typeof d === 'string' && d.length > 0 && d.length <= 300).slice(0, 26),
     } : {}),
   };
 }

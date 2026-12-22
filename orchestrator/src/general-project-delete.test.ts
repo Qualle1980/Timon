@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import express from 'express';
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'timon-project-delete-')));
@@ -24,6 +24,10 @@ const { listPending, resolvePermission, PERSON_ONLY_TOOLS, replaysLateAnswer } =
 const { personOnlyReason } = await import('./general/person-only.js');
 const { generalRouteAllowed } = await import('./general/guard.js');
 const { registerProjectDeleteRoutes } = await import('./plugins-bundled/general/project-delete-routes.js');
+const { resetTrashGuardForTest } = await import('./trash-guard.js');
+
+// A loss stops its drive until the daemon restarts: no test inherits the stop of another.
+beforeEach(() => resetTrashGuardForTest());
 
 const agent = 'Jarvis';
 upsertAgent({ name: agent, system_prompt: 'General', config: { backend: 'grok', model: 'grok-4.6', role: 'orchestrator' } });
@@ -160,6 +164,28 @@ test('folder moves happen before unregistering and failures or false success lea
   assert.deepEqual(moves, [ok, bad, lying]);
   assert.ok(!dbApi.getProjectRow(slugs[0]) && !dbApi.getProjectRow(slugs[3]));
   assert.ok(dbApi.getProjectRow(slugs[1]) && dbApi.getProjectRow(slugs[2]));
+});
+
+test('a working folder that vanished without a record keeps its project listed and reaches the person (Wrong: the project is removed as if its folder lay in the Recycle Bin)', async () => {
+  const folder = mkdtempSync(join(root, 'vanishes-'));
+  const slug = fixture('move-loses', folder);
+  const result = await requestProjectDelete(general, [slug], true, 'Recycle this folder', {
+    context,
+    git: async () => [],
+    preflight: async (items) => items.map(({ path }) => ({ path, ok: true })),
+    trash: async ([item]) => {
+      rmSync(item.path, { recursive: true, force: true });
+      return [{ path: item.path, ok: false, lost: true as const, error: 'the path is gone but the Recycle Bin holds no record of it: it may have been deleted for good' }];
+    },
+  });
+  assert.equal(result.status, 'waiting_for_person', JSON.stringify(result));
+  const answer = await reply(result.request_id, 'allow');
+  assert.match(answer, /move-loses: THE WORKING FOLDER IS GONE WITHOUT A RECORD IN THE RECYCLE BIN/);
+  assert.match(answer, /tell the person now/);
+  assert.ok(dbApi.getProjectRow(slug), 'the project stays listed');
+  const alert = dbApi.listNotifications({ limit: 200 }).find((n) => n.source === 'trash' && (n.body ?? '').includes(folder));
+  assert.ok(alert, 'the person is told');
+  assert.equal(alert.urgent, 1);
 });
 
 test('a decline leaves a missing-folder project registered and a disconnected drive is identified', async () => {
