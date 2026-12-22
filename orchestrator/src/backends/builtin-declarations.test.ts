@@ -115,6 +115,12 @@ test('C5: the provider that declared oneShot is the default and runs the daemon\
 const OWN_WORK_MODELS: ReadonlyArray<readonly [string, string]> = [
   // Judges every finished job and decides in the evening adviser.
   ['TIMON_EVALUATION_MODEL', 'claude-opus-5-6'],
+  // The ideas of the night, and the evening summary that turns facts into rule proposals.
+  ['TIMON_DREAM_MODEL', 'claude-sonnet-5-6'],
+  ['TIMON_MEMORY_SYNTH_MODEL', 'claude-sonnet-5-6'],
+  // The small readers: facts of a finished mission (also the mail and job sorting), and lessons.
+  ['TIMON_FACT_CAPTURE_MODEL', 'claude-haiku-5-5'],
+  ['TIMON_LESSONS_MODEL', 'claude-haiku-5-5'],
 ];
 
 test('the models the daemon asks by default for its own work belong to the Claude provider and reach it under their own name (Wrong: an outdated or misspelt default, which another model would answer)', async () => {
