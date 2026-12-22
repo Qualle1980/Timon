@@ -85,6 +85,10 @@
         "timeout": "Timed out"
       },
       "reasons": {
+        "finishSecured": "{projects, plural, one {# project secured} other {# projects secured}}",
+        "finishSameDrive": "{projects, plural, one {# project copied only to the same drive} other {# projects copied only to the same drive}}",
+        "finishNotSecured": "{projects, plural, one {# project could not be secured} other {# projects could not be secured}}",
+        "finishLeftOut": "{files, plural, one {# file left out of the copies} other {# files left out of the copies}}",
         "adviserBuilt": "{items, plural, one {# open item} other {# open items}} closed: the work is already merged",
         "finishClosed": "{items, plural, one {# old item} other {# old items}} of removed or test projects closed",
         "finishNothing": "Nothing old to close",

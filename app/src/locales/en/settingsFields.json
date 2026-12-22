@@ -1,5 +1,9 @@
 {
   "settingsFields": {
+    "TIMON_PROJECT_BACKUP_DIR": {
+      "label": "Folder for project copies",
+      "description": "At end of day every project with work that exists nowhere else is copied, including uncommitted and new files, as a checked git bundle into this folder; the project itself is only read and nothing is uploaded. Ignored files and anything that looks like credentials are never copied and are named. Empty (default) = the folder backup-projekte in Timon's home. It counts as secured only on another drive than the project."
+    },
     "TIMON_TODO_OUTCOME_ENABLED": {
       "label": "Idea outcomes",
       "description": "Shows the Outcome block on backlog ideas and accepts resolution, public note and duplicate reference. Meant for a community-feedback setup (a bot relaying outcomes to idea authors); off by default."

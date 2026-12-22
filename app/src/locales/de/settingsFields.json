@@ -1,5 +1,9 @@
 {
   "settingsFields": {
+    "TIMON_PROJECT_BACKUP_DIR": {
+      "label": "Ordner für Projektkopien",
+      "description": "Beim Feierabend wird jedes Projekt mit Arbeit, die es sonst nirgends gibt, samt nicht committeter und neuer Dateien als geprüftes Git-Bündel in diesen Ordner kopiert; das Projekt selbst wird nur gelesen, hochgeladen wird nichts. Ignorierte Dateien und alles, was nach Zugangsdaten aussieht, werden nie kopiert und benannt. Leer (Standard) = der Ordner backup-projekte im Timon-Verzeichnis. Als gesichert gilt es nur auf einer anderen Platte als das Projekt."
+    },
     "TIMON_TODO_OUTCOME_ENABLED": {
       "label": "Ideenergebnisse",
       "description": "Zeigt bei Ideen im Backlog den Ergebnisblock an und nimmt Abschluss, öffentliche Notiz und Duplikatverweis entgegen. Gedacht für eine Community-Feedback-Konfiguration (ein Bot übermittelt Ergebnisse an die Urheber der Ideen); standardmäßig aus."

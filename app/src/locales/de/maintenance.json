@@ -85,6 +85,10 @@
         "timeout": "Zeitüberschreitung"
       },
       "reasons": {
+        "finishSecured": "{projects, plural, one {# Projekt gesichert} other {# Projekte gesichert}}",
+        "finishSameDrive": "{projects, plural, one {# Projekt nur auf dieselbe Platte kopiert} other {# Projekte nur auf dieselbe Platte kopiert}}",
+        "finishNotSecured": "{projects, plural, one {# Projekt ließ sich nicht sichern} other {# Projekte ließen sich nicht sichern}}",
+        "finishLeftOut": "{files, plural, one {# Datei nicht in die Kopien aufgenommen} other {# Dateien nicht in die Kopien aufgenommen}}",
         "adviserBuilt": "{items, plural, one {# offener Punkt} other {# offene Punkte}} geschlossen: die Arbeit ist schon eingespielt",
         "finishClosed": "{items, plural, one {# alter Eintrag} other {# alte Einträge}} entfernter oder Testprojekte geschlossen",
         "finishNothing": "Nichts Altes zu schließen",

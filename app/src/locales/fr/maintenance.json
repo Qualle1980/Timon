@@ -85,6 +85,10 @@
         "timeout": "Délai dépassé"
       },
       "reasons": {
+        "finishSecured": "{projects, plural, one {# projet sauvegardé} other {# projets sauvegardés}}",
+        "finishSameDrive": "{projects, plural, one {# projet copié seulement sur le même disque} other {# projets copiés seulement sur le même disque}}",
+        "finishNotSecured": "{projects, plural, one {# projet n’a pas pu être sauvegardé} other {# projets n’ont pas pu être sauvegardés}}",
+        "finishLeftOut": "{files, plural, one {# fichier absent des copies} other {# fichiers absents des copies}}",
         "adviserBuilt": "{items, plural, one {# point ouvert fermé} other {# points ouverts fermés}} : le travail est déjà intégré",
         "finishClosed": "{items, plural, one {# ancien élément} other {# anciens éléments}} de projets supprimés ou de test fermés",
         "finishNothing": "Rien d’ancien à fermer",

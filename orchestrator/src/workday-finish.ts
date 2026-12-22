@@ -6,7 +6,13 @@
  * was there before is kept in `workday_finish_log`, and no event is published: closing here must
  * not start, land or report anything.
  */
+import { join } from 'node:path';
 import { db, dbApi } from './db.js';
+import { pausedProjects } from './evening-todos.js';
+import { gitUnsaved } from './git.js';
+import { TIMON_HOME } from './paths.js';
+import { snapshotProject } from './project-snapshot.js';
+import { settingStr } from './settings.js';
 import { listProjects } from './projects.js';
 import { logFinish, type FinishKind } from './workday-finish-log.js';
 
@@ -101,11 +107,78 @@ export function closeOld(now: number): ClosedItem[] {
 
 export type FinishStepResult = { state: 'done' | 'skipped' | 'failed' | 'timeout'; detail: string; done: number | null; total: number | null };
 
-export type FinishHooks = { stopped: () => boolean; now?: () => number };
+export type FinishHooks = {
+  stopped: () => boolean;
+  now?: () => number;
+  /** Tests name the projects and the copy; the defaults are the registered projects and git. */
+  projects?: () => ReadonlyArray<{ slug: string; cwd: string }>;
+  sameDrive?: (a: string, b: string) => boolean;
+};
 
+export function projectBackupDir(): string {
+  return settingStr('TIMON_PROJECT_BACKUP_DIR').trim() || join(TIMON_HOME, 'backup-projekte');
+}
+
+function registeredProjects(): { slug: string; cwd: string }[] {
+  return listProjects().flatMap((slug) => {
+    const cwd = dbApi.getProjectRow(slug)?.cwd;
+    return cwd ? [{ slug, cwd }] : [];
+  });
+}
+
+type Secured = { secured: number; sameDrive: number; failed: number; leftOut: number; stoppedEarly: boolean };
+
+/** A copy of every project that holds something only this folder has. Paused projects are not opened. */
+async function secureWork(now: number, hooks: FinishHooks): Promise<Secured> {
+  const out: Secured = { secured: 0, sameDrive: 0, failed: 0, leftOut: 0, stoppedEarly: false };
+  const paused = pausedProjects();
+  const seen = new Set<string>();
+  for (const { slug, cwd } of (hooks.projects ?? registeredProjects)()) {
+    if (hooks.stopped()) { out.stoppedEarly = true; break; }
+    if (paused.has(slug) || seen.has(cwd)) continue;
+    seen.add(cwd);
+    const work = await gitUnsaved(cwd).catch(() => null);
+    if (!work || work.state !== 'ok' || !(work.uncommitted > 0 || (work.unpushed ?? 0) > 0 || work.noRemote)) continue;
+    const r = await snapshotProject({ slug, cwd, backupDir: projectBackupDir(), now, ...(hooks.sameDrive ? { sameDrive: hooks.sameDrive } : {}) });
+    const omitted = r.leftOut.length > 0 ? `; not in the copy: ${r.leftOut.join(', ')}` : '';
+    out.leftOut += r.leftOut.length;
+    if (r.state === 'secured') {
+      out.secured += 1;
+      logFinish({ at: now, kind: 'secured', subject: r.file, label: slug, project: slug, reason: `copy checked${omitted}`,
+        before: { unchanged: r.unchanged, leftOut: r.leftOut } });
+    } else {
+      if (r.state === 'same_drive') out.sameDrive += 1; else out.failed += 1;
+      const reason = 'reason' in r ? r.reason : 'copied, but only to the same drive as the project';
+      logFinish({ at: now, kind: 'not_secured', subject: slug, label: slug, project: slug, reason: `${reason}${omitted}`,
+        before: { leftOut: r.leftOut } });
+    }
+  }
+  return out;
+}
+
+/** The two halves stand alone: a failure of one never costs the other. */
 export async function runEveningFinish(hooks: FinishHooks): Promise<FinishStepResult> {
   const now = (hooks.now ?? Date.now)();
-  const closed = closeOld(now);
-  const parts = [closed.length > 0 ? `${closed.length} old item(s) of removed or test projects closed` : 'nothing old to close'];
-  return { state: 'done', detail: parts.join('; '), done: null, total: null };
+  const parts: string[] = [];
+  const errors: string[] = [];
+  try {
+    const closed = closeOld(now).length;
+    parts.push(closed > 0 ? `${closed} old item(s) of removed or test projects closed` : 'nothing old to close');
+  } catch (err) {
+    errors.push((err as Error).message);
+  }
+  let stoppedEarly = false;
+  try {
+    const s = await secureWork(now, hooks);
+    stoppedEarly = s.stoppedEarly;
+    if (s.secured > 0) parts.push(`${s.secured} project(s) secured`);
+    if (s.sameDrive > 0) parts.push(`${s.sameDrive} project(s) copied only to the same drive`);
+    if (s.failed > 0) parts.push(`${s.failed} project(s) could not be secured`);
+    if (s.leftOut > 0) parts.push(`${s.leftOut} file(s) left out of the copies`);
+    if (stoppedEarly) parts.push('time limit reached');
+  } catch (err) {
+    errors.push((err as Error).message);
+  }
+  const state: FinishStepResult['state'] = errors.length > 0 ? 'failed' : stoppedEarly ? 'timeout' : 'done';
+  return { state, detail: [...parts, ...errors].join('; '), done: null, total: null };
 }

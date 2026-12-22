@@ -6,10 +6,14 @@
  */
 import './test-home.js';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
 
 const { db, dbApi } = await import('./db.js');
-const { closeOld, STALE_AFTER_MS } = await import('./workday-finish.js');
+const { closeOld, runEveningFinish, projectBackupDir, STALE_AFTER_MS } = await import('./workday-finish.js');
 const { finishSince } = await import('./workday-finish-log.js');
 
 const NOW = Date.now();
@@ -75,4 +79,25 @@ test('nothing is closed that is young, of a living project, of unknown origin or
   assert.equal(planState('lp'), 'open');
   assert.equal(incidentState('li'), 'active');
   assert.equal(incidentState('other'), 'active');
+});
+
+test('unsaved work is copied, a paused project is not opened, and a failed half does not stop the other', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-finish-'));
+  const repo = (name: string): string => {
+    const dir = join(root, name);
+    execFileSync('git', ['init', '-q', dir]);
+    writeFileSync(join(dir, 'a.txt'), name);
+    return dir;
+  };
+  project('work');
+  project('film');
+  dbApi.insertProjectTodo({ project: 'film', text: 'The film (paused since today)' });
+  const projects = () => [{ slug: 'work', cwd: repo('work') }, { slug: 'film', cwd: repo('film') }];
+  const r = await runEveningFinish({ stopped: () => false, projects, sameDrive: () => false });
+  assert.equal(r.state, 'done', r.detail);
+  assert.match(r.detail, /1 project\(s\) secured/);
+  assert.deepEqual(finishSince(0).map((e) => [e.kind, e.label]), [['secured', 'work']]);
+  const bundles = readdirSync(projectBackupDir()).filter((f) => f.endsWith('.bundle'));
+  assert.equal(bundles.length, 1);
+  assert.ok(bundles[0]!.startsWith('work-'));
 });
