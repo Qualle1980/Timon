@@ -14,7 +14,7 @@ import { execFileHost } from './host/index.js';
 import { sameDiskProbe } from './host/same-disk.js';
 import { scanForSecrets } from './vault.js';
 
-export const BUNDLES_KEPT = 7;
+export const BUNDLES_KEPT = 3;
 const GIT_TIMEOUT_MS = 4 * 60_000;
 const FILE_MAX = 100 * 1024 * 1024;
 const SCAN_MAX = 1024 * 1024;
@@ -81,6 +81,20 @@ function bundlesOf(dir: string, name: string): string[] {
   return readdirSync(dir).filter((f) => own.test(f)).sort();
 }
 
+/** A work folder this old belongs to a run that was cut off. */
+const WORK_STALE_MS = 3_600_000;
+
+/** Removes such folders: only real folders of exactly the pattern `mkdtemp` gives, links are left alone. */
+function sweepWork(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^\.work-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+    const path = join(dir, entry.name);
+    try {
+      if (Date.now() - lstatSync(path).mtimeMs > WORK_STALE_MS) rmSync(path, { recursive: true, force: true });
+    } catch { /* still held: the next run tries again */ }
+  }
+}
+
 export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotResult> {
   const leftOut: string[] = [];
   let ignored = 0;
@@ -114,6 +128,7 @@ export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotRe
     if (bytes > REPO_MAX) return failed('too_large', 'the repository is larger than 5 GB');
 
     mkdirSync(opts.backupDir, { recursive: true });
+    sweepWork(opts.backupDir);
     const disk = statfsSync(opts.backupDir);
     if (disk.bavail * disk.bsize < bytes * 2 + FREE_RESERVE) return failed('no_space', 'not enough free space for the copy');
 
@@ -136,6 +151,9 @@ export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotRe
     await git([...shadow, ...(head ? ['read-tree', head] : ['read-tree', '--empty'])]);
     for (const part of chunks(take)) await git([...shadow, 'update-index', '--add', '--remove', '--', ...part]);
     const tree = (await git([...shadow, 'write-tree'])).trim();
+    const branch = await git([...inRoot, 'symbolic-ref', '-q', 'HEAD']).then((s) => s.trim(), () => null);
+    // Commits made on no branch are named by HEAD alone, which a bundle would leave behind.
+    if (head && !branch) refs.set('refs/timon/head', head);
     const headTree = head ? (await git([...inRoot, 'rev-parse', `${head}^{tree}`])).trim() : null;
     const fingerprint = JSON.stringify([head, tree, [...refs].sort()]);
     const name = safeName(opts.slug);
@@ -153,7 +171,6 @@ export async function snapshotProject(opts: SnapshotOptions): Promise<SnapshotRe
     }
     if (refs.size === 0) return failed('failed', 'the repository holds nothing yet');
     writeFileSync(join(gitDir, 'packed-refs'), [...refs].sort(([a], [b]) => (a < b ? -1 : 1)).map(([ref, sha]) => `${sha} ${ref}\n`).join(''));
-    const branch = await git([...inRoot, 'symbolic-ref', '-q', 'HEAD']).then((s) => s.trim(), () => null);
     if (branch) await git([...shadow, 'symbolic-ref', 'HEAD', branch]);
 
     const time = new Date(opts.now).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);

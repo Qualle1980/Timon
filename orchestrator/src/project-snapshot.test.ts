@@ -6,7 +6,7 @@
 import './test-home.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -84,7 +84,7 @@ test('ignored files, .env and what looks like credentials are never taken, and a
   assert.deepEqual(readdirSync(copy).filter((f) => f !== '.git').sort(), ['.gitignore', 'fine.txt', 'gone.txt', 'kept.txt']);
 });
 
-test('a copy on the same drive is not called secured; an unchanged project gets no second bundle; seven are kept', async () => {
+test('a copy on the same drive is not called secured; an unchanged project gets no second bundle; three are kept', async () => {
   const { repo, backup } = world();
   const same = await snapshotProject({ slug: 'demo', cwd: repo, backupDir: backup, now: Date.parse('2026-01-01T00:00:00Z'), sameDrive: () => true });
   assert.equal(same.state, 'same_drive');
@@ -94,6 +94,7 @@ test('a copy on the same drive is not called secured; an unchanged project gets 
     writeFileSync(join(repo, 'kept.txt'), `day ${day}\n`);
     await snapshotProject({ slug: 'demo', cwd: repo, backupDir: backup, now: Date.parse('2026-01-01T00:00:00Z') + day * 86_400_000, sameDrive: otherDrive });
   }
+  assert.equal(BUNDLES_KEPT, 3);
   assert.equal(readdirSync(backup).filter((f) => f.endsWith('.bundle')).length, BUNDLES_KEPT);
 });
 
@@ -101,4 +102,39 @@ test('a folder that is no repository fails with a reason and leaves nothing behi
   const dir = mkdtempSync(join(tmpdir(), 'timon-norepo-'));
   const r = await snapshotProject({ slug: 'x', cwd: dir, backupDir: join(dir, 'backup'), now: Date.now() });
   assert.equal(r.state, 'failed');
+});
+
+test('work folders a cut run left behind are removed after an hour, and nothing else; links are not followed', async () => {
+  const { repo, backup } = world();
+  const precious = mkdtempSync(join(tmpdir(), 'timon-precious-'));
+  writeFileSync(join(precious, 'keep.txt'), 'x');
+  const old = new Date(Date.now() - 2 * 3_600_000);
+  const folder = (name: string, aged: boolean): string => {
+    const dir = join(backup, name);
+    mkdirSync(dir, { recursive: true });
+    if (aged) utimesSync(dir, old, old);
+    return name;
+  };
+  mkdirSync(join(backup, '.work-Ab12Cd'), { recursive: true });
+  symlinkSync(precious, join(backup, '.work-Ab12Cd', 'link'), 'junction');
+  folder('.work-Ab12Cd', true);
+  const stays = [folder('.work-Zz99Yy', false), folder('.work-my own notes', true), folder('work-Ab12Cd', true)];
+  symlinkSync(precious, join(backup, '.work-Li12nk'), 'junction');
+  await snapshotProject({ slug: 'demo', cwd: repo, backupDir: backup, now: Date.now(), sameDrive: otherDrive });
+  assert.equal(existsSync(join(backup, '.work-Ab12Cd')), false);
+  for (const name of [...stays, '.work-Li12nk']) assert.equal(existsSync(join(backup, name)), true, name);
+  assert.equal(readFileSync(join(precious, 'keep.txt'), 'utf8'), 'x');
+});
+
+test('the commits of a detached HEAD are in the copy', async () => {
+  const { repo, backup } = world();
+  run(repo, 'checkout', '-q', '--detach');
+  run(repo, 'commit', '-q', '--allow-empty', '-m', 'on no branch');
+  const sha = run(repo, 'rev-parse', 'HEAD').trim();
+  const r = await snapshotProject({ slug: 'demo', cwd: repo, backupDir: backup, now: Date.now(), sameDrive: otherDrive });
+  assert.ok(r.state === 'secured', JSON.stringify(r));
+  const copy = mkdtempSync(join(tmpdir(), 'timon-detached-'));
+  execFileSync('git', ['init', '-q', copy]);
+  run(copy, 'fetch', '-q', r.file, '+refs/*:refs/copy/*');
+  assert.match(run(copy, 'for-each-ref'), new RegExp(sha));
 });

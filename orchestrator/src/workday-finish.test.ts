@@ -41,7 +41,7 @@ const planState = (id: string): string => (db.prepare('SELECT state FROM plans W
 const incidentState = (id: string): string => (db.prepare('SELECT state FROM supervision_incidents WHERE id = ?').get(id) as { state: string }).state;
 
 beforeEach(() => {
-  db.exec(`DELETE FROM tasks; DELETE FROM plans; DELETE FROM supervision_incidents; DELETE FROM projects; DELETE FROM audit_log; DELETE FROM workday_finish_log`);
+  db.exec(`DELETE FROM tasks; DELETE FROM plans; DELETE FROM supervision_incidents; DELETE FROM projects; DELETE FROM audit_log; DELETE FROM workday_finish_log; DELETE FROM project_todo`);
 });
 
 test('old locks, plans and incidents of removed and test projects are closed, with a note and what was there before', () => {
@@ -153,4 +153,19 @@ test('the line of a copy says how much is not in it, and counts every file left 
   assert.equal(entry.reason.match(/\.pem/g)!.length, 20);
   const done = topSections([], 0).find((s) => s.key === 'night_done')!;
   assert.deepEqual(done.structuredItems, [{ type: 'night_done', what: 'secured', label: 'studio', leftOut: 25, ignored: 2 }]);
+});
+
+test('nothing of a paused project is closed', () => {
+  project('paused-try', 'test');
+  task('pt', 'paused-try');
+  dbApi.insertProjectTodo({ project: 'paused-try', text: 'Everything here is paused' });
+  assert.deepEqual(closeOld(NOW), []);
+  assert.equal(statusOf('pt'), 'BLOCKED');
+});
+
+test('the briefing is refreshed even when its opening parts cannot be built', async () => {
+  const { refreshBriefingSection, localDay, BRIEFING_LATEST_KEY } = await import('./daily-briefing.js');
+  const broken = { key: 'mail', ok: true, count: 1, items: [], structuredItems: [null] };
+  dbApi.setSetting(BRIEFING_LATEST_KEY, JSON.stringify({ day: localDay(NOW), createdAt: NOW, since: 0, sections: [broken] }));
+  assert.equal(await refreshBriefingSection('jobs', NOW), true);
 });

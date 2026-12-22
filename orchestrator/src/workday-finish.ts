@@ -44,7 +44,10 @@ function deadProjects(): (slug: string | null | undefined) => string | null {
 type TaskLike = { id: string; title: string; project: string | null; status: string; deps: string; updated_at: number; blocked_reason: string | null; done_comment: string | null };
 
 export function closeOld(now: number): ClosedItem[] {
-  const dead = deadProjects();
+  const gone = deadProjects();
+  // Nothing of a paused project is touched, not even what a removed one left behind.
+  const paused = pausedProjects();
+  const dead = (project: string | null | undefined): string | null => (project && paused.has(project) ? null : gone(project));
   const before = now - STALE_AFTER_MS;
   const out: ClosedItem[] = [];
   const note = (reason: string): string => `Closed by the evening run: ${reason}, untouched for more than seven days.`;

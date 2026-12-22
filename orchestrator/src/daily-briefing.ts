@@ -501,7 +501,15 @@ export async function refreshBriefingSection(key: LaterSectionKey, now = Date.no
     const read = [...briefing.sections.filter((s) => s.key !== key), ...(section ? [section] : [])];
     // The opening parts are built from the sections, so a late deadline still reaches them.
     const rest = read.filter((s) => !['only_you', 'night_done', 'night_waiting'].includes(s.key));
-    const sections = [...topSections(rest, briefing.since), ...rest];
+    let top: BriefingSection[];
+    try {
+      top = topSections(rest, briefing.since);
+    } catch (err) {
+      // The late section must still arrive; the opening parts stay as they were.
+      console.error('[briefing] the opening parts could not be rebuilt', (err as Error).message);
+      top = briefing.sections.filter((s) => !rest.includes(s) && s.key !== key);
+    }
+    const sections = [...top, ...rest];
     const next = { ...briefing, sections };
     dbApi.setSetting(BRIEFING_LATEST_KEY, JSON.stringify(next));
     updateBriefingArchive(next);
