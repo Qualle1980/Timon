@@ -813,6 +813,19 @@ export const SETTINGS: SettingDef[] = [
     label: 'End-of-workday CLI update scheduled task',
     description: "Windows scheduled task name the end-of-workday run starts for the CLI update step and waits on. Empty = that step is skipped." },
 
+  { key: 'TIMON_NIGHT_SHIFT', type: 'string', default: 'off', group: 'Misc', hidden: true,
+    label: 'Night shift after the end of the workday',
+    description: "off (default), report or on. on: after the end-of-workday steps the General works at most 2 hours on one thing before the backup. report: at most 10 minutes, read only, it writes down what it would do." },
+  { key: 'TIMON_NIGHT_SHIFT_DIR', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'Night shift folder',
+    description: "Folder the night results are written to; the General must be able to write there. Empty = `night-shift` in the main agent's working folder." },
+  { key: 'TIMON_NIGHT_SHIFT_CHANNEL_BOOK', type: 'string', default: '', group: 'Misc', hidden: true,
+    label: 'Night shift channel rules',
+    description: "Text file with the rules of your video channel; its content is given to the night conversation. Empty = none." },
+  { key: 'TIMON_NIGHT_SHIFT_SPEECH', type: 'string', default: 'off', group: 'Misc', hidden: true,
+    label: 'Night shift narrator voice',
+    description: "on: the night conversation may use the narrator voice (your Gemini key, which may cost money). Default off." },
+
   // ── Infra ─────────────────────────────────────────────────────────────
   // These keys were read as `process.env.*` directly, outside the registry:
   // invisible from the UI and impossible to take along in an export. They

@@ -13,6 +13,8 @@ import { randomUUID } from 'node:crypto';
 import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
+import { nightDeniedTools } from './night-shift-guard.js';
+import { nightModeOfMission } from './night-shift-store.js';
 import { taskOfMission } from './mission-task.js';
 import { join, sep } from 'node:path';
 import { loadavg, cpus, freemem, homedir } from 'node:os';
@@ -3432,7 +3434,11 @@ async function spawnTurn(args: {
   // The task this mission works on, at its first launch too: the dispatcher links it only after
   // `spawnAgent` returns, so the row's task_id alone would leave the first run unconfined.
   const confinedTask = missionRow ? taskOfMission(missionRow) : null;
-  const mcpConfinement = missionMcpConfinement({ task: !!confinedTask, conversion: readOnlyTools, general: generalOnlyTimon });
+  // The night conversation works while nobody watches: Timon's own servers only, like a General
+  // mission, and the publishing commands denied (`night-shift-guard.ts`).
+  const nightMode = nightModeOfMission(missionId);
+  if (nightMode) cfg.disallowed_tools = [...new Set([...(cfg.disallowed_tools ?? []), ...nightDeniedTools(nightMode)])];
+  const mcpConfinement = missionMcpConfinement({ task: !!confinedTask, conversion: readOnlyTools, general: generalOnlyTimon || !!nightMode });
   if (!mcpConfinement.agentServers) cfg.mcp_servers = [];
   // Least-privilege for EXTERNAL claude.ai connectors (Gmail, Drive, a
   // notes connector…) on TASK missions. These connectors are enabled-by-default on
@@ -3482,6 +3488,10 @@ async function spawnTurn(args: {
   // launch without a shell and file writes does not run the conversion at all.
   const confinement = readOnlyTools ? conversionBackendRefusal(backend.name) : null;
   if (confinement) throw new Error(confinement);
+  // Denied tools and the server cut hold on the Claude CLI only; a quota fallback never takes a night over.
+  if (nightMode && !(isClaudeBackend(backend.name) && backendRunsOnlyMissionMcp(backend.name))) {
+    throw new Error(`the night shift runs on Claude only: ${backend.name} cannot hold its limits`);
+  }
   // The General's closed list holds only if the CLI loads no server of its own configuration (the
   // user's, the project's, the account's), which Timon's inventory never sees (Codex p13s4codex2
   // Nr. 1). A dialect that cannot launch that way does not run a General mission at all.
@@ -3561,7 +3571,7 @@ async function spawnTurn(args: {
     ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
     // P16d-11: as a worker account the CLI is signed in to the operator's account, whose connectors (a remote
     // desktop tool among them) act as the operator, outside the fence. Timon's own servers still go with `--mcp-config`.
-    ...(generalOnlyTimon || slotLaunchCutsAccountConnectors(backend.name) ? { onlyMissionMcp: true } : {}),
+    ...(generalOnlyTimon || nightMode || slotLaunchCutsAccountConnectors(backend.name) ? { onlyMissionMcp: true } : {}),
     // The General needs none of the CLI's own prompt or the person's configuration: its tools are
     // Timon's MCP servers plus the read-only Read/Glob/Grep (Ahmad's global CLAUDE.md is private and stays out too).
     ...(leanLaunch ? { leanLaunch: true } : {}),
@@ -5062,7 +5072,9 @@ export function setHandoffForTest(opts: { backends?: readonly string[]; deadline
 function handoffApplies(agent: RunningAgent): boolean {
   const backend = agent.backend.name;
   return (isClaudeBackend(backend) || handoffTestBackends.has(baseBackendId(backend)))
-    && isGeneralConversation(agent.missionId);
+    && isGeneralConversation(agent.missionId)
+    // A night conversation never continues in a new one: the new one would not carry its limits.
+    && !nightModeOfMission(agent.missionId);
 }
 
 function clearHandoffTimer(agent: RunningAgent): void {

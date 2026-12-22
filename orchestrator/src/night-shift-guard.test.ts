@@ -1,0 +1,154 @@
+/**
+ * The limits of the night conversation that the code holds: what its token may write, and how its
+ * CLI is launched. Real `spawnAgent` with a recording host: the arguments checked are the ones the
+ * CLI would start with.
+ *
+ * `npm test -- src/night-shift-guard.test.ts`
+ */
+import '../tests/helpers/all-backends.js';
+import './test-home.js';
+import '../tests/helpers/paid-license.js';
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { Request, Response } from 'express';
+import { waitUntil } from '../tests/helpers/wait-until.js';
+
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+process.env.TIMON_HARD_MAX_LIVE_MISSIONS ??= '50';
+const BIN = mkdtempSync(join(tmpdir(), 'timon-night-bin-'));
+for (const name of ['claude', 'codex']) writeFileSync(join(BIN, process.platform === 'win32' ? `${name}.cmd` : name), '', { mode: 0o755 });
+process.env.PATH = `${BIN}${delimiter}${process.env.PATH ?? ''}`;
+const PROJECT = mkdtempSync(join(tmpdir(), 'timon-night-project-'));
+process.on('exit', () => { for (const dir of [BIN, PROJECT]) rmSync(dir, { recursive: true, force: true }); });
+
+const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpers/official-providers.js');
+await stubCodexSignIn();
+const { getHost } = await import('./host/index.js');
+const { spawnAgent, upsertAgent, killAgent, liveMissionCount } = await import('./agent.js');
+const { invalidateSettingsCache } = await import('./settings.js');
+const store = await import('./night-shift-store.js');
+const { rejectNightRoute, nightRouteAllowed } = await import('./night-shift-guard.js');
+await mountOfficialProviders();
+
+for (const backend of ['claude', 'codex']) {
+  upsertAgent({
+    name: `${backend}.night`,
+    system_prompt: 'main agent.',
+    config: { backend, role: 'orchestrator', cwd: PROJECT, skills: [], mcp_servers: ['app-github'], memory_scope: 'NONE', permission_mode: 'bypassPermissions' },
+  });
+}
+
+const missions: string[] = [];
+afterEach(async () => {
+  for (const id of missions.splice(0)) killAgent(id, { source: 'test' });
+  await waitUntil(() => liveMissionCount() === 0, 'the launched missions ended');
+});
+
+function fakeChild(): ChildProcessWithoutNullStreams {
+  const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+  child.pid = 4313;
+  child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+  child.stdin.resume();
+  child.kill = (() => { setImmediate(() => { child.emit('exit', 143); child.emit('close', 143); }); return true; }) as typeof child.kill;
+  return child;
+}
+
+function nightRow(missionId: string, mode: 'on' | 'report'): void {
+  store.createNightRun({ runId: 'r', missionId, kind: 'proposal', mode, folder: PROJECT, continuedFrom: null, startedAt: Date.now() });
+}
+
+async function launch(agent: string, mode: 'on' | 'report' | null): Promise<{ args: string[]; spawned: boolean; error?: Error }> {
+  const host = getHost();
+  const original = host.spawn;
+  const seen = { args: [] as string[], spawned: false };
+  host.spawn = ((_cmd: string, args: string[]) => { seen.spawned = true; seen.args = args; return fakeChild(); }) as typeof host.spawn;
+  const missionId = randomUUID();
+  if (mode) nightRow(missionId, mode);
+  try {
+    await spawnAgent(agent, 'work', { channel: 'night-shift' }, { missionId, explicitResume: null });
+    missions.push(missionId);
+    return seen;
+  } catch (error) {
+    return { ...seen, error: error as Error };
+  } finally {
+    host.spawn = original;
+  }
+}
+
+const denied = (args: string[]): string[] => {
+  const at = args.indexOf('--disallowedTools');
+  return at >= 0 ? args[at + 1]!.split(',') : [];
+};
+
+test('the night conversation starts without foreign servers and connectors, and with the publishing commands denied', async () => {
+  const run = await launch('claude.night', 'on');
+  assert.equal(run.error, undefined);
+  assert.ok(run.args.includes('--strict-mcp-config'), 'no server of the CLI\'s own configuration, no account connector');
+  const list = denied(run.args);
+  const { NIGHT_DENIED_COMMANDS } = await import('./night-shift-guard.js');
+  assert.ok(NIGHT_DENIED_COMMANDS.length >= 5);
+  for (const command of NIGHT_DENIED_COMMANDS) {
+    assert.ok(list.includes(`Bash(${command}*)`), `Bash ${command}`);
+    assert.ok(list.includes(`PowerShell(${command}*)`), `PowerShell ${command}`);
+  }
+  assert.equal(list.includes('Write'), false, 'a video night writes files');
+});
+
+test('a report night only reads: no shell, no writing, no helpers', async () => {
+  const run = await launch('claude.night', 'report');
+  assert.equal(run.error, undefined);
+  const list = denied(run.args);
+  for (const tool of ['Bash', 'PowerShell', 'Write', 'Edit', 'NotebookEdit', 'Agent']) assert.ok(list.includes(tool), tool);
+});
+
+test('an ordinary conversation of the main agent is left as it was', async () => {
+  const run = await launch('claude.night', null);
+  assert.equal(run.error, undefined);
+  assert.equal(denied(run.args).some((rule) => rule.startsWith('Bash(gh ')), false);
+});
+
+test('a backend that cannot hold these limits does not run a night', async () => {
+  const run = await launch('codex.night', 'on');
+  assert.equal(run.spawned, false);
+  assert.match(run.error?.message ?? '', /night shift/);
+});
+
+function ask(missionId: string | null, method: string, path: string): number {
+  let status = 0;
+  const res = { status(code: number) { status = code; return this; }, json() { return this; } } as unknown as Response;
+  const auth = missionId ? { kind: 'api-token', missionId, user: null } : { kind: 'session', user: { id: 'u' } };
+  const refused = rejectNightRoute({ auth, method, path, headers: {}, socket: {}, get: () => undefined } as unknown as Request, res);
+  assert.equal(refused, status === 403);
+  return status;
+}
+
+test('its token reads, and writes nothing: no start of work, no mail, upload, merge or Kaggle job', () => {
+  const missionId = randomUUID();
+  nightRow(missionId, 'on');
+  assert.equal(ask(missionId, 'GET', '/api/tasks'), 0);
+  for (const path of [
+    '/api/agents/spawn', '/api/agents/ephemeral', '/api/tasks', '/api/general/plans/submit', '/api/mail/draft', '/api/mail/send',
+    '/api/tasks/abc/integrate', '/api/video-factory/studio-jobs', '/api/google/calendar/create', '/api/permissions/request',
+    '/api/gemini-live/speech-files', '/api/missions/x/message',
+  ]) assert.equal(ask(missionId, 'POST', path), 403, path);
+  assert.equal(ask(missionId, 'DELETE', '/api/missions/x'), 403);
+  assert.equal(ask(randomUUID(), 'POST', '/api/agents/spawn'), 0, 'another mission is not touched');
+  assert.equal(ask(null, 'POST', '/api/tasks'), 0, 'the person is not touched');
+});
+
+test('the narrator voice is opened by its setting only, and never in a report night', () => {
+  assert.equal(nightRouteAllowed('on', 'POST', '/api/gemini-live/speech-files'), false);
+  process.env.TIMON_NIGHT_SHIFT_SPEECH = 'on';
+  invalidateSettingsCache();
+  assert.equal(nightRouteAllowed('on', 'POST', '/api/gemini-live/speech-files'), true);
+  assert.equal(nightRouteAllowed('report', 'POST', '/api/gemini-live/speech-files'), false);
+  delete process.env.TIMON_NIGHT_SHIFT_SPEECH;
+  invalidateSettingsCache();
+});
