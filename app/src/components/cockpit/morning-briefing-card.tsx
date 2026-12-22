@@ -18,7 +18,7 @@ import {
   type ArchiveBriefing,
   type BriefingStructuredItem,
 } from '@/lib/briefing';
-import { sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
+import { hasUnread, sectionLabel, sectionLines, type BriefingLine } from '@/lib/briefing-lines';
 import { briefingSpokenSummary } from '@/lib/briefing-spoken';
 import { applyTrashResults, lostPaths, trashablePath, type TrashProblem } from '@/lib/briefing-trash';
 import { t } from '@/lib/i18n';
@@ -62,6 +62,7 @@ function DeleteRow({
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold">{name}</span>
         {reason ? <span className="block text-xs text-muted-foreground">{reason}</span> : null}
+        {item.parksOn ? <span className="block text-xs text-muted-foreground">{t('cockpit.briefing.line.parksOn', { day: item.parksOn })}</span> : null}
         {path === null ? (
           <span className="block text-xs text-muted-foreground" data-testid="briefing-delete-nopath">
             {t('cockpit.briefing.morning.trashNoPath')}
@@ -334,7 +335,7 @@ export function MorningBriefingCard(): ReactElement | null {
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {topSections.map(renderSection)}
         {topSections.length === 0 ? below : (
-          <details className="space-y-3" data-testid="briefing-more">
+          <details className="space-y-3" data-testid="briefing-more" open={hasUnread(sections.filter((s) => !TOP_SECTION_KEYS.includes(s.key)).map((s) => s.section))}>
             <summary className="cursor-pointer text-sm font-medium text-muted-foreground">{t('cockpit.briefing.morning.more')}</summary>
             {below}
           </details>

@@ -180,6 +180,8 @@
     },
     "briefing": {
       "advice": {
+        "notes": "open and decide",
+        "error": "look into it first",
         "deadline": "do this first",
         "mail": "answer it",
         "health": "look at it today",
@@ -217,7 +219,26 @@
         "toDelete": "Should this go?"
       },
       "line": {
+        "why": {
+          "no_space": "There is not enough free space for the copy",
+          "too_large": "It is too large to copy",
+          "failed": "The copy failed",
+          "same_drive": "The copy lies on the same physical disk as the project",
+          "paused": "It is paused and was not opened",
+          "unreadable": "It could not be read",
+          "no_git": "It has no Git repository"
+        },
+        "doneMany": {
+          "todo": "{count, plural, one {# built item closed} other {# built items closed}}",
+          "incident": "{count, plural, one {# incident closed} other {# incidents closed}}",
+          "plan": "{count, plural, one {# plan closed} other {# plans closed}}",
+          "task": "{count, plural, one {# lock closed} other {# locks closed}}"
+        },
+        "omitted": "Not in the copy: {ignored, plural, one {# ignored folder or file} other {# ignored folders or files}}, {leftOut, plural, one {# file left out} other {# files left out}}",
+        "parksOn": "It will be put aside from {day}",
         "onlyYou": {
+          "notes": "{count, plural, one {# question about a vault note} other {# questions about vault notes}}",
+          "error": "Failed or not read: {title}",
           "deadline": "{title}",
           "mail": "{title}",
           "health": "{title}",
@@ -229,6 +250,8 @@
         "onlyYouAdvised": "{what}. Suggestion: {advice}",
         "onlyYouMore": "{count, plural, one {# more below} other {# more below}}",
         "done": {
+          "parkedTo": "Put aside: {label}, now in {to}",
+          "securedPartly": "Code secured: {label}. Not in the copy: {ignored, plural, one {# ignored folder or file} other {# ignored folders or files}}, {leftOut, plural, one {# file left out} other {# files left out}}",
           "task": "Lock closed: {label}",
           "plan": "Plan closed: {label}",
           "incident": "Incident closed: {label}",
@@ -238,6 +261,7 @@
           "trashed": "To the Recycle Bin: {label}"
         },
         "waiting": {
+          "would_close": "Would close: {label}, because: {because}",
           "paused": "Paused: {label}",
           "blocked": "Blocked: {label}",
           "not_secured": "Not secured: {label}"

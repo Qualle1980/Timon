@@ -85,8 +85,10 @@
         "timeout": "Timed out"
       },
       "reasons": {
+        "adviserWouldClose": "{items, plural, one {# open item} other {# open items}} would be closed as built (report only for now)",
+        "finishNotLooked": "{projects, plural, one {# project not looked at} other {# projects not looked at}}",
         "finishSecured": "{projects, plural, one {# project secured} other {# projects secured}}",
-        "finishSameDrive": "{projects, plural, one {# project copied only to the same drive} other {# projects copied only to the same drive}}",
+        "finishSameDrive": "{projects, plural, one {# project copied only to the same physical disk} other {# projects copied only to the same physical disk}}",
         "finishNotSecured": "{projects, plural, one {# project could not be secured} other {# projects could not be secured}}",
         "finishLeftOut": "{files, plural, one {# file left out of the copies} other {# files left out of the copies}}",
         "adviserBuilt": "{items, plural, one {# open item} other {# open items}} closed: the work is already merged",
@@ -171,6 +173,7 @@
       },
       "adviser": {
         "summary": {
+          "wouldClose": "{count, plural, one {# item would be closed} other {# items would be closed}}",
           "built": "{count, plural, one {# built item closed} other {# built items closed}}",
           "parked": "{count, plural, one {# leftover} other {# leftovers}} put aside",
           "adopted": "{count, plural, one {# rule adopted} other {# rules adopted}}",
@@ -198,6 +201,7 @@
           "note": "Vault note"
         },
         "decision": {
+          "would_close": "Would close (report only)",
           "close": "Closed, already built",
           "adopt": "Adopted",
           "apply": "Applied",

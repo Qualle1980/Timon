@@ -402,3 +402,16 @@ test('trouble with the Recycle Bin is never folded away: lost leftovers with the
   assert.match(source, /data-testid="workday-adviser-no-bin"/);
   assert.ok(source.indexOf('workday-adviser-lost') < source.indexOf('workday-adviser-toggle'), 'not behind the fold');
 });
+
+test('the two newer sentences of the finish and adviser steps are known, and named in every language that has the panel', () => {
+  const reasons = (id: WorkdayStep['id'], detail: string) => stepReasons(step({ id, state: 'done', detail }));
+  assert.deepEqual(reasons('finish', 'nothing old to close; 2 project(s) not looked at').map((r) => r.key), ['finishNothing', 'finishNotLooked']);
+  assert.deepEqual(reasons('adviser', 'adviser: 3 open item(s) would be closed as built (report only)').map((r) => r.key), ['adviserWouldClose']);
+  for (const tag of ['en', 'de', 'fr']) {
+    const layer = [{ tag, dictionary: readLocaleDictionary(join(process.cwd(), 'src', 'locales', tag)) }];
+    for (const key of ['reasons.finishNotLooked', 'reasons.adviserWouldClose', 'adviser.decision.would_close', 'adviser.summary.wouldClose']) {
+      const text = translate(layer, `maintenance.workdayEnd.${key}`, { projects: 2, items: 2, count: 2 }) ?? '';
+      assert.ok(text.length > 0 && !/[{}]/.test(text), `${tag}: ${key}: ${text}`);
+    }
+  }
+});

@@ -85,8 +85,10 @@
         "timeout": "Zeitüberschreitung"
       },
       "reasons": {
+        "adviserWouldClose": "{items, plural, one {# offener Punkt würde} other {# offene Punkte würden}} als gebaut geschlossen (vorerst nur gemeldet)",
+        "finishNotLooked": "{projects, plural, one {# Projekt nicht angesehen} other {# Projekte nicht angesehen}}",
         "finishSecured": "{projects, plural, one {# Projekt gesichert} other {# Projekte gesichert}}",
-        "finishSameDrive": "{projects, plural, one {# Projekt nur auf dieselbe Platte kopiert} other {# Projekte nur auf dieselbe Platte kopiert}}",
+        "finishSameDrive": "{projects, plural, one {# Projekt nur auf dieselbe Festplatte kopiert} other {# Projekte nur auf dieselbe Festplatte kopiert}}",
         "finishNotSecured": "{projects, plural, one {# Projekt ließ sich nicht sichern} other {# Projekte ließen sich nicht sichern}}",
         "finishLeftOut": "{files, plural, one {# Datei nicht in die Kopien aufgenommen} other {# Dateien nicht in die Kopien aufgenommen}}",
         "adviserBuilt": "{items, plural, one {# offener Punkt} other {# offene Punkte}} geschlossen: die Arbeit ist schon eingespielt",
@@ -171,6 +173,7 @@
       },
       "adviser": {
         "summary": {
+          "wouldClose": "{count, plural, one {# Punkt würde geschlossen} other {# Punkte würden geschlossen}}",
           "built": "{count, plural, one {# erledigter Punkt geschlossen} other {# erledigte Punkte geschlossen}}",
           "parked": "{count, plural, one {# Rest} other {# Reste}} aufgehoben",
           "adopted": "{count, plural, one {# Regel übernommen} other {# Regeln übernommen}}",
@@ -198,6 +201,7 @@
           "note": "Vault-Notiz"
         },
         "decision": {
+          "would_close": "Würde geschlossen (nur Meldung)",
           "close": "Geschlossen, schon gebaut",
           "adopt": "Übernommen",
           "apply": "Angewendet",

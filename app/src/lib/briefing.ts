@@ -42,14 +42,19 @@ export type BriefingStructuredItem =
     reason?: string;
     reasonDe?: string;
     labelDe?: string;
+    /** The day from which the evening puts it aside when nobody answered. */
+    parksOn?: string;
     important?: boolean;
   };
 
+/** Why a project has no safe copy, as the daemon names it. */
+export type NotSecuredWhy = 'no_git' | 'unreadable' | 'paused' | 'same_drive' | 'failed' | 'too_large' | 'no_space';
+
 export type TopBriefingItem =
-  | { type: 'only_you'; advice: 'deadline' | 'mail' | 'health' | 'approve' | 'rules' | 'leftovers' | 'test'; of?: BriefingStructuredItem; title?: string; count?: number; important?: boolean }
+  | { type: 'only_you'; advice: 'deadline' | 'mail' | 'health' | 'approve' | 'rules' | 'leftovers' | 'test' | 'error' | 'notes'; of?: BriefingStructuredItem; section?: string; title?: string; count?: number; important?: boolean }
   | { type: 'only_you_more'; count: number; important?: boolean }
-  | { type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; important?: boolean }
-  | { type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured'; label: string; project?: string; important?: boolean };
+  | { type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; to?: string; count?: number; leftOut?: number; ignored?: number; important?: boolean }
+  | { type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured' | 'would_close'; label: string; project?: string; why?: NotSecuredWhy; because?: string; leftOut?: number; ignored?: number; important?: boolean };
 
 /** The parts a briefing opens with; every other section folds below them. */
 export const TOP_SECTION_KEYS: readonly string[] = ['only_you', 'night_done', 'night_waiting'];

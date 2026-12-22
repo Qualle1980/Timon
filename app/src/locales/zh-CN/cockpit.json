@@ -72,7 +72,73 @@
       }
     },
     "briefing": {
+      "line": {
+        "why": {
+          "no_space": "可用空间不足",
+          "too_large": "太大，无法复制",
+          "failed": "备份失败",
+          "same_drive": "副本与项目位于同一块物理硬盘上",
+          "paused": "项目已暂停，未打开",
+          "unreadable": "无法读取",
+          "no_git": "没有 Git 仓库"
+        },
+        "waiting": {
+          "would_close": "本应关闭：{label}，原因：{because}",
+          "not_secured": "未备份：{label}",
+          "blocked": "受阻：{label}",
+          "paused": "已暂停：{label}"
+        },
+        "doneMany": {
+          "todo": "已关闭 {count} 个已建成的事项",
+          "incident": "已关闭 {count} 个事件",
+          "plan": "已关闭 {count} 个计划",
+          "task": "已关闭 {count} 个阻塞"
+        },
+        "done": {
+          "trashed": "已移入回收站：{label}",
+          "securedPartly": "代码已备份：{label}。未放入副本：{ignored} 个被忽略的文件夹或文件，{leftOut} 个被略过的文件",
+          "secured": "已备份：{label}",
+          "parkedTo": "已移到一旁：{label}，现在位于 {to}",
+          "parked": "已移到一旁：{label}",
+          "todo": "已建成，已关闭：{label}",
+          "incident": "已关闭事件：{label}",
+          "plan": "已关闭计划：{label}",
+          "task": "已关闭阻塞：{label}"
+        },
+        "omitted": "未放入副本：{ignored} 个被忽略的文件夹或文件，{leftOut} 个被略过的文件",
+        "parksOn": "从 {day} 起移到一旁",
+        "onlyYouMore": "下面还有 {count} 项",
+        "onlyYouAdvised": "{what}。建议：{advice}",
+        "onlyYou": {
+          "notes": "{count} 个关于知识库笔记的问题",
+          "error": "失败或未读取：{title}",
+          "test": "可以测试：{title}",
+          "leftovers": "{count} 个遗留文件：要删除吗？",
+          "rules": "{count} 条记忆规则等待处理",
+          "approve": "{count} 项等待批准",
+          "health": "{title}",
+          "mail": "{title}",
+          "deadline": "{title}"
+        }
+      },
+      "section": {
+        "nightWaiting": "我在等待",
+        "nightDone": "夜间完成",
+        "onlyYou": "只有您能决定"
+      },
+      "advice": {
+        "test": "试一试并打勾",
+        "leftovers": "请答复，否则三天后移到一旁",
+        "rules": "打开记忆并决定",
+        "approve": "打开并决定",
+        "health": "今天查看",
+        "mail": "回复",
+        "deadline": "先处理这个",
+        "notes": "打开并决定",
+        "error": "请先查看"
+      },
       "morning": {
+        "more": "其他内容",
         "open": "{day} 早间简报，未读",
         "collapse": "收起"
       }

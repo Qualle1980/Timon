@@ -85,8 +85,10 @@
         "timeout": "Délai dépassé"
       },
       "reasons": {
+        "adviserWouldClose": "{items, plural, one {# point ouvert serait fermé} other {# points ouverts seraient fermés}} comme réalisé (signalé seulement pour le moment)",
+        "finishNotLooked": "{projects, plural, one {# projet non examiné} other {# projets non examinés}}",
         "finishSecured": "{projects, plural, one {# projet sauvegardé} other {# projets sauvegardés}}",
-        "finishSameDrive": "{projects, plural, one {# projet copié seulement sur le même disque} other {# projets copiés seulement sur le même disque}}",
+        "finishSameDrive": "{projects, plural, one {# projet copié seulement sur le même disque physique} other {# projets copiés seulement sur le même disque physique}}",
         "finishNotSecured": "{projects, plural, one {# projet n’a pas pu être sauvegardé} other {# projets n’ont pas pu être sauvegardés}}",
         "finishLeftOut": "{files, plural, one {# fichier absent des copies} other {# fichiers absents des copies}}",
         "adviserBuilt": "{items, plural, one {# point ouvert fermé} other {# points ouverts fermés}} : le travail est déjà intégré",
@@ -171,6 +173,7 @@
       },
       "adviser": {
         "summary": {
+          "wouldClose": "{count, plural, one {# point serait fermé} other {# points seraient fermés}}",
           "built": "{count, plural, one {# point réalisé fermé} other {# points réalisés fermés}}",
           "parked": "{count, plural, one {# reste mis de côté} other {# restes mis de côté}}",
           "adopted": "{count, plural, one {# règle adoptée} other {# règles adoptées}}",
@@ -198,6 +201,7 @@
           "note": "Note du coffre"
         },
         "decision": {
+          "would_close": "Serait fermé (signalement seul)",
           "close": "Fermé, déjà réalisé",
           "adopt": "Adoptée",
           "apply": "Appliqué",

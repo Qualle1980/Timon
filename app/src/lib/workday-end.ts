@@ -29,7 +29,7 @@ export type AdviserResult = {
    */
   leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number };
   ideas: { dropped: number; kept: number };
-  todos?: { closed: number; kept: number };
+  todos?: { closed: number; kept: number; wouldClose?: number };
   /** Absent in a run stored before the adviser looked at vault duplicates. */
   notes?: { applied: number; dropped: number; asked: number };
   asked: number;
@@ -200,6 +200,7 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^(\d+) project\(s\) secured$/, 'finishSecured', ['projects']],
   [/^(\d+) project\(s\) copied only to the same drive$/, 'finishSameDrive', ['projects']],
   [/^(\d+) project\(s\) could not be secured$/, 'finishNotSecured', ['projects']],
+  [/^(\d+) project\(s\) not looked at$/, 'finishNotLooked', ['projects']],
   [/^(\d+) file\(s\) left out of the copies$/, 'finishLeftOut', ['files']],
   [/^no project is a git repository$/, 'unsavedNoRepo', []],
   [/^nothing unsaved in (\d+) project\(s\)$/, 'unsavedNothing', ['projects']],
@@ -213,6 +214,7 @@ const THINKING_REASONS: ReadonlyArray<readonly [RegExp, string, readonly string[
   [/^nothing waits for the adviser$/, 'adviserNothing', []],
   [/^adviser: (\d+) leftover\(s\) put aside without an answer$/, 'adviserParked', ['parked']],
   [/^adviser: (\d+) open item\(s\) closed as built$/, 'adviserBuilt', ['items']],
+  [/^adviser: (\d+) open item\(s\) would be closed as built \(report only\)$/, 'adviserWouldClose', ['items']],
   [/^adviser: all (\d+) call\(s\) failed$/, 'adviserAllFailed', ['calls']],
   [/^adviser: (\d+) of (\d+) call\(s\) failed$/, 'adviserSomeFailed', ['failed', 'calls']],
   [/^no repositories are watched/, 'newsNoWatch', []],
@@ -304,7 +306,7 @@ export function unsavedSummary(step: WorkdayStep): { total: number; unreadable: 
 }
 
 /** One figure of the adviser's summary line: its locale key under `maintenance.workdayEnd.adviser.summary` and the count. */
-export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'parked' | 'left' | 'ideasDropped' | 'built' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
+export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'parked' | 'left' | 'ideasDropped' | 'built' | 'wouldClose' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
 
 /**
  * The figures of the adviser's one-line summary ("12 rules adopted, 9 dropped, 99 leftovers in the
@@ -322,6 +324,7 @@ export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
     { key: 'left', count: r.leftovers.left },
     { key: 'ideasDropped', count: r.ideas.dropped },
     { key: 'built', count: r.todos?.closed ?? 0 },
+    { key: 'wouldClose', count: r.todos?.wouldClose ?? 0 },
     { key: 'notesApplied', count: r.notes?.applied ?? 0 },
     { key: 'notesDropped', count: r.notes?.dropped ?? 0 },
     { key: 'asked', count: r.asked },
