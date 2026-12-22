@@ -577,7 +577,7 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_EVALUATION_ENABLED', type: 'bool', default: false, group: 'Memory — capture',
     label: 'Evaluate finished jobs',
     description: "When a job ends (done, merged or failed), Timon scores it from 0 to 100 from figures it recorded itself: the outcome, review rounds and failed runs, the pull request's checks, your corrections, and its time and cost against the usual ones of the same kind of task. Nothing an agent wrote about its own work counts. A model adds its opinion on every job, only while the reason evaluation_judge is allowed in Background model calls. The Evaluation tile shows the scores; the record only grows and says when a row was changed. Off (default) = nothing is scored." },
-  { key: 'TIMON_EVALUATION_MODEL', type: 'string', default: 'claude-opus-5-5', group: 'Memory — capture',
+  { key: 'TIMON_EVALUATION_MODEL', type: 'string', default: 'claude-opus-5-6', group: 'Memory — capture',
     label: 'Evaluation model',
     description: "Model that gives an opinion on every finished job, independent of the agents that did it. It runs only while the reason evaluation_judge is allowed in Background model calls, without any tool. A job it calls a failure gets at most 59 points; it never lifts a failed job. Once a day it also looks at the rules that wait and takes over those it finds right, at most three new ones; the Learning tile shows each one, and you take it back with one click. Your own words stay as you wrote them." },
   { key: 'TIMON_EVALUATION_DAILY_MODEL_CALLS', type: 'int', default: 100, group: 'Memory — capture',

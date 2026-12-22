@@ -111,6 +111,22 @@ test('C5: the provider that declared oneShot is the default and runs the daemon\
   assert.deepEqual(oneShotTarget(''), { backend: 'claude', model: 'sonnet' });
 });
 
+/** The model names the daemon asks by default for its own work, each with the setting that holds it. */
+const OWN_WORK_MODELS: ReadonlyArray<readonly [string, string]> = [
+  // Judges every finished job and decides in the evening adviser.
+  ['TIMON_EVALUATION_MODEL', 'claude-opus-5-6'],
+];
+
+test('the models the daemon asks by default for its own work belong to the Claude provider and reach it under their own name (Wrong: an outdated or misspelt default, which another model would answer)', async () => {
+  const { backendForModel, oneShotTarget } = await import('./index.js');
+  const { SETTINGS } = await import('../settings.js');
+  for (const [key, model] of OWN_WORK_MODELS) {
+    assert.equal(SETTINGS.find((setting) => setting.key === key)?.default, model, key);
+    assert.equal(backendForModel(model), 'claude', `${key}: ${model}`);
+    assert.deepEqual(oneShotTarget(model), { backend: 'claude', model }, `${key}: ${model}`);
+  }
+});
+
 test('the catalogue serves the model-name fragments and the sign-in hints, whether or not the provider is active', async () => {
   const { catalogForViewer } = await import('../plugins-bundled/backends/account-routes.js');
   const served = catalogForViewer(null);
