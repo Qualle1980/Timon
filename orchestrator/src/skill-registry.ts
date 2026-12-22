@@ -398,6 +398,8 @@ export type ListOptions = {
   cwd?: string;
   /** Include the plugins (costly: I/O on the plugin cache). Default true. */
   includePlugins?: boolean;
+  /** Timon's own skills win over a folder skill of the same id (a folder the caller did not name). */
+  timonFirst?: boolean;
 };
 
 /**
@@ -419,19 +421,22 @@ export function listAllSkills(opts: ListOptions = {}): SkillEntry[] {
 
   if (opts.includePlugins !== false) entries.push(...scanPlugins());
 
+  const rank = (source: SkillSource): number =>
+    opts.timonFirst && source === 'project' ? SOURCE_RANK.timon + 0.5 : SOURCE_RANK[source];
+
   // Shadowing: for each id, the best source wins; the others are shadowed.
   const best = new Map<string, number>();
   for (const e of entries) {
-    const r = SOURCE_RANK[e.source];
+    const r = rank(e.source);
     const cur = best.get(e.id);
     if (cur === undefined || r < cur) best.set(e.id, r);
   }
   for (const e of entries) {
-    if (SOURCE_RANK[e.source] > (best.get(e.id) ?? 99)) e.shadowed = true;
+    if (rank(e.source) > (best.get(e.id) ?? 99)) e.shadowed = true;
   }
 
   return entries.sort((a, b) =>
-    SOURCE_RANK[a.source] - SOURCE_RANK[b.source]
+    rank(a.source) - rank(b.source)
     || a.title.localeCompare(b.title));
 }
 

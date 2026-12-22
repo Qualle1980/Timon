@@ -9,7 +9,7 @@ import express from 'express';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { createRole, deleteRole, isSafeRoleIconSvg, listRoles, getRole, resetRoleDirectives, updateRole } from '../../agent-roles.js';
-import { canonicalAgentName, createEphemeralAgent, deleteAgent, getAgent, restoreAgent, setAgentOrchestrates, teamVisibleAgents, clientTurnState, getTurnState, isAutonomousMission, listAgents, loadConfig, patchAgentConfig, reloadRunningForAgent, renamedTriggerReason, spawnAgent, upsertAgent } from '../../agent.js';
+import { canonicalAgentName, createEphemeralAgent, deleteAgent, getAgent, restoreAgent, setAgentOrchestrates, teamVisibleAgents, clientTurnState, getTurnState, isAutonomousMission, listAgents, loadConfig, missionWorkingFolder, patchAgentConfig, reloadRunningForAgent, renamedTriggerReason, spawnAgent, upsertAgent } from '../../agent.js';
 import { config } from '../../config/load.js';
 import { dropTrashedAgentBrowserProfiles, resolveBrowserProfile } from '../../browser-profiles.js';
 import { resolveBrowserProject } from '../../browser-project.js';
@@ -108,6 +108,18 @@ const skillOriginQuery = z.object({
  */
 function skillReadBody<T>(req: express.Request, body: T): T {
   return isMissionToken(req) ? redactDeep(body) : body;
+}
+
+/**
+ * The folder whose `.claude/skills` a skill read looks in: the one the caller names, else, for a mission,
+ * its own working folder (`skill_get` names none). There Timon's own skills come first.
+ */
+function skillFolder(req: express.Request): { cwd?: string; timonFirst?: boolean } {
+  const named = typeof req.query.cwd === 'string' && req.query.cwd ? req.query.cwd : undefined;
+  if (named) return { cwd: named };
+  if (!isMissionToken(req)) return {};
+  const own = missionWorkingFolder(req.auth!.missionId!);
+  return own ? { cwd: own, timonFirst: true } : {};
 }
 
 /** A mission read this file masked: its `***` would replace the values for good. */
@@ -1758,19 +1770,17 @@ export function registerRoutes(app: express.IRouter): void {
   registerPlacesRoutes(app);
 
   app.get('/api/skills', (req, res) => {
-    const cwd = typeof req.query.cwd === 'string' && req.query.cwd ? req.query.cwd : undefined;
-    res.json({ skills: skillReadBody(req, listAllSkills({ cwd })) });
+    res.json({ skills: skillReadBody(req, listAllSkills(skillFolder(req))) });
   });
 
   app.get('/api/skills/:id', (req, res) => {
     try {
-      const cwd = typeof req.query.cwd === 'string' && req.query.cwd ? req.query.cwd : undefined;
       const origin = skillOriginQuery.safeParse({ source: req.query.source, format: req.query.format });
       if (!origin.success) {
         res.status(400).json(apiError('skill_origin_invalid', 'invalid source or format'));
         return;
       }
-      const entry = resolveSkill(req.params.id, { cwd, origin: origin.data.source ? { source: origin.data.source, format: origin.data.format } : undefined });
+      const entry = resolveSkill(req.params.id, { ...skillFolder(req), origin: origin.data.source ? { source: origin.data.source, format: origin.data.format } : undefined });
       if (!entry) {
         res.status(404).json(apiError('skill_not_found', 'skill not found'));
         return;

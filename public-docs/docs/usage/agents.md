@@ -429,9 +429,11 @@ installed on the computer. Agents do not see them: a mission runs with its own
 Claude Code configuration, not yours, so these cards are marked **Not available
 in missions**. A project's skills (its `.claude/skills` folder) are different:
 Claude Code reads them by itself when a Claude Code agent works in that
-project, without going through Timon's catalogue. Other backends, such as
-Codex, do not read that folder, and a project skill cannot be attached to an
-agent.
+project, without going through Timon's catalogue. A mission can also read a
+skill of its own working folder with the `skill_get` tool and sees it in
+`skill_list`; a Timon skill of the same name comes first. Other backends, such as
+Codex, do not read that folder by themselves, and a project skill cannot be
+attached to an agent.
 
 A plugin's skill is named after its plugin, as in `code-review:review`. Timon
 finds the skills in the plugin's `skills` folder and in the folders its
