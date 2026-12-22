@@ -24,6 +24,19 @@ function effortLabel(effort: string): string {
 export function structuredLine(item: BriefingStructuredItem): BriefingLine {
   const important = item.important === true;
   switch (item.type) {
+    case 'only_you': {
+      const what = item.of
+        ? structuredLine(item.of).text
+        : t(`cockpit.briefing.line.onlyYou.${item.advice}`, { count: item.count ?? 0, title: item.title ?? '' });
+      return { text: t('cockpit.briefing.line.onlyYouAdvised', { what, advice: t(`cockpit.briefing.advice.${item.advice}`) }), important: true, item };
+    }
+    case 'only_you_more':
+      return { text: t('cockpit.briefing.line.onlyYouMore', { count: item.count }), important: false, item };
+    case 'night_done':
+    case 'night_waiting': {
+      const text = t(`cockpit.briefing.line.${item.type === 'night_done' ? 'done' : 'waiting'}.${item.what}`, { label: item.label });
+      return { text: item.project ? `${text} (${item.project})` : text, important: false, item };
+    }
     case 'health_summary':
       return { text: healthSummaryLine(item), important: false, item };
     case 'health_check':
@@ -172,6 +185,9 @@ export function sectionLines(section: BriefingSection): BriefingLine[] {
 
 export function sectionLabel(key: string): string {
   switch (key) {
+    case 'only_you': return t('cockpit.briefing.section.onlyYou');
+    case 'night_done': return t('cockpit.briefing.section.nightDone');
+    case 'night_waiting': return t('cockpit.briefing.section.nightWaiting');
     case 'health': return t('cockpit.briefing.section.health');
     case 'approvals': return t('cockpit.briefing.section.approvals');
     case 'blocked': return t('cockpit.briefing.section.blocked');

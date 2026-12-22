@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactElement } from 're
 import { Button } from '@/components/ui/button';
 import {
   MORNING_SECTION_KEYS,
+  TOP_SECTION_KEYS,
   sectionCountText,
   toDeleteItems,
   type ArchiveBriefing,
@@ -254,6 +255,63 @@ export function MorningBriefingCard(): ReactElement | null {
     );
   }
 
+  const renderSection = ({ key, section, lines }: (typeof sections)[number]): ReactElement => (
+    <section key={key} className="rounded-2xl bg-muted/40 px-4 py-3">
+      <div className="mb-1 flex items-center gap-2">
+        <h3 className="min-w-0 flex-1 text-sm font-medium">{sectionLabel(key)}</h3>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {sectionCountText(section, t('cockpit.briefing.notAvailable'))}
+        </span>
+      </div>
+      {lines.map((line, i) => <LineView key={i} line={line} />)}
+    </section>
+  );
+  const topSections = sections.filter((s) => TOP_SECTION_KEYS.includes(s.key));
+  const below = (
+    <div className="space-y-3">
+      {sections.filter((s) => !TOP_SECTION_KEYS.includes(s.key)).map(renderSection)}
+      {deleteItems.length > 0 ? (
+        <section className="rounded-2xl bg-destructive/10 px-4 py-3" data-testid="briefing-to-delete">
+          <h3 className="mb-2 text-sm font-semibold">{t('cockpit.briefing.section.toDelete')}</h3>
+          <div className="space-y-2">
+            {deleteItems.map((item) => {
+              const path = trashablePath(item);
+              return (
+                <DeleteRow
+                  key={path ?? `name:${item.name}`}
+                  item={item}
+                  path={path}
+                  selected={path !== null && selected.has(path)}
+                  problem={path !== null ? problems[path] : undefined}
+                  onToggle={() => {
+                    if (path === null) return;
+                    setSelected((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(path)) next.delete(path);
+                      else next.add(path);
+                      return next;
+                    });
+                  }}
+                />
+              );
+            })}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || selected.size === 0}
+              onClick={() => { void trashSelected(); }}
+              data-testid="briefing-trash-ok"
+            >
+              {t('cockpit.briefing.morning.trashOk')}
+            </Button>
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+
   return (
     <div className={BOX_CLASS} data-testid="morning-briefing-card" role="dialog" aria-labelledby="morning-briefing-title">
       <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
@@ -274,57 +332,13 @@ export function MorningBriefingCard(): ReactElement | null {
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-        {sections.map(({ key, section, lines }) => (
-          <section key={key} className="rounded-2xl bg-muted/40 px-4 py-3">
-            <div className="mb-1 flex items-center gap-2">
-              <h3 className="min-w-0 flex-1 text-sm font-medium">{sectionLabel(key)}</h3>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {sectionCountText(section, t('cockpit.briefing.notAvailable'))}
-              </span>
-            </div>
-            {lines.map((line, i) => <LineView key={i} line={line} />)}
-          </section>
-        ))}
-
-        {deleteItems.length > 0 ? (
-          <section className="rounded-2xl bg-destructive/10 px-4 py-3" data-testid="briefing-to-delete">
-            <h3 className="mb-2 text-sm font-semibold">{t('cockpit.briefing.section.toDelete')}</h3>
-            <div className="space-y-2">
-              {deleteItems.map((item) => {
-                const path = trashablePath(item);
-                return (
-                  <DeleteRow
-                    key={path ?? `name:${item.name}`}
-                    item={item}
-                    path={path}
-                    selected={path !== null && selected.has(path)}
-                    problem={path !== null ? problems[path] : undefined}
-                    onToggle={() => {
-                      if (path === null) return;
-                      setSelected((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(path)) next.delete(path);
-                        else next.add(path);
-                        return next;
-                      });
-                    }}
-                  />
-                );
-              })}
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || selected.size === 0}
-                onClick={() => { void trashSelected(); }}
-                data-testid="briefing-trash-ok"
-              >
-                {t('cockpit.briefing.morning.trashOk')}
-              </Button>
-            </div>
-          </section>
-        ) : null}
+        {topSections.map(renderSection)}
+        {topSections.length === 0 ? below : (
+          <details className="space-y-3" data-testid="briefing-more">
+            <summary className="cursor-pointer text-sm font-medium text-muted-foreground">{t('cockpit.briefing.morning.more')}</summary>
+            {below}
+          </details>
+        )}
       </div>
 
       {trashStatus ? (

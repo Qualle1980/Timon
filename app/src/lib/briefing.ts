@@ -6,6 +6,7 @@
 import type { MailBadge } from './mail';
 
 export type BriefingStructuredItem =
+  | TopBriefingItem
   | { type: 'health_summary'; worst: string; measured: number; wrong: number; unknown: number; important?: boolean }
   | { type: 'health_check'; id: string; status: string; text: string; message?: unknown; action?: { text: string; message?: unknown }; important?: boolean }
   | { type: 'mission_status'; count: number; status: string; important?: boolean }
@@ -43,6 +44,15 @@ export type BriefingStructuredItem =
     labelDe?: string;
     important?: boolean;
   };
+
+export type TopBriefingItem =
+  | { type: 'only_you'; advice: 'deadline' | 'mail' | 'health' | 'approve' | 'rules' | 'leftovers' | 'test'; of?: BriefingStructuredItem; title?: string; count?: number; important?: boolean }
+  | { type: 'only_you_more'; count: number; important?: boolean }
+  | { type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; important?: boolean }
+  | { type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured'; label: string; project?: string; important?: boolean };
+
+/** The parts a briefing opens with; every other section folds below them. */
+export const TOP_SECTION_KEYS: readonly string[] = ['only_you', 'night_done', 'night_waiting'];
 
 export type BriefingSectionKey =
   | 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault'
@@ -84,6 +94,7 @@ export type ArchiveListItem = {
 
 /** Sections shown on the morning card (live inbox stays out). */
 export const MORNING_SECTION_KEYS: readonly string[] = [
+  ...['only_you', 'night_done', 'night_waiting'],
   'health', 'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'vault', 'workday', 'to_delete',
 ];
 

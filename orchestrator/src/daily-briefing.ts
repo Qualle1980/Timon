@@ -12,6 +12,7 @@
  *
  * Off by default (`TIMON_BRIEFING`): a person switches it on.
  */
+import { topSections, type TopStructuredItem } from './briefing-top.js';
 import { updateBriefingArchive, upsertBriefingArchive } from './briefings-store.js';
 import { collectWorkdayBriefing, type WorkdayStructuredItem } from './briefing-workday.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
@@ -47,7 +48,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'workday' | 'to_delete';
+type LaterSectionKey = 'only_you' | 'night_done' | 'night_waiting' | 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'workday' | 'to_delete';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -81,7 +82,8 @@ export type BriefingStructuredItem =
   | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact'; state: string; recent: number; importantCount: number }
   | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact'; from: string; subject: string; summary: string; level: number; needsReply: boolean; badge?: 'security' | 'today' | 'overdue' | 'important'; due?: string | null; important?: boolean }
   | { type: 'mail_unrated'; count: number; important?: boolean }
-  | WorkdayStructuredItem;
+  | WorkdayStructuredItem
+  | TopStructuredItem;
 
 export type BriefingSection = {
   key: BriefingSectionKey;
@@ -431,6 +433,12 @@ export async function collectBriefing(since: number, now: number, sources: Brief
       error: (err as Error).message || 'unreadable',
     });
   }
+  try {
+    sections.unshift(...topSections(sections, since));
+  } catch (err) {
+    // The briefing stands without its opening parts.
+    console.warn(`[briefing] the opening parts could not be built (${(err as Error).message})`);
+  }
   return { day: localDay(now), createdAt: now, since, sections };
 }
 
@@ -448,6 +456,7 @@ export function latestBriefing(): Briefing | null {
 const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
+  only_you: 'only you', night_done: 'finished overnight', night_waiting: 'waiting',
   health: 'state of Timon', continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit', mail: 'mail',
   workday: 'end of day', to_delete: 'should be deleted',
 };
@@ -486,7 +495,10 @@ export async function refreshBriefingSection(key: LaterSectionKey, now = Date.no
     // Read again inside the write: a briefing made meanwhile must not be lost.
     const briefing = latestBriefing();
     if (!briefing || briefing.day !== localDay(now)) return false;
-    const sections = [...briefing.sections.filter((s) => s.key !== key), ...(section ? [section] : [])];
+    const read = [...briefing.sections.filter((s) => s.key !== key), ...(section ? [section] : [])];
+    // The opening parts are built from the sections, so a late deadline still reaches them.
+    const rest = read.filter((s) => !['only_you', 'night_done', 'night_waiting'].includes(s.key));
+    const sections = [...topSections(rest, briefing.since), ...rest];
     const next = { ...briefing, sections };
     dbApi.setSetting(BRIEFING_LATEST_KEY, JSON.stringify(next));
     updateBriefingArchive(next);

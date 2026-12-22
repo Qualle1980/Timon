@@ -184,6 +184,15 @@
       "noReason": "Kein Grund angegeben"
     },
     "briefing": {
+      "advice": {
+        "deadline": "zuerst erledigen",
+        "mail": "beantworten",
+        "health": "heute ansehen",
+        "approve": "öffnen und entscheiden",
+        "rules": "unter Gedächtnis entscheiden",
+        "leftovers": "antworten, sonst wird es nach drei Tagen aufgehoben",
+        "test": "ausprobieren und abhaken"
+      },
       "title": "Briefing",
       "refresh": "Neu erstellen",
       "refreshing": "Wird erstellt…",
@@ -194,6 +203,9 @@
       "unreadable": "Das Briefing konnte nicht gelesen werden.",
       "notAvailable": "nicht verfügbar",
       "section": {
+        "onlyYou": "Nur du",
+        "nightDone": "Über Nacht fertig",
+        "nightWaiting": "Ich warte",
         "approvals": "Wartet auf dich",
         "blocked": "Blockierte Aufgaben",
         "missions": "Beendete Missionen",
@@ -210,6 +222,31 @@
         "toDelete": "Soll das weg?"
       },
       "line": {
+        "onlyYou": {
+          "deadline": "{title}",
+          "mail": "{title}",
+          "health": "{title}",
+          "approve": "{count, plural, one {# Freigabe wartet} other {# Freigaben warten}}",
+          "rules": "{count, plural, one {# Merkregel wartet} other {# Merkregeln warten}}",
+          "leftovers": "{count, plural, one {# Rest: löschen?} other {# Reste: löschen?}}",
+          "test": "Bereit zum Testen: {title}"
+        },
+        "onlyYouAdvised": "{what}. Empfehlung: {advice}",
+        "onlyYouMore": "{count, plural, one {# weitere unten} other {# weitere unten}}",
+        "done": {
+          "task": "Sperre geschlossen: {label}",
+          "plan": "Plan geschlossen: {label}",
+          "incident": "Störfall geschlossen: {label}",
+          "todo": "Schon gebaut, geschlossen: {label}",
+          "parked": "Aufgehoben: {label}",
+          "secured": "Gesichert: {label}",
+          "trashed": "In den Papierkorb: {label}"
+        },
+        "waiting": {
+          "paused": "Pausiert: {label}",
+          "blocked": "Blockiert: {label}",
+          "not_secured": "Nicht gesichert: {label}"
+        },
         "healthOk": "Alles in Ordnung ({count, plural, one {# Prüfung} other {# Prüfungen}})",
         "healthUnknown": "Nichts Auffälliges gefunden ({count, plural, one {# Prüfung} other {# Prüfungen}}), {unknown} nicht messbar",
         "healthWrong": "{wrong, plural, one {# Prüfung ist} other {# Prüfungen sind}} auffällig",
@@ -263,6 +300,7 @@
         "copyText": "Bitte sieh dir diesen Vorschlag aus den Release-Notizen von {repo} {tag} an: {title}. {why} Quelle: {url}"
       },
       "spoken": {
+        "onlyYou": "{count, plural, one {# Entscheidung liegt bei dir} other {# Entscheidungen liegen bei dir}}.",
         "health": "Timon braucht einen Blick: {count, plural, one {Eine Prüfung ist} other {# Prüfungen sind}} auffällig.",
         "greeting": "Guten Morgen, Boss.",
         "eveningDone": "Gestern Abend ist alles erledigt.",
@@ -286,6 +324,7 @@
         "nothingOpen": "Sonst ist nichts offen."
       },
       "morning": {
+        "more": "Alles Weitere",
         "title": "Morgen-Briefing",
         "day": "{day}",
         "archiveLink": "Alle Briefings",

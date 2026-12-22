@@ -179,6 +179,15 @@
       "noReason": "No reason given"
     },
     "briefing": {
+      "advice": {
+        "deadline": "do this first",
+        "mail": "answer it",
+        "health": "look at it today",
+        "approve": "open and decide",
+        "rules": "open Memory and decide",
+        "leftovers": "answer, or it is put aside after three days",
+        "test": "try it and tick it off"
+      },
       "title": "Briefing",
       "refresh": "Refresh",
       "refreshing": "Refreshing…",
@@ -189,6 +198,9 @@
       "unreadable": "The briefing could not be read.",
       "notAvailable": "not available",
       "section": {
+        "onlyYou": "Only you",
+        "nightDone": "Finished overnight",
+        "nightWaiting": "I am waiting",
         "approvals": "Waiting for you",
         "blocked": "Blocked tasks",
         "missions": "Missions ended",
@@ -205,6 +217,31 @@
         "toDelete": "Should this go?"
       },
       "line": {
+        "onlyYou": {
+          "deadline": "{title}",
+          "mail": "{title}",
+          "health": "{title}",
+          "approve": "{count, plural, one {# approval waits} other {# approvals wait}}",
+          "rules": "{count, plural, one {# memory rule waits} other {# memory rules wait}}",
+          "leftovers": "{count, plural, one {# leftover: delete it?} other {# leftovers: delete them?}}",
+          "test": "Ready to test: {title}"
+        },
+        "onlyYouAdvised": "{what}. Suggestion: {advice}",
+        "onlyYouMore": "{count, plural, one {# more below} other {# more below}}",
+        "done": {
+          "task": "Lock closed: {label}",
+          "plan": "Plan closed: {label}",
+          "incident": "Incident closed: {label}",
+          "todo": "Already built, closed: {label}",
+          "parked": "Put aside: {label}",
+          "secured": "Secured: {label}",
+          "trashed": "To the Recycle Bin: {label}"
+        },
+        "waiting": {
+          "paused": "Paused: {label}",
+          "blocked": "Blocked: {label}",
+          "not_secured": "Not secured: {label}"
+        },
         "healthOk": "Everything is fine ({count, plural, one {# check} other {# checks}})",
         "healthUnknown": "Nothing wrong found ({count, plural, one {# check} other {# checks}}), {unknown} could not be measured",
         "healthWrong": "{wrong, plural, one {# check needs} other {# checks need}} a look",
@@ -258,6 +295,7 @@
         "copyText": "Please look at this proposal from the release notes of {repo} {tag}: {title}. {why} Source: {url}"
       },
       "spoken": {
+        "onlyYou": "{count, plural, one {# decision is yours} other {# decisions are yours}}.",
         "health": "Timon needs a look: {count, plural, one {one check is} other {# checks are}} not fine.",
         "greeting": "Good morning, boss.",
         "eveningDone": "Last evening everything is done.",
@@ -281,6 +319,7 @@
         "nothingOpen": "Nothing else is open."
       },
       "morning": {
+        "more": "Everything else",
         "title": "Morning briefing",
         "day": "{day}",
         "archiveLink": "All briefings",

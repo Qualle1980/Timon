@@ -35,6 +35,9 @@ export function briefingSpokenSummary(
   const items = allItems(sections);
   const parts: string[] = [t('cockpit.briefing.spoken.greeting')];
 
+  const only = sections.find((s) => s.key === 'only_you')?.count ?? 0;
+  if (only > 0) parts.push(t('cockpit.briefing.spoken.onlyYou', { count: only }));
+
   // Timon itself: only when something is wrong.
   const unwell = items.filter((i) => i.type === 'health_check').length;
   if (unwell > 0) parts.push(t('cockpit.briefing.spoken.health', { count: unwell }));
