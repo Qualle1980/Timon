@@ -78,3 +78,19 @@ test('a question of the adviser that is no rule is counted at the top', () => {
   const [only] = topSections([], 0);
   assert.deepEqual(only!.structuredItems, [{ type: 'only_you', advice: 'notes', count: 1 }]);
 });
+
+test('the open items of the one owner are shown to that account alone, and two accounts are never mixed', () => {
+  const testing = dbApi.insertProjectTodo({ project: 'p', text: 'Try the calendar', ownerUserId: 'owner', progress: 'to_test' });
+  dbApi.insertProjectTodo({ project: 'film', text: 'The film (paused since today)', ownerUserId: 'owner' });
+  dbApi.insertProjectTodo({ project: 'q', text: 'Their own test', ownerUserId: 'someone-else', progress: 'to_test' });
+  dbApi.insertProjectTodo({ project: 'q', text: 'Their film (paused)', ownerUserId: 'someone-else' });
+  const parts = topSections([mails(mail('reply'))], 0);
+  const titles = JSON.stringify(parts);
+  assert.ok(testing && titles.includes('Try the calendar') && titles.includes('The film'), titles);
+  assert.ok(!titles.includes('Their'), titles);
+  assert.deepEqual(parts.map((s) => [s.key, s.ownerUserId]), [['only_you', 'owner'], ['night_waiting', 'owner']]);
+  // Without a section that says whose this is, the same holds.
+  const alone = topSections([], 0);
+  assert.equal(alone.length, 2);
+  assert.ok(!(JSON.stringify(alone).includes('Their') && JSON.stringify(alone).includes('Try the calendar')));
+});

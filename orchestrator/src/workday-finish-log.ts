@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS workday_finish_log (
 CREATE INDEX IF NOT EXISTS idx_workday_finish_log_at ON workday_finish_log(at);
 `);
 
-export type FinishKind = 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'not_secured';
+export type FinishKind = 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'not_secured' | 'would_close';
 
 /** Why a project has no safe copy; the interface has a sentence for each. */
 export type NotSecuredWhy = 'no_git' | 'unreadable' | 'paused' | 'same_drive' | 'failed' | 'too_large' | 'no_space';

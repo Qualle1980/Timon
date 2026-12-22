@@ -6,6 +6,7 @@
  */
 import { db, dbApi, type ProjectTodoRow } from './db.js';
 import { execFileHost } from './host/index.js';
+import { seatOwner } from './jobs-briefing.js';
 import { logFinish } from './workday-finish-log.js';
 
 /** Words that say the person put something on hold. */
@@ -25,27 +26,43 @@ export function pausedProjects(): Set<string> {
   ]);
 }
 
-/** What is merged: the checked out branch and the remote's main lines, never a feature branch. */
+/** The main lines, in the order they are believed: the remote's before a local one. */
+const MAIN_LINES = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'];
+
+/** What is merged: one main line only. The checked out branch may be work nobody has taken over yet. */
 async function mergedCommits(cwd: string, since: number): Promise<Commit[]> {
   const git = async (args: string[]): Promise<string> => (await execFileHost('git', ['-C', cwd, ...args], { timeout: 20_000 })).stdout;
-  const refs: string[] = [];
-  for (const ref of ['HEAD', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']) {
-    try { await git(['rev-parse', '--verify', '-q', `${ref}^{commit}`]); refs.push(ref); } catch { /* this repository has none */ }
+  let main: string | null = null;
+  for (const ref of MAIN_LINES) {
+    try { await git(['rev-parse', '--verify', '-q', `${ref}^{commit}`]); main = ref; break; } catch { /* this repository has none */ }
   }
-  if (refs.length === 0) return [];
-  const log = await git(['log', `--since=${new Date(since).toISOString()}`, `-n${COMMITS_MAX}`, '--format=%h%x09%ct%x09%s', ...refs, '--']);
+  if (!main) return [];
+  const log = await git(['log', `--since=${new Date(since).toISOString()}`, `-n${COMMITS_MAX}`, '--format=%h%x09%ct%x09%s', main, '--']);
   return log.split('\n').flatMap((line) => {
     const [hash, at, ...subject] = line.split('\t');
     return hash && at ? [{ hash, at: Number(at) * 1000, subject: subject.join(' ').trim() }] : [];
   });
 }
 
+/**
+ * The one account whose items the evening looks at, besides the items of nobody: the operator of the
+ * install, or without one the only account that owns an item. Two accounts are never mixed.
+ */
+function oneOwner(todos: readonly ProjectTodoRow[]): string | null {
+  const seat = seatOwner();
+  if (seat) return seat;
+  const owners = new Set(todos.flatMap((t) => t.owner_user_id ?? []));
+  return owners.size === 1 ? [...owners][0]! : null;
+}
+
 export async function todoBatches(): Promise<TodoBatch[]> {
   const paused = pausedProjects();
   const rows = new Map(dbApi.listProjectRows().map((p) => [p.slug, p]));
   const byProject = new Map<string, ProjectTodoRow[]>();
-  for (const t of dbApi.listProjectTodo({ status: 'open', limit: 1000 })) {
-    if (!t.project || (t.owner_user_id ?? null) !== null || t.plan_id || t.progress === 'to_test') continue;
+  const open = dbApi.listProjectTodo({ status: 'open', limit: 1000 });
+  const owner = oneOwner(open);
+  for (const t of open) {
+    if (!t.project || (t.owner_user_id ?? owner) !== owner || t.plan_id || t.progress === 'to_test') continue;
     if (paused.has(t.project) || PAUSE_WORDS.test(`${t.text}\n${t.notes ?? ''}`) || !rows.get(t.project)?.cwd) continue;
     byProject.set(t.project, [...(byProject.get(t.project) ?? []), t]);
   }
@@ -81,5 +98,26 @@ export function closeTodo(todo: ProjectTodoRow, commit: Commit, now: number): vo
     .run(now, now, notes, todo.id).changes;
   if (!changed) return;
   logFinish({ at: now, kind: 'todo', subject: String(todo.id), label: todo.text, project: todo.project, reason,
-    before: { status: todo.status, progress: todo.progress, notes: todo.notes, done_at: todo.done_at } });
+    before: { status: todo.status, progress: todo.progress, notes: todo.notes, done_at: todo.done_at, owner_user_id: todo.owner_user_id ?? null } });
+}
+
+/** The runs that only report what they would close, before the evening closes by itself. */
+export const REPORT_ONLY_RUNS = 2;
+const REPORTS_KEY = 'evening.todo_close_reports';
+
+const reportsSoFar = (): number => Number(dbApi.getAllSettings()[REPORTS_KEY] ?? 0) || 0;
+
+export function reportOnly(): boolean {
+  return reportsSoFar() < REPORT_ONLY_RUNS;
+}
+
+/** One run that reported something counts, however many items it named. */
+export function countReportRun(): void {
+  dbApi.setSetting(REPORTS_KEY, String(reportsSoFar() + 1));
+}
+
+/** What a run in the reporting phase would have closed: written down, nothing changed. */
+export function reportTodo(todo: ProjectTodoRow, commit: Commit, now: number): void {
+  logFinish({ at: now, kind: 'would_close', subject: String(todo.id), label: todo.text, project: todo.project,
+    reason: `commit ${commit.hash} "${commit.subject}"`, before: { owner_user_id: todo.owner_user_id ?? null } });
 }

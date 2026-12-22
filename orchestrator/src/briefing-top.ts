@@ -7,6 +7,7 @@ import { dbApi } from './db.js';
 import type { BriefingSection, BriefingStructuredItem } from './daily-briefing.js';
 import { PAUSE_WORDS } from './evening-todos.js';
 import { finishSince, type FinishEntry, type NotSecuredWhy } from './workday-finish-log.js';
+import { seatOwner } from './jobs-briefing.js';
 import { latestWorkdayRun } from './workday-end-store.js';
 import type { WorkdayRun } from './workday-end-types.js';
 
@@ -24,7 +25,7 @@ export type TopStructuredItem =
   | { type: 'only_you'; advice: Advice; of?: BriefingStructuredItem; title?: string; count?: number; section?: string; important?: boolean }
   | { type: 'only_you_more'; count: number; important?: boolean }
   | ({ type: 'night_done'; what: 'task' | 'plan' | 'incident' | 'todo' | 'parked' | 'secured' | 'trashed'; label: string; project?: string; to?: string; important?: boolean } & Omitted)
-  | ({ type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured'; label: string; project?: string; why?: NotSecuredWhy; important?: boolean } & Omitted);
+  | ({ type: 'night_waiting'; what: 'paused' | 'blocked' | 'not_secured' | 'would_close'; label: string; project?: string; why?: NotSecuredWhy; because?: string; important?: boolean } & Omitted);
 
 type Line = { text: string; structured: TopStructuredItem };
 
@@ -60,17 +61,36 @@ function failures(sections: readonly BriefingSection[], since: number): Line[] {
   return out;
 }
 
+/**
+ * Whose own lines the opening parts may hold: one account, never two. `mine` answers for one item and
+ * sets the account when no section has done so yet.
+ */
+type Audience = { owner?: string; mine: (id: string | null) => boolean };
+
+function audience(): Audience {
+  const who: Audience = {
+    mine: (id) => {
+      if (id === null) return true;
+      who.owner ??= seatOwner() ?? id;
+      return who.owner === id;
+    },
+  };
+  return who;
+}
+
 /** Decisions only the person can make: what went wrong first, then what has a deadline. */
-function decisions(sections: readonly BriefingSection[], since: number): { urgent: Line[]; rest: Line[]; ownerUserId?: string } {
+function decisions(sections: readonly BriefingSection[], since: number, who: Audience): { urgent: Line[]; rest: Line[]; owned: boolean } {
   const deadlines: Line[] = [];
   const red: Line[] = [];
   const rest: Line[] = [];
-  let owner: string | undefined;
+  let owned = false;
   /** One account's own lines only ever join a part that account alone reads. */
   const readable = (s: BriefingSection): boolean => {
     if (s.ownerUserId === undefined) return true;
-    owner ??= s.ownerUserId;
-    return owner === s.ownerUserId;
+    who.owner ??= s.ownerUserId;
+    if (who.owner !== s.ownerUserId) return false;
+    owned = true;
+    return true;
   };
   const of = (key: string): BriefingStructuredItem[] => {
     const s = sections.find((x) => x.key === key);
@@ -101,10 +121,11 @@ function decisions(sections: readonly BriefingSection[], since: number): { urgen
   const leftovers = sections.find((s) => s.key === 'to_delete')?.count ?? 0;
   if (leftovers > 0) rest.push({ text: `${leftovers} leftover(s): delete?`, structured: { type: 'only_you', advice: 'leftovers', count: leftovers } });
   for (const todo of dbApi.listProjectTodo({ status: 'open', limit: 1000 })) {
-    if (todo.progress !== 'to_test' || (todo.owner_user_id ?? null) !== null) continue;
+    if (todo.progress !== 'to_test' || !who.mine(todo.owner_user_id ?? null)) continue;
+    owned ||= (todo.owner_user_id ?? null) !== null;
     rest.push({ text: `test: ${todo.text}`, structured: { type: 'only_you', advice: 'test', title: todo.text.slice(0, 160) } });
   }
-  return { urgent: [...failures(sections, since), ...red, ...deadlines], rest, ...(owner ? { ownerUserId: owner } : {}) };
+  return { urgent: [...failures(sections, since), ...red, ...deadlines], rest, owned };
 }
 
 /** One entry per thing, the latest one: a later run's answer replaces an earlier one. */
@@ -125,10 +146,19 @@ function omittedOf(e: FinishEntry): Omitted {
   return { ...(leftOut ? { leftOut } : {}), ...(ignored ? { ignored } : {}) };
 }
 
-function finished(sections: readonly BriefingSection[], since: number): Line[] {
+/** Whose an entry of the log is; null for what belongs to nobody in particular. */
+function ownerOf(e: FinishEntry): string | null {
+  return (e.before as { owner_user_id?: string | null } | null)?.owner_user_id ?? null;
+}
+
+type Part = { lines: Line[]; owned: boolean };
+
+function finished(sections: readonly BriefingSection[], since: number, who: Audience): Part {
   const out: Line[] = [];
+  let owned = false;
   for (const e of latest(since)) {
-    if (e.kind === 'not_secured') continue;
+    if (e.kind === 'not_secured' || e.kind === 'would_close' || !who.mine(ownerOf(e))) continue;
+    owned ||= ownerOf(e) !== null;
     out.push({
       text: `${e.kind}: ${e.label} (${e.reason})`,
       structured: {
@@ -142,10 +172,17 @@ function finished(sections: readonly BriefingSection[], since: number): Line[] {
   for (const item of sections.find((s) => s.key === 'workday')?.structuredItems ?? []) {
     if (item.type === 'workday_trashed') out.push({ text: `trashed: ${item.name}`, structured: { type: 'night_done', what: 'trashed', label: item.name } });
   }
-  return out;
+  return { lines: out, owned };
 }
 
-function waiting(since: number): Line[] {
+/** `reports` are never cut: the person must see every item the evening will soon close by itself. */
+function waiting(since: number, who: Audience): Part & { reports: Line[] } {
+  let owned = false;
+  const mine = (id: string | null): boolean => {
+    if (!who.mine(id)) return false;
+    owned ||= id !== null;
+    return true;
+  };
   const line = (what: 'paused' | 'blocked', label: string, project: string | null): Line => ({
     text: `${what}: ${label}`,
     structured: { type: 'night_waiting', what, label: label.slice(0, 160), ...(project && project !== label ? { project } : {}) },
@@ -157,26 +194,34 @@ function waiting(since: number): Line[] {
       structured: { type: 'night_waiting', what: 'not_secured', label: e.label, ...(why ? { why } : {}), ...omittedOf(e) },
     };
   });
-  return [
+  const reports = latest(since).filter((e) => e.kind === 'would_close' && mine(ownerOf(e))).map((e): Line => ({
+    text: `would_close: ${e.label} (${e.reason})`,
+    structured: { type: 'night_waiting', what: 'would_close', label: e.label, because: e.reason, ...(e.project ? { project: e.project } : {}) },
+  }));
+  const lines = [
     ...notSecured,
     ...dbApi.listTasks('BLOCKED').map((t) => line('blocked', t.title, t.project ?? null)),
     ...dbApi.listProjectTodo({ status: 'open', limit: 1000 })
-      .filter((t) => (t.owner_user_id ?? null) === null && PAUSE_WORDS.test(t.text))
+      .filter((t) => PAUSE_WORDS.test(t.text) && mine(t.owner_user_id ?? null))
       .map((t) => line('paused', t.text, t.project ?? null)),
   ];
+  return { reports, lines, owned };
 }
 
 /** Empty when there is nothing to say in any of the three. */
 export function topSections(sections: readonly BriefingSection[], since: number): BriefingSection[] {
-  const { urgent, rest, ownerUserId } = decisions(sections, since);
+  const who = audience();
+  const { urgent, rest, owned } = decisions(sections, since, who);
   const shown = [...urgent, ...rest.slice(0, Math.max(0, ONLY_YOU_MAX - urgent.length))];
   const more = urgent.length + rest.length - shown.length;
   if (more > 0) shown.push({ text: `${more} more below`, structured: { type: 'only_you_more', count: more } });
-  const done = finished(sections, since);
-  const wait = waiting(since);
-  if (shown.length === 0 && done.length === 0 && wait.length === 0) return [];
-  const out = [section('only_you', urgent.length + rest.length, shown, ownerUserId)];
-  if (done.length > 0) out.push(section('night_done', done.length, done.slice(0, DONE_MAX)));
-  if (wait.length > 0) out.push(section('night_waiting', wait.length, wait.slice(0, WAITING_MAX)));
+  const done = finished(sections, since, who);
+  const wait = waiting(since, who);
+  const waits = [...wait.reports, ...wait.lines.slice(0, WAITING_MAX)];
+  if (shown.length === 0 && done.lines.length === 0 && waits.length === 0) return [];
+  const own = (has: boolean): string | undefined => (has ? who.owner : undefined);
+  const out = [section('only_you', urgent.length + rest.length, shown, own(owned))];
+  if (done.lines.length > 0) out.push(section('night_done', done.lines.length, done.lines.slice(0, DONE_MAX), own(done.owned)));
+  if (waits.length > 0) out.push(section('night_waiting', wait.reports.length + wait.lines.length, waits, own(wait.owned)));
   return out;
 }

@@ -47,7 +47,7 @@ import { mainAgentName } from './main-agent.js';
 import { acceptMemoryProposal } from './memory-session-fence.js';
 import { resolveAnchor } from './notifications.js';
 import { answerLeftoversKept, leftoverAnswer, setLeftoverAnswer } from './leftover-answers.js';
-import { closeTodo, evidenceFor, todoBatches, type TodoBatch } from './evening-todos.js';
+import { closeTodo, countReportRun, evidenceFor, reportOnly, reportTodo, todoBatches, type TodoBatch } from './evening-todos.js';
 import { parkLeftover } from './leftover-park.js';
 import { readLeftoversNotice } from './own-scratch-leftovers-store.js';
 import { logFinish } from './workday-finish-log.js';
@@ -478,7 +478,8 @@ export type AdviserResult = {
   leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost: number; noBin: number; parked: number };
   ideas: { dropped: number; kept: number };
   /** Open items closed with a merged commit as evidence. */
-  todos: { closed: number; kept: number };
+  /** `wouldClose`: named as built while the evening still only reports. */
+  todos: { closed: number; kept: number; wouldClose: number };
   /** Vault duplicate proposals: marked in a note, dismissed (also when stale), handed to the person. */
   notes: { applied: number; dropped: number; asked: number };
   /** Delicate things handed to the person, all kinds together. */
@@ -512,7 +513,7 @@ export function emptyAdviserResult(): AdviserResult {
     rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
     leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 0, parked: 0 },
     ideas: { dropped: 0, kept: 0 },
-    todos: { closed: 0, kept: 0 },
+    todos: { closed: 0, kept: 0, wouldClose: 0 },
     notes: { applied: 0, dropped: 0, asked: 0 },
     asked: 0,
     waitingRules: 0,
@@ -1148,12 +1149,26 @@ function todoQuestion(batch: TodoBatch): string {
 }
 
 async function reviewTodos(ctx: RunCtx): Promise<void> {
+  const only = reportOnly();
+  try {
+    await reviewTodoBatches(ctx, only);
+  } finally {
+    // One count per run, also when a later batch failed: this one has reported.
+    if (only && ctx.result.todos.wouldClose > 0) countReportRun();
+  }
+}
+
+async function reviewTodoBatches(ctx: RunCtx, only: boolean): Promise<void> {
   for (const found of await todoBatches()) {
     // Asked again only once the repository has moved.
     const subjectOf = (t: { id: number }): string => `${t.id}|${found.commits[0]!.hash}`;
     const todos = found.todos
       .filter((t) => scanForSecrets(`${t.text}\n${t.notes ?? ''}`).length === 0)
-      .filter((t) => !latestDecision.get('todo', subjectOf(t)) && !askedToday(ctx, 'todo', subjectOf(t)))
+      .filter((t) => {
+        // A mere report is no decision: the item is looked at again.
+        const last = latestDecision.get('todo', subjectOf(t)) as { decision: string } | undefined;
+        return (!last || last.decision === 'would_close') && !askedToday(ctx, 'todo', subjectOf(t));
+      })
       .slice(0, TODO_BATCH_MAX);
     if (todos.length === 0) continue;
     ctx.planned += 1;
@@ -1181,6 +1196,13 @@ async function reviewTodos(ctx: RunCtx): Promise<void> {
       if (!evidence) {
         record(ctx, 'todo', subjectOf(t), 'keep', reason, { label });
         ctx.result.todos.kept += 1;
+        continue;
+      }
+      if (only) {
+        reportTodo(now, evidence, ctx.deps.now());
+        record(ctx, 'todo', subjectOf(t), 'would_close', `${evidence.hash}: ${reason}`, { label, ...translation });
+        ctx.result.todos.wouldClose += 1;
+        note(ctx, { kind: 'todo', decision: 'would_close', label, reason: `${evidence.hash}: ${reason}`, ...translation });
         continue;
       }
       closeTodo(now, evidence, ctx.deps.now());
@@ -1439,6 +1461,7 @@ export function describeAdviser(r: AdviserResult, flags: { stoppedEarly: boolean
     parts.push(`adviser: no working Recycle Bin on ${r.noBinDrives.join(', ') || 'the drive'}, ${r.leftovers.noBin} leftover(s) not moved`);
   }
   if (r.todos.closed > 0) parts.push(`adviser: ${r.todos.closed} open item(s) closed as built`);
+  if (r.todos.wouldClose > 0) parts.push(`adviser: ${r.todos.wouldClose} open item(s) would be closed as built (report only)`);
   if (r.ideas.dropped + r.ideas.kept > 0) parts.push(`adviser: ${r.ideas.dropped} idea(s) dropped, ${r.ideas.kept} kept`);
   if (r.notes.applied + r.notes.dropped + r.notes.asked > 0) {
     parts.push(`adviser: ${r.notes.applied} vault suggestion(s) applied, ${r.notes.dropped} dropped, ${r.notes.asked} asked`);
@@ -1447,7 +1470,7 @@ export function describeAdviser(r: AdviserResult, flags: { stoppedEarly: boolean
   if (flags.calls > 0 && flags.failed >= flags.calls) parts.push(`adviser: all ${flags.calls} call(s) failed`);
   else if (flags.failed > 0) parts.push(`adviser: ${flags.failed} of ${flags.calls} call(s) failed`);
   if (flags.stoppedEarly) parts.push('time limit reached');
-  const decided = parts.some((s) => /adopted|moved to the trash|put aside|closed as built|dropped|applied/.test(s))
+  const decided = parts.some((s) => /adopted|moved to the trash|put aside|closed as built|would be closed|dropped|applied/.test(s))
     || r.rules.asked + r.leftovers.asked + r.leftovers.left + r.leftovers.noBin + r.ideas.kept + r.todos.kept + r.notes.asked > 0;
   let state: EveningStepResult['state'];
   // Something may be gone for good: never a quiet "done", whatever else went well.

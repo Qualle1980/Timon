@@ -44,9 +44,11 @@ function configure(reasons = 'evaluation_judge', cap = '100'): void {
 
 beforeEach(() => {
   db.exec(`DELETE FROM memory_proposals; DELETE FROM memory_rules; DELETE FROM dream_proposals; DELETE FROM adviser_decisions;
-    DELETE FROM adviser_calls; DELETE FROM leftover_answers; DELETE FROM adviser_asked; DELETE FROM adviser_runs; DELETE FROM memory_audit`);
+    DELETE FROM adviser_calls; DELETE FROM project_todo; DELETE FROM leftover_answers; DELETE FROM adviser_asked; DELETE FROM adviser_runs; DELETE FROM memory_audit`);
   clock += DAY * 2;
   configure();
+  // The two first runs that would close an item only report; most tests are about what follows.
+  dbApi.setSetting('evening.todo_close_reports', '2');
   // A loss stops its drive until the daemon restarts: no test inherits the stop of another.
   resetTrashGuardForTest();
 });
@@ -822,6 +824,62 @@ test('a paused item, and everything of its project, is never offered', async () 
   repoProject('film', ['feat: cut the opening']);
   clock = Date.now();
   assert.equal((await evening(() => 'keep')).asked.length, 0);
+});
+
+test('the first two runs that would close something only say so; the third one closes', async () => {
+  db.exec('DELETE FROM project_todo; DELETE FROM workday_finish_log');
+  dbApi.setSetting('evening.todo_close_reports', '0');
+  const mine = dbApi.insertProjectTodo({ project: 'owned-app', text: 'Export the invoices', ownerUserId: 'owner' });
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('owned-app', ['feat: export the invoices']);
+  const close = (id: string, message: string) => (id === `t${mine.id}` ? { decision: 'close', commit: hashIn(message, 'invoices'), reason: 'built' } : { decision: 'keep' });
+  const statusNow = (): string => dbApi.getProjectTodo(mine.id)!.status;
+  clock = Date.now();
+  // A run with nothing to close does not count.
+  await evening(() => 'keep');
+  db.exec(`DELETE FROM adviser_decisions; DELETE FROM adviser_asked`);
+  for (const run of [1, 2]) {
+    clock += DAY;
+    const { result } = await evening(close);
+    assert.equal(statusNow(), 'open', `run ${run}`);
+    assert.equal(result.result!.todos.wouldClose, 1);
+    assert.equal(result.result!.todos.closed, 0);
+    assert.match(result.detail, /1 open item\(s\) would be closed/);
+  }
+  const line = topSections([], 0).find((x) => x.key === 'night_waiting')!.structuredItems!.find((i) => i.type === 'night_waiting' && i.what === 'would_close');
+  assert.ok(line && line.type === 'night_waiting' && line.label === 'Export the invoices' && /invoices/.test(line.because ?? ''), JSON.stringify(line));
+  clock += DAY;
+  const third = await evening(close);
+  assert.equal(statusNow(), 'done');
+  assert.equal(third.result.result!.todos.closed, 1);
+});
+
+test('the items of two accounts are never put into one question', async () => {
+  db.exec('DELETE FROM project_todo');
+  dbApi.insertProjectTodo({ project: 'two-owners', text: 'Mine alone', ownerUserId: 'a' });
+  dbApi.insertProjectTodo({ project: 'two-owners', text: 'Theirs alone', ownerUserId: 'b' });
+  dbApi.insertProjectTodo({ project: 'two-owners', text: 'Of nobody' });
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  repoProject('two-owners', ['feat: something']);
+  clock = Date.now();
+  const { asked } = await evening(() => 'keep');
+  assert.match(asked[0]!.message, /Of nobody/);
+  assert.ok(!/alone/.test(asked[0]!.message), 'no operator says whose install this is: owned items of two accounts stay out');
+});
+
+test('a commit on a work branch is not merged work', async () => {
+  db.exec('DELETE FROM project_todo');
+  todoOf('branch-app', 'Add the export');
+  db.prepare(`UPDATE project_todo SET created_at = created_at - 60000`).run();
+  const cwd = repoProject('branch-app', ['chore: base']);
+  const git = (...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args]);
+  git('branch', '-M', 'main');
+  git('checkout', '-q', '-b', 'feature');
+  git('commit', '-q', '--allow-empty', '-m', 'feat: add the export');
+  clock = Date.now();
+  const { asked } = await evening(() => 'keep');
+  assert.match(asked[0]!.message, /chore: base/);
+  assert.ok(!asked[0]!.message.includes('feat: add the export'));
 });
 
 /* ---------------- ideas ---------------- */
