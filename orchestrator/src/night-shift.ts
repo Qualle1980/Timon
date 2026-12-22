@@ -24,6 +24,8 @@ import { listProjects } from './projects.js';
 import { settingStr } from './settings.js';
 
 export const NIGHT_LIMIT_MS: Readonly<Record<NightMode, number>> = { on: 120 * 60_000, report: 10 * 60_000 };
+/** Left after the conversation, inside the step's time, to compare the projects and read the result. */
+const NIGHT_MARGIN_MS: Readonly<Record<NightMode, number>> = { on: 5 * 60_000, report: 2 * 60_000 };
 /** Below this there is no sense in starting. */
 const NIGHT_MIN_MS: Readonly<Record<NightMode, number>> = { on: 15 * 60_000, report: 3 * 60_000 };
 const REMINDER_MS = 15 * 60_000;
@@ -156,7 +158,7 @@ export type NightStepResult = { state: 'done' | 'skipped' | 'failed' | 'timeout'
 
 export type NightHooks = {
   runId: string;
-  /** The time the conversation must be over. */
+  /** The time the step must be over; the conversation ends `NIGHT_MARGIN_MS` before. */
   deadline: number;
   /** The run was cancelled or replaced. */
   stopped: () => boolean;
@@ -170,7 +172,7 @@ export async function runNightShift(hooks: NightHooks, deps: NightDeps = default
   if (!mode) return step('skipped', 'night shift is off (TIMON_NIGHT_SHIFT)');
   if (hooks.probe) return step('skipped', 'trial run: no night shift');
   const now = deps.now();
-  const end = Math.min(hooks.deadline, now + NIGHT_LIMIT_MS[mode]);
+  const end = Math.min(hooks.deadline - NIGHT_MARGIN_MS[mode], now + NIGHT_LIMIT_MS[mode]);
   if (end - now < NIGHT_MIN_MS[mode]) return step('skipped', 'not enough time left for a night shift');
 
   const plan = planNight();
@@ -178,8 +180,8 @@ export async function runNightShift(hooks: NightHooks, deps: NightDeps = default
   const paused = deps.paused();
   const before = new Map<string, { cwd: string; lines: Record<string, string> }>();
   let unreadable = 0;
+  // Paused ones too: they are the ones that must stay untouched.
   for (const { slug, cwd } of deps.projects()) {
-    if (paused.has(slug)) continue;
     try { before.set(slug, { cwd, lines: await deps.mainLines(cwd) }); } catch { unreadable += 1; }
   }
   if (hooks.stopped()) return step('skipped', 'cancelled');
@@ -292,8 +294,11 @@ async function evaluate(run: NightRun, ctx: {
         state: result.state, advanced: true, title: result.title, summary: result.summary, files: result.files,
         sources: result.sources, nextStep: result.next, reason: result.note,
       };
-      state = result.state === 'done' ? 'done' : ctx.timedOut ? 'timeout' : 'failed';
-      detail = result.state === 'done' ? `finished: ${result.title}` : `not finished (partly ready): ${result.title}`;
+      // A proposal is asked to be partly prepared: that is the night's work done, not a failure.
+      const prepared = result.state === 'partial' && run.kind === 'proposal';
+      state = result.state === 'done' || prepared ? 'done' : ctx.timedOut ? 'timeout' : 'failed';
+      detail = result.state === 'done' ? `finished: ${result.title}`
+        : prepared ? `proposal prepared: ${result.title}` : `not finished (partly ready): ${result.title}`;
     } else {
       const reason = because ? `${because}; ${result.reason}` : result.reason;
       let emptyHanded = !ctx.launched;

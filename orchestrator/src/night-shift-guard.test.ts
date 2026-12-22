@@ -31,7 +31,10 @@ process.on('exit', () => { for (const dir of [BIN, PROJECT]) rmSync(dir, { recur
 const { mountOfficialProviders, stubCodexSignIn } = await import('../tests/helpers/official-providers.js');
 await stubCodexSignIn();
 const { getHost } = await import('./host/index.js');
-const { spawnAgent, upsertAgent, killAgent, liveMissionCount } = await import('./agent.js');
+const { spawnAgent, upsertAgent, killAgent, liveMissionCount, missionNeedsWorkdayWait } = await import('./agent.js');
+const { setMainAgentName } = await import('./main-agent.js');
+const { nightConversation } = await import('./night-shift-conversation.js');
+const { dbApi } = await import('./db.js');
 const { invalidateSettingsCache } = await import('./settings.js');
 const store = await import('./night-shift-store.js');
 const { rejectNightRoute, nightRouteAllowed } = await import('./night-shift-guard.js');
@@ -82,6 +85,20 @@ async function launch(agent: string, mode: 'on' | 'report' | null): Promise<{ ar
   }
 }
 
+/** Runs `work` with the host's spawn replaced by a child that answers nothing by itself. */
+async function withRecordingHost(work: () => Promise<void>, onChild?: (child: ChildProcessWithoutNullStreams) => void): Promise<{ spawned: boolean }> {
+  const host = getHost();
+  const original = host.spawn;
+  const seen = { spawned: false };
+  host.spawn = (() => { seen.spawned = true; const child = fakeChild(); onChild?.(child); return child; }) as typeof host.spawn;
+  try {
+    await work();
+    return seen;
+  } finally {
+    host.spawn = original;
+  }
+}
+
 const denied = (args: string[]): string[] => {
   const at = args.indexOf('--disallowedTools');
   return at >= 0 ? args[at + 1]!.split(',') : [];
@@ -92,13 +109,83 @@ test('the night conversation starts without foreign servers and connectors, and 
   assert.equal(run.error, undefined);
   assert.ok(run.args.includes('--strict-mcp-config'), 'no server of the CLI\'s own configuration, no account connector');
   const list = denied(run.args);
-  const { NIGHT_DENIED_COMMANDS } = await import('./night-shift-guard.js');
-  assert.ok(NIGHT_DENIED_COMMANDS.length >= 5);
-  for (const command of NIGHT_DENIED_COMMANDS) {
-    assert.ok(list.includes(`Bash(${command}*)`), `Bash ${command}`);
-    assert.ok(list.includes(`PowerShell(${command}*)`), `PowerShell ${command}`);
+  const { NIGHT_DENIED_PATTERNS } = await import('./night-shift-guard.js');
+  assert.ok(NIGHT_DENIED_PATTERNS.length >= 7);
+  for (const pattern of NIGHT_DENIED_PATTERNS) {
+    assert.ok(list.includes(`Bash(${pattern})`), `Bash ${pattern}`);
+    assert.ok(list.includes(`PowerShell(${pattern})`), `PowerShell ${pattern}`);
   }
   assert.equal(list.includes('Write'), false, 'a video night writes files');
+});
+
+/** A rule's wildcard as Claude Code documents it: `*` is any text; a lone trailing ` *` also matches the bare command. */
+function matches(pattern: string, command: string): boolean {
+  const stars = pattern.split('*').length - 1;
+  if (stars === 1 && pattern.endsWith(' *') && command === pattern.slice(0, -2)) return true;
+  const source = pattern.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\S]*');
+  return new RegExp(`^${source}$`).test(command);
+}
+
+test('publishing and merging are refused also with git options before them; everyday git stays free', async () => {
+  const { NIGHT_DENIED_PATTERNS } = await import('./night-shift-guard.js');
+  const refused = (command: string): boolean => NIGHT_DENIED_PATTERNS.some((p) => matches(p, command));
+  for (const command of [
+    'git push', 'git push origin fix/x', 'git merge main', 'git send-pack x y',
+    'git -C D:/work/x push origin fix/x', 'git -C "D:/work/x y" push', 'git -C x merge topic', 'git -C x merge',
+    'git -c push.default=current push', 'git --git-dir=x/.git send-pack u', 'git --no-pager -C x push -u origin y',
+    'gh pr create', 'kaggle kernels push',
+  ]) assert.equal(refused(command), true, command);
+  for (const command of [
+    'git log --oneline -5', 'git log --merges', 'git status', 'git status --short', 'git commit -m "add the merger notes"',
+    'git commit -m "do not push this yet"', 'git -C D:/work/x log --oneline', 'git -C x status', 'git -C x commit -m "wip"',
+    'git -C x merge-base main HEAD', 'git -C x diff', 'git add .',
+  ]) assert.equal(refused(command), false, command);
+});
+
+test('the night\'s task is filed as coming from Timon, its session is never resumed by day', async () => {
+  setMainAgentName('claude.night');
+  const missionId = randomUUID();
+  const run = await withRecordingHost(async () => {
+    nightRow(missionId, 'on');
+    await nightConversation.start({ missionId, prompt: 'night task', title: 'Night', deadline: Date.now() + 60_000, aborted: () => false });
+    missions.push(missionId);
+  });
+  assert.equal(run.spawned, true);
+  const first = dbApi.listEvents(missionId).find((e) => e.type === 'user')!;
+  assert.deepEqual((JSON.parse(first.payload) as { origin?: unknown }).origin, { kind: 'system', from: 'timon' });
+  const before = dbApi.getLatestSessionForAgent('claude.night');
+  dbApi.setMissionSession(missionId, 'session-of-the-night');
+  assert.equal(dbApi.getLatestSessionForAgent('claude.night'), before);
+  assert.equal(dbApi.getLatestSessionForAgent('claude.night', null), before);
+});
+
+/** A conversation of the person with the main agent, at rest or in the middle of a turn. */
+async function chat(rest: boolean): Promise<string> {
+  const id = randomUUID();
+  let child!: ChildProcessWithoutNullStreams;
+  await withRecordingHost(async () => { await spawnAgent('claude.night', 'hello', undefined, { missionId: id, explicitResume: null }); }, (c) => { child = c; });
+  missions.push(id);
+  if (rest) {
+    child.stdout.push(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: `s-${id}`, result: 'ok', duration_ms: 1, num_turns: 1 })}\n`);
+    await waitUntil(() => !missionNeedsWorkdayWait(id), 'the chat is at rest');
+  }
+  return id;
+}
+
+test('a resting General conversation makes room for the night, a working one is never ended', async () => {
+  setMainAgentName('claude.night');
+  for (const rest of [true, false]) {
+    const id = await chat(rest);
+    const missionId = randomUUID();
+    await withRecordingHost(async () => {
+      nightRow(missionId, 'on');
+      await nightConversation.start({ missionId, prompt: 'night task', title: 'Night', deadline: Date.now() + 60_000, aborted: () => false });
+      missions.push(missionId);
+    });
+    assert.equal(dbApi.getMission(id)!.status, rest ? 'terminated' : 'running', rest ? 'resting' : 'working');
+    for (const other of missions.splice(0)) killAgent(other, { source: 'test' });
+    await waitUntil(() => liveMissionCount() === 0, 'ended');
+  }
 });
 
 test('a report night only reads: no shell, no writing, no helpers', async () => {

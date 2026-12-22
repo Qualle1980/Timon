@@ -148,3 +148,13 @@ test('a partial video needs no finished film', async () => {
   const r = await read('video_idea');
   assert.equal(r.ok && r.state, 'partial');
 });
+
+test('a long summary, title or next step is cut, not a lost night', async () => {
+  write({ ...GOOD, title: 't'.repeat(900), summary: 'x'.repeat(2000), next: 'n'.repeat(5000) });
+  const r = await read();
+  assert.equal(r.ok, true, r.ok ? '' : r.reason);
+  if (!r.ok) return;
+  assert.equal(r.title.length, 200);
+  assert.equal(r.summary.length, 400);
+  assert.equal(r.next.length, 600);
+});

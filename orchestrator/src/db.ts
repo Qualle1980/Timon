@@ -87,6 +87,7 @@ import { baseBackendId, splitBackendInstance } from './backends/instance-id.js';
 import {
   backfillGeneralHeldSessionsFromArchive, initGeneralSchema, migrateGeneralSessions,
 } from './general/schema.js';
+import { initNightShiftSchema } from './night-shift-schema.js';
 import {
   createGeneralStore, GeneralNoDirectWorkError, type GeneralLink,
 } from './general/store.js';
@@ -2678,6 +2679,7 @@ initTurnUsage(db);
 // P13 General (design §3.1, §2.2): new general_* tables only, `CREATE ... IF NOT EXISTS`.
 // Purely additive — an older daemon ignores them — so NOT in DESTRUCTIVE_MIGRATIONS.
 initGeneralSchema(db);
+initNightShiftSchema(db);
 // Session bookkeeping of an older build: the unreleased marker table goes, held sessions are recorded once.
 migrateGeneralSessions(db);
 /** The General's tables; callers publish on the bus after its transactions commit (§3.2). */
@@ -5210,6 +5212,7 @@ const latestSessionStmt = db.prepare(
   `SELECT session_id FROM missions
    WHERE agent_name = ? AND session_id IS NOT NULL
      AND id NOT IN (SELECT mission_id FROM general_missions)
+     AND id NOT IN (SELECT mission_id FROM night_shift_runs)
      AND started_at > COALESCE((SELECT fenced_at FROM agent_session_fences WHERE agent_name = missions.agent_name), -1)
    ORDER BY started_at DESC LIMIT 1`,
 );
@@ -8825,12 +8828,16 @@ export const dbApi = {
   confirmClosureIgnoredReap(id: string): void {
     db.prepare(`UPDATE missions SET closure_ignored = closure_ignored + 1 WHERE id = ? AND closure_ignored IN (1, 3)`).run(id);
   },
-  /** Never a General conversation's session: its transcript and plans stay out of ordinary missions. */
+  /**
+   * Never a General conversation's session: its transcript and plans stay out of ordinary missions.
+   * Never a night's either: resumed by day it would run without the night's limits.
+   */
   getLatestSessionForAgent(agentName: string, ownerUserId?: string | null): string | null {
     const row = (ownerUserId === undefined ? latestSessionStmt.get(agentName)
       : db.prepare(`SELECT session_id FROM missions WHERE agent_name = ? AND owner_user_id IS ?
           AND session_id IS NOT NULL
           AND id NOT IN (SELECT mission_id FROM general_missions)
+          AND id NOT IN (SELECT mission_id FROM night_shift_runs)
           AND started_at > COALESCE((SELECT fenced_at FROM agent_session_fences WHERE agent_name = missions.agent_name), -1)
           ORDER BY started_at DESC LIMIT 1`).get(agentName, ownerUserId)) as
       { session_id: string } | undefined;

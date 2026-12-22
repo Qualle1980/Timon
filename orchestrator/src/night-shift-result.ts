@@ -18,12 +18,13 @@ const VIDEO_FILE = /\.(mp4|mov|webm|mkv)$/i;
 
 const Schema = z.object({
   kind: z.enum(['proposal', 'video_idea', 'video_question']),
-  title: z.string().trim().min(1).max(200),
-  summary: z.string().trim().min(1).max(600),
+  // Too long is cut, not refused: a whole night is not lost to a wordy line.
+  title: z.string().trim().min(1).transform((v) => v.slice(0, 200)),
+  summary: z.string().trim().min(1),
   state: z.enum(['done', 'partial']),
   files: z.array(z.string().min(1).max(1000)).max(20),
   sources: z.array(z.string().trim().min(1).max(500)).max(10).default([]),
-  next: z.string().max(600).default(''),
+  next: z.string().default('').transform((v) => v.slice(0, 600)),
 });
 
 /** `null`: the file is there but is no film. `'unavailable'`: this machine has no way to look. */

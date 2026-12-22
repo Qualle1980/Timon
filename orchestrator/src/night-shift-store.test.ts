@@ -113,3 +113,12 @@ test('a mission is known as the night mission, others are not', () => {
   assert.equal(store.nightModeOfMission(a.run.missionId), 'on');
   assert.equal(store.nightModeOfMission('someone-else'), null);
 });
+
+test('a later warning is not hidden behind an older open decision', () => {
+  const a = night(GOOD);
+  const later = night({ state: 'missing', advanced: false, title: '' });
+  store.updateNightRun(later.run.id, { changed: ['app'] });
+  const shown = store.morningNight(at + 2000)!;
+  assert.equal(shown.id, a.run.id);
+  assert.deepEqual(shown.changed, ['app']);
+});

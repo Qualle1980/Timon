@@ -4,7 +4,8 @@
  * limits hang on the mission id, which the night's record names before the launch.
  */
 import {
-  killAgent, missionLiveness, missionNeedsWorkdayWait, sendToAgent, spawnAgent, steerMission, turnPreparing,
+  killAgent, missionLiveness, missionNeedsWorkdayWait, pauseRestingGeneralChats, sendToAgent, spawnAgent, steerMission,
+  turnPreparing,
 } from './agent.js';
 import { dbApi } from './db.js';
 import { seatOwner } from './jobs-briefing.js';
@@ -46,10 +47,15 @@ export const nightConversation: NightConversation = {
   async start({ missionId, prompt, title, deadline, aborted }) {
     const agent = mainAgentName();
     if (!agent) throw new Error('no main agent is set up');
+    const ownerUserId = seatOwner();
+    // A resting chat still holds the General's place; a working one is left alone and waited for.
+    await pauseRestingGeneralChats(ownerUserId ?? null, agent, missionId);
     await spawnAgent(agent, prompt, { channel: NIGHT_CHANNEL }, {
       missionId,
       title,
-      ownerUserId: seatOwner(),
+      ownerUserId,
+      // Timon's words, not the person's: the fact capture must not learn from them.
+      origin: ORIGIN,
       explicitResume: null,
       launchWaitMs: Math.max(0, Math.min(PLACE_WAIT_MS, deadline - Date.now())),
       beforeLaunch: () => { if (aborted()) throw new Error('the night ended before the conversation started'); },

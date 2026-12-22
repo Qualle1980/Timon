@@ -773,8 +773,8 @@ function abortNight(reason: string): void {
 async function stepNight(run: WorkdayRun, epoch: number, runDeadline: number): Promise<void> {
   const runPass = deps().runNight ?? runNightShift;
   const outcome = await withStepTimeout(deps().nightLimitMs ?? STEP_LIMIT_MS.night, runDeadline, async (deadline) =>
-    // A minute short of the step's own limit: the night closes itself and reads its result in time.
-    runPass({ runId: run.id, deadline: deadline - 60_000, stopped: () => stopped(run), probe: run.probe }));
+    // The night ends its conversation minutes before this, to close itself and read its result in time.
+    runPass({ runId: run.id, deadline, stopped: () => stopped(run), probe: run.probe }));
   if (stopped(run)) return;
   if (outcome.timedOut) {
     abortNight('time limit reached');

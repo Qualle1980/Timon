@@ -268,3 +268,46 @@ test('a changed main line of a project is reported as an error', async () => {
   assert.match(r.detail, /main line of app changed/);
   assert.deepEqual(store.morningNight(clock)!.changed, ['app']);
 });
+
+test('a paused project is compared too: it is the one that must stay untouched', async () => {
+  handsIn();
+  const fill = onSleep;
+  let frozen = 'aaa';
+  onSleep = (folder) => { frozen = 'bbb'; fill(folder); };
+  const r = await night({}, {
+    projects: () => [{ slug: 'frozen', cwd: '/frozen' }],
+    mainLines: async () => ({ 'refs/heads/main': frozen }),
+  });
+  assert.equal(r.state, 'failed');
+  assert.deepEqual(store.morningNight(clock)!.changed, ['frozen']);
+});
+
+test('a partly prepared proposal is what was asked for, not a failed step', async () => {
+  handsIn({ state: 'partial', next: 'the rest' });
+  const r = await night();
+  assert.equal(r.state, 'done');
+  assert.match(r.detail, /^proposal prepared: /);
+  assert.equal(store.canDecide(store.morningNight(clock)!, clock), true);
+});
+
+test('the conversation ends minutes before the step must be over, so the result can still be read', async () => {
+  const start = clock + 24 * 60 * MIN;
+  assert.equal((await night({ minutes: 120 })).state, 'timeout');
+  assert.ok(clock - start <= 115 * MIN, `used ${(clock - start) / MIN} min`);
+  assert.ok(clock - start >= 114 * MIN);
+});
+
+test('the task says where it may write, and names the exceptions of a proposal night only', async () => {
+  handsIn();
+  await night();
+  await night();
+  const [proposal, video] = [started[0]!.prompt, started[1]!.prompt];
+  for (const prompt of [proposal, video]) {
+    assert.match(prompt, /Write only into the night folder/);
+    assert.match(prompt, /Delete nothing/);
+    assert.match(prompt, /settings\.json/);
+  }
+  assert.match(proposal, /Two exceptions/);
+  assert.match(proposal, /local branch/);
+  assert.doesNotMatch(video, /Two exceptions|local branch/);
+});

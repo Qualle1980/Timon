@@ -25,7 +25,7 @@ const FORMAT = `Format of every video: 15 to 30 seconds, upright 9:16, drawn. A 
 Put a package next to the video (a text file): a title that contains the question, the search term (spoken and shown on screen), a description, 3 to 5 fitting hashtags, a cover picture and a time to post. Nothing is posted.`;
 
 const TASKS: Record<NightKind, string> = {
-  proposal: `Make exactly ONE proposal that helps the person most (an improvement of Timon itself counts) and prepare part of it, so that they can look at it in the morning. You may finish a change of your own rules or skills (keep a copy of the old file first). Program code of Timon only on a checked local branch; nothing is installed at night.`,
+  proposal: `Make exactly ONE proposal that helps the person most (an improvement of Timon itself counts) and prepare part of it, so that they can look at it in the morning.`,
   video_idea: `Make ONE complete short video from an idea that is viral right now. Look at what is viral and working at the moment (not only at the person's own videos) and take from it the hook, the build-up and the tension.
 ${FORMAT}`,
   video_question: `Make ONE complete short video from a controversial question raised in a podcast. The statement must be in context and checkable: put the podcast and the time stamp in "sources". No claim about private persons. If you find no cleanly documented statement, take a viral idea instead and say so in the summary.
@@ -39,7 +39,14 @@ function fenced(label: string, lines: ReadonlyArray<string>): string {
 export function buildNightPrompt(input: NightPromptInput): string {
   const head = `Night shift. The person is asleep and nobody can answer: ask nothing. Work on exactly ONE thing, then stop.
 You have ${input.minutes} minutes, until ${input.until}. Then you are stopped together with your helpers.`;
+  // Said once and without contradiction: one place to write, with two named exceptions on a proposal night.
+  const exceptions = input.mode === 'on' && input.kind === 'proposal'
+    ? ' Two exceptions tonight: your own rules and skills (keep a copy of the old file in the night folder first), and Timon program code on a checked local branch (it stays local and is not installed).'
+    : '';
   const limits = `Limits of every night:
+- Write only into the night folder; reading elsewhere is fine.${exceptions}
+- Delete nothing, anywhere. Never change your own hooks or any settings.json.
+- Run long commands in the foreground: one left in the background is not seen as work and you may be stopped.
 - Publish nothing. Upload, push, merge, send, buy and order nothing. No cost beyond what is already paid for. No Kaggle start.
 - Do not create tasks and start no other agents; helpers of your own session are fine.
 - Never call something finished that is not.
@@ -66,7 +73,7 @@ You have ${input.minutes} minutes, until ${input.until}. Then you are stopped to
     ? `An unfinished video from an earlier night lies in the night folder. Finish it, do not start a new one. This is its only second night.${input.continues.nextStep ? `\n${fenced('next-step-noted', [input.continues.nextStep])}` : ''}`
     : '';
   const handIn = `Night folder: ${input.folder}
-Write only into this folder (reading elsewhere is fine). Before you stop, write ergebnis.json into it, exactly:
+Before you stop, write ergebnis.json into it, exactly:
 {"kind":"${input.kind}","title":"...","summary":"at most 2 sentences","state":"done" or "partial","files":["paths relative to the night folder or inside your working folder"],"sources":["..."],"next":"what is still open"}
 "done" only if it is complete and the files exist; else "partial". Without this file the night counts as not finished. Write title and summary in ${input.language}.`;
   return [head, continuing, TASKS[input.kind], handIn, limits, lists, book].filter(Boolean).join('\n\n');

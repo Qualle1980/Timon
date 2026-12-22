@@ -8,8 +8,8 @@
  *  - its CLI is launched without foreign MCP servers, account connectors and the project browser
  *    (`agent.ts`), and with the tools and commands below denied.
  *
- * The command rules match the start of a command line only. They stop the plain spelling, not a
- * determined rewording; the task text says the same limits again.
+ * The command rules match the text of a command. They stop the usual spellings, not a determined
+ * rewording; the task text says the same limits again.
  */
 import type { Request, Response } from 'express';
 import { apiError } from './api-error.js';
@@ -19,16 +19,24 @@ import { settingStr } from './settings.js';
 
 const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-/** Commands that publish, merge or release. */
-export const NIGHT_DENIED_COMMANDS: ReadonlyArray<string> = [
-  'git push', 'git merge', 'git send-pack', 'gh ', 'npm publish', 'kaggle ', 'shutdown',
+const GIT_SUBCOMMANDS = ['push', 'merge', 'send-pack'];
+
+/**
+ * Commands that publish, merge or release, as Claude Code rule patterns (`*` may stand anywhere).
+ * `git -* …` catches options before the subcommand (`git -C <folder> …`) and leaves plain
+ * `git commit`, `log` and `status` alone. Price: with such options a commit whose message holds
+ * one of these words on its own is refused too.
+ */
+export const NIGHT_DENIED_PATTERNS: ReadonlyArray<string> = [
+  ...GIT_SUBCOMMANDS.flatMap((sub) => [`git ${sub}*`, `git -* ${sub}`, `git -* ${sub} *`]),
+  'gh *', 'npm publish*', 'kaggle *', 'shutdown*',
 ];
 
 /** A report night only looks. */
 const REPORT_DENIED_TOOLS: ReadonlyArray<string> = ['Bash', 'PowerShell', 'Write', 'Edit', 'NotebookEdit', 'Agent'];
 
 export function nightDeniedTools(mode: NightMode): string[] {
-  const commands = NIGHT_DENIED_COMMANDS.flatMap((c) => [`Bash(${c}*)`, `PowerShell(${c}*)`]);
+  const commands = NIGHT_DENIED_PATTERNS.flatMap((p) => [`Bash(${p})`, `PowerShell(${p})`]);
   return mode === 'report' ? [...commands, ...REPORT_DENIED_TOOLS] : commands;
 }
 

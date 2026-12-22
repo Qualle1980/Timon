@@ -3561,7 +3561,10 @@ async function spawnTurn(args: {
     cfg,
     missionId,
     ...(keepsMemory && !generalOnlyTimon ? { mainConversation: true } : {}),
-    ...(keepsMemory && !generalOnlyTimon && !readOnlyTools ? { generalTools: GENERAL_BUILTIN_TOOLS } : {}),
+    ...(keepsMemory && !generalOnlyTimon && !readOnlyTools ? {
+      // A report night only looks: the General's own list would otherwise give the helper tool back.
+      generalTools: nightMode === 'report' ? GENERAL_BUILTIN_TOOLS.filter((t) => !nightDeniedTools(nightMode).includes(t)) : GENERAL_BUILTIN_TOOLS,
+    } : {}),
     memoryDir,
     // A mission that reads no file is handed no folder either.
     ...(readOnlyTools ? {} : extraDirsOpt(agentName, cfg.project ?? projectFromCwd(cfg.cwd) ?? null, missionId)),
@@ -4842,21 +4845,44 @@ export async function claimGeneralForDelivery(missionId: string): Promise<{ rele
   if (!taken) throw new GeneralPlaceTakenError();
   taken.succession.delivery = true;
   try {
-    for (const old of others) {
-      backendSwitches.add(old.id);
-      try {
-        await stopForSuccession(old.id);
-        pauseConversation(old.id);
-      } finally {
-        backendSwitches.delete(old.id);
-      }
-    }
+    await pauseAll(others);
   } catch (err) {
     taken.release();
     throw err;
   }
   continuationClaims.add(missionId);
   return { release: () => { continuationClaims.delete(missionId); taken.release(); } };
+}
+
+/** Stops resting conversations in order; a message of the person resumes each. */
+async function pauseAll(conversations: readonly MissionRow[]): Promise<void> {
+  for (const old of conversations) {
+    backendSwitches.add(old.id);
+    try {
+      await stopForSuccession(old.id);
+      pauseConversation(old.id);
+    } finally {
+      backendSwitches.delete(old.id);
+    }
+  }
+}
+
+/**
+ * Frees the General's place for the night conversation `newId`, the way a delivery does: only when
+ * every other chat of this owner rests. One that works (or has a card open) is never cut, and then
+ * nothing changes: the launch waits for the place instead. The person's pointer stays where it is.
+ */
+export async function pauseRestingGeneralChats(owner: string | null, agentName: string, newId: string): Promise<void> {
+  const others = otherGeneralConversations(owner, agentName, newId);
+  if (others.length === 0 || others.some((m) => generalConversationWorking(m.id) || personArriving(m.id))) return;
+  const taken = takeSuccession(owner, agentName, others.map((m) => m.id));
+  if (!taken) return;
+  taken.succession.delivery = true;
+  try {
+    await pauseAll(others);
+  } finally {
+    taken.release();
+  }
 }
 
 /** Whether a person waits for the place a delivery into `missionId` is still trying to get. */
