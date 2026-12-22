@@ -8,12 +8,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { t } from '@/lib/i18n';
 import { regionalTag } from '@/lib/intl';
-import { readAloudSupported, sharedReadAloud, subscribeReadAloud, type ReadAloudState, type SpeechLabels } from '@/lib/read-aloud';
+import { readAloudSupported, sharedReadAloud, subscribeReadAloud, type ReadAloudState } from '@/lib/read-aloud';
 
-/** The words the speech uses for what cannot be read out, in the interface language. */
-export function speechLabels(): SpeechLabels {
-  return { code: t('chatPage.speechCode'), table: t('chatPage.speechTable'), link: t('chatPage.speechLink') };
-}
+export { speechLabels } from '@/lib/speech-labels';
 
 /** The button that started the current reading. */
 let owner: symbol | null = null;
