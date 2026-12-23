@@ -48,7 +48,7 @@ The project role is the normal default for a task; task-specific overrides are u
 
 Picking a project in the cockpit's project menu, or clicking anywhere on a project's card on the Projects page (its own buttons and links keep their click), opens the last chat you had with the General for that project. A project with no chat yet opens a blank chat that already knows which project it is for. A chat belongs to a project when the General created the project in it, or when you opened the chat for that project. Older chats are assigned once, from the projects they worked on. "All projects" leaves the chat you are in as it is, and the General creating a project never reloads your chat.
 
-You can write on in an older chat. If the General is idle in another chat, it steps over to the older one and carries on there, in the same thread. If it is still working in another chat (a turn, a helper, a waiting question), nothing is cut: Timon tells you in which chat it is working, and your text stays in the box until you try again.
+You can write on in an older chat. If the General is idle in another chat, it steps over to the older one and carries on there, in the same thread. If it is still working in another chat (a turn, a helper, a waiting question), nothing is cut: Timon tells you in which chat it is working, and your text stays in the box. Above the box you can then choose **Stop it there and send here**: the other chat is stopped, your message goes out in this one, and you can carry on in the other chat later. You can also open that chat, or close the notice and try again when it is done.
 
 ## Docker containers
 

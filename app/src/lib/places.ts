@@ -149,6 +149,8 @@ export function canEnd(place: Place): boolean {
  *  - null: the slot is not held by another session the person can see (nothing to offer).
  */
 export type GeneralSlotOffer =
+  /** It works in another chat (`general_busy_elsewhere`): the person may stop it there and go on here. */
+  | { kind: 'stop_and_retry'; holder: Pick<PlaceMission, 'id' | 'agent'>; title: string | null }
   | { kind: 'end_and_retry'; holder: PlaceMission }
   | { kind: 'busy'; holder: PlaceMission; working: boolean };
 

@@ -7,6 +7,14 @@ export function isGeneralBusyRefusal(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as { code?: unknown }).code === 'general_busy_elsewhere';
 }
 
+/** Which chat the refusal names, null when it is another refusal or names none. */
+export function busyElsewhereChat(body: unknown): { missionId: string; title: string | null } | null {
+  if (!isGeneralBusyRefusal(body)) return null;
+  const { mission_id: missionId, title } = body as { mission_id?: unknown; title?: unknown };
+  if (typeof missionId !== 'string' || !missionId) return null;
+  return { missionId, title: typeof title === 'string' && title.trim() ? title : null };
+}
+
 /** What the composer held when a send was refused: the words, the images, the files and the pasted blocks. */
 export type SendDraft<I extends { mediaType: string; base64: string; previewUrl: string }, F> = {
   input: string;

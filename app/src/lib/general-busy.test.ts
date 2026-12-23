@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftAfterBusyRefusal, draftAfterUnstoredSend, isGeneralBusyRefusal, sendKey, sendOutcomeUnknown, textWithReturned } from './general-busy';
+import { busyElsewhereChat, draftAfterBusyRefusal, draftAfterUnstoredSend, isGeneralBusyRefusal, sendKey, sendOutcomeUnknown, textWithReturned } from './general-busy';
 import { apiErrorMessage } from './api-error';
+
+test('the refusal names the chat to stop, any other answer names none', () => {
+  const body = { error: 'x', code: 'general_busy_elsewhere', mission_id: 'm1', title: 'Film' };
+  assert.deepEqual(busyElsewhereChat(body), { missionId: 'm1', title: 'Film' });
+  assert.deepEqual(busyElsewhereChat({ ...body, title: null }), { missionId: 'm1', title: null });
+  assert.equal(busyElsewhereChat({ ...body, mission_id: undefined }), null);
+  assert.equal(busyElsewhereChat({ ...body, code: 'slot_busy' }), null);
+  assert.equal(busyElsewhereChat(null), null);
+});
 
 test('only the daemon\'s general_busy_elsewhere code is the busy refusal', () => {
   assert.equal(isGeneralBusyRefusal({ error: 'x', code: 'general_busy_elsewhere', params: { title: 'T', named: 'yes' } }), true);
