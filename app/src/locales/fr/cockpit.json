@@ -59,6 +59,8 @@
         "partial": "{count} tours sans coût indiqué : le montant est un minimum."
       },
       "offer": {
+        "stopAndRetry": "Le General travaille encore dans une autre conversation{named, select, yes { (« {title} »)} other {}}. L'arrêter là-bas et envoyer votre message ici ? Vous pourrez y reprendre plus tard.",
+        "stopAndRetryAction": "L'arrêter et envoyer ici",
         "endAndRetry": "La place du Général est occupée par une ancienne conversation au repos. La terminer et continuer ici ?",
         "endAndRetryAction": "La terminer et continuer ici",
         "busyWorking": "La place du Général est occupée par une autre conversation qui travaille en ce moment.",

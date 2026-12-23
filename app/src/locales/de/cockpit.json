@@ -59,6 +59,8 @@
         "partial": "{count} Züge haben keine Kosten gemeldet: der Wert ist eine Untergrenze."
       },
       "offer": {
+        "stopAndRetry": "Der General arbeitet noch in einem anderen Chat{named, select, yes { („{title}“)} other {}}. Dort stoppen und deine Nachricht hier senden? Dort kannst du später weitermachen.",
+        "stopAndRetryAction": "Dort stoppen und hier senden",
         "endAndRetry": "Der Platz des Generals ist von einem älteren, ruhenden Gespräch belegt. Beenden und hier weitermachen?",
         "endAndRetryAction": "Beenden und hier weitermachen",
         "busyWorking": "Der Platz des Generals ist von einem anderen Gespräch belegt, das gerade arbeitet.",

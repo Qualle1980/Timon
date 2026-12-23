@@ -342,7 +342,7 @@ import { chatHref } from '@/lib/chat-island-params';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { apiErrorMessage } from '@/lib/api-error';
 import { isFenceRefusal } from '@/lib/mission-isolation';
-import { draftAfterUnstoredSend, isGeneralBusyRefusal, sendKey, sendOutcomeUnknown, textWithReturned } from '@/lib/general-busy';
+import { busyElsewhereChat, draftAfterUnstoredSend, isGeneralBusyRefusal, sendKey, sendOutcomeUnknown, textWithReturned } from '@/lib/general-busy';
 import { generalSlotOffer, isSlotBusyRefusal, type GeneralSlotOffer } from '@/lib/places';
 import { readPlaces, refreshPlaces } from '@/lib/places-store';
 import { GeneralSlotOfferBar } from '@/components/chat/general-slot-offer';
@@ -1505,7 +1505,7 @@ export function ChatClient({
   const optimisticUser = useRef<OptimisticUserPending | null>(null);
   // A message to the General refused because its own slot is held by another conversation:
   // what the bar above the composer offers, and the words to send again (`GeneralSlotOfferBar`).
-  const [slotOffer, setSlotOffer] = useState<{ offer: GeneralSlotOffer; text: string } | null>(null);
+  const [slotOffer, setSlotOffer] = useState<{ offer: GeneralSlotOffer; text: string; owner: string } | null>(null);
   const [currentMissionId, setCurrentMissionId] = useState<string | null>(null);
   // The General's conversation on screen was closed and moved to this one (`context_conversation_moved`):
   // the thread stays readable, the composer gives way to a way to the current chat.
@@ -5396,7 +5396,7 @@ export function ChatClient({
     await refreshPlaces();
     const offer = generalSlotOffer(readPlaces(), activeMissionId.current);
     // Only when the place is held by this same agent: another agent's conversation is not ours to end.
-    if (offer && offer.holder.agent.toLowerCase() === agentId.toLowerCase()) setSlotOffer({ offer, text });
+    if (offer && offer.holder.agent.toLowerCase() === agentId.toLowerCase()) setSlotOffer({ offer, text, owner: draftOwnerRef.current });
   }, [agentId]);
 
   const send = useCallback(async (mode?: WorkingEnterMode) => {
@@ -5587,6 +5587,8 @@ export function ChatClient({
 
     // Set when the launch was refused because a slot is taken for now: the catch below offers the way out.
     let slotBusy = false;
+    // Set when the General works in another chat: the catch below offers to stop it there.
+    let busyChat: ReturnType<typeof busyElsewhereChat> = null;
     /** Build the spawn body with the right resume policy + image attachments. */
     // The daemon says WHY a spawn failed (binary missing, CLI too old, no
     // credentials…); a bare status hid that from the tester (TIM-0009).
@@ -5598,6 +5600,7 @@ export function ChatClient({
         try {
           const body: unknown = JSON.parse(text);
           if (isSlotBusyRefusal(body)) slotBusy = true;
+          busyChat = busyElsewhereChat(body);
           if (isGeneralBusyRefusal(body)) return apiErrorMessage(body, { status: res.status });
           // A refusal the reader can act on is said in their words, not as a failed spawn.
           if (isFenceRefusal(body)) return apiErrorMessage(body, { status: res.status });
@@ -5730,6 +5733,7 @@ export function ChatClient({
           // and the text goes back into the composer (catch below).
           const refusal: unknown = await res.clone().json().catch(() => null);
           if (isGeneralBusyRefusal(refusal)) {
+            busyChat = busyElsewhereChat(refusal);
             throw new Error(apiErrorMessage(refusal, { status: res.status }));
           }
           stored = true;
@@ -5821,6 +5825,12 @@ export function ChatClient({
     } catch (err) {
       if (sendOutcomeUnknown(err)) unknownOutcome = true;
       if (slotBusy) void offerGeneralSlot(txt);
+      if (busyChat && draftOwnerRef.current === draftOwner) {
+        setSlotOffer({
+          offer: { kind: 'stop_and_retry', holder: { id: busyChat.missionId, agent: agentId }, title: busyChat.title },
+          text: txt, owner: draftOwner,
+        });
+      }
       // A turn that ends here closes its bubble just like `result` does:
       // without the bump, the next one would keep writing into it.
       turnSeq.current += 1;
@@ -7070,14 +7080,14 @@ export function ChatClient({
 
           {llmProgress && <LlmSwitchProgressBar progress={llmProgress} compact={dense} />}
 
-          {slotOffer && (
+          {slotOffer && slotOffer.owner === draftOwner && (
             <GeneralSlotOfferBar
               offer={slotOffer.offer}
               onDismiss={() => setSlotOffer(null)}
               onRetry={() => {
                 // The refused message is back in the box, attachments included: send that one,
                 // not a second copy of its text.
-                if (!slotOffer.text || !input.includes(slotOffer.text)) replayTurnText.current = slotOffer.text;
+                if (slotOffer.text && !input.includes(slotOffer.text)) replayTurnText.current = slotOffer.text;
                 void sendRef.current();
               }}
             />
