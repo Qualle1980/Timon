@@ -305,6 +305,8 @@
         "workdayTrashed": "In den Papierkorb: {name}",
         "workdayTrashedReason": "In den Papierkorb: {name} ({reason})",
         "workdayLost": "Weg, aber nicht im Papierkorb, vielleicht endgültig gelöscht: {path}",
+        "workdayLeftovers": "Reste: {found} gefunden, {trashed} im Papierkorb, {binned} im TIMON-Ablageordner (Aufgehoben), {notChecked} nicht geprüft.",
+        "workdayLeftoversBusy": "Reste: {busy} von {found} nicht geprüft, im Arbeitsordner lief noch ein Auftrag.",
         "workdayNoBin": "Auf {drives} gibt es keinen funktionierenden Papierkorb: {count, plural, one {# Rest wurde} other {# Reste wurden}} nicht verschoben.",
         "workdayNoBinDrive": "einem Laufwerk",
         "workdayDream": "Traum: {title} ({kind})",

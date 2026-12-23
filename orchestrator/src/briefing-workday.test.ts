@@ -137,6 +137,31 @@ test('a leftover that vanished without a record comes first, with its path, and 
   assert.match(workday.items.join('\n'), /no working Recycle Bin on E:: 12 leftover\(s\) not moved/);
 });
 
+test('leftovers that were not checked, or went to the TIMON bin, are said in the morning (Wrong: nothing about them)', () => {
+  const run = createWorkdayRun({ probe: true, startedAt: new Date('2026-12-19T12:00:00').toISOString(), deadlineAt: new Date('2026-12-19T14:00:00').toISOString() });
+  const step = run.steps.find((x) => x.id === 'adviser')!;
+  step.state = 'skipped';
+  step.detail = 'adviser: 181 leftover(s) found';
+  step.result = {
+    adviser: {
+      rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
+      leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 0, found: 181, binned: 0, busy: 181, notChecked: 0 },
+      ideas: { dropped: 0, kept: 0 },
+      asked: 0,
+      waitingRules: 0,
+      entries: [],
+    },
+  };
+  run.state = 'ready';
+  run.endedAt = '2026-12-19T12:40:00.000Z';
+  saveWorkdayRun(run);
+
+  const { workday } = collectWorkdayBriefing(Date.parse('2026-12-19T00:00:00Z'));
+  assert.deepEqual(workday!.structuredItems.find((i) => i.type === 'workday_leftovers'),
+    { type: 'workday_leftovers', found: 181, trashed: 0, binned: 0, busy: 181, notChecked: 0, important: true });
+  assert.match(workday!.items.join('\n'), /181 not checked because a mission was working/);
+});
+
 test('collectWorkdayBriefing returns null when there is no finished run in range', () => {
   const { workday, toDelete } = collectWorkdayBriefing(Date.now() + 86_400_000);
   assert.equal(workday, null);

@@ -20,6 +20,7 @@ export type WorkdayStructuredItem =
   | { type: 'workday_lost'; name: string; path: string; important?: boolean }
   /** Leftovers that stayed because the Recycle Bin of their drive cannot be relied on. */
   | { type: 'workday_no_bin'; drives: string; count: number; important?: boolean }
+  | { type: 'workday_leftovers'; found: number; trashed: number; binned: number; busy: number; notChecked: number; important?: boolean }
   | { type: 'workday_unsaved'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
   | { type: 'workday_news'; repo: string; tag: string; title: string; why: string; effort: string; url: string; important?: boolean }
   | { type: 'workday_dream'; title: string; kind: string; href: string; important?: boolean }
@@ -129,6 +130,22 @@ function noBinPairs(adviser: Record<string, unknown> | null): { text: string; st
   return [{
     text: `no working Recycle Bin on ${drives || 'the drive'}: ${count} leftover(s) not moved`,
     structured: { type: 'workday_no_bin', drives, count, important: true },
+  }];
+}
+
+/** What the cleanup did with the leftovers when not all went to the Recycle Bin: never silent. */
+function leftoverPairs(adviser: Record<string, unknown> | null): { text: string; structured: WorkdayStructuredItem }[] {
+  const raw = adviser?.leftovers;
+  if (!raw || typeof raw !== 'object') return [];
+  const count = (key: string): number => {
+    const n = (raw as Record<string, unknown>)[key];
+    return typeof n === 'number' && n > 0 ? Math.floor(n) : 0;
+  };
+  const [found, trashed, binned, busy, notChecked] = [count('found'), count('trashed'), count('binned'), count('busy'), count('notChecked')];
+  if (binned + busy + notChecked === 0) return [];
+  return [{
+    text: `leftovers: ${found} found, ${trashed} in the Recycle Bin, ${binned} in the TIMON bin, ${busy} not checked because a mission was working, ${notChecked} not checked`,
+    structured: { type: 'workday_leftovers', found, trashed, binned, busy, notChecked, important: true },
   }];
 }
 
@@ -263,6 +280,7 @@ export function collectWorkdayBriefing(
   // What may be gone for good comes before everything else of the evening.
   pairs.unshift(...lostPairs(adviser));
   pairs.push(...trashedPairs(adviser));
+  pairs.push(...leftoverPairs(adviser));
   pairs.push(...noBinPairs(adviser));
 
   const unsavedStep = run.steps.find((s) => s.id === 'unsaved');

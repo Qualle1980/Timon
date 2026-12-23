@@ -27,7 +27,10 @@ export type AdviserResult = {
    * `lost`: leftovers that vanished without a record in the Recycle Bin. `noBin`: leftovers not
    * moved because the Recycle Bin of their drive cannot be relied on. Absent in an older run.
    */
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number };
+  leftovers: {
+    trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number;
+    found?: number; binned?: number; busy?: number; notChecked?: number;
+  };
   ideas: { dropped: number; kept: number };
   todos?: { closed: number; kept: number; wouldClose?: number };
   /** Absent in a run stored before the adviser looked at vault duplicates. */
@@ -316,7 +319,7 @@ export function unsavedSummary(step: WorkdayStep): { total: number; unreadable: 
 }
 
 /** One figure of the adviser's summary line: its locale key under `maintenance.workdayEnd.adviser.summary` and the count. */
-export type AdviserSummaryPart = { key: 'adopted' | 'dropped' | 'trashed' | 'parked' | 'left' | 'ideasDropped' | 'built' | 'wouldClose' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
+export type AdviserSummaryPart = { key: 'found' | 'binned' | 'busy' | 'notChecked' | 'adopted' | 'dropped' | 'trashed' | 'parked' | 'left' | 'ideasDropped' | 'built' | 'wouldClose' | 'notesApplied' | 'notesDropped' | 'asked'; count: number };
 
 /**
  * The figures of the adviser's one-line summary ("12 rules adopted, 9 dropped, 99 leftovers in the
@@ -329,7 +332,11 @@ export function adviserSummaryParts(step: WorkdayStep): AdviserSummaryPart[] {
   const parts: AdviserSummaryPart[] = [
     { key: 'adopted', count: r.rules.adopted },
     { key: 'dropped', count: r.rules.dropped },
+    { key: 'found', count: r.leftovers.found ?? 0 },
     { key: 'trashed', count: r.leftovers.trashed },
+    { key: 'binned', count: r.leftovers.binned ?? 0 },
+    { key: 'busy', count: r.leftovers.busy ?? 0 },
+    { key: 'notChecked', count: r.leftovers.notChecked ?? 0 },
     { key: 'parked', count: r.leftovers.parked ?? 0 },
     { key: 'left', count: r.leftovers.left },
     { key: 'ideasDropped', count: r.ideas.dropped },

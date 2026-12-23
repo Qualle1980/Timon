@@ -300,6 +300,8 @@
         "workdayTrashed": "Moved to the Recycle Bin: {name}",
         "workdayTrashedReason": "Moved to the Recycle Bin: {name} ({reason})",
         "workdayLost": "Gone, but not in the Recycle Bin, maybe deleted for good: {path}",
+        "workdayLeftovers": "Leftovers: {found} found, {trashed} in the Recycle Bin, {binned} in the TIMON bin (folder Aufgehoben), {notChecked} not checked.",
+        "workdayLeftoversBusy": "Leftovers: {busy} of {found} not checked, a mission was still working in the work folder.",
         "workdayNoBin": "On {drives} there is no working Recycle Bin: {count, plural, one {# leftover was} other {# leftovers were}} not moved.",
         "workdayNoBinDrive": "one drive",
         "workdayDream": "Dream: {title} ({kind})",

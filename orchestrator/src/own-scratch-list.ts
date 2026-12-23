@@ -14,12 +14,14 @@ import { buildProtectionContext, type ProtectionAsking } from './general-path-de
 import { loadConfig } from './agent.js';
 import { dbApi } from './db.js';
 import { mainAgentName } from './main-agent.js';
+import { settingStr } from './settings.js';
 import {
   COUNT_MAX_ENTRIES,
   COUNT_MAX_MS,
   OWN_SCRATCH_NAMES,
   compareKey,
   inspectPath,
+  isWithin,
   nodeDisk,
   pathApiFor,
   type DiskApi,
@@ -169,7 +171,7 @@ type Candidate = { full: string; under: string; mtimeMs: number; directory: bool
  * File contents are never read.
  */
 export function listOwnScratchLeftovers(
-  opts: { missionId?: string; workDir?: string | null; maxEntries?: number; sampleNames?: boolean } = {},
+  opts: { missionId?: string; workDir?: string | null; maxEntries?: number; sampleNames?: boolean; besideRunning?: boolean } = {},
   injected: Partial<OwnScratchListDeps> = {},
 ): OwnScratchListResult {
   const deps: OwnScratchListDeps = { ...defaultDeps(), ...testDeps, ...injected };
@@ -199,7 +201,10 @@ export function listOwnScratchLeftovers(
   });
   if (!asking) return empty({ reason: 'no General work folder to list' });
 
-  const ctx = deps.context(asking);
+  // `besideRunning`: name what is there also while a mission works in the folder, so that a report can
+  // count it. Listing only: every move is checked again with the protection that refuses such a folder.
+  const full = deps.context(asking);
+  const ctx = opts.besideRunning ? { ...full, workDirs: [] } : full;
   const resolvedWork = ctx.ownWorkDirs?.[0] ?? ('ownWorkDir' in asking ? asking.ownWorkDir : null);
   if (!resolvedWork) return empty({ workDir: null, reason: 'no General work folder to list' });
 
@@ -210,7 +215,10 @@ export function listOwnScratchLeftovers(
   let truncated = false;
   let undecidedCount = 0;
 
+  // The TIMON bin (`leftover-park.ts`) is no leftover, wherever it was set to.
+  const parked = settingStr('TIMON_PARKED_DIR').trim();
   const pushCandidate = (full: string, under: string): void => {
+    if (parked && (isWithin(full, parked, ctx.platform) || isWithin(parked, full, ctx.platform))) return;
     const key = compareKey(full, ctx.platform);
     if (seen.has(key)) return;
     seen.add(key);

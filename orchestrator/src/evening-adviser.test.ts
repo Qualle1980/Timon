@@ -481,36 +481,91 @@ test('the trash is the only way out: with no trash that works, the entry stays',
   assert.equal(result.result!.leftovers.trashed, 0);
 });
 
-test('on a drive whose Recycle Bin cannot be relied on the model is not asked, nothing moves, and the report names the drive (Wrong: calls are spent on what cannot move, and "0 moved" reads as if all were well)', async () => {
-  const cwd = workFolder();
-  const log = makeLeftover(cwd, 'build.log');
-  const other = makeLeftover(cwd, 'old.tmp');
-  clock = Date.now();
-  let moves = 0;
-  const probes: string[][] = [];
+/** A drive without a working Recycle Bin, as the host reports it; nothing may ever be handed to the trash. */
+function noBinDeps(cwd: string) {
+  const calls = { moves: 0, probes: 0 };
   const deps = {
-    ...leftoverDeps(cwd, fakeTrash(join(ROOT, 'bin5b'))),
+    ...leftoverDeps(cwd, fakeTrash(join(ROOT, 'never-used-bin'))),
     pathDeps: () => ({
       context: () => ctxFor(cwd), disk: nodeDisk,
-      trash: async (items: { path: string }[]) => { moves++; return items.map((it) => ({ path: it.path, ok: true })); },
+      trash: async (items: { path: string }[]) => { calls.moves++; return items.map((it) => ({ path: it.path, ok: true })); },
       preflight: async (items: { path: string }[]) => {
-        probes.push(items.map((it) => it.path));
+        calls.probes++;
         return items.map((it) => ({ path: it.path, ok: false, noBin: true as const, error: 'this drive has no working Recycle Bin for this account: Windows would delete for good' }));
       },
     }),
   };
-  const { asked, result } = await evening(() => 'trash', deps);
-  assert.equal(asked.length, 0, 'no model call for what cannot be moved');
-  assert.equal(moves, 0);
-  assert.equal(probes.length, 1, 'the drive is asked once, not once per entry');
-  assert.ok(existsSync(log) && existsSync(other));
-  assert.equal(result.result!.leftovers.noBin, 2);
-  assert.equal(result.result!.leftovers.trashed, 0);
-  assert.deepEqual(result.result!.noBinDrives, [driveOf(log)]);
+  return { calls, deps };
+}
+
+test('on a drive without a working Recycle Bin what the adviser sorts out moves to the TIMON bin on that drive, with the true reason (Wrong: the model is not asked, everything stays, and the step reads "done")', async () => {
+  const cwd = workFolder();
+  const log = makeLeftover(cwd, 'build.log');
+  const other = makeLeftover(cwd, 'old.tmp');
+  const document = makeLeftover(cwd, 'offer.docx', 'cache');
+  clock = Date.now();
+  const { calls, deps } = noBinDeps(cwd);
+  const { asked, result } = await evening(() => ({ decision: 'trash', reason: 'a log' }), deps);
+  assert.equal(asked.length, 1, 'the entries are put to the model');
+  assert.equal(calls.moves, 0, 'the Recycle Bin is not used');
+  assert.equal(calls.probes, 1, 'the drive is asked once, not once per entry');
+  assert.ok(!existsSync(log) && !existsSync(other));
+  assert.ok(existsSync(document), 'what lies outside cache/tmp is kept, as with a Recycle Bin');
+  const parked = filesBelow(join(cwd, 'Aufgehoben'));
+  assert.equal(parked.filter((f) => f.endsWith('build.log') || f.endsWith('old.tmp')).length, 2);
+  const note = JSON.parse(readFileSync(parked.find((f) => f.endsWith('herkunft.json'))!, 'utf8')) as { why: string };
+  assert.match(note.why, /no working Recycle Bin/);
+  assert.doesNotMatch(note.why, /no answer/);
+  const r = result.result!;
+  assert.deepEqual([r.leftovers.found, r.leftovers.binned, r.leftovers.trashed, r.leftovers.left, r.leftovers.noBin, r.leftovers.notChecked], [3, 2, 0, 1, 0, 0]);
+  assert.equal(r.binnedEntries.length, 2);
   assert.equal(result.state, 'done');
-  assert.match(result.detail, /no working Recycle Bin on .+, 2 leftover\(s\) not moved/);
-  // Nothing was decided about them: once the drive has a bin they are offered again.
-  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM adviser_decisions WHERE kind = 'leftover'`).get() as { n: number }).n, 0);
+  assert.match(result.detail, /3 leftover\(s\) found.*2 leftover\(s\) moved to the TIMON bin/);
+  assert.equal(listOf(cwd).some((e) => e.path.includes('Aufgehoben')), false, 'the bin is not listed as leftovers');
+  const again = await evening(() => 'trash', deps);
+  assert.equal(again.asked.length, 0);
+});
+
+test('a Recycle Bin that refuses only at the move sends the entry to the TIMON bin as well', async () => {
+  const cwd = workFolder();
+  const log = makeLeftover(cwd, 'late.log');
+  clock = Date.now();
+  const deps = {
+    ...leftoverDeps(cwd, fakeTrash(join(ROOT, 'late-bin'))),
+    pathDeps: () => ({
+      context: () => ctxFor(cwd), disk: nodeDisk,
+      trash: async (items: { path: string }[]) => items.map((it) => ({ path: it.path, ok: false, noBin: true as const, error: 'no Recycle Bin' })),
+      preflight: async (items: { path: string }[]) => items.map((it) => ({ path: it.path, ok: true })),
+    }),
+  };
+  const { result } = await evening(() => 'trash', deps);
+  assert.equal(existsSync(log), false);
+  assert.equal(result.result!.leftovers.binned, 1);
+});
+
+test('a TIMON bin set inside a scratch folder is never offered as a leftover', () => {
+  const cwd = workFolder();
+  const bin = join(cwd, 'cache', 'Aufgehoben');
+  mkdirSync(bin);
+  old(bin);
+  setSetting('TIMON_PARKED_DIR', bin);
+  invalidateSettingsCache();
+  try {
+    assert.deepEqual(listOf(cwd).map((e) => e.name), []);
+  } finally {
+    setSetting('TIMON_PARKED_DIR', '');
+    invalidateSettingsCache();
+  }
+});
+
+test('leftovers found and none decided does not read like success', async () => {
+  const cwd = workFolder();
+  makeLeftover(cwd, 'unanswered.log');
+  clock = Date.now();
+  const { result } = await evening(() => 'trash', { ...leftoverDeps(cwd, fakeTrash(join(ROOT, 'silent-bin'))), agent: () => null });
+  assert.equal(result.result!.leftovers.notChecked, 1);
+  assert.equal(result.state, 'skipped');
+  assert.match(result.detail, /1 leftover\(s\) not checked/);
 });
 
 test('a leftover that vanished without a record in the Recycle Bin ends the moving at once, is reported with its path and reaches the person (Wrong: "unchecked", a zero in the report, and the next batch follows)', async () => {

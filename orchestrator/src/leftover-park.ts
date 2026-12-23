@@ -1,5 +1,6 @@
 /**
- * Puts a leftover aside that the person did not answer about: into `Aufgehoben/<day>/<fresh folder>/`
+ * The TIMON bin. Puts a leftover aside that the person did not answer about, or that the evening
+ * adviser sorted out on a drive without a Recycle Bin: into `Aufgehoben/<day>/<fresh folder>/`
  * with a note of where it came from. A move, never a delete and never a copy, and only when it is
  * certain to be safe: unchanged, allowed by the delete protection, not tracked by git, not in use,
  * on the same drive. Every item gets a folder of its own, so nothing can be overwritten.
@@ -29,7 +30,7 @@ async function untracked(dir: string, path: string): Promise<boolean> {
 
 export async function parkLeftover(
   entry: OwnScratchEntry,
-  opts: { workDir: string; pathDeps: PathDeleteDeps; scratchDirs: readonly string[]; now: number },
+  opts: { workDir: string; pathDeps: PathDeleteDeps; scratchDirs: readonly string[]; now: number; why?: string },
 ): Promise<ParkOutcome> {
   const { pathDeps, workDir, now } = opts;
   const context = pathDeps.context({ ownWorkDir: workDir });
@@ -57,7 +58,7 @@ export async function parkLeftover(
   const note = api.join(folder, noteName);
   try {
     // The note first: a moved item without its origin would be worse than a note without its item.
-    writeFileSync(note, JSON.stringify({ from: entry.path, at: new Date(now).toISOString(), why: 'no answer for three days' }, null, 2), { flag: 'wx' });
+    writeFileSync(note, JSON.stringify({ from: entry.path, at: new Date(now).toISOString(), why: opts.why ?? 'no answer for three days' }, null, 2), { flag: 'wx' });
     renameSync(entry.path, to);
   } catch (err) {
     // Only what this call made itself is taken away again: the note and its folder.
