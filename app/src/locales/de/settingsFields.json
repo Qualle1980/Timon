@@ -399,6 +399,14 @@
       "label": "Bewertungs-Modellaufrufe pro Tag",
       "description": "Höchstzahl der Aufträge, zu denen das Bewertungsmodell an einem Tag (UTC) gefragt werden darf, die zweifelhaftesten zuerst. 0 = nie ein Modell."
     },
+    "TIMON_LIVE_OBSERVER_ENABLED": {
+      "label": "Beobachter beim General",
+      "description": "Während der General arbeitet, liest das Bewertungsmodell dein Gespräch mit ihm: am Ende seiner Antworten und sofort, wenn er einen bauenden Helfer startet. Es vergleicht, was du gesagt hast, mit dem, was der General sagt und tut. Handelt er klar gegen dich (baut zum Beispiel vor dem gewünschten Plan), erscheint im Chat eine Meldung mit der Kennzeichnung Beobachter, und der General bekommt sie. Die Meldung bist nicht du: Sie erlaubt und entscheidet nichts. Höchstens drei Meldungen pro Gespräch und Stunde. Er läuft nur, solange „Fertige Aufträge bewerten“ an ist und der Grund evaluation_judge bei den Hintergrund-Modellaufrufen erlaubt ist."
+    },
+    "TIMON_LIVE_OBSERVER_DAILY_CALLS": {
+      "label": "Beobachter-Modellaufrufe pro Tag",
+      "description": "Höchstzahl der Blicke des Beobachters an einem Tag (UTC). 0 = nie ein Modell."
+    },
     "TIMON_EVENING_ADVISER_ENABLED": {
       "label": "Berater am Abend",
       "description": "Im Feierabend-Lauf, nach dem Vorausdenken und vor der Sicherung, schaut sich das Bewertungsmodell an, was auf dich wartet, und entscheidet es, damit nur Heikles bei dir ankommt. Merkregeln aus der Nachtsynthese: Es übernimmt, was richtig und neu ist, verwirft, was falsch, banal oder doppelt ist, und gibt alles an dich, was eine Regel ändert, ersetzt oder senkt oder Freigaben, Schutz, Geld, Zugangsdaten oder Veröffentlichung betrifft; höchstens drei neue Kernregeln am Tag. Vergessene Reste in den eigenen Arbeitsordnern des Generals (älter als 24 Stunden): Eindeutig Vorläufiges legt es in den Papierkorb, nie endgültig gelöscht, nachdem es jeden Eintrag mit demselben Schutz wie die Lösch-Karte des Generals noch einmal geprüft hat, und nie, solange eine Mission in dem Ordner arbeitet. Ideen aus dem Vorausdenken: Schwache oder doppelte darf es verwerfen, nie eine annehmen oder starten. Es läuft nur, solange der Grund evaluation_judge in den Hintergrund-Modellaufrufen erlaubt ist und die Bewertungs-Modellaufrufe pro Tag über 0 liegen; jede Entscheidung steht mit Grund im Feierabend-Bericht, und eine übernommene Regel erscheint auf der Gedächtnis-Seite mit einem Klick auf Zurücknehmen. Aus = nichts wird für dich entschieden, die Karten bleiben wie bisher."

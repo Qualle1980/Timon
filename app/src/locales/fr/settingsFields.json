@@ -1,5 +1,13 @@
 {
   "settingsFields": {
+    "TIMON_LIVE_OBSERVER_ENABLED": {
+      "label": "Observateur en direct",
+      "description": "Pendant que le General travaille, le modèle d’évaluation lit votre conversation avec lui : à la fin de ses réponses et dès qu’il lance un assistant qui construit. Il compare ce que vous avez dit avec ce que le General dit et fait. S’il va clairement contre vous (par exemple en construisant avant le plan demandé), une note marquée Observateur apparaît dans le chat et le General la reçoit. Cette note n’est pas vous : elle n’autorise ni ne décide rien. Au plus trois notes par conversation et par heure. Il ne tourne que si l’évaluation des travaux terminés est activée et que la raison evaluation_judge est autorisée dans les appels de modèle en arrière-plan."
+    },
+    "TIMON_LIVE_OBSERVER_DAILY_CALLS": {
+      "label": "Appels de modèle de l’observateur par jour",
+      "description": "Nombre maximal de contrôles de l’observateur par jour (UTC). 0 = jamais de modèle."
+    },
     "TIMON_EVENTS_RETENTION_DAYS": {
       "label": "Conservation de l’historique des missions",
       "description": "Les messages, appels d’outils et sorties d’une mission inactive depuis plus longtemps sont effacés pour de bon, archives comprises, une fois par jour. La mission reste dans la liste avec son titre. Une mission en cours, ou dont une tâche ouverte a encore besoin, garde tout son historique. 0 garde tout.",

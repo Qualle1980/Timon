@@ -25,8 +25,8 @@ function sources(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-const WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|DROP\s+TABLE|ALTER\s+TABLE)\s+(evaluations|evaluation_ci|evaluation_feedback|evaluation_judgements|evaluation_lesson_reviews)\b/i;
-const OWNER: Record<string, string> = { evaluations: 'evaluation.ts', evaluation_ci: 'evaluation-ci.ts', evaluation_feedback: 'evaluation-feedback.ts', evaluation_judgements: 'evaluation-judge.ts', evaluation_lesson_reviews: 'evaluation-lessons.ts' };
+const WRITE_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|DROP\s+TABLE|ALTER\s+TABLE)\s+(evaluations|evaluation_ci|evaluation_feedback|evaluation_judgements|evaluation_lesson_reviews|live_observations)\b/i;
+const OWNER: Record<string, string> = { evaluations: 'evaluation.ts', evaluation_ci: 'evaluation-ci.ts', evaluation_feedback: 'evaluation-feedback.ts', evaluation_judgements: 'evaluation-judge.ts', evaluation_lesson_reviews: 'evaluation-lessons.ts', live_observations: 'live-observer.ts' };
 
 test('only the evaluator modules write their tables', () => {
   const offenders: string[] = [];

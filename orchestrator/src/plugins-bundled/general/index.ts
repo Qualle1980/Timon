@@ -19,6 +19,7 @@ import { registerOwnScratchRoutes } from './own-scratch-routes.js';
 import { registerLessonRoutes } from './lessons-routes.js';
 import { startDailyBriefing } from '../../daily-briefing.js';
 import { watchEvaluations } from '../../evaluation.js';
+import { watchLiveObserver } from '../../live-observer.js';
 import { registerEvaluationRoutes } from './evaluation-routes.js';
 
 export const manifest: ModuleManifest = {
@@ -46,4 +47,6 @@ export function apply(ctx: Context): void {
   ctx.effect(() => startDailyBriefing());
   // Scores finished jobs from recorded figures; off until `TIMON_EVALUATION_ENABLED`.
   ctx.effect(() => watchEvaluations());
+  // Watches the running General conversation; active only with the evaluator.
+  ctx.effect(() => watchLiveObserver().stop);
 }
