@@ -23,7 +23,7 @@ const WITNESS_CLI = witnessCli(tmpdir());
 
 const {
   spawnAgent, upsertAgent, killAgent, isRunning, setFreshSessionSlotWaitForTest, setGeneralSlotPhaseForTest,
-  claimGeneralConversation,
+  claimGeneralConversation, setOwedTurnSilenceForTest,
 } = await import('./agent.js');
 const { LaunchRefusedError } = await import('./launch-boundary.js');
 const { dbApi } = await import('./db.js');
@@ -43,7 +43,8 @@ out({ type: 'system', payload: { subtype: 'init', session_id: sid } });
 out({ type: 'result', payload: { subtype: 'success', is_error: false, result: 'ok' } });
 // A message that says "hold" keeps its turn open; "release" ends it and answers its own turn too.
 const result = () => out({ type: 'result', payload: { subtype: 'success', is_error: false, result: 'ok' } });
-process.stdin.on('data', (d) => { const t = String(d); if (t.includes('hold')) return; result(); if (t.includes('release')) result(); });
+// "announce" ends it and announces the turn it still owes, without a word of it yet.
+process.stdin.on('data', (d) => { const t = String(d); if (t.includes('hold')) return; result(); if (t.includes('release')) result(); if (t.includes('announce')) out({ type: 'system', payload: { subtype: 'init', session_id: sid } }); });
 `;
 const dialect: Dialect = {
   defaultCmd: WITNESS_CLI, persistentProcess: true, finishMissionOnExit: false,
@@ -178,6 +179,69 @@ test('working: the other chat is never cut; 409 with its title and id, nothing c
   const ok = await send(a, 'now it is free');
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
   assert.ok(isRunning(a));
+});
+
+/** Three messages into one open turn, a single `result`: the CLI took them all into it. */
+async function mergedTurn(id: string, last: string): Promise<void> {
+  const before = resultCount(id);
+  assert.equal((await send(id, 'hold this turn open')).status, 200);
+  assert.equal((await send(id, 'hold that as well')).status, 200);
+  assert.equal((await send(id, last)).status, 200);
+  await until(() => resultCount(id) === before + 1, 'the one result');
+}
+
+test('messages the CLI took into one turn leave the chat free once it stays silent', async () => {
+  await quiet();
+  const a = await chat();
+  const b = await chat();
+  setOwedTurnSilenceForTest({ silent: 300, announced: 60_000 });
+  try {
+    await mergedTurn(b, 'and this');
+    const early = await send(a, 'too early');
+    assert.equal(early.status, 409, 'the CLI may still go on with a message it holds');
+    await new Promise((r) => setTimeout(r, 600));
+    const ok = await send(a, 'the other chat is done');
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+    assert.ok(isRunning(a));
+    assert.ok(!isRunning(b));
+  } finally {
+    setOwedTurnSilenceForTest(null);
+  }
+});
+
+test('a later message into that chat does not carry the count on', async () => {
+  await quiet();
+  const a = await chat();
+  const b = await chat();
+  setOwedTurnSilenceForTest({ silent: 300, announced: 60_000 });
+  try {
+    await mergedTurn(b, 'and this');
+    const before = resultCount(b);
+    await send(b, 'are you done?');
+    await until(() => resultCount(b) > before, 'the answer');
+    await new Promise((r) => setTimeout(r, 600));
+    const ok = await send(a, 'the other chat is done');
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  } finally {
+    setOwedTurnSilenceForTest(null);
+  }
+});
+
+test('an owed turn the CLI announced keeps the chat busy while the provider is silent', async () => {
+  await quiet();
+  const a = await chat();
+  const b = await chat();
+  setOwedTurnSilenceForTest({ silent: 200, announced: 60_000 });
+  try {
+    await mergedTurn(b, 'announce the next');
+    await new Promise((r) => setTimeout(r, 700));
+    const refused = await send(a, 'not yet');
+    assert.equal(refused.status, 409, JSON.stringify(refused.json));
+    assert.equal(refused.json.code, 'general_busy_elsewhere');
+    assert.ok(isRunning(b), 'its turn is not cut');
+  } finally {
+    setOwedTurnSilenceForTest(null);
+  }
 });
 
 test('helpers of its own process keep the other chat busy, even between turns', async () => {

@@ -460,6 +460,10 @@ export type RunningAgent = {
   queuedGuards?: Array<BeforeLaunch | undefined>;
   /** The last `result` left a message already sent: the CLI goes on with it. */
   followUpOwed?: boolean;
+  /** Ends `followUpOwed` when the CLI stays silent (`watchOwedTurn`). */
+  owedTurnTimer?: ReturnType<typeof setTimeout>;
+  /** The CLI announced a turn (`system:init`) since the `result` that left one owed. */
+  owedTurnAnnounced?: boolean;
   startedAt: number;
   /** True while the agent is processing a turn (from user input, or from the
    *  first message of a turn its CLI opened by itself, to the next `result`
@@ -9954,6 +9958,46 @@ function selfOpenedTurn(agent: RunningAgent, type: string): boolean {
     && agent.backend.persistentProcess && !agent.session?.speaksProtocol;
 }
 
+/** Silence after which no owed turn comes any more. The CLI announces the next turn (`system:init`)
+ *  right behind the `result`; once announced, the provider may take its time to answer. */
+const OWED_TURN_SILENCE_MS = { silent: 20_000, announced: 180_000 };
+let owedTurnSilence = OWED_TURN_SILENCE_MS;
+/** Test seam; null restores the defaults. */
+export function setOwedTurnSilenceForTest(ms: { silent: number; announced: number } | null): void {
+  owedTurnSilence = ms ?? OWED_TURN_SILENCE_MS;
+}
+
+/**
+ * A message written while a line CLI works counts as one more turn (`queuedGuards`), but the CLI may
+ * take it into the running one: two messages, a single `result`. The count then never came back to
+ * zero, each later message carried it on, and the finished conversation read as working for good: the
+ * person could write in no other chat, and the reaper never freed the General. Silence tells the two
+ * apart: a CLI that still owes a turn goes on by itself.
+ */
+function watchOwedTurn(agent: RunningAgent): void {
+  if (agent.owedTurnTimer) clearTimeout(agent.owedTurnTimer);
+  agent.owedTurnTimer = undefined;
+  // A protocol session holds its own queue and knows what it still has to send.
+  if (!agent.followUpOwed || agent.session?.speaksProtocol) return;
+  const check = (): void => {
+    agent.owedTurnTimer = undefined;
+    // A turn that opened settles the count with its own `result`.
+    if (running.get(agent.missionId) !== agent || agent.turnActive || !agent.followUpOwed) return;
+    const limit = agent.owedTurnAnnounced ? owedTurnSilence.announced : owedTurnSilence.silent;
+    const left = limit - (Date.now() - Math.max(agent.turnSince, agent.lastOutputAt ?? 0));
+    if (left > 0) { arm(left); return; }
+    agent.followUpOwed = false;
+    agent.queuedGuards = undefined;
+    // A config saved meanwhile waited for the owed turn.
+    stopIfReloadDue(agent);
+  };
+  const arm = (ms: number): void => {
+    agent.owedTurnTimer = setTimeout(check, ms);
+    agent.owedTurnTimer.unref?.();
+  };
+  arm(owedTurnSilence.silent);
+}
+
 function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   const { type, payload } = ev;
   // The session driver's `onActivity` already stamped the raw line; this covers a
@@ -10277,6 +10321,7 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // Codex emits a synthetic system:init with empty arrays, so this is a
   // no-op there.
   if (type === 'system' && (payload as { subtype?: string }).subtype === 'init') {
+    if (agent.followUpOwed && !agent.turnActive) agent.owedTurnAnnounced = true;
     const initCwd = (payload as { cwd?: unknown }).cwd;
     if (typeof initCwd === 'string' && initCwd.trim() !== '') agent.cliCwd = initCwd;
     try { refreshToolsCacheFromInit(payload); } catch {}
@@ -10306,6 +10351,8 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
     if (!echo) {
       agent.followUpOwed = !!agent.queuedGuards?.length || !!agent.session?.hasQueuedTurn;
       if (agent.queuedGuards?.length) agent.beforeLaunch = agent.queuedGuards.shift();
+      agent.owedTurnAnnounced = false;
+      watchOwedTurn(agent);
     }
     // The turn is over and its result kept: a config saved meanwhile applies now.
     stopIfReloadDue(agent);
