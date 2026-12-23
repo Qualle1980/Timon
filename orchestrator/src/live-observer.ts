@@ -179,6 +179,8 @@ function startsBuilder(type: string, payload: unknown): boolean {
   if (!p) return false;
   // `background_tasks_changed` lists helpers already running: not a start.
   if (type === 'system' && p.subtype !== 'task_started') return false;
+  // Asked of every stream event of every mission: answer the common case without a copy.
+  if (type === 'assistant' && !blocksOf(p).some((b) => b.name === 'Agent' || b.name === 'Task')) return false;
   return helpersFromEvents([{ type, timestamp: 0, payload: JSON.stringify(p) }], null).some((h) => h.building);
 }
 
