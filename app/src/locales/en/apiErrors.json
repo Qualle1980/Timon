@@ -690,6 +690,7 @@
     "browser_handoff_waiting": "This browser is waiting for you: answer the card in the chat first.",
     "browser_handoff_invalid": "The browser request is incomplete or its address is invalid.",
     "browser_handoff_no_owner": "This conversation has no owner account to hand the browser to.",
+    "browser_handoff_url_required": "A sign-in card needs the address of the sign-in page.",
     "browser_handoff_no_page": "No page is open that you are needed on.",
     "browser_handoff_not_found": "This browser request no longer exists.",
     "browser_handoff_closed": "This browser request is already closed.",

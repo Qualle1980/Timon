@@ -190,6 +190,10 @@
           "adopted": "{count, plural, one {# Regel übernommen} other {# Regeln übernommen}}",
           "dropped": "{count} verworfen",
           "trashed": "{count, plural, one {# Rest} other {# Reste}} in den Papierkorb",
+          "found": "{count, plural, one {# Rest gefunden} other {# Reste gefunden}}",
+          "binned": "{count, plural, one {# Rest} other {# Reste}} in den TIMON-Ablageordner verschoben",
+          "busy": "{count, plural, one {# Rest} other {# Reste}} nicht geprüft, ein Auftrag arbeitete noch",
+          "notChecked": "{count, plural, one {# Rest} other {# Reste}} nicht geprüft",
           "left": "{count, plural, one {# Rest} other {# Reste}} liegen gelassen",
           "ideasDropped": "{count, plural, one {# Idee verworfen} other {# Ideen verworfen}}",
           "notesApplied": "{count, plural, one {# Vault-Notiz markiert} other {# Vault-Notizen markiert}}",
@@ -220,6 +224,7 @@
           "ask": "Frage an dich",
           "trash": "Im Papierkorb",
           "leave": "Liegen gelassen",
+          "parked": "Im TIMON-Ablageordner",
           "lost": "Weg, nicht im Papierkorb",
           "keep": "Behalten"
         }

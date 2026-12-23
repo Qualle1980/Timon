@@ -190,6 +190,10 @@
           "adopted": "{count, plural, one {# rule adopted} other {# rules adopted}}",
           "dropped": "{count} dropped",
           "trashed": "{count, plural, one {# leftover} other {# leftovers}} in the Recycle Bin",
+          "found": "{count, plural, one {# leftover found} other {# leftovers found}}",
+          "binned": "{count, plural, one {# leftover} other {# leftovers}} moved to the TIMON bin",
+          "busy": "{count, plural, one {# leftover} other {# leftovers}} not checked, a mission was working",
+          "notChecked": "{count, plural, one {# leftover} other {# leftovers}} not checked",
           "left": "{count, plural, one {# leftover} other {# leftovers}} left in place",
           "ideasDropped": "{count, plural, one {# idea dropped} other {# ideas dropped}}",
           "notesApplied": "{count, plural, one {# vault note marked} other {# vault notes marked}}",
@@ -220,6 +224,7 @@
           "ask": "Asked you",
           "trash": "In the Recycle Bin",
           "leave": "Left",
+          "parked": "Moved to the TIMON bin",
           "lost": "Gone, not in the Recycle Bin",
           "keep": "Kept"
         }

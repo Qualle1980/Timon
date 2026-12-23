@@ -68,6 +68,34 @@ const httpUrl = (value: string): string | null => {
   try { const url = new URL(value); return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null; } catch { return null; }
 };
 
+/** Where a page is, whatever its query, fragment or trailing slash say. */
+const placeOf = (url: URL): string => url.origin + url.pathname.replace(/\/+$/, '');
+
+type Tab = { id: string; url: string };
+
+/**
+ * The open tab that shows the page the General named: the very address, else the only one at the same
+ * place, else the only one of that site which carries it as the address to return to (a redirect to
+ * the sign-in). More than one, or only another site's word for it: none, and the named page is opened.
+ */
+function tabShowing(tabs: readonly Tab[], named: string): Tab | undefined {
+  const exact = tabs.find((t) => t.url === named);
+  if (exact) return exact;
+  const wanted = new URL(named);
+  const pages = tabs.flatMap((tab) => { const href = httpUrl(tab.url); return href ? [{ tab, url: new URL(href) }] : []; });
+  const only = (found: typeof pages): Tab | undefined => (found.length === 1 ? found[0]!.tab : undefined);
+  const there = pages.filter((p) => placeOf(p.url) === placeOf(wanted));
+  if (there.length > 0) return only(there);
+  return only(pages.filter((p) => p.url.origin === wanted.origin && [...p.url.searchParams.values()].some((value) => {
+    const back = httpUrl(value);
+    return !!back && placeOf(new URL(back)) === placeOf(wanted);
+  })));
+}
+
+const URL_REQUIRED = 'A sign_in card needs url, the full address of the page the person must sign in on. The tab in front is not assumed. '
+  + 'Send: { "reason": "one short line", "url": "https://example.com/login", "kind": "sign_in" }. '
+  + 'Only kind "confirm" may leave url out: it then takes the tab in front.';
+
 const WAITING_REPLY = 'The card is in this conversation. This browser is reserved for the person until they answer: do not call browser tools, '
   + 'do not ask again and do not repeat the request in the chat. End your turn; HANDOFF-DONE wakes you in this chat.';
 
@@ -97,7 +125,7 @@ export function registerBrowserHandoffRoutes(app: Router, deps: BrowserHandoffSe
     }
     const body = RequestSchema.safeParse(req.body ?? {});
     if (!body.success || (!body.data.withdraw && !body.data.reason)) {
-      throw new NativeBrowserError(apiError('browser_handoff_invalid', 'expected { "reason": "one short line", "url"?, "kind"?: "sign_in" | "confirm" } or { "withdraw": true }'));
+      throw new NativeBrowserError(apiError('browser_handoff_invalid', 'expected { "reason": "one short line", "url" (required for sign_in), "kind"?: "sign_in" | "confirm" } or { "withdraw": true }'));
     }
     const { reason, url, kind, withdraw } = body.data;
     const profile = missionProfile(req);
@@ -107,12 +135,14 @@ export function registerBrowserHandoffRoutes(app: Router, deps: BrowserHandoffSe
       if (outcome === 'in_use') throw busy();
       return { status: outcome };
     }
+    if (kind === 'sign_in' && !url) throw new NativeBrowserError(apiError('browser_handoff_url_required', URL_REQUIRED));
     const named = url ? httpUrl(url) : null;
     if (url && !named) throw new NativeBrowserError(apiError('browser_handoff_invalid', 'url must be an http or https address without a user name'));
     const status = await call(profile.id, { action: 'status', commandActor: 'agent' }) as { tabs?: { id: string; url: string }[]; activeTabId?: string | null };
     const tabs = status.tabs ?? [];
-    const tab = named ? tabs.find((t) => t.url === named) : tabs.find((t) => t.id === status.activeTabId);
-    const target = named ?? (tab ? httpUrl(tab.url) : null);
+    const tab = named ? tabShowing(tabs, named) : tabs.find((t) => t.id === status.activeTabId);
+    // The tab's own address where one was found: after a redirect that is where the person signs in.
+    const target = tab ? httpUrl(tab.url) : named;
     if (!target) throw new NativeBrowserError(apiError('browser_handoff_no_page', 'Open the page the person is needed on first, or give its url.'));
     const row = insertBrowserHandoff({
       id: randomUUID(), mission_id: missionId, owner_user_id: owner.id, agent: mission.agent_name, profile_id: profile.id,

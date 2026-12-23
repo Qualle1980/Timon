@@ -99,7 +99,7 @@ async function send(path: string, body: object | undefined, auth: { token?: stri
   return { status: res.status, json: await res.json() as any };
 }
 const asAlice = { cookie: cookies.alice };
-const ask = (m: { token: string }, body: object = { reason: 'Please sign in again' }) => send('/general/browser-handoff', body, m);
+const ask = (m: { token: string }, body: object = { reason: 'Please sign in again', url: SIGN_IN }) => send('/general/browser-handoff', body, m);
 const open = (id: string, auth: { token?: string; cookie?: string } = asAlice) => send(`/native-browser/handoffs/${id}/open`, {}, auth);
 const done = (id: string, auth: { token?: string; cookie?: string } = asAlice) => send(`/native-browser/handoffs/${id}/done`, {}, auth);
 const agent = (m: { token: string }, action: string, data: object = {}) => send('/native-browser/mission/command', { action, ...data }, m);
@@ -136,6 +136,49 @@ test('only the General asks, and only the signed-in owner answers', async () => 
   const [event] = events(general.id, 'browser_handoff');
   assert.equal(event.site, 'accounts.example');
   assert.ok(!JSON.stringify(event).includes('private'), 'the address, which may carry a token, stays out of the chat');
+});
+
+test('a sign-in card never takes whatever tab is in front: without url it is refused, and the refusal says what to send (Wrong: a card about TikTok shows a salon\'s website)', async () => {
+  const general = newMission();
+  tabs = [];
+  addTab('https://salon.example/');
+  for (const body of [{ reason: 'Please sign in to TikTok' }, { reason: 'Please sign in to TikTok', kind: 'sign_in' }, { reason: 'x', url: '  ' }]) {
+    const refused = await ask(general, body);
+    assert.equal(refused.status, 400, JSON.stringify(body));
+    assert.equal(refused.json.code, 'browser_handoff_url_required');
+    assert.match(refused.json.error, /"url": "https:\/\/.+"kind": "sign_in"/);
+  }
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM browser_handoffs').get() as { n: number }).n, 0);
+});
+
+test('a url written differently from the tab\'s finds that tab: trailing slash, query, the address a redirect carries', async () => {
+  const general = newMission();
+  const cases: [string, string][] = [
+    ['https://www.tiktok.example/login/', 'https://www.tiktok.example/login'],
+    ['https://www.tiktok.example/login?lang=de#top', 'https://www.tiktok.example/login'],
+    ['https://www.tiktok.example/login?redirect_url=https%3A%2F%2Fwww.tiktok.example%2Fupload%3Ffrom%3Dweb', 'https://www.tiktok.example/upload'],
+  ];
+  for (const [open_, asked] of cases) {
+    tabs = [];
+    const wanted = addTab(open_);
+    addTab('https://salon.example/');
+    const card = (await ask(general, { reason: 'Please sign in', url: asked })).json;
+    assert.deepEqual([row(card.id).tab_id, row(card.id).url], [wanted.id, wanted.url], open_);
+  }
+});
+
+test('where more than one tab could be meant, or only another site claims to lead there, the named page is opened instead', async () => {
+  const general = newMission();
+  for (const open_ of [
+    ['https://shop.example/login?account=1', 'https://shop.example/login?account=2'],
+    ['https://evil.example/login?continue=https%3A%2F%2Fshop.example%2Flogin'],
+    ['https://shop.example/other'],
+  ]) {
+    tabs = [];
+    for (const url of open_) addTab(url);
+    const card = (await ask(general, { reason: 'Please sign in', url: 'https://shop.example/login' })).json;
+    assert.deepEqual([row(card.id).tab_id, row(card.id).url], [null, 'https://shop.example/login'], open_.join(' '));
+  }
 });
 
 test('while the person is on the page every command of every agent is refused, on that profile only', async () => {

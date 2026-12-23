@@ -99,7 +99,10 @@ export type AdviserStepSummary = {
    * moved because the Recycle Bin of their drive cannot be relied on. Both are absent in a result
    * stored before the adviser counted them.
    */
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number };
+  leftovers: {
+    trashed: number; left: number; asked: number; unchecked: number; lost?: number; noBin?: number; parked?: number;
+    found?: number; binned?: number; busy?: number; notChecked?: number;
+  };
   ideas: { dropped: number; kept: number };
   /** Open items closed with a merged commit as evidence. Absent in an older result. */
   todos?: { closed: number; kept: number };
@@ -116,6 +119,8 @@ export type AdviserStepSummary = {
   lostEntries?: ReadonlyArray<{ path: string; name: string }>;
   /** The drives whose Recycle Bin cannot be relied on, as the person names them (`E:`). */
   noBinDrives?: ReadonlyArray<string>;
+  /** Leftovers moved into the TIMON bin of a drive without a Recycle Bin. */
+  binnedEntries?: ReadonlyArray<{ path: string; name: string; to: string }>;
 };
 
 export const ADVISER_ENTRIES_MAX = 60;

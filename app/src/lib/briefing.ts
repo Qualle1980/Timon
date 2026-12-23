@@ -30,6 +30,7 @@ export type BriefingStructuredItem =
   | { type: 'workday_lost'; name: string; path: string; important?: boolean }
   /** Leftovers that stayed because the Recycle Bin of their drive cannot be relied on. */
   | { type: 'workday_no_bin'; drives: string; count: number; important?: boolean }
+  | { type: 'workday_leftovers'; found: number; trashed: number; binned: number; busy: number; notChecked: number; important?: boolean }
   | { type: 'workday_unsaved'; slug: string; uncommitted: number; unpushed?: number; noRemote: boolean; unreadable?: boolean; important?: boolean }
   | { type: 'workday_news'; repo: string; tag: string; title: string; why: string; effort: string; url: string; important?: boolean }
   | { type: 'workday_dream'; title: string; kind: string; href: string; important?: boolean }

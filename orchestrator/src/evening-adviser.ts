@@ -16,10 +16,11 @@
  *     forgotten, i.e. under the very rules `path_delete` has. Each entry is looked at again right
  *     before it moves, then moved to the Recycle Bin by `carryOut` (never deleted for good), and
  *     the disk must show it gone. The model never names a path: it answers for an id of this run.
- *     A drive whose Recycle Bin cannot be relied on is asked first: nothing there is put to the
- *     model and nothing moves. A leftover that vanished without a record in the bin ends the
- *     moving at once, fails the step and is listed with its path (`trash-guard.ts` stops the
- *     drive and alerts the person).
+ *     A drive whose Recycle Bin cannot be relied on is asked first: what the adviser sorts out
+ *     there is moved into the TIMON bin on the same drive instead (`leftover-park.ts`: a move,
+ *     never a delete). A leftover that vanished without a record in the bin ends the moving at
+ *     once, fails the step and is listed with its path (`trash-guard.ts` stops the drive and
+ *     alerts the person); nothing more moves on that drive, by either way.
  *  3. ideas of the dreaming (`dream_proposals`): drop or keep. It never adopts or starts one. An idea
  *     nobody chose within `IDEA_KEPT_DAYS` is refused without asking the model; its row stays.
  *  4. vault duplicate proposals (`timon.vault-dupes`, the weekly pass): apply or drop. Applying only
@@ -54,12 +55,12 @@ import { logFinish } from './workday-finish-log.js';
 import { listOwnScratchLeftovers, RECENT_MAX_MS, type OwnScratchEntry, type OwnScratchListResult } from './own-scratch-list.js';
 import { compareKey, inspectPath, isWithin, pathApiFor } from './path-delete-rules.js';
 import { listProjects } from './projects.js';
-import { loadConfig } from './agent.js';
+import { loadConfig, missionNeedsWorkdayWait } from './agent.js';
 import { closeDreamsCardIfDone } from './dreaming.js';
 import { directiveShaped } from './playbook.js';
 import { redactText } from './secrets/redact.js';
 import { settingBool, settingInt, settingStr } from './settings.js';
-import { driveOf, trashPreflightChecked } from './trash-guard.js';
+import { driveOf, trashPreflightChecked, trashStoppedOn } from './trash-guard.js';
 import {
   VaultError, approveVaultProposal, configuredVaultRoot, getVaultProposal, listVaultProposals, rejectVaultProposal,
   scanForSecrets, type VaultProposal,
@@ -472,10 +473,15 @@ export type AdviserEntry = {
 export type AdviserResult = {
   rules: { adopted: number; dropped: number; asked: number; waiting: number };
   /**
-   * `lost`: vanished without a record in the Recycle Bin. `noBin`: not moved (and not put to the
-   * model) because the Recycle Bin of their drive cannot be relied on.
+   * `found`: forgotten leftovers listed this run. `binned`: moved to the TIMON bin because the drive
+   * has no Recycle Bin. `busy`: not looked at because a mission worked in the folder. `notChecked`:
+   * no decision for another reason. `lost`: vanished without a record in the Recycle Bin. `noBin`:
+   * not moved because an earlier loss stopped their drive.
    */
-  leftovers: { trashed: number; left: number; asked: number; unchecked: number; lost: number; noBin: number; parked: number };
+  leftovers: {
+    trashed: number; left: number; asked: number; unchecked: number; lost: number; noBin: number; parked: number;
+    found: number; binned: number; busy: number; notChecked: number;
+  };
   ideas: { dropped: number; kept: number };
   /** Open items closed with a merged commit as evidence. */
   /** `wouldClose`: named as built while the evening still only reports. */
@@ -496,6 +502,8 @@ export type AdviserResult = {
   lostEntries: { path: string; name: string }[];
   /** The drives whose Recycle Bin cannot be relied on, as the person names them (`E:`). */
   noBinDrives: string[];
+  /** Leftovers moved into the TIMON bin of a drive without a Recycle Bin. */
+  binnedEntries: { path: string; name: string; to: string }[];
 };
 
 export type AdviserStepResult = EveningStepResult & { result?: AdviserResult };
@@ -511,7 +519,7 @@ export type AdviserHooks = EveningHooks & {
 export function emptyAdviserResult(): AdviserResult {
   return {
     rules: { adopted: 0, dropped: 0, asked: 0, waiting: 0 },
-    leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 0, parked: 0 },
+    leftovers: { trashed: 0, left: 0, asked: 0, unchecked: 0, lost: 0, noBin: 0, parked: 0, found: 0, binned: 0, busy: 0, notChecked: 0 },
     ideas: { dropped: 0, kept: 0 },
     todos: { closed: 0, kept: 0, wouldClose: 0 },
     notes: { applied: 0, dropped: 0, asked: 0 },
@@ -523,6 +531,7 @@ export function emptyAdviserResult(): AdviserResult {
     askedEntries: [],
     lostEntries: [],
     noBinDrives: [],
+    binnedEntries: [],
   };
 }
 
@@ -536,7 +545,7 @@ export type AdviserDeps = {
   model: () => string | null;
   listLeftovers: () => OwnScratchListResult;
   pathDeps: () => PathDeleteDeps;
-  /** Whether a running mission uses this folder: then nothing in it moves. */
+  /** Whether a mission is at work in this folder: then nothing in it moves. */
   folderBusy: (workDir: string) => boolean;
 };
 
@@ -553,6 +562,8 @@ function lastBuilderAgent(): string | null {
 function runningMissionUses(workDir: string): boolean {
   const platform = process.platform;
   for (const m of dbApi.listRunningMissions()) {
+    // The General's open chat is `running` between turns too: read as the step `missions` reads it.
+    if (!missionNeedsWorkdayWait(m.id)) continue;
     let dir: string | undefined = m.cwd_override ?? undefined;
     if (!dir) { try { dir = loadConfig(m.agent_name).cwd; } catch { /* the agent is gone */ } }
     if (!dir) continue;
@@ -566,7 +577,7 @@ const defaultDeps = (): AdviserDeps => ({
   now: () => Date.now(),
   agent: lastBuilderAgent,
   model: () => evaluatorTarget().model ?? null,
-  listLeftovers: () => listOwnScratchLeftovers({ sampleNames: true }),
+  listLeftovers: () => listOwnScratchLeftovers({ sampleNames: true, besideRunning: true }),
   pathDeps: defaultPathDeps,
   folderBusy: runningMissionUses,
 });
@@ -594,6 +605,9 @@ type RunCtx = {
   notAllowed: boolean;
   /** Planned and finished questions, for the progress count. */
   planned: number;
+  /** Leftovers that stay by an earlier decision or an open question; a mission was seen at work. */
+  settled: number;
+  sawBusy: boolean;
 };
 
 function note(ctx: RunCtx, entry: AdviserEntry): void {
@@ -915,13 +929,37 @@ function leftoverQuestion(offered: readonly Offered[], now: number): string {
   ].join('\n');
 }
 
+/** A mission at work in the folder: nothing moves, and the report says so. */
+function folderInUse(ctx: RunCtx, workDir: string): boolean {
+  const busy = ctx.deps.folderBusy(workDir);
+  if (busy) ctx.sawBusy = true;
+  return busy;
+}
+
+/** What was found and neither moved nor decided is counted, so that no report reads as if all were done. */
+function countUndone(ctx: RunCtx): void {
+  const l = ctx.result.leftovers;
+  const rest = Math.max(0, l.found - ctx.settled - l.trashed - l.binned - l.parked - l.left - l.asked - l.lost);
+  if (ctx.sawBusy) l.busy = rest;
+  else l.notChecked = Math.max(0, rest - l.noBin);
+}
+
 async function reviewLeftovers(ctx: RunCtx): Promise<void> {
+  try {
+    await reviewForgotten(ctx);
+  } finally {
+    countUndone(ctx);
+  }
+}
+
+async function reviewForgotten(ctx: RunCtx): Promise<void> {
   const { deps } = ctx;
   if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
   const list = deps.listLeftovers();
   if (!list.workDir) return;
+  ctx.result.leftovers.found = list.forgotten.length;
   // Nothing moves while a mission works in the folder; the open questions are shown all the same.
-  const busy = deps.folderBusy(list.workDir);
+  const busy = folderInUse(ctx, list.workDir);
   const pathDeps = deps.pathDeps();
   const asking = { ownWorkDir: list.workDir };
   const ctxRules = pathDeps.context(asking);
@@ -943,20 +981,21 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
     const last = latestDecision.get('leftover', subject) as { decision: string; reason: string; reason_de: string | null } | undefined;
     // One question each: what was asked, answered or found unmovable is never put to the model again.
     const answer = leftoverAnswer(entry);
-    if (answer && answer.state !== 'asked') continue;
+    if (answer && answer.state !== 'asked') { ctx.settled += 1; continue; }
     if (answer || last?.decision === 'ask') {
       // A dismissed line was the answer "leave it". A question asked before answers were stored was
       // never shown with its three days, so they start now.
       const dismissed = notice?.dismissed && notice.entries.some((e) => leftoverKey(e) === subject);
       const askedAt = answer?.askedAt ?? deps.now();
       if (!answer) setLeftoverAnswer(entry, dismissed ? 'kept' : 'asked', deps.now(), '', askedAt);
-      if (dismissed) continue;
+      if (dismissed) { ctx.settled += 1; continue; }
       open.push({ entry, askedAt });
       if (deps.now() - askedAt >= PARK_AFTER_MS) due.push(entry);
+      else ctx.settled += 1;
       continue;
     }
     if (busy) continue;
-    if (last && last.decision !== 'unchecked' && last.reason_de) continue;
+    if (last && last.decision !== 'unchecked' && last.reason_de) { ctx.settled += 1; continue; }
     if (askedToday(ctx, 'leftover', subject)) {
       ctx.result.leftovers.unchecked += 1;
       continue;
@@ -975,10 +1014,10 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
   remindOpen(ctx, open);
   if (busy) return;
   ctx.result.leftovers.unchecked += offered.length;
-  // The Recycle Bin of each drive is asked before the model is: where it cannot be relied on,
-  // nothing could move whatever the model answered, so nothing there is put to it and no call
-  // is spent. No decision is recorded: once the drive has a bin, the entries are offered again.
+  // The Recycle Bin of each drive is asked before the model is: where the drive has none, what is
+  // sorted out goes to the TIMON bin instead. A drive stopped by a loss is left alone altogether.
   const usable: Omit<Offered, 'id'>[] = [];
+  const binless = new Set<string>();
   const byDrive = new Map<string, Omit<Offered, 'id'>[]>();
   for (const o of offered) {
     const drive = driveOf(o.entry.path, platform);
@@ -995,9 +1034,13 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
       console.warn(`[adviser] the Recycle Bin of ${drive} could not be asked (${(err as Error).message})`);
     }
     if (answer && !answer.ok && answer.noBin) {
-      noBinOn(ctx, drive, group.length);
-      console.log(`[adviser] ${group.length} leftover(s) on ${drive} stay where they are: ${answer.error ?? 'its Recycle Bin cannot be relied on'}`);
-      continue;
+      if (trashStoppedOn(probe.path, platform)) {
+        noBinOn(ctx, drive, group.length);
+        console.log(`[adviser] ${group.length} leftover(s) on ${drive} stay where they are: ${answer.error ?? 'its Recycle Bin cannot be relied on'}`);
+        continue;
+      }
+      binless.add(drive);
+      console.log(`[adviser] ${drive} has no Recycle Bin to rely on, the TIMON bin is used: ${answer.error ?? ''}`);
     }
     usable.push(...group);
   }
@@ -1019,7 +1062,7 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
       const eligible = inScratch && (!project?.registered || project.test);
       if (eligible) {
         if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
-        if (deps.folderBusy(list.workDir)) return;
+        if (folderInUse(ctx, list.workDir)) return;
         try {
           if (deps.now() - entry.mtimeMs < RECENT_MAX_MS
             || Math.trunc(pathDeps.disk.lstat(entry.path).mtimeMs) !== Math.trunc(entry.mtimeMs)) continue;
@@ -1054,9 +1097,12 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
     }
     if (!toMove.length) continue;
     if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
-    const outcome = await carryOut(toMove.map((o) => o.before), pathDeps, asking, ctx.hooks.stopped);
+    const toTrash = toMove.filter((o) => !binless.has(driveOf(o.before.path, platform)));
+    const toBin = toMove.filter((o) => binless.has(driveOf(o.before.path, platform)));
+    const outcome = await carryOut(toTrash.map((o) => o.before), pathDeps, asking, ctx.hooks.stopped);
     let stop = false;
-    for (const { entry, before, answer } of toMove) {
+    for (const item of toTrash) {
+      const { entry, before, answer } = item;
       const res = outcome.results.find((r) => r.path === before.path);
       const label = oneLine(entry.name);
       if (res?.outcome === 'lost') {
@@ -1073,8 +1119,13 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
         continue;
       }
       if (res?.outcome !== 'trashed') {
-        // Refused for the whole drive: the rest of it would be refused too.
-        if (res?.noBin) { noBinOn(ctx, driveOf(before.path, platform), 1); stop = true; }
+        if (res?.noBin) {
+          const drive = driveOf(before.path, platform);
+          // Stopped by a loss: the rest of the drive stays. Merely without a bin: the TIMON bin takes it.
+          if (!trashStoppedOn(before.path, platform)) { binless.add(drive); toBin.push(item); continue; }
+          noBinOn(ctx, drive, 1);
+          stop = true;
+        }
         record(ctx, 'leftover', leftoverKey(entry), 'unchecked', res?.detail ?? 'it was not moved', { label });
         continue;
       }
@@ -1086,10 +1137,39 @@ async function reviewLeftovers(ctx: RunCtx): Promise<void> {
       note(ctx, { kind: 'leftover', decision: 'trash', label, reason: answer.reason, ...translation });
       try { dbApi.insertAuditLog({ actor: 'daemon', action: 'adviser.trashed', target: before.path.slice(0, 500) }); } catch { /* the move is recorded in the adviser's table */ }
     }
-    // After a loss, or on a drive whose Recycle Bin cannot be relied on, the rest stays where it
-    // is and the model is not asked about it: nothing more could move there this evening.
+    for (const { entry, before, answer } of toBin) {
+      if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
+      if (folderInUse(ctx, list.workDir)) return;
+      if (trashStoppedOn(before.path, platform)) { noBinOn(ctx, driveOf(before.path, platform), 1); continue; }
+      await binOne(ctx, entry, answer, list.workDir, pathDeps, ctxRules.ownScratchDirs ?? []);
+    }
+    // After a loss the rest stays where it is and the model is not asked about it.
     if (stop) return;
   }
+}
+
+/** Moves what the adviser sorted out on a drive without a Recycle Bin into the TIMON bin of that drive. */
+async function binOne(
+  ctx: RunCtx, entry: OwnScratchEntry, answer: { reason: string; labelDe?: string }, workDir: string,
+  pathDeps: PathDeleteDeps, scratchDirs: readonly string[],
+): Promise<void> {
+  const label = oneLine(entry.name);
+  const why = `sorted out by the evening adviser (${answer.reason}); the drive has no working Recycle Bin, so it was moved here`;
+  const res = await parkLeftover(entry, { workDir, pathDeps, scratchDirs, now: ctx.deps.now(), why });
+  if (!res.ok) {
+    record(ctx, 'leftover', leftoverKey(entry), 'unchecked', res.reason, { label });
+    return;
+  }
+  const translation = {
+    labelDe: answer.labelDe ?? label,
+    reasonDe: 'Kein funktionierender Papierkorb auf diesem Laufwerk: in den TIMON-Ablageordner verschoben.',
+  };
+  record(ctx, 'leftover', leftoverKey(entry), 'parked', `${why}: ${res.to}`, { label, ...translation });
+  ctx.result.leftovers.binned += 1;
+  ctx.result.leftovers.unchecked -= 1;
+  ctx.result.binnedEntries.push({ path: res.from, name: entry.name, to: res.to });
+  note(ctx, { kind: 'leftover', decision: 'parked', label, reason: answer.reason, ...translation });
+  try { dbApi.insertAuditLog({ actor: 'daemon', action: 'adviser.binned', target: `${res.from} -> ${res.to}`.slice(0, 500) }); } catch { /* also in the adviser's table */ }
 }
 
 /**
@@ -1116,10 +1196,11 @@ async function parkDue(
 ): Promise<void> {
   for (const entry of due) {
     if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
-    if (ctx.deps.folderBusy(workDir)) return;
+    if (folderInUse(ctx, workDir)) return;
     const label = oneLine(entry.name);
     const res = await parkLeftover(entry, { workDir, pathDeps, scratchDirs, now: ctx.deps.now() });
     if (!res.ok) {
+      ctx.settled += 1;
       setLeftoverAnswer(entry, 'stays', ctx.deps.now(), res.reason);
       record(ctx, 'leftover', leftoverKey(entry), 'stays', res.reason, { label });
       continue;
@@ -1447,6 +1528,12 @@ function waitingRulesNow(): number {
 /** The step's words, in English; the interface maps the known sentences to its own texts. */
 export function describeAdviser(r: AdviserResult, flags: { stoppedEarly: boolean; failed: number; calls: number; notAllowed: boolean }): AdviserStepResult {
   const parts: string[] = [];
+  const l = r.leftovers;
+  // The leftovers come first: the stored detail is cut after 400 characters.
+  if (l.found > 0) parts.push(`adviser: ${l.found} leftover(s) found`);
+  if (l.binned > 0) parts.push(`adviser: ${l.binned} leftover(s) moved to the TIMON bin (no working Recycle Bin)`);
+  if (l.busy > 0) parts.push(`adviser: ${l.busy} leftover(s) not checked, a mission was working in the work folder`);
+  if (l.notChecked > 0) parts.push(`adviser: ${l.notChecked} leftover(s) not checked or not movable this time`);
   if (r.rules.adopted + r.rules.dropped + r.rules.asked > 0) {
     parts.push(`adviser: ${r.rules.adopted} rule(s) adopted, ${r.rules.dropped} dropped, ${r.rules.asked} asked`);
   }
@@ -1470,14 +1557,18 @@ export function describeAdviser(r: AdviserResult, flags: { stoppedEarly: boolean
   if (flags.calls > 0 && flags.failed >= flags.calls) parts.push(`adviser: all ${flags.calls} call(s) failed`);
   else if (flags.failed > 0) parts.push(`adviser: ${flags.failed} of ${flags.calls} call(s) failed`);
   if (flags.stoppedEarly) parts.push('time limit reached');
-  const decided = parts.some((s) => /adopted|moved to the trash|put aside|closed as built|would be closed|dropped|applied/.test(s))
+  const decided = parts.some((s) => /adopted|moved to the (trash|TIMON bin)|put aside|closed as built|would be closed|dropped|applied/.test(s))
     || r.rules.asked + r.leftovers.asked + r.leftovers.left + r.leftovers.noBin + r.ideas.kept + r.todos.kept + r.notes.asked > 0;
+  // Leftovers found and not one moved or decided, and nothing else either: that is no "done".
+  const otherwise = r.rules.adopted + r.rules.dropped + r.rules.asked + r.todos.closed + r.todos.wouldClose + r.todos.kept
+    + r.ideas.dropped + r.ideas.kept + r.notes.applied + r.notes.dropped + r.notes.asked;
+  const untouched = l.found > 0 && l.busy + l.notChecked + l.noBin >= l.found && otherwise === 0;
   let state: EveningStepResult['state'];
   // Something may be gone for good: never a quiet "done", whatever else went well.
   if (r.leftovers.lost > 0) state = 'failed';
   else if (flags.calls > 0 && flags.failed >= flags.calls && !decided) state = 'failed';
   else if (flags.stoppedEarly) state = 'timeout';
-  else if (!decided && flags.calls === 0) state = 'skipped';
+  else if (untouched || (!decided && flags.calls === 0)) state = 'skipped';
   else state = 'done';
   if (parts.length === 0) parts.push('nothing waits for the adviser');
   return { state, detail: parts.join('; '), ...noCounter, result: r };
@@ -1500,7 +1591,7 @@ export async function runEveningAdviser(hooks: AdviserHooks, injected: Partial<A
   const deps: AdviserDeps = { ...defaultDeps(), ...injected };
   const ctx: RunCtx = {
     hooks, deps, result: emptyAdviserResult(), model: null, calls: 0, failedCalls: 0,
-    stoppedEarly: false, notAllowed: false, planned: 0,
+    stoppedEarly: false, notAllowed: false, planned: 0, settled: 0, sawBusy: false,
   };
   try { ctx.model = deps.model(); } catch { ctx.model = null; }
   insertRun.run(deps.now());

@@ -688,6 +688,7 @@
     "browser_handoff_waiting": "Dieser Browser wartet auf dich: Beantworte zuerst die Karte im Chat.",
     "browser_handoff_invalid": "Die Browser-Anfrage ist unvollständig oder ihre Adresse ist ungültig.",
     "browser_handoff_no_owner": "Diese Unterhaltung gehört keinem Konto, dem der Browser übergeben werden könnte.",
+    "browser_handoff_url_required": "Eine Anmeldekarte braucht die Adresse der Anmeldeseite.",
     "browser_handoff_no_page": "Es ist keine Seite offen, auf der du gebraucht wirst.",
     "browser_handoff_not_found": "Diese Browser-Anfrage gibt es nicht mehr.",
     "browser_handoff_closed": "Diese Browser-Anfrage ist schon abgeschlossen.",

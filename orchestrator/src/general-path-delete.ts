@@ -17,7 +17,7 @@ import { dirname } from 'node:path';
 import { dbApi } from './db.js';
 import { TIMON_HOME } from './paths.js';
 import { listPending, requestPermission, type PermissionDecision } from './permissions.js';
-import { loadConfig } from './agent.js';
+import { loadConfig, missionNeedsWorkdayWait } from './agent.js';
 import { settingStr } from './settings.js';
 import { messageDateTime } from './message-dates.js';
 import { WAKE_SENDER } from './user-origin.js';
@@ -96,7 +96,11 @@ export function buildProtectionContext(asking?: ProtectionAsking, ownProject?: s
   const workDirs: string[] = [];
   const ownDirs: string[] = [];
   const askingMissionId = asking && 'missionId' in asking ? asking.missionId : undefined;
+  // The evening (no mission asks): the General's chat at rest between two messages is still `running`,
+  // yet nothing works in its folder. Read as the step `missions` reads it, or that chat keeps every entry.
+  const evening = !!asking && 'ownWorkDir' in asking;
   for (const m of dbApi.listRunningMissions()) {
+    if (evening && !missionNeedsWorkdayWait(m.id)) continue;
     let dir: string | undefined;
     if (m.cwd_override) dir = m.cwd_override;
     else { try { dir = loadConfig(m.agent_name).cwd; } catch { /* the agent is gone: nothing to protect */ } }
