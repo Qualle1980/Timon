@@ -22,8 +22,14 @@ export type TerminalSession = {
 
 export type TerminalUnavailableReason = 'unauthorized' | 'session_required' | 'forbidden' | 'disabled' | 'pty_unavailable';
 
+/** The program the owner named for the top bar's assistant button; its path stays on the daemon. */
+export type TerminalAssistant = { name: string; autoOpen: boolean };
+
+/** Scope key of the assistant's session (the daemon's `ASSISTANT_SCOPE`): no project's, no agent's. */
+export const ASSISTANT_SCOPE = 'assistant';
+
 export type TerminalStatus =
-  | { enabled: true; sessions: TerminalSession[] }
+  | { enabled: true; sessions: TerminalSession[]; assistant?: TerminalAssistant | null }
   | { enabled: false; reason: TerminalUnavailableReason; sessions: [] };
 
 export async function fetchTerminalStatus(signal?: AbortSignal): Promise<TerminalStatus> {
@@ -62,10 +68,19 @@ export function scopeOfView(project: string | null, agent: string | null): Termi
 }
 
 export async function createTerminalSession(input: { cwd?: string; cols?: number; rows?: number; scope?: TerminalScope | null }): Promise<TerminalSession> {
+  return postSession({ ...input, scope: input.scope ?? undefined });
+}
+
+/** The assistant's session: the one already running, or a new one. */
+export async function createAssistantSession(): Promise<TerminalSession> {
+  return postSession({ assistant: true });
+}
+
+async function postSession(body: object): Promise<TerminalSession> {
   const r = await fetch('/api/ui/terminal/web/sessions', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ...input, scope: input.scope ?? undefined }),
+    body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({})) as { session?: TerminalSession; error?: string };
   if (!r.ok || !j.session) throw new Error(apiErrorMessage(j, { status: r.status }));

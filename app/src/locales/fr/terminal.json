@@ -43,6 +43,10 @@
       "unauthorized": "Connectez-vous pour ouvrir un terminal.",
       "pty_unavailable": "Cette machine ne peut pas démarrer de terminal : le composant pseudo-terminal n'a pas pu être chargé. Consultez le journal du daemon."
     },
+    "assistant": {
+      "openFailed": "Impossible d’ouvrir {name} : {error}",
+      "noRoom": "{name} ne peut pas être affiché sur cette page."
+    },
     "scopes": {
       "none": "Sans projet",
       "label": "Projets"

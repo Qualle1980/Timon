@@ -5,7 +5,7 @@ import { PictureInPicture2 } from 'lucide-react';
 import { TerminalWorkspace } from '@/components/terminal/terminal-workspace';
 import { useTouchKeyboard } from '@/components/terminal/use-touch-keyboard';
 import { t } from '@/lib/i18n';
-import { fetchTerminalStatus, openTerminalWindow, scopeFromKey, scopeKey } from '@/lib/terminal-web';
+import { ASSISTANT_SCOPE, fetchTerminalStatus, openTerminalWindow, scopeFromKey, scopeKey } from '@/lib/terminal-web';
 import { cn } from '@/lib/utils';
 
 /**
@@ -58,7 +58,8 @@ export function TerminalPage(): ReactElement {
     setSelected(preselected);
     void fetchTerminalStatus().then((status) => {
       const keys = new Set<string | null>([null, preselected]);
-      for (const s of status.sessions) keys.add(s.scope ?? null);
+      // The assistant has its own button and is no project's shell.
+      for (const s of status.sessions) if (s.scope !== ASSISTANT_SCOPE) keys.add(s.scope ?? null);
       setScopes([...keys]);
     }).catch(() => { /* the workspace below shows the error */ });
   }, []);
