@@ -217,6 +217,9 @@ export function registerRoutes(app: Router): void {
       || req.params.key === 'TIMON_BACKUP_DIR'
       // The folder is read on every running-mission list. An agent must not point it somewhere.
       || req.params.key === 'TIMON_EXTERNAL_HELPER_STATE_DIR'
+      // They name a program the daemon starts as its own user (web terminal).
+      || req.params.key === 'TIMON_TERMINAL_WEB_SHELL'
+      || req.params.key === 'TIMON_TERMINAL_ASSISTANT_SCRIPT'
       // They decide which program the daemon starts for the video studio and where its mail goes.
       || STUDIO_PERSON_ONLY_KEYS.has(req.params.key))
       && !isPersonAuth(req.auth)) {

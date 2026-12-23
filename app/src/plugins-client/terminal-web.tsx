@@ -16,6 +16,7 @@ import dynamic from 'next/dynamic';
 
 // Loaded on demand: statically imported, it weighed on every page of the app.
 const TerminalPage = dynamic(() => import('./terminal-web/terminal-page').then((m) => m.TerminalPage), { ssr: false });
+const AssistantButton = dynamic(() => import('@/components/terminal/assistant-button').then((m) => m.AssistantButton), { ssr: false });
 // Same for the island's view: it loads with the first terminal tab.
 const TerminalIsland = dynamic(() => import('@/components/terminal/terminal-island').then((m) => m.TerminalIsland), { ssr: false });
 
@@ -28,6 +29,8 @@ export const terminalWebClient: BundledClientPlugin = {
   apply(ctx) {
     registerNavItem(ctx, { href: '/terminal', labelKey: 'nav.terminal', icon: SquareTerminal, order: 230, zone: 'nav.terminal' });
     registerPage(ctx, { route: '/terminal', Component: TerminalPage });
+    // Draws nothing until the daemon says an assistant is configured.
+    ctx.register({ slot: 'topbar.item' }, AssistantButton);
     // Same slot, same contract as a third-party content: no privilege (§5).
     ctx.register({
       slot: 'island.content',

@@ -736,7 +736,16 @@ export const SETTINGS: SettingDef[] = [
     description: "A built-in terminal keeps running when its window closes or the phone locks, so a long command finishes. With no window attached for this long, its shell is killed." },
   { key: 'TIMON_TERMINAL_WEB_SHELL', type: 'string', default: '', group: 'Terminal', owner: '@timon/terminal-web', advanced: true,
     label: 'Built-in terminal shell',
-    description: "Executable started in each built-in terminal. Empty: your login shell (PowerShell on Windows)." },
+    description: "Executable started in each built-in terminal. Empty: your login shell (PowerShell on Windows). Only a signed-in person may change this setting." },
+  { key: 'TIMON_TERMINAL_ASSISTANT_SCRIPT', type: 'string', default: '', group: 'Terminal', owner: '@timon/terminal-web', absolutePath: true,
+    label: 'Assistant program',
+    description: "Full path of a program or script that a button in the top bar opens in a terminal of its own, for example a .ps1 that attaches to your assistant. It runs on this machine as the daemon's user. Empty (default) = no button. Only a signed-in person may change this setting." },
+  { key: 'TIMON_TERMINAL_ASSISTANT_NAME', type: 'string', default: 'Assistant', group: 'Terminal', owner: '@timon/terminal-web',
+    label: 'Assistant name',
+    description: "Label of the assistant's button and title of its terminal." },
+  { key: 'TIMON_TERMINAL_ASSISTANT_AUTO_OPEN', type: 'bool', default: true, group: 'Terminal', owner: '@timon/terminal-web',
+    label: 'Open the assistant with Timon',
+    description: "Opens the assistant's terminal by itself once when the Timon window is opened, on a wide screen. Closed by hand, it stays closed until the window is opened again." },
 
   // ── Backup ────────────────────────────────────────────────────────────
   // Read by the nightly backup (routines.ts) right after each archive.

@@ -43,6 +43,11 @@
       "unauthorized": "Sign in to open a terminal.",
       "pty_unavailable": "This machine cannot start a terminal: the pseudo-terminal component failed to load. Check the daemon log."
     },
+    "assistant": {
+      "notice": "{name} has something to say: {text}",
+      "openFailed": "Could not open {name}: {error}",
+      "noRoom": "{name} cannot be shown on this page."
+    },
     "scopes": {
       "none": "No project",
       "label": "Projects"

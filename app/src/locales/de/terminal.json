@@ -43,6 +43,11 @@
       "unauthorized": "Melde dich an, um ein Terminal zu öffnen.",
       "pty_unavailable": "Dieser Rechner kann kein Terminal starten: Die Pseudoterminal-Komponente konnte nicht geladen werden. Sieh im Daemon-Log nach."
     },
+    "assistant": {
+      "notice": "{name} hat etwas zu sagen: {text}",
+      "openFailed": "{name} konnte nicht geöffnet werden: {error}",
+      "noRoom": "{name} kann auf dieser Seite nicht angezeigt werden."
+    },
     "scopes": {
       "none": "Kein Projekt",
       "label": "Projekte"

@@ -16,7 +16,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useIslandContent } from '@/components/islands/island-content';
 import { t } from '@/lib/i18n';
-import { cwdLabel, fetchTerminalStatus } from '@/lib/terminal-web';
+import { ASSISTANT_SCOPE, cwdLabel, fetchTerminalStatus } from '@/lib/terminal-web';
 import { useTerminalInsert } from '@/lib/terminal-insert';
 import { TerminalView } from './terminal-view';
 import { newTerminalTab, parseTerminalIslandParams } from '@/lib/terminal-island-params';
@@ -50,7 +50,8 @@ export function TerminalIsland(): ReactElement {
       if (!alive || !status.enabled) return;
       const session = status.sessions.find((s) => s.id === sessionId);
       if (!session) setEnded(true);
-      else setTitle(cwdLabel(session.cwd));
+      else if (session.scope !== ASSISTANT_SCOPE) setTitle(cwdLabel(session.cwd));
+      else setTitle(status.assistant?.name ?? t('terminal.title'));
     }).catch(() => { /* The view says it on its own when the socket fails. */ });
     return () => { alive = false; };
   }, [fresh, sessionId, setTitle]);

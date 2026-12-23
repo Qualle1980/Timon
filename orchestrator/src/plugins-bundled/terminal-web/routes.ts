@@ -3,7 +3,9 @@
  * upgrade that carries the stream.
  *
  *   GET    /api/terminal/web                    status, persistence (host / in-process / not-started), the caller's sessions
- *   POST   /api/terminal/web/sessions           { cwd?, cols?, rows? }
+ *   GET    /api/terminal/web/assistant          { assistant }, cheap enough to poll
+ *   POST   /api/terminal/web/sessions           { cwd?, scope?, cols?, rows? }
+ *                                               or { assistant: true, cols?, rows? } (assistant.ts)
  *   DELETE /api/terminal/web/sessions/:id
  *   POST   /api/terminal/web/proposals          an agent proposes a command (proposals.ts)
  *   GET    /api/terminal/web/sessions/:id/ws    WebSocket upgrade
@@ -15,7 +17,7 @@
 import type { IncomingMessage } from 'node:http';
 import { existsSync, statSync } from 'node:fs';
 import type { Duplex } from 'node:stream';
-import type { Request, Router } from 'express';
+import type { Request, Response, Router } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { z } from 'zod';
 import { dbApi } from '../../db.js';
@@ -27,12 +29,15 @@ import { trackDeviceConnection } from '../../users/device-connections.js';
 import { decideAccess, denialBody, denialStatus, isSameOriginUpgrade } from './access.js';
 import type { RequestAuth } from '../../users/identity.js';
 import type { UpgradeRoute } from '../../kernel/http-service.js';
-import { TerminalLimitError, type ServerMessage } from '../../terminal-host/sessions.js';
+import { TerminalLimitError, type ServerMessage, type TerminalSessionInfo } from '../../terminal-host/sessions.js';
 import { loadNodePty } from '../../terminal-host/pty.js';
 import { defaultCwd, resolveShell, shellEnv } from './shell.js';
 import { registerProposalRoute } from './proposals.js';
 import type { AttachHandle, SessionStore } from './store.js';
 import { apiError } from '../../api-error.js';
+import {
+  ASSISTANT_SCOPE, assistantCommand, assistantInfo, assistantProblem, assistantScript, type AssistantProblem,
+} from './assistant.js';
 
 /** Same shapes as a project slug and an agent name elsewhere in the daemon. */
 const ScopeBody = z.discriminatedUnion('kind', [
@@ -43,6 +48,13 @@ const ScopeBody = z.discriminatedUnion('kind', [
 const CreateBody = z.object({
   cwd: z.string().max(4096).optional(),
   scope: ScopeBody.optional(),
+  cols: z.number().int().optional(),
+  rows: z.number().int().optional(),
+}).strict();
+
+/** No folder, scope, path or argument: all of it comes from the settings. */
+const AssistantBody = z.object({
+  assistant: z.literal(true),
   cols: z.number().int().optional(),
   rows: z.number().int().optional(),
 }).strict();
@@ -64,8 +76,54 @@ export function matchTerminalWsPath(url: string | undefined): string | null {
 /** Heartbeat: a phone that vanished without a FIN must detach, or the idle reap never starts. */
 const PING_MS = 30_000;
 
+type AssistantStart =
+  | { session: TerminalSessionInfo; created: boolean }
+  | { problem: AssistantProblem };
+
+/**
+ * One live assistant per owner: the running one is returned, and requests
+ * arriving while it starts share that start.
+ */
+function assistantStarter(sessions: SessionStore): (ownerId: string, size: { cols?: number; rows?: number }) => Promise<AssistantStart> {
+  const starting = new Map<string, Promise<AssistantStart>>();
+  const start = async (ownerId: string, size: { cols?: number; rows?: number }): Promise<AssistantStart> => {
+    const script = assistantScript();
+    const problem = assistantProblem(script);
+    if (problem) return { problem };
+    const running = (await sessions.list(ownerId)).find((s) => s.scope === ASSISTANT_SCOPE && !s.exited);
+    if (running) return { session: running, created: false };
+    const session = await sessions.create(ownerId, {
+      ...assistantCommand(script), cwd: defaultCwd(), env: shellEnv(), ...size, scope: ASSISTANT_SCOPE,
+    });
+    return { session, created: true };
+  };
+  return (ownerId, size) => {
+    const pending = starting.get(ownerId);
+    // Only the request that started it reports a creation (and is audited for it).
+    if (pending) return pending.then((r) => ('session' in r ? { session: r.session, created: false } : r));
+    const attempt = start(ownerId, size).finally(() => { starting.delete(ownerId); });
+    starting.set(ownerId, attempt);
+    return attempt;
+  };
+}
+
+function sendAssistantProblem(res: Response, problem: AssistantProblem): void {
+  // The path stays out of the answer: only the settings page shows it.
+  if (problem === 'unset') res.status(409).json(apiError('terminal_assistant_unset', 'no assistant program is configured'));
+  else if (problem === 'not_absolute') res.status(409).json(apiError('terminal_assistant_relative', 'the assistant program needs an absolute path'));
+  else res.status(409).json(apiError('terminal_assistant_missing', 'the assistant program is not an existing file'));
+}
+
+function sendStartError(res: Response, err: unknown): void {
+  if (err instanceof TerminalLimitError) { res.status(429).json(apiError('terminal_limit', err.message, { detail: err.message })); return; }
+  const message = (err as Error).message;
+  if (message === 'pty_unavailable') res.status(501).json(apiError('pty_unavailable', message));
+  else res.status(500).json(apiError('terminal_start_failed', 'could not start the shell'));
+}
+
 export function registerRoutes(app: Router, sessions: SessionStore): void {
   registerProposalRoute(app);
+  const openAssistant = assistantStarter(sessions);
   app.get('/api/terminal/web', async (req, res) => {
     if (!req.auth) { res.status(401).json({ error: 'unauthorized' }); return; }
     const access = decideAccess(req.auth);
@@ -80,16 +138,36 @@ export function registerRoutes(app: Router, sessions: SessionStore): void {
     try {
       // `persistence` tells whether the shells survive a daemon restart.
       const persistence = await sessions.persistence();
-      res.json({ enabled: true, persistence, sessions: await sessions.list(access.user.id) });
+      res.json({ enabled: true, persistence, sessions: await sessions.list(access.user.id), assistant: assistantInfo() });
     } catch (err) {
       console.warn('[terminal-web] status failed:', (err as Error).message);
       res.status(500).json(apiError('terminal_status_failed', 'terminal status unavailable'));
     }
   });
 
+  // Polled by the top bar: no session list, and the terminal host is left alone.
+  app.get('/api/terminal/web/assistant', (req, res) => {
+    const access = decideAccess(req.auth);
+    if ('denied' in access) { res.status(denialStatus(access.denied)).json(denialBody(access.denied)); return; }
+    res.json({ assistant: loadNodePty() ? assistantInfo() : null });
+  });
+
   app.post('/api/terminal/web/sessions', async (req, res) => {
     const access = decideAccess(req.auth);
     if ('denied' in access) { res.status(denialStatus(access.denied)).json(denialBody(access.denied)); return; }
+    if (typeof req.body === 'object' && req.body !== null && 'assistant' in req.body) {
+      const wanted = AssistantBody.safeParse(req.body);
+      if (!wanted.success) { res.status(400).json(apiError('invalid_request', 'invalid body')); return; }
+      try {
+        const out = await openAssistant(access.user.id, { cols: wanted.data.cols, rows: wanted.data.rows });
+        if ('problem' in out) { sendAssistantProblem(res, out.problem); return; }
+        if (out.created) auditRequest(req, 'terminal.open', out.session.id);
+        res.status(out.created ? 201 : 200).json({ session: out.session });
+      } catch (err) {
+        sendStartError(res, err);
+      }
+      return;
+    }
     const parsed = CreateBody.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json(apiError('invalid_request', 'invalid body')); return; }
     const requested = parsed.data.cwd?.trim();
@@ -112,10 +190,7 @@ export function registerRoutes(app: Router, sessions: SessionStore): void {
       auditRequest(req, 'terminal.open', session.id);
       res.status(201).json({ session });
     } catch (err) {
-      if (err instanceof TerminalLimitError) { res.status(429).json(apiError('terminal_limit', err.message, { detail: err.message })); return; }
-      const message = (err as Error).message;
-      if (message === 'pty_unavailable') res.status(501).json(apiError('pty_unavailable', message));
-      else res.status(500).json(apiError('terminal_start_failed', 'could not start the shell'));
+      sendStartError(res, err);
     }
   });
 
