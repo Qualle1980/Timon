@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -19,7 +19,7 @@ for (const key of ['TIMON_TERMINAL_WEB_ENABLED', 'TIMON_TERMINAL_ASSISTANT_SCRIP
 
 const { createDaemonAuthMiddleware } = await import('../http/auth.js');
 const { registerRoutes } = await import('./routes.js');
-const { assistantCommand, ASSISTANT_SCOPE } = await import('./assistant.js');
+const { assistantCommand, assistantNoticePath, readAssistantNotice, ASSISTANT_SCOPE } = await import('./assistant.js');
 const { TerminalSessions } = await import('../../terminal-host/sessions.js');
 const { localStore } = await import('./store.js');
 const { dbApi } = await import('../../db.js');
@@ -93,7 +93,7 @@ test.describe('terminal assistant', { concurrency: false }, () => {
     assert.equal(JSON.parse(await status()).assistant, null);
     configure(script);
     const text = await status();
-    assert.deepEqual(JSON.parse(text).assistant, { name: 'Assistant', autoOpen: true });
+    assert.deepEqual(JSON.parse(text).assistant, { name: 'Assistant', autoOpen: true, notice: null });
     assert.ok(!text.includes('attach-to-assistant'));
   });
 
@@ -142,6 +142,43 @@ test.describe('terminal assistant', { concurrency: false }, () => {
     assert.equal(again.status, 201);
     assert.notEqual((await again.json() as { session: { id: string } }).session.id, ids[0]);
     closeAll();
+  });
+
+  test('the notice file: valid, with a byte order mark, missing, broken, too large, unclean', () => {
+    const file = assistantNoticePath(script);
+    assert.equal(file, join(folder, 'attach-to-assistant.notice.json'));
+    assert.equal(assistantNoticePath(join(folder, 'program')), join(folder, 'program.notice.json'));
+    const read = (content: string) => { writeFileSync(file, content); return readAssistantNotice(script); };
+    rmSync(file, { force: true });
+    assert.equal(readAssistantNotice(script), null);
+    assert.deepEqual(read('\uFEFF{"id":"1","text":"hello"}'), { id: '1', text: 'hello' });
+    for (const broken of ['{', '[]', 'null', '{"id":1,"text":"x"}', '{"id":"1"}', '{"id":"","text":"x"}', JSON.stringify({ id: '1', text: 'x'.repeat(5000) })]) {
+      assert.equal(read(broken), null, broken.slice(0, 40));
+    }
+    assert.deepEqual(read(JSON.stringify({ id: '2', text: 'a\u0000\u001b\n\u202eb <b>' })), { id: '2', text: 'a b <b>' });
+    assert.equal(read(JSON.stringify({ id: '3', text: 'y'.repeat(300) }))!.text.length, 200);
+    assert.equal(readAssistantNotice('attach-to-assistant.ps1'), null);
+    rmSync(file);
+    mkdirSync(file);
+    assert.equal(readAssistantNotice(script), null);
+    rmSync(file, { recursive: true });
+  });
+
+  test('the polled route: people only, the notice but no path', async () => {
+    configure(script);
+    writeFileSync(assistantNoticePath(script), '{"id":"n1","text":"look"}');
+    const poll = (headers: Record<string, string>) => fetch(`${origin}/api/terminal/web/assistant`, { headers });
+    assert.equal((await poll({})).status, 401);
+    assert.equal((await poll({ authorization: 'Bearer assistant-daemon' })).status, 403);
+    const mission = issueMissionApiToken('mission-assistant-0001');
+    assert.equal((await poll({ authorization: `Bearer ${mission}` })).status, 403);
+    const text = await (await poll(cookie)).text();
+    assert.deepEqual(JSON.parse(text), { assistant: { name: 'Assistant', autoOpen: true, notice: { id: 'n1', text: 'look' } } });
+    assert.ok(!text.includes('attach-to-assistant'));
+    assert.deepEqual(JSON.parse(await status()).assistant.notice, { id: 'n1', text: 'look' });
+    configure(undefined);
+    assert.deepEqual(await (await poll(cookie)).json(), { assistant: null });
+    rmSync(assistantNoticePath(script));
   });
 
   test('Windows runs a .ps1 through PowerShell and a batch file through cmd; elsewhere the file runs itself', () => {

@@ -3,6 +3,7 @@
  * upgrade that carries the stream.
  *
  *   GET    /api/terminal/web                    status, persistence (host / in-process / not-started), the caller's sessions
+ *   GET    /api/terminal/web/assistant          { assistant }, cheap enough to poll
  *   POST   /api/terminal/web/sessions           { cwd?, scope?, cols?, rows? }
  *                                               or { assistant: true, cols?, rows? } (assistant.ts)
  *   DELETE /api/terminal/web/sessions/:id
@@ -142,6 +143,13 @@ export function registerRoutes(app: Router, sessions: SessionStore): void {
       console.warn('[terminal-web] status failed:', (err as Error).message);
       res.status(500).json(apiError('terminal_status_failed', 'terminal status unavailable'));
     }
+  });
+
+  // Polled by the top bar: no session list, and the terminal host is left alone.
+  app.get('/api/terminal/web/assistant', (req, res) => {
+    const access = decideAccess(req.auth);
+    if ('denied' in access) { res.status(denialStatus(access.denied)).json(denialBody(access.denied)); return; }
+    res.json({ assistant: loadNodePty() ? assistantInfo() : null });
   });
 
   app.post('/api/terminal/web/sessions', async (req, res) => {
