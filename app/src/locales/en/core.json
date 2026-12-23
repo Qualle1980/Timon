@@ -3331,6 +3331,11 @@
     "localEngine": {
       "label": "Timon (on this computer)"
     },
+    "gemini": {
+      "label": "Google Gemini",
+      "panel": "Fast and precise, also when this computer is busy. Your voice goes to Google; on Google's free plan, Google may use it to improve its products.",
+      "fallback": "{engine} could not start: this dictation runs on your computer instead."
+    },
     "destination": {
       "title": "Where your voice goes",
       "device": "Your voice stays on this computer.",

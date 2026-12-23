@@ -144,6 +144,17 @@ test('the product\'s own engine needs no consent: its voice stays on this comput
   assert.equal(voiceDestinationLine(engineDestination('@timon/settings', 'local')), 'Your voice stays on this computer.');
 });
 
+test('Gemini ships with Timon, but its voice leaves: named, and asked like any other', () => {
+  onMachine('local', new MemoryStorage());
+  assert.equal(engineConsent('@timon/gemini-live', 'gemini'), 'ask');
+  assert.equal(
+    voiceDestinationLine(engineDestination('@timon/gemini-live', 'gemini')),
+    'Your voice is sent to Google Gemini (generativelanguage.googleapis.com).',
+  );
+  decideEngineConsent('@timon/gemini-live', 'gemini', 'granted');
+  assert.equal(engineConsent('@timon/gemini-live', 'gemini'), 'granted');
+});
+
 test('the destination is said from the manifest, the machine named when known', () => {
   assert.equal(voiceDestinationLine({ kind: 'daemon' }, 'Studio'), 'Your voice is sent to the Timon daemon of Studio.');
   assert.equal(voiceDestinationLine({ kind: 'daemon' }), 'Your voice is sent to the Timon daemon of the active machine.');

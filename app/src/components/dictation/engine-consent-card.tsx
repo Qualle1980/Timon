@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { decideEngineConsent, engineConsent, subscribeEngineConsent, type ConsentRequest } from '@/lib/dictation/consent';
-import { dictationPluginLabel, engineDestination, voiceDestinationLine } from '@/lib/dictation/destination';
+import { dictationPluginLabel, engineDestination, isProductEngine, voiceDestinationLine } from '@/lib/dictation/destination';
 import { t } from '@/lib/i18n';
 import { listMachines } from '@/lib/machines/fleet';
 import { LOCAL_MACHINE_ID } from '@/lib/machines/machine-id';
@@ -68,9 +68,11 @@ export function EngineConsentCard({ request, onClose }: { request: ConsentReques
           <h2 id={titleId} className="text-[13px] font-semibold leading-snug">
             {t('dictation.consent.title', { engine: request.engineLabel })}
           </h2>
-          <p className="text-[12px] leading-snug text-muted-foreground">
-            {t('dictation.consent.from', { plugin: dictationPluginLabel(request.pluginId) })}
-          </p>
+          {isProductEngine(request.pluginId) ? null : (
+            <p className="text-[12px] leading-snug text-muted-foreground">
+              {t('dictation.consent.from', { plugin: dictationPluginLabel(request.pluginId) })}
+            </p>
+          )}
         </div>
       </div>
       <p className="rounded-lg bg-muted/50 px-3 py-2 text-[12px] font-medium leading-snug">

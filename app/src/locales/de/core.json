@@ -3738,6 +3738,11 @@
     "localEngine": {
       "label": "Timon (auf diesem Computer)"
     },
+    "gemini": {
+      "label": "Google Gemini",
+      "panel": "Schnell und genau, auch wenn dieser Computer viel zu tun hat. Deine Stimme geht an Google; im Gratis-Tarif darf Google sie zur Verbesserung seiner Produkte nutzen.",
+      "fallback": "{engine} konnte nicht starten: Dieses Diktat läuft stattdessen auf deinem Computer."
+    },
     "destination": {
       "title": "Wohin deine Stimme geht",
       "device": "Deine Stimme bleibt auf diesem Computer.",

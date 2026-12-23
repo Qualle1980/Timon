@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { toast } from 'sonner';
 
 import { desktopBridge } from '@/lib/desktop';
 import { getLocale, t, type Locale } from '@/lib/i18n';
@@ -10,8 +11,9 @@ import { webSpeechWithoutEngine } from '@/lib/stt-dictation';
 import { startMicrophoneCapture } from './audio-capture';
 import { AUTO_CHOICE, dictationChoice, resetDictationChoice, subscribeDictationChoice, type DictationChoice } from './choice';
 import { admitEngine, type ConsentRequest } from './consent';
-import type { DictationAvailability } from './contract';
+import type { DictationAvailability, DictationEngine } from './contract';
 import { engineDestination, isProductEngine } from './destination';
+import { withDeviceFallback } from './device-fallback';
 import { EngineRecognition, type RecognitionLike } from './engine-recognition';
 import { dictationEngine, dictationEngines, knownAvailability, subscribeDictationEngines } from './engines';
 import { systemMicrophone } from './microphone';
@@ -141,6 +143,14 @@ export function choiceFailure(synced: boolean = pluginsSynced()): ChoiceFailure 
   return { kind: 'unavailable', label, message: t('dictation.choice.unavailable', { engine: label, settingsPath: settingsPath('interface', 'voice') }) };
 }
 
+/** The product's engine on this computer, when it is known to be able to run right now. */
+function deviceEngine(): DictationEngine | null {
+  const found = dictationEngines().find(({ pluginId, engine }) => (
+    engineDestination(pluginId, engine.id).kind === 'device' && knownAvailability(engine)?.state === 'ready'
+  ));
+  return found?.engine ?? null;
+}
+
 /**
  * A recognizer for the route, or null when the route has none (its engine went
  * away meanwhile). `present` shows the consent card: a component, which the
@@ -158,8 +168,11 @@ export function createRecognition(
   const registered = id ? dictationEngine(id) : null;
   if (!registered) return null;
   const { pluginId, engine } = registered;
+  const away = isProductEngine(pluginId) && engineDestination(pluginId, engine.id).kind !== 'device';
   return new EngineRecognition({
-    engine,
+    engine: away ? withDeviceFallback(engine, deviceEngine, () => {
+      toast.info(t('dictation.gemini.fallback', { engine: engine.label }));
+    }) : engine,
     capture: startMicrophoneCapture,
     microphone: systemMicrophone,
     // Read at each start: a consent given or withdrawn meanwhile, or a plugin
