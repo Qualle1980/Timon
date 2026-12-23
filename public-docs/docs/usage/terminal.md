@@ -116,6 +116,18 @@ A button then appears in the top bar, on a computer and on a phone, labelled wit
 
 With **Open the assistant with Timon** on (the default), it also opens by itself once when the Timon window is opened, on a wide screen, without taking the keyboard away from the message box. Closed by hand, it stays closed until the window is opened again.
 
+### When your assistant has something to say
+
+The button blinks in the warning colour when your program leaves a note for you. On a computer the text shows beside the button (the whole of it when you hover over it), on a phone a dot. It blinks until you click it, which opens the assistant; it never opens a window or takes the keyboard by itself. With reduced motion turned on, it keeps the colour and the dot without pulsing.
+
+The program writes the note to a file beside itself, with its extension replaced by `.notice.json`: for `my-assistant.ps1`, that is `my-assistant.notice.json`.
+
+```json
+{ "id": "2026-12-23-1", "text": "The last answer in the General's chat is wrong: check the total." }
+```
+
+A new `id` makes the button blink again; removing the file stops it. Write the file as UTF-8 and keep it under 4 KB: Timon shows the first 200 characters, as plain text, and ignores a file it cannot read. Timon looks about every 5 seconds while its window is visible.
+
 The program runs as the user account of Timon's daemon, with no agent restrictions. So only a signed-in person can set **Assistant program** (and **Built-in terminal shell**): an agent cannot. Opening it needs the same permission as any terminal.
 
 ## Who can open a terminal

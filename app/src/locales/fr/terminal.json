@@ -44,6 +44,7 @@
       "pty_unavailable": "Cette machine ne peut pas démarrer de terminal : le composant pseudo-terminal n'a pas pu être chargé. Consultez le journal du daemon."
     },
     "assistant": {
+      "notice": "{name} a quelque chose à dire : {text}",
       "openFailed": "Impossible d’ouvrir {name} : {error}",
       "noRoom": "{name} ne peut pas être affiché sur cette page."
     },
