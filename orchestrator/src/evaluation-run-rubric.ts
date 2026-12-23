@@ -166,23 +166,20 @@ function runSpeedScore(facts: RunFacts): {
   detail: Record<string, number | string>;
 } {
   const { samplesToFirstBuilder, samplesTotal } = facts.baseline;
-  const first = ratioScore(facts.msToFirstBuilder, facts.baseline.medianMsToFirstBuilder, samplesToFirstBuilder);
   const total = ratioScore(facts.durationMs, facts.baseline.medianMsTotal, samplesTotal);
 
+  // The time to the first builder is shown and never scored: a quick builder rewards
+  // building before the plan the owner may be waiting for.
   const detail: Record<string, number | string> = { samplesToFirstBuilder, samplesTotal };
   if (facts.msToFirstBuilder != null) detail.msToFirstBuilder = facts.msToFirstBuilder;
   if (facts.baseline.medianMsToFirstBuilder != null) {
     detail.medianMsToFirstBuilder = facts.baseline.medianMsToFirstBuilder;
   }
-  if (first.ratio != null) detail.ratioToFirstBuilder = first.ratio;
   if (facts.durationMs != null) detail.msTotal = facts.durationMs;
   if (facts.baseline.medianMsTotal != null) detail.medianMsTotal = facts.baseline.medianMsTotal;
   if (total.ratio != null) detail.ratioTotal = total.ratio;
 
-  if (first.score == null && total.score == null) return { score: null, detail };
-  if (first.score == null) return { score: total.score, detail };
-  if (total.score == null) return { score: first.score, detail };
-  return { score: (first.score + total.score) / 2, detail };
+  return { score: total.score, detail };
 }
 
 function contextScore(peak: number | null): {

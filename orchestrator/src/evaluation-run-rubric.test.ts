@@ -75,7 +75,7 @@ test('concurrency: busy share of the minutes', () => {
   assert.equal(unknown.score, null);
 });
 
-test('runSpeed: ratio to the baseline, left out below five samples', () => {
+test('runSpeed: whole duration against the baseline, left out below five samples', () => {
   const atOne = dim(scoreRun(facts({
     msToFirstBuilder: 5 * 60_000,
     durationMs: 60 * 60_000,
@@ -93,6 +93,20 @@ test('runSpeed: ratio to the baseline, left out below five samples', () => {
     },
   })), 'runSpeed');
   assert.equal(slow.score, 0);
+
+  // Waiting with the first builder (a plan came first) costs nothing; it stays a shown figure.
+  const planned = dim(scoreRun(facts({
+    msToFirstBuilder: 45 * 60_000,
+    durationMs: 60 * 60_000,
+    baseline: {
+      medianMsToFirstBuilder: 5 * 60_000,
+      samplesToFirstBuilder: 10,
+      medianMsTotal: 60 * 60_000,
+      samplesTotal: 10,
+    },
+  })), 'runSpeed');
+  assert.equal(planned.score, 100);
+  assert.equal(planned.detail.msToFirstBuilder, 45 * 60_000);
 
   const under = dim(scoreRun(facts({
     baseline: {
