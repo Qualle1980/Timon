@@ -375,14 +375,15 @@ export const tools = [
     title: 'Hand the browser to the person',
     description: 'General only. Asks the person into YOUR built-in browser for something only they may do. One card in this chat; they open the page, do it and click Done. '
       + 'Call it as soon as a page wants a sign-in (Google, a payment service, any account): do not type or fill a password yourself, and never ask for one in the chat. '
-      + 'Open the page first, then call this without url; give url only for a page that is not open yet. '
+      + 'For a sign-in ALWAYS send url, the full address of the page to sign in on, e.g. {"reason": "…", "url": "https://www.tiktok.com/login", "kind": "sign_in"}: '
+      + 'it is refused without one, and the tab in front is not assumed. An open tab of that address is used, otherwise it is opened. '
       + 'kind sign_in (default) reloads the page before they type; kind confirm leaves it as it is (a button to press, a half filled form). '
       + 'Your browser commands are refused until they are done: end your turn, HANDOFF-DONE wakes you in this chat with the page still open. withdraw: true takes a waiting card back.',
     inputSchema: {
       type: 'object',
       properties: {
         reason: { type: 'string', minLength: 1, maxLength: 200, description: 'One short line in the person\'s language: what they must do and why, e.g. "Please sign in to Google again, the session has expired."' },
-        url: { type: 'string', maxLength: 16384, description: 'http(s) address, only when the page is not open yet.' },
+        url: { type: 'string', maxLength: 16384, description: 'Full http(s) address of the page the person is needed on. Required for kind sign_in; kind confirm may leave it out to take the tab in front.' },
         kind: { type: 'string', enum: ['sign_in', 'confirm'], default: 'sign_in' },
         withdraw: { type: 'boolean', default: false },
       },
