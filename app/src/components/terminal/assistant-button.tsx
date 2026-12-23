@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { activateIslandTab, openInIsland, readIslandBus, setIslandTabParams, useIslandBus } from '@/lib/island-bus';
 import { t } from '@/lib/i18n';
+import { machineSessionStorage } from '@/lib/machines/machine-storage';
 import { assistantWatch, isNewNotice } from '@/lib/assistant-watch';
 import { autoOpenStep, showAssistant } from '@/lib/terminal-assistant';
 import { queueTerminalInsert } from '@/lib/terminal-insert';
@@ -60,11 +61,13 @@ export function AssistantButton(): ReactElement | null {
   }, []);
 
   useEffect(() => {
-    const done = window.sessionStorage.getItem(AUTO_OPENED_KEY) !== null;
+    const memory = machineSessionStorage();
+    // Without a memory every page would open it again: then only the button does.
+    const done = !memory || memory.getItem(AUTO_OPENED_KEY) !== null;
     if (autoOpenStep({ assistant: assistantWatch.snapshot().assistant, done, present: bus.present, narrow: bus.narrow, path }) !== 'open') return;
     // Every change of the tabs restarts the wait: they are still arriving.
     const timer = setTimeout(() => {
-      window.sessionStorage.setItem(AUTO_OPENED_KEY, '1');
+      machineSessionStorage()?.setItem(AUTO_OPENED_KEY, '1');
       // No focus request: the keyboard stays where the user is typing.
       void show(false).catch(report);
     }, SETTLE_MS);
@@ -80,7 +83,7 @@ export function AssistantButton(): ReactElement | null {
     }
     if (assistant.notice) assistantWatch.markSeen(assistant.notice.id);
     // A click is the last word: nothing opens by itself after it.
-    window.sessionStorage.setItem(AUTO_OPENED_KEY, '1');
+    machineSessionStorage()?.setItem(AUTO_OPENED_KEY, '1');
     // An empty insert types nothing and hands the keyboard to the terminal.
     void show(true).then((sessionId) => { if (sessionId) queueTerminalInsert(sessionId, ''); }).catch(report);
   };

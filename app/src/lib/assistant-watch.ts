@@ -5,6 +5,7 @@
  * notice the user clicked is kept in the browser, so it neither blinks again
  * after a reload nor in another window.
  */
+import { machineKey, machineLocalStorage } from './machines/machine-storage';
 import { fetchTerminalAssistant, type AssistantNotice, type TerminalAssistant } from './terminal-web';
 
 export const NOTICE_POLL_MS = 5_000;
@@ -98,13 +99,13 @@ export const assistantWatch = createAssistantWatch({
   },
   // A browser that refuses storage still shows the button.
   readSeen: () => {
-    try { return window.localStorage.getItem(NOTICE_SEEN_KEY); } catch { return null; }
+    try { return machineLocalStorage()?.getItem(NOTICE_SEEN_KEY) ?? null; } catch { return null; }
   },
   writeSeen: (id) => {
-    try { window.localStorage.setItem(NOTICE_SEEN_KEY, id); } catch { /* seen for this window only */ }
+    try { machineLocalStorage()?.setItem(NOTICE_SEEN_KEY, id); } catch { /* seen for this window only */ }
   },
   onSeenElsewhere: (listener) => {
-    const onStorage = (event: StorageEvent) => { if (event.key === NOTICE_SEEN_KEY) listener(); };
+    const onStorage = (event: StorageEvent) => { if (event.key === machineKey(NOTICE_SEEN_KEY)) listener(); };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   },
