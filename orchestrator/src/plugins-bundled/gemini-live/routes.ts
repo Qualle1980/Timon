@@ -39,6 +39,8 @@ export function geminiLiveVoice(raw: string | undefined): string | null {
 }
 /** The Live model with non-blocking function calls (docs, 2026-11). */
 export const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
+/** Speech to text only, on the same Live endpoint: it hears, and never answers (docs, 2026-12). */
+export const GEMINI_DICTATION_MODEL = 'gemini-transcribe-live-1';
 const TOKENS_URL = 'https://generativelanguage.googleapis.com/v1beta/auth_tokens';
 /** Time to open the session with the token; Google's own default. */
 const NEW_SESSION_WINDOW_MS = 60_000;
@@ -90,8 +92,8 @@ const HistoryMessage = z.object({
 });
 
 const TokenBody = z.object({
-  /** `chat`: the voice of a mission, with `delegate`. `general`: the General's ear and voice. */
-  mode: z.enum(['chat', 'general']).optional(),
+  /** `chat`: the voice of a mission, with `delegate`. `general`: the General's ear and voice. `dictation`: words to text, no voice. */
+  mode: z.enum(['chat', 'general', 'dictation']).optional(),
   /** Optional extra context from the screen. */
   instructions: z.string().max(4_000).optional(),
   /** The interface language, a BCP-47 tag. */
@@ -161,6 +163,23 @@ export function buildSetup(input: TokenInput, voice: string | null = null): {
     },
     // Keeps a long conversation under the context ceiling instead of a GoAway.
     contextWindowCompression: { slidingWindow: {} },
+  };
+}
+
+/**
+ * The setup of a dictation, locked into its token like the others. VERBATIM is
+ * spelled out: the SMART mode takes spoken words for editing commands, and
+ * "delete the second sentence" dictated to an agent must reach the agent.
+ */
+export function buildDictationSetup(language?: string): {
+  model: string;
+  generationConfig: { responseModalities: ['TEXT'] };
+  inputAudioTranscription: { mode: 'VERBATIM'; languageCodes: string[] };
+} {
+  return {
+    model: `models/${GEMINI_DICTATION_MODEL}`,
+    generationConfig: { responseModalities: ['TEXT'] },
+    inputAudioTranscription: { mode: 'VERBATIM', languageCodes: language ? [language] : [] },
   };
 }
 
@@ -280,12 +299,15 @@ export function registerRoutes(
     // Talking to a mission is sending it messages: same gate as spawning one.
     if (rejectIfDenied(req, res, 'missions:spawn')) return;
     const parsed = TokenBody.safeParse(req.body ?? {});
-    if (!parsed.success) { res.status(400).json(apiError('gemini_live_token_invalid', 'a mode of chat or general, a language tag and at most 40 history messages')); return; }
+    if (!parsed.success) { res.status(400).json(apiError('gemini_live_token_invalid', 'a mode of chat, general or dictation, a language tag and at most 40 history messages')); return; }
     if (!settingBool(GEMINI_LIVE_SETTING)) { res.status(409).json(apiError('gemini_live_disabled', 'Gemini Live is disabled')); return; }
     const key = readGeminiLiveKey();
     if (!key) { res.status(409).json(apiError('gemini_live_no_key', `no ${GEMINI_LIVE_SECRET} in the secrets vault`, { secret: GEMINI_LIVE_SECRET })); return; }
 
-    const setup = buildSetup(parsed.data, geminiLiveVoice(settingStr(GEMINI_LIVE_VOICE_SETTING)));
+    const dictation = parsed.data.mode === 'dictation';
+    const setup = dictation
+      ? buildDictationSetup(parsed.data.language)
+      : buildSetup(parsed.data, geminiLiveVoice(settingStr(GEMINI_LIVE_VOICE_SETTING)));
     const at = now();
     let upstream: globalThis.Response;
     try {
@@ -319,7 +341,7 @@ export function registerRoutes(
     if (!token) { res.status(502).json(apiError('gemini_live_no_token', 'Google returned no voice token')); return; }
     res.status(201).json({
       token,
-      model: GEMINI_LIVE_MODEL,
+      model: dictation ? GEMINI_DICTATION_MODEL : GEMINI_LIVE_MODEL,
       expiresAt: typeof body.expireTime === 'string' ? body.expireTime : null,
       newSessionExpiresAt: typeof body.newSessionExpireTime === 'string' ? body.newSessionExpireTime : null,
       // Not a secret: the browser sends it as its setup message, already locked in the token.

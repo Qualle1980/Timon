@@ -22,7 +22,7 @@ const { createDaemonAuthMiddleware } = await import('../http/auth.js');
 const { registerRoutes: registerUserRoutes } = await import('../users/routes.js');
 const { registerRoutes: registerSecretRoutes } = await import('../secrets-vault/routes.js');
 const {
-  registerRoutes, GEMINI_LIVE_SECRET, GEMINI_LIVE_SETTING, GEMINI_LIVE_MODEL, DELEGATE_TOOL, buildSetup,
+  registerRoutes, buildDictationSetup, GEMINI_LIVE_SECRET, GEMINI_LIVE_SETTING, GEMINI_LIVE_MODEL, DELEGATE_TOOL, buildSetup,
   GEMINI_LIVE_VOICES, geminiLiveVoice, transcriptCoverage, asWav, liveSample, sampleSetup, LiveSampleError,
   readAloudPlan, scriptLanguage, judgeRead, orderedCoverage, readAloudWithFallback, liveReadTry, GEMINI_LIVE_VOICE_SETTING,
 } = await import('./routes.js');
@@ -186,6 +186,24 @@ test('with the key in the vault, a one-use token is minted and only its name com
   // The browser gets the same setup to send as its first message.
   assert.deepEqual(res.json?.setup, locked);
   assert.ok(logged.every((line) => !line.includes(KEY)));
+});
+
+test('a dictation token is locked to verbatim transcription: no voice, no function, no instruction', async () => {
+  assert.equal((await call('POST', '/api/gemini-live/token', { body: { mode: 'dictation' } })).status, 401);
+  upstream = { status: 200, body: { name: 'auth_tokens/dictation1' } };
+  const res = await call('POST', '/api/gemini-live/token', { cookie: admin, body: { mode: 'dictation', language: 'de-DE' } });
+  assert.equal(res.status, 201);
+  assert.equal(res.json?.model, 'gemini-transcribe-live-1');
+  assert.ok(!res.text.includes(KEY));
+  const locked = sent.at(-1)!.body.bidiGenerateContentSetup;
+  assert.deepEqual(locked, {
+    model: 'models/gemini-transcribe-live-1',
+    generationConfig: { responseModalities: ['TEXT'] },
+    // Not SMART: it would carry out "delete the second sentence" instead of writing it.
+    inputAudioTranscription: { mode: 'VERBATIM', languageCodes: ['de-DE'] },
+  });
+  assert.deepEqual(res.json?.setup, locked);
+  assert.deepEqual(buildDictationSetup().inputAudioTranscription.languageCodes, []);
 });
 
 test('the chat setup delegates every request through one non-blocking function', () => {
