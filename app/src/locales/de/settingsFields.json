@@ -611,7 +611,19 @@
     },
     "TIMON_TERMINAL_WEB_SHELL": {
       "label": "Shell des integrierten Terminals",
-      "description": "Ausführbare Datei, die in jedem integrierten Terminal gestartet wird. Leer: deine Login-Shell (PowerShell unter Windows)."
+      "description": "Ausführbare Datei, die in jedem integrierten Terminal gestartet wird. Leer: deine Login-Shell (PowerShell unter Windows). Nur eine angemeldete Person darf diese Einstellung ändern."
+    },
+    "TIMON_TERMINAL_ASSISTANT_SCRIPT": {
+      "label": "Assistenten-Programm",
+      "description": "Vollständiger Pfad eines Programms oder Skripts, das ein Knopf in der oberen Leiste in einem eigenen Terminal öffnet, zum Beispiel eine .ps1, die sich mit deinem Assistenten verbindet. Es läuft auf diesem Rechner als Benutzer des Daemons. Leer (Standard) = kein Knopf. Nur eine angemeldete Person darf diese Einstellung ändern."
+    },
+    "TIMON_TERMINAL_ASSISTANT_NAME": {
+      "label": "Name des Assistenten",
+      "description": "Beschriftung des Assistenten-Knopfs und Titel seines Terminals."
+    },
+    "TIMON_TERMINAL_ASSISTANT_AUTO_OPEN": {
+      "label": "Assistenten mit Timon öffnen",
+      "description": "Öffnet das Terminal des Assistenten einmal von selbst, wenn das Timon-Fenster geöffnet wird, auf einem breiten Bildschirm. Von Hand geschlossen bleibt es zu, bis das Fenster neu geöffnet wird."
     },
     "TIMON_BACKUP_DIR": {
       "label": "Sicherungsordner",
