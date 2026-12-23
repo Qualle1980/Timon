@@ -23,11 +23,20 @@ export type VoiceDestination =
   | { kind: 'window' }
   /** `egress: daemon`: blocks of audio go to the daemon of the active machine. */
   | { kind: 'daemon' }
-  | { kind: 'hosts'; hosts: readonly string[] }
+  | { kind: 'hosts'; hosts: readonly string[]; service?: string }
   /** No declaration for this engine: Timon cannot say where the voice goes. */
   | { kind: 'undeclared' };
 
 const PRODUCT_SCOPE = '@timon/';
+
+/**
+ * The product's engines that send the voice out, by plugin and engine id. They
+ * have no manifest to declare it in, and "it ships with Timon" is no reason to
+ * leave the user untold: they are named and consented to like a third party's.
+ */
+const PRODUCT_CLOUD_ENGINES: ReadonlyMap<string, { service: string; hosts: readonly string[] }> = new Map([
+  ['@timon/gemini-live gemini', { service: 'Google Gemini', hosts: ['generativelanguage.googleapis.com'] }],
+]);
 
 type Declared = { label: string | null; decl: DictationDecl };
 
@@ -131,11 +140,14 @@ export function egressDestination(egress: DictationEgress): VoiceDestination {
 /**
  * Where the voice of `engineId`, registered by `pluginId`, goes. A product
  * engine (`@timon/…`, an id no third-party manifest can take) is the
- * desktop's; any other engine is what its plugin's manifest declares for
+ * desktop's, unless `PRODUCT_CLOUD_ENGINES` names it; any other engine is what its plugin's manifest declares for
  * that id, or `undeclared`.
  */
 export function engineDestination(pluginId: string, engineId: string): VoiceDestination {
-  if (isProductEngine(pluginId)) return { kind: 'device' };
+  if (isProductEngine(pluginId)) {
+    const cloud = PRODUCT_CLOUD_ENGINES.get(`${pluginId} ${engineId}`);
+    return cloud ? { kind: 'hosts', ...cloud } : { kind: 'device' };
+  }
   const engine = declared.get(pluginId)?.decl.engines.find((e) => e.id === engineId);
   return engine ? egressDestination(engine.egress) : { kind: 'undeclared' };
 }
@@ -167,7 +179,10 @@ export function voiceDestinationLine(destination: VoiceDestination, machine?: st
     case 'device': return t('dictation.destination.device');
     case 'window': return t('dictation.destination.window');
     case 'daemon': return machine ? t('dictation.destination.daemon', { machine }) : t('dictation.destination.daemonActive');
-    case 'hosts': return t('dictation.destination.hosts', { hosts: destination.hosts.join(', ') });
+    case 'hosts': {
+      const hosts = destination.hosts.join(', ');
+      return t('dictation.destination.hosts', { hosts: destination.service ? `${destination.service} (${hosts})` : hosts });
+    }
     case 'undeclared': return t('dictation.destination.undeclared');
   }
 }

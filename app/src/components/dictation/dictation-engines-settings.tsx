@@ -181,7 +181,7 @@ function EngineRow({ entry, machine, inUse, checked, onChoose }: {
       after={<EnginePanel pluginId={pluginId} Panel={entry.Panel} />}
     >
       <p className="text-[12px] leading-snug">{voiceDestinationLine(engineDestination(pluginId, engine.id), machine)}</p>
-      {!product ? <ConsentLine pluginId={pluginId} engineId={engine.id} consent={consent} machine={machine} /> : null}
+      <ConsentLine pluginId={pluginId} engineId={engine.id} consent={consent} machine={machine} />
     </ChoiceRow>
   );
 }

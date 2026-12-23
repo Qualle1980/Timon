@@ -127,6 +127,18 @@ The engine's own settings (speech models for Timon's local engine, a plugin's op
 
 If the engine you chose cannot run (switched off, not available on this computer), the microphone says so and points to these settings: Timon never dictates with another engine instead. If you uninstall the plugin of the engine you chose, dictation goes back to **Automatic** and Timon tells you before dictating.
 
+## Dictating with Google Gemini
+
+**Google Gemini** is faster and more precise than the speech models that run on your computer, and stays so when your computer is busy. It needs an internet connection and the Gemini key and switch of the live voice, both in **Settings → Interface → Voice dictation**.
+
+1. Under **Dictation engine**, choose **Google Gemini**.
+2. Click the mic. Timon asks once whether Gemini may hear you: click **Allow**, then click the mic again.
+
+- Your voice goes from Timon's window to Google. On Google's free plan, Google may use it to improve its products.
+- Your key stays with the Timon daemon: the window only gets a token that works once.
+- When Gemini cannot start (no connection, free quota used up), Timon says so and dictates with the speech model on your computer, if you have one.
+- **Automatic** keeps using the engine on your computer when it has one.
+
 ## Dictation engines from plugins
 
 A plugin can bring its own dictation engine. Such an engine hears what you dictate, so Timon always says **where your voice goes**: it stays in Timon's window, it is sent to the Timon daemon of the machine you work on, or it is sent to the internet addresses the plugin names. This is what the plugin's manifest declares; Timon shows it in the plugin's card and install sheet in **Plugins**, and in **Settings → Interface → Voice dictation**.

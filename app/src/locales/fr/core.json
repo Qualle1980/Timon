@@ -3331,6 +3331,11 @@
     "localEngine": {
       "label": "Timon (sur cet ordinateur)"
     },
+    "gemini": {
+      "label": "Google Gemini",
+      "panel": "Rapide et précis, même quand cet ordinateur est occupé. Votre voix est envoyée à Google ; avec l'offre gratuite, Google peut l'utiliser pour améliorer ses produits.",
+      "fallback": "{engine} n'a pas pu démarrer : cette dictée se fait sur votre ordinateur."
+    },
     "destination": {
       "title": "Où part votre voix",
       "device": "Votre voix reste sur cet ordinateur.",
