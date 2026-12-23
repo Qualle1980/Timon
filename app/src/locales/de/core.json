@@ -2326,6 +2326,7 @@
     "originDispatcher": "Aufgabenbriefing",
     "originFork": "Abzweigung",
     "originSystem": "System",
+    "originObserver": "Beobachter",
     "handover": {
       "titleRecovery": "Native Sitzung nicht verfügbar",
       "recoveryTranscript": "Aufgezeichnete Unterhaltung in einer neuen Sitzung wiedergegeben (~{tokens} k Tokens)",

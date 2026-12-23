@@ -2059,6 +2059,7 @@
     "originDispatcher": "task brief",
     "originFork": "fork",
     "originSystem": "system",
+    "originObserver": "Observer",
     "handover": {
       "titleRecovery": "Native session unavailable",
       "recoveryTranscript": "Recorded conversation replayed on a fresh session (~{tokens} k tokens)",

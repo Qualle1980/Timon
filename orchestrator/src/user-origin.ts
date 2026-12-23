@@ -13,7 +13,9 @@ import { messageOrigin, type MessageOrigin } from './message-origin.js';
 import type { Source } from './db.js';
 import type { PromptPresentation } from './prompt-presentation.js';
 
-export type UserEventOriginKind = MessageOrigin | 'dispatcher' | 'fork' | 'system' | 'workflow';
+export type UserEventOriginKind = MessageOrigin | 'dispatcher' | 'fork' | 'system' | 'workflow'
+  /** A note of the live observer (`live-observer.ts`), never the person. */
+  | 'observer';
 
 export type UserEventOrigin = {
   kind: UserEventOriginKind;

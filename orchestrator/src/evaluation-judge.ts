@@ -564,12 +564,12 @@ export function hasRunRecordEvidence(missionId: string): boolean {
   return false;
 }
 
-function clipLine(text: string, max = RUN_LINE_MAX): string {
+export function clipLine(text: string, max = RUN_LINE_MAX): string {
   const one = text.replace(/\s+/g, ' ').trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 
-function assistantText(payload: unknown): string | null {
+export function assistantText(payload: unknown): string | null {
   const message = (payload as { message?: { content?: unknown } } | null)?.message;
   const content = message?.content;
   if (typeof content === 'string') return content.trim() || null;
@@ -584,7 +584,7 @@ function assistantText(payload: unknown): string | null {
   return parts.length > 0 ? parts.join('\n') : null;
 }
 
-function personTextOf(payload: unknown): string | null {
+export function personTextOf(payload: unknown): string | null {
   if (!isHumanInput(payload)) return null;
   const content = (payload as { message?: { content?: unknown } }).message?.content;
   if (typeof content === 'string') return content.trim() || null;

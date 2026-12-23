@@ -12,7 +12,7 @@ import type { PlanFacts } from './evaluation-plan-rubric.js';
 import type { RunDimensionKey, RunFacts } from './evaluation-run-rubric.js';
 
 /** Version of the scoring rules. A change of weights is a new version; old rows keep theirs. */
-export const RUBRIC_VERSION = 2;
+export const RUBRIC_VERSION = 3;
 
 /** How a chain ended. `waiting` and `cancelled` are not the agent's failure. */
 export type ChainOutcome = 'merged' | 'done' | 'failed' | 'waiting' | 'cancelled';

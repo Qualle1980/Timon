@@ -399,6 +399,14 @@
       "label": "Evaluation model calls per day",
       "description": "Most jobs the evaluation model may be asked about in one day (UTC), the most doubtful first. 0 = never a model."
     },
+    "TIMON_LIVE_OBSERVER_ENABLED": {
+      "label": "Live observer",
+      "description": "While the General works, the evaluation model reads your conversation with it: at the end of its answers and at once when it starts a building helper. It compares what you said with what the General said and did. If the General clearly goes against you (for example builds before the plan you asked for), a note labelled Observer appears in the chat and the General receives it. The note is not you: it approves and decides nothing. At most three notes per conversation and hour. It runs only while Evaluate finished jobs is on and the reason evaluation_judge is allowed in Background model calls."
+    },
+    "TIMON_LIVE_OBSERVER_DAILY_CALLS": {
+      "label": "Observer model calls per day",
+      "description": "Most looks of the live observer in one day (UTC). 0 = never a model."
+    },
     "TIMON_EVENING_ADVISER_ENABLED": {
       "label": "Evening adviser",
       "description": "In the end-of-day run, after dreaming and before the backup, the evaluation model (Evaluation model) looks at what waits for you and decides it, so that only delicate things reach you. Memory rules from the night synthesis: it adopts what is right and new, drops what is wrong, trivial or doubled, and hands anything that changes, replaces or lowers a rule, or touches approvals, protections, money, credentials or publishing, to you; at most three new core rules a day. Forgotten leftovers in the General's own scratch folders (older than 24 hours): it moves clearly temporary ones to the Recycle Bin, never deleting for good, after checking each again with the same protection as the General's delete card, and never while a mission works in that folder. Ideas from dreaming: it may drop weak or doubled ones, never adopt or start one. It runs only while the reason evaluation_judge is allowed in Background model calls and Evaluation model calls per day is above 0; every decision is listed with its reason in the end-of-day report, and a rule it adopted shows on the Memory page with a one-click Take back. Off = nothing is decided for you and the cards stay as they were."

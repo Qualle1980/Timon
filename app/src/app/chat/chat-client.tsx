@@ -477,6 +477,7 @@ const ORIGIN_KIND_KEYS: Record<string, string> = {
   dispatcher: 'chatPage.originDispatcher',
   fork: 'chatPage.originFork',
   system: 'chatPage.originSystem',
+  observer: 'chatPage.originObserver',
 };
 
 function originLabel(kind: string): string {
@@ -7937,6 +7938,8 @@ function MessageBody({
   // spoke, and it was not the human.
   const sender = msg.role === 'user' && msg.origin && identityOf ? identityOf(msg.origin.from) : null;
   const isUser = msg.role === 'user' && !sender;
+  // The live observer is no agent: it carries its own name instead of a sender's plus a badge.
+  const isObserver = msg.origin?.kind === 'observer';
   const human = isUser ? humanSpeaker(owner, actingUser(me)) : null;
   return (
     <div
@@ -7990,7 +7993,7 @@ function MessageBody({
               isUser ? 'text-primary' : 'text-foreground',
             )}
           >
-            {isUser ? (human?.name.trim() || 'you') : sender ? sender.name : msg.voice === 'voice' ? 'GPT-Live' : (
+            {isUser ? (human?.name.trim() || 'you') : isObserver ? originLabel('observer') : sender ? sender.name : msg.voice === 'voice' ? 'GPT-Live' : (
               <button
                 type="button"
                 onClick={() => openAgentEditor({ agent: agentName })}
@@ -8010,7 +8013,7 @@ function MessageBody({
               {i18n('gptLive.voiceTag')}
             </span>
           )}
-          {sender && msg.origin && (
+          {sender && msg.origin && !isObserver && (
             <span
               className="rounded border px-1.5 py-0.5 tabular-nums text-[10px] lowercase"
               style={{
