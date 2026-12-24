@@ -19,7 +19,7 @@ import { toast } from 'sonner';
 import { FileContextMenu, type FileMenuItem } from '@/components/chat/file-context-menu';
 import { copyToClipboard } from '@/lib/clipboard';
 import { t } from '@/lib/i18n';
-import { detectTerminalPlatform, terminalClipboardAction } from '@/lib/terminal-keys';
+import { detectTerminalPlatform, isTerminalNewlineChord, TERMINAL_NEWLINE_SEQUENCE, terminalClipboardAction } from '@/lib/terminal-keys';
 import { ctrlSequence, fetchTerminalStatus, terminalStreamUrl } from '@/lib/terminal-web';
 import { cn } from '@/lib/utils';
 import { TerminalKeyBar } from './terminal-key-bar';
@@ -76,6 +76,7 @@ export function TerminalView({
   showKeyBar = false,
   onEnded,
   insert = null,
+  shiftEnterNewline = false,
 }: {
   sessionId: string;
   /** False when another tab is shown: no refit, no focus. */
@@ -86,6 +87,8 @@ export function TerminalView({
   onEnded?: (exitCode: number | null) => void;
   /** Text to type at the prompt, once, when `nonce` changes. Never followed by Enter. */
   insert?: { nonce: number; text: string } | null;
+  /** Shift+Enter starts a new line: for a chat program, not a shell, which has no use for the sequence. */
+  shiftEnterNewline?: boolean;
 }): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -97,6 +100,8 @@ export function TerminalView({
   const ctrlRef = useRef(false);
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
+  const shiftEnterRef = useRef(shiftEnterNewline);
+  shiftEnterRef.current = shiftEnterNewline;
   const [state, setState] = useState<ConnectionState>('connecting');
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [ctrlArmed, setCtrlArmed] = useState(false);
@@ -223,6 +228,14 @@ export function TerminalView({
       // which brackets it, and it works over plain http where reading the
       // clipboard from script does not.
       term.attachCustomKeyEventHandler((event) => {
+        if (shiftEnterRef.current && isTerminalNewlineChord(event)) {
+          if (event.type === 'keydown') {
+            // Otherwise xterm's hidden textarea takes the line break as well.
+            event.preventDefault();
+            sendInput(TERMINAL_NEWLINE_SEQUENCE);
+          }
+          return false;
+        }
         const action = terminalClipboardAction(event, platform, term.hasSelection());
         if (!action) return true;
         if (action === 'copy' && event.type === 'keydown') {

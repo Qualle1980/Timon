@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectTerminalPlatform, terminalClipboardAction, type TerminalKeyEvent } from './terminal-keys';
+import { detectTerminalPlatform, isTerminalNewlineChord, TERMINAL_NEWLINE_SEQUENCE, terminalClipboardAction, type TerminalKeyEvent } from './terminal-keys';
 
 function chord(spec: string, code?: string): TerminalKeyEvent {
   const parts = spec.split('+');
@@ -71,4 +71,12 @@ test('the platform comes from userAgentData, else navigator.platform', () => {
   assert.equal(detectTerminalPlatform({ platform: 'Linux x86_64' }), 'other');
   // An explicit `undefined` takes the default, the real navigator (Node has one): an empty one stands for none.
   assert.equal(detectTerminalPlatform({}), 'other');
+});
+
+test('only Shift+Enter alone is a new line, and it sends what Alt+Enter sends', () => {
+  assert.equal(isTerminalNewlineChord(chord('Shift+Enter')), true);
+  for (const other of ['Enter', 'Ctrl+Enter', 'Alt+Enter', 'Ctrl+Shift+Enter', 'Alt+Shift+Enter', 'Cmd+Shift+Enter', 'Shift+Tab', 'Shift+a']) {
+    assert.equal(isTerminalNewlineChord(chord(other)), false, other);
+  }
+  assert.equal(TERMINAL_NEWLINE_SEQUENCE, '\x1b\r');
 });

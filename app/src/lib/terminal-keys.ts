@@ -1,6 +1,7 @@
 /**
- * Copy and paste shortcuts of the built-in terminal. In a shell Ctrl+C is
- * SIGINT, so copying needs another chord, and each OS has its own habit:
+ * Keyboard chords the built-in terminal handles itself: a new line for a chat
+ * program, copy and paste. In a shell Ctrl+C is SIGINT, so copying needs another
+ * chord, and each OS has its own habit:
  * Cmd+C / Cmd+V on macOS, Ctrl+Shift+C / Ctrl+Shift+V on Linux and Windows,
  * plus Ctrl+C on a selection on Windows (as in Windows Terminal).
  */
@@ -10,6 +11,9 @@ export type TerminalPlatform = 'mac' | 'windows' | 'other';
 export type TerminalClipboardAction = 'copy' | 'paste';
 
 export type TerminalKeyEvent = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>;
+
+/** What Alt+Enter sends. Chat programs in a terminal read it as a new line in the message. */
+export const TERMINAL_NEWLINE_SEQUENCE = '\x1b\r';
 
 type NavigatorLike = { platform?: string; userAgentData?: { platform?: string } };
 
@@ -50,4 +54,12 @@ export function terminalClipboardAction(event: TerminalKeyEvent, platform: Termi
   if (event.shiftKey) return letter === 'c' ? 'copy' : 'paste';
   if (letter === 'c' && platform === 'windows' && hasSelection) return 'copy';
   return null;
+}
+
+/**
+ * Shift+Enter alone. A terminal sends the same byte for it as for Enter, so a
+ * chat program would send the message where every message box starts a new line.
+ */
+export function isTerminalNewlineChord(event: TerminalKeyEvent): boolean {
+  return event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
 }
