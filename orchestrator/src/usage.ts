@@ -381,7 +381,9 @@ export function bulkProbe(
   const fallback = late && late.entry.available
     ? { ...late.entry, readAt: late.entry.readAt ?? late.entry.usage?.read_at ?? new Date(late.startedAt).toISOString() }
     : undefined;
-  return withinBulkWait(probe, item, waitMs, fallback);
+  // Said while it is still measured too: without it, a slow probe shows the same pool as a second gauge.
+  const sharedWith = item.usageFrom && sourceVisible(item.usageFrom, visible) ? item.usageFrom : undefined;
+  return withinBulkWait(probe, item, waitMs, fallback, sharedWith);
 }
 
 /** Drops the bulk list's memory of one backend row. */
@@ -400,10 +402,11 @@ export function resetBulkUsage(): void {
 
 /** `probe`, or after `ms` the last late answer `fallback` when there is one,
  *  else the entry `USAGE_STILL_MEASURING` (exported for the tests). */
-export function withinBulkWait(probe: Promise<UsageEntry>, item: CatalogBackend, ms = USAGE_BULK_WAIT_MS, fallback?: UsageEntry): Promise<UsageEntry> {
+export function withinBulkWait(probe: Promise<UsageEntry>, item: CatalogBackend, ms = USAGE_BULK_WAIT_MS, fallback?: UsageEntry, sharedWith?: string): Promise<UsageEntry> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const pending = new Promise<UsageEntry>((resolve) => {
-    timer = setTimeout(() => resolve(fallback ?? { ...entryOf(item), available: false, usage: null, reason: USAGE_STILL_MEASURING }), ms);
+    timer = setTimeout(() => resolve(fallback
+      ?? { ...entryOf(item), ...(sharedWith ? { sharedWith } : {}), available: false, usage: null, reason: USAGE_STILL_MEASURING }), ms);
     timer.unref?.();
   });
   return Promise.race([probe, pending]).finally(() => clearTimeout(timer));

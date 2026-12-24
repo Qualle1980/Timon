@@ -316,3 +316,28 @@ test('outside the quota probe, and for any other command, a denied backend stays
     assert.equal(isAllowedQuotaCommand('copilot', ['app-server']), false, 'a backend without a quota command gets nothing');
   });
 });
+
+test('a shared entry still being measured already says whose pool it is (wrong: the monitor draws ChatGPT twice)', async () => {
+  const { bulkProbe, resetBulkUsage, USAGE_STILL_MEASURING } = await import('./usage.js');
+  const fake = withFakeCodex(42);
+  const row = accounts.createBackendAccount({
+    backend: 'codex', name: 'Hidden', ownerUserId: createTestAccount(dbApi, { email: 'p12q-slow@example.com', name: 'slow', passwordHash: 'x', isSuperadmin: false }).id,
+  });
+  const release = sharedWitness('codex');
+  resetForcedUsageProbes();
+  resetBulkUsage();
+  try {
+    const item = catalogBackend('shared-witness')!;
+    const waiting = await bulkProbe(item, { force: true }, new Set(), 0);
+    assert.equal(waiting.reason, USAGE_STILL_MEASURING);
+    assert.equal(waiting.sharedWith, 'codex');
+    const hidden = await bulkProbe({ ...item, usageFrom: accounts.accountInstance(row) }, { force: true }, new Set(), 0);
+    assert.equal(hidden.sharedWith, undefined, 'a source the viewer may not see stays unnamed');
+    await bulkProbe(item, { force: true }, new Set(), 20_000); // joins the running probe, so it ends inside the test
+  } finally {
+    release();
+    fake.restore();
+    resetForcedUsageProbes();
+    resetBulkUsage();
+  }
+});
