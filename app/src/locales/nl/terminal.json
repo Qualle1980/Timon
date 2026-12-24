@@ -31,6 +31,15 @@
       "copyFailed": "Kopiëren mislukt: de browser weigerde toegang tot het klembord.",
       "pasteFailed": "Kan het klembord niet lezen: sta toegang toe, of plak met Ctrl+Shift+V (Cmd+V op een Mac)."
     },
+    "input": {
+      "dropped": "Niet verbonden: wat je typte of plakte is niet verzonden. Doe het opnieuw zodra de terminal terug is."
+    },
+    "image": {
+      "uploading": "Afbeelding uploaden…",
+      "failed": "De afbeelding is niet toegevoegd: {error}",
+      "unsupported": "Alleen PNG-, JPEG-, WebP- en GIF-afbeeldingen kunnen worden toegevoegd.",
+      "tooLarge": "De afbeelding is groter dan 10 MB."
+    },
     "errors": {
       "create": "Kan geen terminal starten: {error}",
       "kill": "Kan de terminal niet sluiten: {error}",

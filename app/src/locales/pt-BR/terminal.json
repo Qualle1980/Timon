@@ -31,6 +31,15 @@
       "copyFailed": "Não foi possível copiar: o navegador recusou o acesso à área de transferência.",
       "pasteFailed": "Não foi possível ler a área de transferência: permita o acesso a ela ou cole com Ctrl+Shift+V (Cmd+V em um Mac)."
     },
+    "input": {
+      "dropped": "Sem conexão: o que você digitou ou colou não foi enviado. Repita quando o terminal voltar."
+    },
+    "image": {
+      "uploading": "Enviando a imagem…",
+      "failed": "A imagem não foi adicionada: {error}",
+      "unsupported": "Só é possível adicionar imagens PNG, JPEG, WebP e GIF.",
+      "tooLarge": "A imagem tem mais de 10 MB."
+    },
     "errors": {
       "create": "Não foi possível iniciar um terminal: {error}",
       "kill": "Não foi possível fechar o terminal: {error}",

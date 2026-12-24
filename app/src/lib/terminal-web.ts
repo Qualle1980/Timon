@@ -98,6 +98,18 @@ export async function fetchTerminalAssistant(signal?: AbortSignal): Promise<Term
   return (await r.json() as { assistant: TerminalAssistant | null }).assistant;
 }
 
+/** Keeps a picture for the assistant; the answer is its path on the daemon's machine. */
+export async function uploadAssistantImage(image: Blob): Promise<string> {
+  const r = await fetch('/api/ui/terminal/web/assistant/images', {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: image,
+  });
+  const j = await r.json().catch(() => ({})) as { path?: string; error?: string; code?: string };
+  if (!r.ok || !j.path) throw new Error(apiErrorMessage(j, { status: r.status }));
+  return j.path;
+}
+
 export async function killTerminalSession(id: string): Promise<void> {
   const r = await fetch(`/api/ui/terminal/web/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);

@@ -17,10 +17,13 @@ import type { FitAddon } from '@xterm/addon-fit';
 import { ClipboardPaste, Copy, Loader2, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { FileContextMenu, type FileMenuItem } from '@/components/chat/file-context-menu';
+import { apiErrorMessage } from '@/lib/api-error';
 import { copyToClipboard } from '@/lib/clipboard';
 import { t } from '@/lib/i18n';
+import { holdCursorSteady } from '@/lib/terminal-cursor';
+import { isTerminalReport, pastedImages, readClipboard, splitTerminalInput, terminalImageProblem } from '@/lib/terminal-input';
 import { detectTerminalPlatform, isTerminalNewlineChord, TERMINAL_NEWLINE_SEQUENCE, terminalClipboardAction } from '@/lib/terminal-keys';
-import { ctrlSequence, fetchTerminalStatus, terminalStreamUrl } from '@/lib/terminal-web';
+import { ctrlSequence, fetchTerminalStatus, terminalStreamUrl, uploadAssistantImage } from '@/lib/terminal-web';
 import { cn } from '@/lib/utils';
 import { TerminalKeyBar } from './terminal-key-bar';
 
@@ -76,7 +79,7 @@ export function TerminalView({
   showKeyBar = false,
   onEnded,
   insert = null,
-  shiftEnterNewline = false,
+  assistant = false,
 }: {
   sessionId: string;
   /** False when another tab is shown: no refit, no focus. */
@@ -87,8 +90,12 @@ export function TerminalView({
   onEnded?: (exitCode: number | null) => void;
   /** Text to type at the prompt, once, when `nonce` changes. Never followed by Enter. */
   insert?: { nonce: number; text: string } | null;
-  /** Shift+Enter starts a new line: for a chat program, not a shell, which has no use for the sequence. */
-  shiftEnterNewline?: boolean;
+  /**
+   * The assistant's terminal, a chat program rather than a shell: Shift+Enter
+   * starts a new line, Ctrl+V pastes, pictures can be pasted or dropped, and
+   * the cursor does not blink.
+   */
+  assistant?: boolean;
 }): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -100,28 +107,67 @@ export function TerminalView({
   const ctrlRef = useRef(false);
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
-  const shiftEnterRef = useRef(shiftEnterNewline);
-  shiftEnterRef.current = shiftEnterNewline;
+  const assistantRef = useRef(assistant);
+  assistantRef.current = assistant;
   const [state, setState] = useState<ConnectionState>('connecting');
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
-  const send = useCallback((message: object) => {
+  const send = useCallback((message: object): boolean => {
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(message));
+    return true;
   }, []);
+
+  /**
+   * Input that cannot leave now is dropped and said so, never kept for later:
+   * after a reconnection the screen may ask something else, and a late Enter
+   * would answer it (run a command, grant a permission).
+   */
+  const sendText = useCallback((data: string) => {
+    for (const chunk of splitTerminalInput(data)) {
+      if (send({ type: 'input', data: chunk })) continue;
+      if (!endedRef.current && !isTerminalReport(data)) {
+        toast.error(t('terminal.input.dropped'), { id: `terminal-input-${sessionId}` });
+      }
+      return;
+    }
+  }, [send, sessionId]);
 
   const sendInput = useCallback((data: string) => {
     if (ctrlRef.current) {
       ctrlRef.current = false;
       setCtrlArmed(false);
       const seq = ctrlSequence(data);
-      if (seq) { send({ type: 'input', data: seq }); return; }
+      if (seq) { sendText(seq); return; }
     }
-    send({ type: 'input', data });
-  }, [send]);
+    sendText(data);
+  }, [sendText]);
+
+  /**
+   * Keeps each picture on the daemon and types its path at the prompt, as a
+   * paste and without Enter: the chat program there reads it as a picture.
+   */
+  const addImages = useCallback(async (images: readonly Blob[]) => {
+    for (const image of images) {
+      const problem = terminalImageProblem(image);
+      if (problem) { toast.error(t(`terminal.image.${problem}`)); continue; }
+      const id = toast.loading(t('terminal.image.uploading'));
+      try {
+        const path = await uploadAssistantImage(image);
+        toast.dismiss(id);
+        const term = termRef.current;
+        if (!term) return;
+        term.paste(path);
+        term.focus();
+      } catch (err) {
+        toast.error(t('terminal.image.failed', { error: apiErrorMessage(err) }), { id });
+      }
+    }
+  }, []);
 
   /** A keyboard copy only speaks up when it fails; a tap on Copy confirms. */
   const copyText = useCallback(async (text: string, confirm: boolean) => {
@@ -211,7 +257,7 @@ export function TerminalView({
       const host = hostRef.current;
       if (disposed || !host) return;
       const term = new XTerm({
-        cursorBlink: true,
+        cursorBlink: !assistantRef.current,
         fontFamily: TERMINAL_FONT_FAMILY,
         fontSize: window.innerWidth < 768 ? 12 : 13,
         scrollback: 5_000,
@@ -219,6 +265,7 @@ export function TerminalView({
       });
       const fit = new Fit();
       term.loadAddon(fit);
+      if (assistantRef.current) holdCursorSteady(term.parser);
       term.open(host);
       term.onData((data) => sendInput(data));
       const platform = detectTerminalPlatform();
@@ -228,7 +275,7 @@ export function TerminalView({
       // which brackets it, and it works over plain http where reading the
       // clipboard from script does not.
       term.attachCustomKeyEventHandler((event) => {
-        if (shiftEnterRef.current && isTerminalNewlineChord(event)) {
+        if (assistantRef.current && isTerminalNewlineChord(event)) {
           if (event.type === 'keydown') {
             // Otherwise xterm's hidden textarea takes the line break as well.
             event.preventDefault();
@@ -236,7 +283,7 @@ export function TerminalView({
           }
           return false;
         }
-        const action = terminalClipboardAction(event, platform, term.hasSelection());
+        const action = terminalClipboardAction(event, platform, term.hasSelection(), assistantRef.current);
         if (!action) return true;
         if (action === 'copy' && event.type === 'keydown') {
           // Ctrl+Shift+C opens the browser's inspector otherwise.
@@ -267,6 +314,37 @@ export function TerminalView({
       setMenu(null);
     };
   }, [sessionId, connect, sendInput, copyText]);
+
+  // A picture pasted or dropped on the assistant. Listened in the capture
+  // phase: xterm takes the paste event for itself and reads only its text.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!assistant || !host) return;
+    const consume = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
+    const onPaste = (event: ClipboardEvent) => {
+      const images = pastedImages(event.clipboardData);
+      if (images.length === 0) return;
+      consume(event);
+      void addImages(images);
+    };
+    const onDragOver = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes('Files')) consume(event);
+    };
+    const onDrop = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      // Taken even when it is no picture: the browser would leave the app to show the file.
+      consume(event);
+      void addImages(Array.from(event.dataTransfer.files));
+    };
+    host.addEventListener('paste', onPaste, true);
+    host.addEventListener('dragover', onDragOver);
+    host.addEventListener('drop', onDrop);
+    return () => {
+      host.removeEventListener('paste', onPaste, true);
+      host.removeEventListener('dragover', onDragOver);
+      host.removeEventListener('drop', onDrop);
+    };
+  }, [assistant, addImages]);
 
   // Follow the container: window resized, docked panel dragged, keyboard opened.
   useEffect(() => {
@@ -307,9 +385,10 @@ export function TerminalView({
   useEffect(() => {
     if (!insert || state !== 'open' || insertedNonce.current === insert.nonce) return;
     insertedNonce.current = insert.nonce;
-    send({ type: 'input', data: insert.text });
+    // The assistant button inserts nothing, only to hand over the keyboard.
+    if (insert.text) sendText(insert.text);
     termRef.current?.focus();
-  }, [insert, state, send]);
+  }, [insert, state, sendText]);
 
   const toggleCtrl = useCallback(() => {
     ctrlRef.current = !ctrlRef.current;
@@ -329,13 +408,19 @@ export function TerminalView({
 
   const pasteClipboard = useCallback(async () => {
     try {
-      const text = await navigator.clipboard.readText();
-      if (text) termRef.current?.paste(text);
+      // A shell takes text only; the assistant takes a picture too.
+      const clipboard = navigator.clipboard;
+      const content = await readClipboard({
+        read: assistantRef.current && clipboard.read ? () => clipboard.read() : undefined,
+        readText: () => clipboard.readText(),
+      });
+      if (content && 'text' in content) termRef.current?.paste(content.text);
+      else if (content) void addImages([content.image]);
     } catch {
       toast.error(t('terminal.clipboard.pasteFailed'));
     }
     termRef.current?.focus();
-  }, []);
+  }, [addImages]);
 
   // Without a selection nor a readable clipboard (plain http), the browser's
   // own menu stays: xterm puts its input under the pointer, so its Paste works.

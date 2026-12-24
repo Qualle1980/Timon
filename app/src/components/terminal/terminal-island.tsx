@@ -59,7 +59,7 @@ export function TerminalIsland(): ReactElement {
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1">
-        {sessionId && <TerminalView key={sessionId} sessionId={sessionId} active={active} insert={insert} shiftEnterNewline={params.scope === ASSISTANT_SCOPE} onEnded={() => setEnded(true)} />}
+        {sessionId && <TerminalView key={sessionId} sessionId={sessionId} active={active} insert={insert} assistant={params.scope === ASSISTANT_SCOPE} onEnded={() => setEnded(true)} />}
       </div>
       {ended && (
         <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-xs text-muted-foreground">

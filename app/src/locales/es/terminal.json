@@ -31,6 +31,15 @@
       "copyFailed": "No se pudo copiar: el navegador denegó el acceso al portapapeles.",
       "pasteFailed": "No se pudo leer el portapapeles: permite el acceso o pega con Ctrl+Shift+V (Cmd+V en Mac)."
     },
+    "input": {
+      "dropped": "Sin conexión: lo que escribiste o pegaste no se envió. Repítelo cuando vuelva el terminal."
+    },
+    "image": {
+      "uploading": "Subiendo la imagen…",
+      "failed": "No se añadió la imagen: {error}",
+      "unsupported": "Solo se pueden añadir imágenes PNG, JPEG, WebP y GIF.",
+      "tooLarge": "La imagen supera los 10 MB."
+    },
     "errors": {
       "create": "No se pudo iniciar un terminal: {error}",
       "kill": "No se pudo cerrar el terminal: {error}",

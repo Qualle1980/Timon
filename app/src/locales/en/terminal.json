@@ -31,6 +31,15 @@
       "copyFailed": "Could not copy: the browser refused access to the clipboard.",
       "pasteFailed": "Could not read the clipboard: allow access to it, or paste with Ctrl+Shift+V (Cmd+V on a Mac)."
     },
+    "input": {
+      "dropped": "Not connected: what you typed or pasted was not sent. Do it again once the terminal is back."
+    },
+    "image": {
+      "uploading": "Uploading the image…",
+      "failed": "The image was not added: {error}",
+      "unsupported": "Only PNG, JPEG, WebP and GIF images can be added.",
+      "tooLarge": "The image is larger than 10 MB."
+    },
     "errors": {
       "create": "Could not start a terminal: {error}",
       "kill": "Could not close the terminal: {error}",

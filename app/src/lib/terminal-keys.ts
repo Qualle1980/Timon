@@ -3,7 +3,9 @@
  * program, copy and paste. In a shell Ctrl+C is SIGINT, so copying needs another
  * chord, and each OS has its own habit:
  * Cmd+C / Cmd+V on macOS, Ctrl+Shift+C / Ctrl+Shift+V on Linux and Windows,
- * plus Ctrl+C on a selection on Windows (as in Windows Terminal).
+ * plus Ctrl+C on a selection on Windows (as in Windows Terminal). A chat
+ * program also takes Ctrl+V as paste outside macOS: xterm would send ^V and
+ * cancel the browser's paste, so nothing seemed to happen.
  */
 
 export type TerminalPlatform = 'mac' | 'windows' | 'other';
@@ -39,9 +41,9 @@ function letterOf(event: TerminalKeyEvent): string | null {
 /**
  * The clipboard action a key chord stands for in the terminal, or null when
  * it is an ordinary key for the shell. Ctrl+C without a selection stays
- * SIGINT everywhere, and Ctrl+V stays ^V.
+ * SIGINT everywhere, and Ctrl+V stays ^V unless `ctrlVPastes`.
  */
-export function terminalClipboardAction(event: TerminalKeyEvent, platform: TerminalPlatform, hasSelection: boolean): TerminalClipboardAction | null {
+export function terminalClipboardAction(event: TerminalKeyEvent, platform: TerminalPlatform, hasSelection: boolean, ctrlVPastes = false): TerminalClipboardAction | null {
   if (event.altKey) return null;
   const letter = letterOf(event);
   if (letter !== 'c' && letter !== 'v') return null;
@@ -52,7 +54,8 @@ export function terminalClipboardAction(event: TerminalKeyEvent, platform: Termi
   }
   if (!event.ctrlKey || event.metaKey) return null;
   if (event.shiftKey) return letter === 'c' ? 'copy' : 'paste';
-  if (letter === 'c' && platform === 'windows' && hasSelection) return 'copy';
+  if (letter === 'v') return ctrlVPastes ? 'paste' : null;
+  if (platform === 'windows' && hasSelection) return 'copy';
   return null;
 }
 
