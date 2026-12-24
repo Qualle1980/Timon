@@ -1100,6 +1100,10 @@
       "label": "Sprecherstimme in der Nachtschicht",
       "description": "on: Das Nachtgespräch darf die Sprecherstimme nutzen (dein Gemini-Schlüssel, das kann Geld kosten). Standard: off."
     },
+    "TIMON_NIGHT_SHIFT_BROWSER": {
+      "label": "Browser in der Nachtschicht",
+      "description": "on: Das Nachtgespräch darf Seiten im eingebauten Browser öffnen, lesen und scrollen, auch solche, in denen du dort angemeldet bist. Klicken, Schreiben und Skripte bleiben gesperrt. Standard: off."
+    },
     "TIMON_COMPOSE_PROJECT": {
       "label": "Docker-Compose-Projektname",
       "description": "Vertrauenswürdiger Compose-Projektname (-p) für Neuaufbauten nach dem Merge. Leer (Standard) = es wird keine Neuaufbau-Karte angeboten. Wird nie aus dem Ordnernamen des Checkouts geraten."

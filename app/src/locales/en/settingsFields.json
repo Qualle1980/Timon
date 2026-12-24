@@ -1100,6 +1100,10 @@
       "label": "Night shift narrator voice",
       "description": "on: the night conversation may use the narrator voice (your Gemini key, which may cost money). Default off."
     },
+    "TIMON_NIGHT_SHIFT_BROWSER": {
+      "label": "Night shift browser",
+      "description": "on: the night conversation may open, read and scroll pages in the built-in browser, also those you are signed in to there. It cannot click, type or run scripts. Default off."
+    },
     "TIMON_COMPOSE_PROJECT": {
       "label": "Docker Compose project name",
       "description": "Trusted Compose project name (-p) for post-merge rebuilds. Empty (default) = no rebuild card is offered. Never guessed from the checkout folder name."
