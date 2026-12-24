@@ -15,7 +15,7 @@ test('a short input goes as it is', () => {
 
 test('a large paste goes whole, in order, each piece within both limits of the daemon', () => {
   // ESC is the worst case once in JSON: six bytes a character.
-  const paste = `\u001b[200~${'\u001b'.repeat(70_000)}${'é€'.repeat(70_000)}\u001b[201~`;
+  const paste = `\u001b[200~${'\u001b'.repeat(70_000)}${'ß€'.repeat(70_000)}\u001b[201~`;
   const chunks = splitTerminalInput(paste);
   assert.ok(chunks.length > 1);
   assert.equal(chunks.join(''), paste);
