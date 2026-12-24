@@ -297,6 +297,24 @@ test('overlapping helpers: two then three at once', () => {
   assert.equal(facts.minutesIdle, 0);
 });
 
+test('time spent waiting for the person is neither idle nor part of the run', () => {
+  const owner = person();
+  const id = mission(owner, T0, { endedAt: T0 + 600 * MIN });
+  personMsg(id, 'Build it', T0);
+  helperStart(id, 'a', 'helfer', T0 + MIN);
+  // The turn ends while the helper still works; the wait starts when it is done.
+  event(id, 'result', { type: 'result' }, T0 + 2 * MIN);
+  helperEnd(id, 'a', T0 + 5 * MIN);
+  personMsg(id, 'And now this', T0 + 505 * MIN);
+  event(id, 'assistant', { type: 'assistant', message: {} }, T0 + 507 * MIN);
+  event(id, 'result', { type: 'result' }, T0 + 508 * MIN);
+  const facts = readRunFacts(id)!;
+  assert.equal(facts.durationMs, 8 * MIN);
+  assert.equal(facts.minutesOne, 4);
+  // minute 0 before the helper, and the three minutes of the second turn
+  assert.equal(facts.minutesIdle, 4);
+});
+
 test('one real helper is counted once, shell commands never', () => {
   const owner = person();
   const id = mission(owner, T0, { endedAt: T0 + 60 * MIN });

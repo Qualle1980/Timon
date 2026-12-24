@@ -39,8 +39,8 @@ function freeze(rules: readonly BookRule[]): string {
 
 test('constants bound the book and the general block', () => {
   assert.equal(PLAYBOOK_MAX, 40);
-  assert.equal(GENERAL_MAX_RULES, 6);
-  assert.equal(GENERAL_MAX_CHARS, 1500);
+  assert.equal(GENERAL_MAX_RULES, 12);
+  assert.equal(GENERAL_MAX_CHARS, 3000);
 });
 
 test('rankValue is helpful minus harmful minus unhelped', () => {

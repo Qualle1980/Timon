@@ -57,7 +57,7 @@ export interface RunFacts {
   helpersByRole: Record<string, number>;
   helperCalls: number;
   failedHelpers: number;
-  /** Whole minutes of the run with that many helpers active at once. Null without an end. */
+  /** Whole minutes with that many helpers active at once; waiting for the person counts nowhere. Null without an end. */
   minutesIdle: number | null;
   minutesOne: number | null;
   minutesTwo: number | null;

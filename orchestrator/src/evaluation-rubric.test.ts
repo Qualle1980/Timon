@@ -277,7 +277,7 @@ test('biggestDeduction is the dimension with the largest lost', () => {
   assert.ok(dim(role, 'outcome').lost > 0);
 });
 
-test('reviewer: verdictReadable unknown=0 else 100; verdictHeld only when pass held', () => {
+test('reviewer: verdictReadable unknown=0 else 100; verdictHeld when the verdict proved right', () => {
   const readablePass = scoreChain(facts({ firstReview: 'pass' }))[1]!;
   assert.equal(dim(readablePass, 'verdictReadable').score, 100);
   assert.equal(dim(readablePass, 'verdictHeld').score, 100);
@@ -286,9 +286,15 @@ test('reviewer: verdictReadable unknown=0 else 100; verdictHeld only when pass h
   assert.equal(dim(unknown, 'verdictReadable').score, 0);
   assert.equal(dim(unknown, 'verdictHeld').score, 0);
 
-  const changes = scoreChain(facts({ firstReview: 'changes_requested' }))[1]!;
-  assert.equal(dim(changes, 'verdictReadable').score, 100);
-  assert.equal(dim(changes, 'verdictHeld').score, 0);
+  // Finding a fault that is then repaired is the reviewer's job, not a mistake.
+  const repaired = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'reviewer', reviewRounds: 2 }))[1]!;
+  assert.equal(dim(repaired, 'verdictHeld').score, 100);
+  assert.equal(repaired.score, 100);
+  const overruled = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'general', reviewRounds: 2 }))[1]!;
+  assert.equal(dim(overruled, 'verdictHeld').score, 0);
+  const untold = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'reviewer', reviewRounds: 1 }))[1]!;
+  assert.equal(dim(untold, 'verdictReadable').score, 100);
+  assert.equal(dim(untold, 'verdictHeld').score, null);
 
   const passThenRed = scoreChain(facts({
     firstReview: 'pass',

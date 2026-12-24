@@ -88,14 +88,48 @@ type MinuteBuckets = {
   minutesMany: number;
 };
 
+type Span = { startedAt: number; endedAt: number };
+
+/**
+ * When the run waited for the person: from the end of a turn to the next sign of one, less the
+ * time a helper still worked in the background. The chat was open, nobody was at work.
+ */
+export function waitingSpans(events: readonly StoredEvent[], helpers: readonly Span[], to: number): Span[] {
+  const gaps: Span[] = [];
+  let since: number | null = null;
+  for (const row of events) {
+    if (row.timestamp >= to) break;
+    if (row.type === 'result') since ??= row.timestamp;
+    else if (since !== null && (row.type === 'user' || row.type === 'assistant')) {
+      gaps.push({ startedAt: since, endedAt: row.timestamp });
+      since = null;
+    }
+  }
+  if (since !== null) gaps.push({ startedAt: since, endedAt: to });
+  const busy = [...helpers].sort((a, b) => a.startedAt - b.startedAt);
+  return gaps.flatMap((gap) => {
+    const free: Span[] = [];
+    let at = gap.startedAt;
+    for (const h of busy) {
+      if (h.endedAt <= at || h.startedAt >= gap.endedAt) continue;
+      if (h.startedAt > at) free.push({ startedAt: at, endedAt: h.startedAt });
+      at = Math.max(at, h.endedAt);
+    }
+    if (at < gap.endedAt) free.push({ startedAt: at, endedAt: gap.endedAt });
+    return free;
+  });
+}
+
 /**
  * Whole minutes of the run `[from, to)` with 0 / 1 / 2 / 3+ helpers active.
- * Minutes are counted from the run's own start, not the wall clock.
+ * Minutes are counted from the run's own start, not the wall clock. A minute
+ * spent wholly waiting for the person counts nowhere.
  */
 export function concurrencyMinutes(
-  spans: readonly { startedAt: number; endedAt: number }[],
+  spans: readonly Span[],
   from: number,
   to: number,
+  waiting: readonly Span[] = [],
 ): MinuteBuckets {
   const empty = { minutesIdle: 0, minutesOne: 0, minutesTwo: 0, minutesMany: 0 };
   if (!(to > from)) return empty;
@@ -108,6 +142,7 @@ export function concurrencyMinutes(
     for (const span of spans) {
       if (span.startedAt < minuteEnd && span.endedAt > minuteStart) active += 1;
     }
+    if (active <= 0 && waiting.some((w) => w.startedAt <= minuteStart && w.endedAt >= minuteEnd)) continue;
     if (active <= 0) empty.minutesIdle += 1;
     else if (active === 1) empty.minutesOne += 1;
     else if (active === 2) empty.minutesTwo += 1;
@@ -487,7 +522,6 @@ export function* readRunFactsSteps(missionId: string, opts: ReadRunFactsOpts = {
   const endedAt = mission.ended_at;
   const until = endedAt ?? now;
   const workedUntil = endedAt === null ? until : lastWorkAt(events, mission.started_at, endedAt);
-  const durationMs = Math.max(0, workedUntil - mission.started_at);
   const people = personMessagesOf(events);
 
   const helpersByRole: Record<string, number> = {};
@@ -506,9 +540,12 @@ export function* readRunFactsSteps(missionId: string, opts: ReadRunFactsOpts = {
   const closedSpans = helpers
     .filter((h): h is HelperSpan & { endedAt: number } => h.endedAt !== null)
     .map((h) => ({ startedAt: h.startedAt, endedAt: h.endedAt }));
+  const waiting = endedAt === null ? [] : waitingSpans(events, closedSpans, workedUntil);
+  const waitedMs = waiting.reduce((sum, w) => sum + w.endedAt - w.startedAt, 0);
+  const durationMs = Math.max(0, workedUntil - mission.started_at - waitedMs);
   const minutes = endedAt === null
     ? { minutesIdle: null, minutesOne: null, minutesTwo: null, minutesMany: null }
-    : concurrencyMinutes(closedSpans, mission.started_at, workedUntil);
+    : concurrencyMinutes(closedSpans, mission.started_at, workedUntil, waiting);
 
   if (endedAt !== null) opts.baselineCache?.set(mission.id, { msToFirstBuilder, durationMs });
 

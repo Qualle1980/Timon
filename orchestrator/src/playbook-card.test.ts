@@ -1,6 +1,6 @@
 /**
  * The rule book at work: it stays bounded, a full one still learns, workers get the most useful
- * rules, and the General gets the pinned ones, the same text all day. Temporary TIMON_HOME.
+ * rules, and the General gets the pinned ones and its own, the same text all day. Temporary TIMON_HOME.
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -27,9 +27,9 @@ function hints(on: boolean): void {
   invalidateSettingsCache();
 }
 
-function learn(name: string, at: number): string {
+function learn(name: string, at: number, taskType = 'code'): string {
   return recordOccurrence(
-    { candidateKey: `key-${name}`, taskId: `task-${name}`, taskType: 'code', project: null, at, ruleAfter: 1 },
+    { candidateKey: `key-${name}`, taskId: `task-${name}`, taskType, project: null, at, ruleAfter: 1 },
     [{ fingerprint: name, label: name, advice: `Avoid ${name}` }],
   )[0]!.id;
 }
@@ -66,7 +66,7 @@ test('the shown rules come the most useful first', () => {
   assert.deepEqual(listShownRules().map((rule) => rule.id), [old, recent]);
 });
 
-test('the General is told the pinned rules only, bounded, and nothing without one or with hints off', () => {
+test('the General is told no worker rule but the pinned ones, bounded, and nothing without one or with hints off', () => {
   const id = learn('a blind retry', 1);
   learn('the unpinned one', 2);
   assert.equal(buildPlaybookCard(), '');
@@ -78,15 +78,31 @@ test('the General is told the pinned rules only, bounded, and nothing without on
   assert.ok(card.trimEnd().length <= GENERAL_MAX_CHARS);
   assert.ok(card.split('\n').filter((line) => line.startsWith('- ')).length <= GENERAL_MAX_RULES);
   hints(false);
-  assert.equal(playbookCardBlock(DAY), '');
+  assert.equal(playbookCardBlock('m-1', DAY), '');
+});
+
+test('the General is told what its own runs taught, without a pin', () => {
+  learn('a worker habit', 1);
+  learn('reporting before the checks', 2, 'general_run');
+  const card = buildPlaybookCard();
+  assert.match(card, /Avoid reporting before the checks/);
+  assert.doesNotMatch(card, /worker habit/);
+});
+
+test('the rules in the block are noted against the conversation that got it', () => {
+  const own = learn('announcing a link too early', 1, 'general_run');
+  learn('a worker habit', 2);
+  playbookCardBlock('m-shown', NEXT_DAY + 24 * 60 * 60 * 1000);
+  const noted = db.prepare(`SELECT pattern_id FROM lesson_rule_shown WHERE task_id = 'm-shown'`).all();
+  assert.deepEqual(noted, [{ pattern_id: own }]);
 });
 
 test('the block stays the same text within a day and follows the book on the next', () => {
   const id = learn('a cached rule', 1);
   pinRule(id, true);
-  const morning = playbookCardBlock(DAY);
+  const morning = playbookCardBlock('m-1', DAY);
   assert.match(morning, /Avoid a cached rule/);
   markRule(id, { subject: 'person', source: 'person', tag: 'harmful' });
-  assert.equal(playbookCardBlock(DAY + 3_600_000), morning);
-  assert.equal(playbookCardBlock(NEXT_DAY), '');
+  assert.equal(playbookCardBlock('m-1', DAY + 3_600_000), morning);
+  assert.equal(playbookCardBlock('m-1', NEXT_DAY), '');
 });

@@ -195,14 +195,25 @@ function ciWasRed(ci: ChainFacts['ci']): boolean {
   return first === 'failure';
 }
 
+/**
+ * Did the first verdict hold? A pass holds while neither the checks nor the person found a fault
+ * after it. A refusal holds when the work went back for another round, and falls when the General
+ * overruled it; with neither, nothing tells, and the dimension is left out.
+ */
+function verdictHeld(facts: ChainFacts): number | null {
+  if (facts.firstReview === 'pass') {
+    return !ciWasRed(facts.ci) && facts.personCorrections === 0 ? 100 : 0;
+  }
+  if (facts.firstReview === 'changes_requested') {
+    if (facts.settledBy === 'general') return 0;
+    return facts.reviewRounds > 1 ? 100 : null;
+  }
+  return 0;
+}
+
 function reviewerRaw(facts: ChainFacts): RawDimension[] {
   const readable = facts.firstReview === 'unknown' ? 0 : 100;
-  const held =
-    facts.firstReview === 'pass'
-    && !ciWasRed(facts.ci)
-    && facts.personCorrections === 0
-      ? 100
-      : 0;
+  const held = verdictHeld(facts);
 
   return [
     {
