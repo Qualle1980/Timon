@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { turnInterruptedNotice } from './turn-interrupted-notice';
+import { expireCardsCutByRestart, turnInterruptedNotice } from './turn-interrupted-notice';
 import { loadLocale, setLocale } from './i18n';
 import './i18n-test-locales';
 
@@ -40,4 +40,13 @@ test('the restart notice follows the locale', async () => {
   } finally {
     setLocale('en');
   }
+});
+
+test('a restart expires the cards nobody can answer any more, and only those', () => {
+  const thread = [{ id: 'text' }, { id: 'done', perm: { state: 'allowed' } }, { id: 'open', perm: { state: 'pending' } }];
+  const after = expireCardsCutByRestart(thread, { reason: 'daemon_restarted' });
+  assert.deepEqual(after.map((m) => m.perm?.state), [undefined, 'allowed', 'expired']);
+  // A stop or a steered turn leaves the card to the daemon, which still holds it.
+  assert.equal(expireCardsCutByRestart(thread, { reason: 'steered' }), thread);
+  assert.equal(expireCardsCutByRestart(thread, { turn_active: true }), thread);
 });

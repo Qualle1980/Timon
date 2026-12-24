@@ -155,7 +155,7 @@ import { useChatAppearance } from '@/components/chat/chat-appearance-menu';
 import type { WorkingEnterMode } from '@/components/chat/chat-appearance';
 import { endsStreamingBubble, routeStreamDelta } from '@/lib/stream-delta';
 import { spawnFailureNotice, type SpawnFailedPayload } from '@/lib/spawn-failure-notice';
-import { turnInterruptedNotice, type TurnInterruptedPayload } from '@/lib/turn-interrupted-notice';
+import { expireCardsCutByRestart, turnInterruptedNotice, type TurnInterruptedPayload } from '@/lib/turn-interrupted-notice';
 import { launchUnprotectedNotice, type LaunchUnprotectedPayload } from '@/lib/launch-unprotected-notice';
 import { chatTroubleSignal, type SetupChatSignal } from '@/components/onboarding/setup-trouble';
 import {
@@ -3975,7 +3975,7 @@ export function ChatClient({
     if (meta.type === 'turn_interrupted') {
       const notice = turnInterruptedNotice(payload as TurnInterruptedPayload);
       setMessages((m) => [
-        ...m,
+        ...expireCardsCutByRestart(m, payload as TurnInterruptedPayload),
         {
           id: crypto.randomUUID(),
           role: 'notice',

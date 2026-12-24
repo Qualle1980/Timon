@@ -396,6 +396,8 @@ When a choice is something to do, a badge in front of it says who does it: **Age
 
 For an open question — the name of a new agent, a phrase — the agent sends no choices and you get one text field instead: type your answer and press Enter. Cancelling the form is not a refusal: the agent is told you did not decide, and may rephrase or go on while stating the assumption it made.
 
+A question still open when Timon restarts shows as expired: write your answer in the chat instead.
+
 ### `kanban_plan`
 
 The agent sends only a title and the parts it proposes. You choose how the work runs:
