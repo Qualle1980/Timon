@@ -290,7 +290,12 @@ test('reviewer: verdictReadable unknown=0 else 100; verdictHeld when the verdict
   const repaired = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'reviewer', reviewRounds: 2 }))[1]!;
   assert.equal(dim(repaired, 'verdictHeld').score, 100);
   assert.equal(repaired.score, 100);
-  const overruled = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'general', reviewRounds: 2 }))[1]!;
+  // The General decided to send it back: the reviewer was right.
+  const sentBack = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'general', reviewRounds: 2 }))[1]!;
+  assert.equal(dim(sentBack, 'verdictHeld').score, 100);
+  const blocked = scoreChain(facts({ firstReview: 'cannot_review', settledBy: 'general', reviewRounds: 1 }))[1]!;
+  assert.equal(dim(blocked, 'verdictHeld').score, null);
+  const overruled = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'general', reviewRounds: 1 }))[1]!;
   assert.equal(dim(overruled, 'verdictHeld').score, 0);
   const untold = scoreChain(facts({ firstReview: 'changes_requested', settledBy: 'reviewer', reviewRounds: 1 }))[1]!;
   assert.equal(dim(untold, 'verdictReadable').score, 100);
