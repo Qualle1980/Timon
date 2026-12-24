@@ -3538,7 +3538,7 @@ async function spawnTurn(args: {
   // The rules the person confirmed, for the same two (`core-card.ts`): made once a day so
   // the prefix stays identical for the cache, and empty when nothing is confirmed.
   // The learned rules they pinned follow (`playbook-card.ts`), under the same terms.
-  const coreCard = keepsMemory ? coreCardBlock() + playbookCardBlock() : '';
+  const coreCard = keepsMemory ? coreCardBlock() + playbookCardBlock(missionId) : '';
   const systemPrompt = (leanGeneralPrompt ? GENERAL_LEAN_BLOCK : '') + rememberBlock + coreCard
     + buildEffectivePrompt(agentName, cfg, backend, message, forcedSkills, memoryProject, inj, leanGeneralPrompt);
 

@@ -78,7 +78,7 @@ test('the General is told no worker rule but the pinned ones, bounded, and nothi
   assert.ok(card.trimEnd().length <= GENERAL_MAX_CHARS);
   assert.ok(card.split('\n').filter((line) => line.startsWith('- ')).length <= GENERAL_MAX_RULES);
   hints(false);
-  assert.equal(playbookCardBlock(DAY), '');
+  assert.equal(playbookCardBlock('m-1', DAY), '');
 });
 
 test('the General is told what its own runs taught, without a pin', () => {
@@ -89,12 +89,20 @@ test('the General is told what its own runs taught, without a pin', () => {
   assert.doesNotMatch(card, /worker habit/);
 });
 
+test('the rules in the block are noted against the conversation that got it', () => {
+  const own = learn('announcing a link too early', 1, 'general_run');
+  learn('a worker habit', 2);
+  playbookCardBlock('m-shown', NEXT_DAY + 24 * 60 * 60 * 1000);
+  const noted = db.prepare(`SELECT pattern_id FROM lesson_rule_shown WHERE task_id = 'm-shown'`).all();
+  assert.deepEqual(noted, [{ pattern_id: own }]);
+});
+
 test('the block stays the same text within a day and follows the book on the next', () => {
   const id = learn('a cached rule', 1);
   pinRule(id, true);
-  const morning = playbookCardBlock(DAY);
+  const morning = playbookCardBlock('m-1', DAY);
   assert.match(morning, /Avoid a cached rule/);
   markRule(id, { subject: 'person', source: 'person', tag: 'harmful' });
-  assert.equal(playbookCardBlock(DAY + 3_600_000), morning);
-  assert.equal(playbookCardBlock(NEXT_DAY), '');
+  assert.equal(playbookCardBlock('m-1', DAY + 3_600_000), morning);
+  assert.equal(playbookCardBlock('m-1', NEXT_DAY), '');
 });

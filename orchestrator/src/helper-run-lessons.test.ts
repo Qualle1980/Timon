@@ -23,7 +23,7 @@ const { invalidateSettingsCache, setSetting } = await import('./settings.js');
 const { judgeFinishedJobs, sweepEvaluations } = await import('./evaluation.js');
 const { judgeRunQuestion, RUN_JUDGE_SYSTEM_PROMPT } = await import('./evaluation-judge.js');
 const { reviewWaitingLessons } = await import('./evaluation-lessons.js');
-const { getPattern, listShownRules, undoAdoption } = await import('./lesson-patterns.js');
+const { getPattern, listShownRules, recordOccurrence, recordRulesShown, undoAdoption } = await import('./lesson-patterns.js');
 const { readRunFacts } = await import('./evaluation-run-facts.js');
 
 const GENERAL = 'general-helper-run-lesson';
@@ -245,6 +245,30 @@ test('a quoted lesson becomes a proposal the evening look can adopt and a click 
   assert.equal(listShownRules().some((rule) => rule.advice === LESSON), false);
   assert.equal(counts().events, 0);
   assert.equal(counts().candidates, 0);
+});
+
+test('a rule the General was shown is marked, another one is not, and neither is evidence for a lesson', async () => {
+  const id = story();
+  const learn = (name: string): string => recordOccurrence(
+    { candidateKey: `key-${name}`, taskId: `task-${name}`, taskType: 'general_run', project: null, at: 1, ruleAfter: 1 },
+    [{ fingerprint: name, label: name, advice: `Avoid ${name} in every answer` }],
+  )[0]!.id;
+  const shown = learn('hidden links');
+  const other = learn('long tables');
+  recordRulesShown(id, [shown]);
+  const question = judgeRunQuestion(readRunFacts(id)!)!;
+  assert.ok(question.message.includes(`[${shown}] Avoid hidden links`));
+  assert.equal(question.message.includes(other), false);
+  assert.equal(question.record!.includes('Avoid hidden links'), false);
+
+  await judgeFinishedJobs({
+    askModel: async () => JSON.stringify({
+      ...JSON.parse(answer([])) as object,
+      rule_tags: [{ id: shown, tag: 'helpful' }, { id: other, tag: 'harmful' }],
+    }),
+  });
+  assert.equal(getPattern(shown)!.helpful, 1);
+  assert.equal(getPattern(other)!.harmful, 0);
 });
 
 test('an invented quote is dropped and the run is still judged', async () => {

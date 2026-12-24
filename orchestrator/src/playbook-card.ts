@@ -12,8 +12,8 @@
  * provider's cache: a rule pinned or switched off today changes the block tomorrow. With nothing
  * pinned, or hints switched off, the block is the empty string and the prompt byte for byte the same.
  */
-import { listShownRules, patternScope, type PatternRow } from './lesson-patterns.js';
-import { playbookLines } from './playbook.js';
+import { listShownRules, patternScope, recordRulesShown, type PatternRow } from './lesson-patterns.js';
+import { playbookLines, playbookRules } from './playbook.js';
 import { settingBool } from './settings.js';
 import { scanForSecrets } from './vault.js';
 
@@ -23,22 +23,36 @@ function forGeneral(rule: PatternRow): boolean {
   return taskTypes.length > 0 && taskTypes.every((type) => type === 'general_run');
 }
 
-/** The block, made now from the rule book. */
-export function buildPlaybookCard(): string {
+type Card = { block: string; ruleIds: string[] };
+
+function makeCard(): Card {
   const rules = listShownRules().filter((rule) => forGeneral(rule) && scanForSecrets(rule.advice).length === 0);
   const lines = playbookLines(rules);
-  return lines.length > 0 ? `${lines.join('\n')}\n\n` : '';
+  return {
+    block: lines.length > 0 ? `${lines.join('\n')}\n\n` : '',
+    ruleIds: playbookRules(rules).map((rule) => rule.id),
+  };
 }
 
-let kept: { day: string; block: string } | null = null;
+/** The block, made now from the rule book. */
+export function buildPlaybookCard(): string {
+  return makeCard().block;
+}
 
-/** The block for today. Off with the hints' switch; a failure gives no block rather than a failed launch. */
-export function playbookCardBlock(now: number = Date.now()): string {
+let kept: (Card & { day: string }) | null = null;
+
+/**
+ * The block for today. Off with the hints' switch; a failure gives no block rather than a failed
+ * launch. The rules in it are noted against the conversation, so the evaluator can say of each
+ * whether it helped (`evaluation-judge.ts`).
+ */
+export function playbookCardBlock(missionId: string, now: number = Date.now()): string {
   try {
     // Read on each launch: switching the hints off takes effect at once.
     if (!settingBool('TIMON_LESSON_HINTS_ENABLED')) return '';
     const day = new Date(now).toDateString();
-    if (kept?.day !== day) kept = { day, block: buildPlaybookCard() };
+    if (kept?.day !== day) kept = { day, ...makeCard() };
+    if (kept.ruleIds.length > 0) recordRulesShown(missionId, kept.ruleIds, now);
     return kept.block;
   } catch (err) {
     console.warn(`[playbook-card] not made: ${(err as Error).message}`);

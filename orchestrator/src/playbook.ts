@@ -273,14 +273,21 @@ export function playbookLines(
   rules: readonly BookRule[],
   opts: { maxRules?: number; maxChars?: number } = {},
 ): string[] {
+  const selected = playbookRules(rules, opts);
+  return selected.length > 0 ? blockLines(selected) : [];
+}
+
+/** The rules `playbookLines` writes out, in its order. */
+export function playbookRules(
+  rules: readonly BookRule[],
+  opts: { maxRules?: number; maxChars?: number } = {},
+): BookRule[] {
   const maxRules = opts.maxRules ?? GENERAL_MAX_RULES;
   const maxChars = opts.maxChars ?? GENERAL_MAX_CHARS;
   const candidates = rank(
     // A pinned rule was read and chosen by the person: no filter second-guesses their words.
     rules.filter((rule) => isActive(rule) && (rule.pinned_at !== null || !directiveShaped(rule.advice))),
   );
-  if (candidates.length === 0) return [];
-
   const selected: BookRule[] = [];
   for (const rule of candidates) {
     if (selected.length >= maxRules) break;
@@ -288,6 +295,5 @@ export function playbookLines(
     const lines = blockLines(trial);
     if (lines.join('\n').length <= maxChars) selected.push(rule);
   }
-  if (selected.length === 0) return [];
-  return blockLines(selected);
+  return selected;
 }
