@@ -42,6 +42,14 @@ test('Ctrl+V stays ^V for the shell', () => {
   }
 });
 
+test('a chat program takes Ctrl+V as paste outside macOS', () => {
+  for (const platform of ['other', 'windows'] as const) {
+    assert.equal(terminalClipboardAction(chord('Ctrl+v'), platform, false, true), 'paste');
+    assert.equal(terminalClipboardAction(chord('Ctrl+c'), platform, false, true), null, 'Ctrl+C still interrupts');
+  }
+  assert.equal(terminalClipboardAction(chord('Ctrl+v'), 'mac', false, true), null);
+});
+
 test('Cmd+C copies a selection and Cmd+V pastes on macOS', () => {
   assert.equal(terminalClipboardAction(chord('Cmd+c'), 'mac', true), 'copy');
   assert.equal(terminalClipboardAction(chord('Cmd+c'), 'mac', false), null);

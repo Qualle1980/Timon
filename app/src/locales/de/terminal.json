@@ -31,6 +31,15 @@
       "copyFailed": "Kopieren nicht möglich: Der Browser hat den Zugriff auf die Zwischenablage verweigert.",
       "pasteFailed": "Die Zwischenablage konnte nicht gelesen werden: Erlaube den Zugriff oder füge mit Strg+Umschalt+V ein (Cmd+V auf dem Mac)."
     },
+    "input": {
+      "dropped": "Nicht verbunden: Deine Eingabe wurde nicht gesendet. Tippe oder füge sie erneut ein, sobald das Terminal wieder da ist."
+    },
+    "image": {
+      "uploading": "Bild wird hochgeladen…",
+      "failed": "Das Bild wurde nicht eingefügt: {error}",
+      "unsupported": "Nur PNG-, JPEG-, WebP- und GIF-Bilder können eingefügt werden.",
+      "tooLarge": "Das Bild ist größer als 10 MB."
+    },
     "errors": {
       "create": "Terminal konnte nicht gestartet werden: {error}",
       "kill": "Terminal konnte nicht geschlossen werden: {error}",

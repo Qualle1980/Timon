@@ -7,6 +7,7 @@
  *   POST   /api/terminal/web/sessions           { cwd?, scope?, cols?, rows? }
  *                                               or { assistant: true, cols?, rows? } (assistant.ts)
  *   DELETE /api/terminal/web/sessions/:id
+ *   POST   /api/terminal/web/assistant/images   a picture for the assistant (images.ts)
  *   POST   /api/terminal/web/proposals          an agent proposes a command (proposals.ts)
  *   GET    /api/terminal/web/sessions/:id/ws    WebSocket upgrade
  *
@@ -32,6 +33,7 @@ import type { UpgradeRoute } from '../../kernel/http-service.js';
 import { TerminalLimitError, type ServerMessage, type TerminalSessionInfo } from '../../terminal-host/sessions.js';
 import { loadNodePty } from '../../terminal-host/pty.js';
 import { defaultCwd, resolveShell, shellEnv } from './shell.js';
+import { registerAssistantImageRoute } from './images.js';
 import { registerProposalRoute } from './proposals.js';
 import type { AttachHandle, SessionStore } from './store.js';
 import { apiError } from '../../api-error.js';
@@ -123,6 +125,7 @@ function sendStartError(res: Response, err: unknown): void {
 
 export function registerRoutes(app: Router, sessions: SessionStore): void {
   registerProposalRoute(app);
+  registerAssistantImageRoute(app);
   const openAssistant = assistantStarter(sessions);
   app.get('/api/terminal/web', async (req, res) => {
     if (!req.auth) { res.status(401).json({ error: 'unauthorized' }); return; }

@@ -68,6 +68,26 @@ test('a reattached client gets the scrollback, then the live stream', () => {
   sessions.disposeAll();
 });
 
+test('a replay cut at its start still says that pastes are bracketed', () => {
+  const { spawn, ptys } = fakeSpawner();
+  const sessions = new TerminalSessions({ spawn, idleMs: () => 60_000, scrollbackChars: 10 });
+  const info = sessions.create('alice', base);
+  const replay = () => {
+    const viewer = recorder();
+    sessions.attach('alice', info.id, viewer.client)!.detach();
+    return viewer.messages[0];
+  };
+  // Cut between two outputs, as a pty may.
+  ptys[0]!.emit('\u001b[?20');
+  ptys[0]!.emit('04h');
+  ptys[0]!.emit('0123456789');
+  assert.deepEqual(replay(), { type: 'output', data: '\u001b[?2004h0123456789' });
+  ptys[0]!.emit('\u001b[?2004l');
+  ptys[0]!.emit('abcdefghij');
+  assert.deepEqual(replay(), { type: 'output', data: 'abcdefghij' });
+  sessions.disposeAll();
+});
+
 test('the scrollback is bounded', () => {
   const { spawn, ptys } = fakeSpawner();
   const sessions = new TerminalSessions({ spawn, idleMs: () => 60_000, scrollbackChars: 10 });

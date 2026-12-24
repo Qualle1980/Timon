@@ -31,6 +31,15 @@
       "copyFailed": "Impossibile copiare: il browser ha negato l’accesso agli appunti.",
       "pasteFailed": "Impossibile leggere gli appunti: consenti l’accesso, oppure incolla con Ctrl+Shift+V (Cmd+V su Mac)."
     },
+    "input": {
+      "dropped": "Non connesso: ciò che hai digitato o incollato non è stato inviato. Ripeti quando il terminale torna."
+    },
+    "image": {
+      "uploading": "Caricamento dell’immagine…",
+      "failed": "L’immagine non è stata aggiunta: {error}",
+      "unsupported": "Si possono aggiungere solo immagini PNG, JPEG, WebP e GIF.",
+      "tooLarge": "L’immagine supera i 10 MB."
+    },
     "errors": {
       "create": "Impossibile avviare un terminale: {error}",
       "kill": "Impossibile chiudere il terminale: {error}",

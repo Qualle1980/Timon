@@ -31,6 +31,15 @@
       "copyFailed": "Nie udało się skopiować: przeglądarka odmówiła dostępu do schowka.",
       "pasteFailed": "Nie udało się odczytać schowka: zezwól na dostęp do niego lub wklej przez Ctrl+Shift+V (Cmd+V na Macu)."
     },
+    "input": {
+      "dropped": "Brak połączenia: wpisany lub wklejony tekst nie został wysłany. Powtórz to, gdy terminal wróci."
+    },
+    "image": {
+      "uploading": "Przesyłanie obrazu…",
+      "failed": "Obraz nie został dodany: {error}",
+      "unsupported": "Można dodawać tylko obrazy PNG, JPEG, WebP i GIF.",
+      "tooLarge": "Obraz jest większy niż 10 MB."
+    },
     "errors": {
       "create": "Nie udało się uruchomić terminala: {error}",
       "kill": "Nie udało się zamknąć terminala: {error}",

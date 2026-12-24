@@ -91,7 +91,9 @@ Select text with the mouse, then:
 | **Linux** | Ctrl+Shift+C | Ctrl+Shift+V |
 | **Windows** | Ctrl+Shift+C, or Ctrl+C while text is selected | Ctrl+Shift+V |
 
-Ctrl+C with nothing selected still interrupts the running command, and Ctrl+V still reaches the shell as it does in any terminal. A right-click on a selection offers **Copy**, and **Paste** when Timon may read your clipboard.
+Ctrl+C with nothing selected still interrupts the running command, and Ctrl+V still reaches the shell as it does in any terminal (in [the assistant's terminal](#a-button-for-your-assistant), on Windows and Linux, it pastes). A right-click on a selection offers **Copy**, and **Paste** when Timon may read your clipboard.
+
+A long text is sent whole. While the terminal is disconnected, what you type or paste is not kept for later, since the screen may ask something else by then: Timon tells you it was not sent.
 
 When you open Timon by its address on your network over `http://` (not `https://`, nor on the computer itself), the browser keeps scripts away from the clipboard: copying still works, and you paste with the keyboard shortcut or the browser's own right-click menu.
 
@@ -116,7 +118,9 @@ A button then appears in the top bar, on a computer and on a phone, labelled wit
 
 With **Open the assistant with Timon** on (the default), it also opens by itself once when the Timon window is opened, on a wide screen, without taking the keyboard away from the message box. Closed by hand, it stays closed until the window is opened again.
 
-In this terminal, **Shift+Enter** starts a new line in your message, as in the chat; Enter sends it. It reaches the program as Alt+Enter, which chat programs such as Claude Code read as a line break.
+In this terminal, **Shift+Enter** starts a new line in your message, as in the chat; Enter sends it. It reaches the program as Alt+Enter, which chat programs such as Claude Code read as a line break. The cursor does not blink here.
+
+**Pictures**: paste a screenshot (Ctrl+V, or Cmd+V on a Mac), drop an image file on the terminal, or use **Paste** in its right-click menu. Timon saves the picture on the machine where its daemon runs and types the file's path at the prompt, without Enter; a program such as Claude Code reads it as a picture. PNG, JPEG, WebP and GIF up to 10 MB are accepted. If the clipboard holds text as well, the text is pasted. The files are kept in `assistant-images` in Timon's data folder, and those older than 14 days are removed when you add a new one.
 
 ### When your assistant has something to say
 

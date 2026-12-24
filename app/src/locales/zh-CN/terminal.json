@@ -31,6 +31,15 @@
       "copyFailed": "无法复制：浏览器拒绝访问剪贴板。",
       "pasteFailed": "无法读取剪贴板：请允许访问剪贴板，或按 Ctrl+Shift+V（Mac 上为 Cmd+V）粘贴。"
     },
+    "input": {
+      "dropped": "未连接：您输入或粘贴的内容未发送。终端恢复后请重试。"
+    },
+    "image": {
+      "uploading": "正在上传图片…",
+      "failed": "图片未添加：{error}",
+      "unsupported": "只能添加 PNG、JPEG、WebP 和 GIF 图片。",
+      "tooLarge": "图片超过 10 MB。"
+    },
     "errors": {
       "create": "无法启动终端：{error}",
       "kill": "无法关闭终端：{error}",

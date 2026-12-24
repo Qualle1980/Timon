@@ -31,6 +31,15 @@
       "copyFailed": "Impossible de copier : le navigateur a refusé l'accès au presse-papiers.",
       "pasteFailed": "Impossible de lire le presse-papiers : autorisez-en l'accès, ou collez avec Ctrl+Maj+V (Cmd+V sur Mac)."
     },
+    "input": {
+      "dropped": "Non connecté : votre saisie n’a pas été envoyée. Recommencez quand le terminal est revenu."
+    },
+    "image": {
+      "uploading": "Envoi de l’image…",
+      "failed": "L’image n’a pas été ajoutée : {error}",
+      "unsupported": "Seules les images PNG, JPEG, WebP et GIF peuvent être ajoutées.",
+      "tooLarge": "L’image dépasse 10 Mo."
+    },
     "errors": {
       "create": "Impossible de démarrer un terminal : {error}",
       "kill": "Impossible de fermer le terminal : {error}",
