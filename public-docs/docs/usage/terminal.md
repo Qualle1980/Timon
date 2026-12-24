@@ -116,6 +116,8 @@ A button then appears in the top bar, on a computer and on a phone, labelled wit
 
 With **Open the assistant with Timon** on (the default), it also opens by itself once when the Timon window is opened, on a wide screen, without taking the keyboard away from the message box. Closed by hand, it stays closed until the window is opened again.
 
+In this terminal, **Shift+Enter** starts a new line in your message, as in the chat; Enter sends it. It reaches the program as Alt+Enter, which chat programs such as Claude Code read as a line break.
+
 ### When your assistant has something to say
 
 The button blinks in the warning colour when your program leaves a note for you. On a computer the text shows beside the button (the whole of it when you hover over it), on a phone a dot. It blinks until you click it, which opens the assistant; it never opens a window or takes the keyboard by itself. With reduced motion turned on, it keeps the colour and the dot without pulsing.
