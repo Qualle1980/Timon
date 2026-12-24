@@ -10,6 +10,15 @@ import { t as i18n } from './i18n';
 /** Payload of the `turn_interrupted` event (orchestrator/src/agent.ts). */
 export type TurnInterruptedPayload = { resumable?: boolean; turn_active?: boolean; reason?: unknown };
 
+/**
+ * Cards still open when a daemon restart cut the turn. The daemon keeps open cards in memory only,
+ * so nothing can answer them any more and no event will ever close them: they expire here.
+ */
+export function expireCardsCutByRestart<M extends { perm?: { state: string } }>(messages: M[], p: TurnInterruptedPayload): M[] {
+  if (p.reason !== 'daemon_restarted' || !messages.some((m) => m.perm?.state === 'pending')) return messages;
+  return messages.map((m) => (m.perm?.state === 'pending' ? ({ ...m, perm: { ...m.perm, state: 'expired' } } as M) : m));
+}
+
 export function turnInterruptedNotice(p: TurnInterruptedPayload): string {
   // The user redirected the turn (TODO #488): it goes on with their words.
   if (p.reason === 'steered') return i18n('chatPage.turnSteered');
