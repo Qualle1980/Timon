@@ -13,6 +13,7 @@ import { pausedProjects } from './evening-todos.js';
 import { execFileHost } from './host/index.js';
 import { mainAgentName } from './main-agent.js';
 import { nightConversation, type NightConversation } from './night-shift-conversation.js';
+import { nightBrowses } from './night-shift-guard.js';
 import { buildNightPrompt, nightReminder } from './night-shift-prompt.js';
 import { readNightResult, RESULT_FILE, type VideoFacts } from './night-shift-result.js';
 import {
@@ -221,6 +222,7 @@ export async function runNightShift(hooks: NightHooks, deps: NightDeps = default
         language: LANGUAGES[briefingReader()?.locale.slice(0, 2) ?? ''] ?? 'English',
         shown: titles.shown, rejected: titles.rejected, paused: [...paused],
         channelBook: deps.channelBook(),
+        browser: nightBrowses(mode),
         continues: continues ? { nextStep: continues.nextStep || continues.reason } : null,
       }),
     });

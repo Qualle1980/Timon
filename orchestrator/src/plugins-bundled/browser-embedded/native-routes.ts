@@ -14,6 +14,7 @@ import { browserControls, registerActiveBrowserControls, type BrowserActor } fro
 import { fillBrowserCredential, fillRequestedCredential, isRequestedCredentialId, listBrowserCredentials, listRequestedCredentials,
   saveBrowserCredentialFromPage } from '../../browser-credentials.js';
 import { registerBrowserCredentialRoutes } from './credential-routes.js';
+import { nightBrowserRefusalOf } from '../../night-shift-guard.js';
 import { conversionBrowserCommand, conversionBrowserRefusal, conversionMissionOf } from '../../users/conversion-mission.js';
 import { noteCollectedBrowserRecording, saveBrowserRecording, stopBrowserRecording, type BrowserRecordingMetadata, type BrowserRecordingOrigin } from '../../browser-recordings.js';
 import { annotationStateOf, picksOf, saveBrowserAnnotations, type BrowserAnnotationOrigin } from '../../browser-annotations.js';
@@ -318,7 +319,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
   app.post('/api/native-browser/mission/command', handle(async (req) => {
     const profile = missionProfile(req);
     const conversion = conversionMissionOf(req);
-    const refusal = conversion ? conversionBrowserRefusal(conversion, req.body) : null;
+    const refusal = conversion ? conversionBrowserRefusal(conversion, req.body) : nightBrowserRefusalOf(req.auth?.missionId, req.body);
     if (refusal) throw new NativeBrowserError(refusal, 403);
     if (conversion) req.body = conversionBrowserCommand(req.body);
     return { result: await runCommand(req, profile) };

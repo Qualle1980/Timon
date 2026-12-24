@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { loadGlobalInstructions } from './global-instructions.js';
 import { configuredVaultMcpServer, configuredVaultRoot } from './vault-root.js';
 import { externalConnectorsToCut, missionMcpConfinement } from './mcp-least-privilege.js';
-import { nightDeniedTools } from './night-shift-guard.js';
+import { nightBrowses, nightDeniedTools } from './night-shift-guard.js';
 import { nightModeOfMission } from './night-shift-store.js';
 import { taskOfMission } from './mission-task.js';
 import { join, sep } from 'node:path';
@@ -3575,7 +3575,7 @@ async function spawnTurn(args: {
     // A backend that cannot use Timon's MCP servers is not handed them.
     ...(backendCapabilities(backend.name).timonMcp ? {} : { timonMcp: false }),
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
-    ...(mcpConfinement.projectBrowser ? {} : { noBrowser: true }),
+    ...(mcpConfinement.projectBrowser || (nightMode && nightBrowses(nightMode)) ? {} : { noBrowser: true }),
     // P16d-11: as a worker account the CLI is signed in to the operator's account, whose connectors (a remote
     // desktop tool among them) act as the operator, outside the fence. Timon's own servers still go with `--mcp-config`.
     ...(generalOnlyTimon || nightMode || slotLaunchCutsAccountConnectors(backend.name) ? { onlyMissionMcp: true } : {}),

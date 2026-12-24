@@ -17,11 +17,13 @@ export type NightPromptInput = {
   rejected: ReadonlyArray<string>;
   paused: ReadonlyArray<string>;
   channelBook: string;
+  /** The built-in browser is there tonight, to look only. */
+  browser: boolean;
   /** Set when tonight finishes an earlier video. */
   continues: { nextStep: string } | null;
 };
 
-const FORMAT = `Format of every video: 15 to 30 seconds, upright 9:16, drawn. A controversial sentence in seconds 0 to 2, a scene with two opinions, a closing question to the viewer. Retell the content of another video in drawings; take no excerpt, music, voice, face or character from it, do not draw real people recognisably, and do not twist what was said. Name the source.
+const FORMAT = `Format of every video: 15 to 30 seconds, upright 9:16, drawn unless the channel rules below name another look. A controversial sentence in seconds 0 to 2, a scene with two opinions, a closing question to the viewer. Retell the content of another video in pictures of your own; take no excerpt, music, voice, face or character from it, do not draw real people recognisably, and do not twist what was said. Name the source.
 Put a package next to the video (a text file): a title that contains the question, the search term (spoken and shown on screen), a description, 3 to 5 fitting hashtags, a cover picture and a time to post. Nothing is posted.`;
 
 const TASKS: Record<NightKind, string> = {
@@ -50,6 +52,9 @@ You have ${input.minutes} minutes, until ${input.until}. Then you are stopped to
 - Publish nothing. Upload, push, merge, send, buy and order nothing. No cost beyond what is already paid for. No Kaggle start.
 - Do not create tasks and start no other agents; helpers of your own session are fine.
 - Never call something finished that is not.
+- ${input.browser
+    ? 'The built-in browser only looks tonight, for you and your helpers: open, read, scroll, take screenshots. No click, no typing, no script (evaluate_script is refused). Watch a video by taking screenshots one after the other while it plays, before you write your own. If a page wants a sign-in, leave it.'
+    : 'There is no browser tonight: say in the summary what you could only read about.'}
 - Paused projects stay untouched: ${input.paused.length ? input.paused.map((p) => neutralizeFences(p)).join(', ') : 'none'}.`;
   const lists = [
     input.shown.length ? `Already shown lately, do not repeat:\n${fenced('shown-titles', input.shown)}` : '',

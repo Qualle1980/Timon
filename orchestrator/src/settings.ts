@@ -841,6 +841,10 @@ export const SETTINGS: SettingDef[] = [
     label: 'Night shift narrator voice',
     description: "on: the night conversation may use the narrator voice (your Gemini key, which may cost money). Default off." },
 
+  { key: 'TIMON_NIGHT_SHIFT_BROWSER', type: 'string', default: 'off', group: 'Misc', hidden: true,
+    label: 'Night shift browser',
+    description: "on: the night conversation may open, read and scroll pages in the built-in browser, also those you are signed in to there. It cannot click, type or run scripts. Default off." },
+
   // ── Infra ─────────────────────────────────────────────────────────────
   // These keys were read as `process.env.*` directly, outside the registry:
   // invisible from the UI and impossible to take along in an export. They
