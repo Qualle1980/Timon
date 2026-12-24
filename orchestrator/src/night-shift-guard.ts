@@ -6,13 +6,16 @@
  *    the conversation and for every helper it starts, which carry the same token. It is also why the
  *    night needs no opening in the evening's start lock: nothing it could start gets through.
  *  - its CLI is launched without foreign MCP servers, account connectors and the project browser
- *    (`agent.ts`), and with the tools and commands below denied.
+ *    (`agent.ts`), and with the tools and commands below denied. `TIMON_NIGHT_SHIFT_BROWSER` gives it
+ *    the browser back to look only: the daemon refuses every command that acts in a page
+ *    (`nightBrowserRefusal`), whichever way it is sent.
  *
  * The command rules match the text of a command. They stop the usual spellings, not a determined
  * rewording; the task text says the same limits again.
  */
 import type { Request, Response } from 'express';
 import { apiError } from './api-error.js';
+import { BROWSER_SNAPSHOT_SCRIPT } from './browser-snapshot-script.js';
 import { auditRequest } from './users/audit-actor.js';
 import { nightModeOfMission, type NightMode } from './night-shift-store.js';
 import { settingStr } from './settings.js';
@@ -40,9 +43,47 @@ export function nightDeniedTools(mode: NightMode): string[] {
   return mode === 'report' ? [...commands, ...REPORT_DENIED_TOOLS] : commands;
 }
 
+const BROWSER_COMMAND_PATH = '/api/native-browser/mission/command';
+
+/** Whether a night in `mode` gets the built-in browser, to look only. Its profile may be signed in: off by default. */
+export function nightBrowses(mode: NightMode): boolean {
+  return mode === 'on' && settingStr('TIMON_NIGHT_SHIFT_BROWSER').trim().toLowerCase() === 'on';
+}
+
+/** What opening, reading and leaving pages sends (`bin/browser-mcp.mjs`); `evaluate` and `input` are bounded below. */
+const LOOKING_ACTIONS: ReadonlySet<string> = new Set([
+  'start', 'status', 'navigate', 'back', 'forward', 'reload', 'newTab', 'activateTab', 'closeTab', 'screenshot',
+]);
+
+/**
+ * Why a browser command of the night conversation is refused, or null. It opens, reads, scrolls and
+ * photographs pages: no click, typing, saved login, dialog, file or script, except the snapshot's.
+ */
+export function nightBrowserRefusal(body: unknown): string | null {
+  const command = (body && typeof body === 'object' ? body : {}) as { action?: unknown; expression?: unknown; url?: unknown; event?: unknown };
+  const action = typeof command.action === 'string' ? command.action : '';
+  if (action === 'evaluate' && command.expression === BROWSER_SNAPSHOT_SCRIPT) return null;
+  if (action === 'input' && (command.event as { type?: unknown } | null | undefined)?.type === 'wheel') return null;
+  if (!LOOKING_ACTIONS.has(action)) {
+    return 'the night conversation only looks at pages (new_page, navigate_page, take_snapshot, take_screenshot, '
+      + 'scroll_page, list_pages, select_page, close_page)';
+  }
+  if (command.url !== undefined && command.url !== 'about:blank' && !(typeof command.url === 'string' && /^https?:\/\//i.test(command.url))) {
+    return 'the night conversation opens http and https addresses only';
+  }
+  return null;
+}
+
+/** `nightBrowserRefusal` when `missionId` is a night conversation, null for any other. */
+export function nightBrowserRefusalOf(missionId: string | null | undefined, body: unknown): string | null {
+  return missionId && nightModeOfMission(missionId) ? nightBrowserRefusal(body) : null;
+}
+
 /** Whether the night conversation's token may send `method path`. */
 export function nightRouteAllowed(mode: NightMode, method: string, path: string): boolean {
   if (READ_METHODS.has(method)) return true;
+  // The route bounds the command itself (`nightBrowserRefusal`).
+  if (method === 'POST' && path === BROWSER_COMMAND_PATH) return nightBrowses(mode);
   // The narrator's voice uses the person's Gemini key, which may cost: only when its setting says so.
   return mode === 'on' && method === 'POST' && path === '/api/gemini-live/speech-files'
     && settingStr('TIMON_NIGHT_SHIFT_SPEECH').trim().toLowerCase() === 'on';

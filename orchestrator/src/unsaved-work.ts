@@ -9,6 +9,7 @@
  */
 import { dbApi } from './db.js';
 import { gitUnsaved, type GitUnsaved } from './git.js';
+import { projectRepositories } from './project-repositories.js';
 import { listProjects } from './projects.js';
 import {
   UNSAVED_LIST_MAX,
@@ -53,7 +54,7 @@ function registeredProjects(): ReadonlyArray<{ slug: string; cwd: string }> {
 }
 
 export async function readUnsavedWork(hooks: UnsavedHooks): Promise<UnsavedOutcome> {
-  const list = (hooks.projects ?? registeredProjects)();
+  const list = projectRepositories((hooks.projects ?? registeredProjects)());
   const read = hooks.read ?? gitUnsaved;
   let checked = 0;
   let clean = 0;

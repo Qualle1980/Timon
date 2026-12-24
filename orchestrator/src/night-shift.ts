@@ -13,6 +13,7 @@ import { pausedProjects } from './evening-todos.js';
 import { execFileHost } from './host/index.js';
 import { mainAgentName } from './main-agent.js';
 import { nightConversation, type NightConversation } from './night-shift-conversation.js';
+import { nightBrowses } from './night-shift-guard.js';
 import { buildNightPrompt, nightReminder } from './night-shift-prompt.js';
 import { readNightResult, RESULT_FILE, type VideoFacts } from './night-shift-result.js';
 import {
@@ -20,6 +21,7 @@ import {
   type NightMode, type NightPatch, type NightRun,
 } from './night-shift-store.js';
 import { TIMON_HOME } from './paths.js';
+import { projectRepositories } from './project-repositories.js';
 import { listProjects } from './projects.js';
 import { settingStr } from './settings.js';
 
@@ -181,7 +183,7 @@ export async function runNightShift(hooks: NightHooks, deps: NightDeps = default
   const before = new Map<string, { cwd: string; lines: Record<string, string> }>();
   let unreadable = 0;
   // Paused ones too: they are the ones that must stay untouched.
-  for (const { slug, cwd } of deps.projects()) {
+  for (const { slug, cwd } of projectRepositories(deps.projects())) {
     try { before.set(slug, { cwd, lines: await deps.mainLines(cwd) }); } catch { unreadable += 1; }
   }
   if (hooks.stopped()) return step('skipped', 'cancelled');
@@ -221,6 +223,7 @@ export async function runNightShift(hooks: NightHooks, deps: NightDeps = default
         language: LANGUAGES[briefingReader()?.locale.slice(0, 2) ?? ''] ?? 'English',
         shown: titles.shown, rejected: titles.rejected, paused: [...paused],
         channelBook: deps.channelBook(),
+        browser: nightBrowses(mode),
         continues: continues ? { nextStep: continues.nextStep || continues.reason } : null,
       }),
     });

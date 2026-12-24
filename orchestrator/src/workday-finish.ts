@@ -15,6 +15,7 @@ import { sameDiskProbe } from './host/same-disk.js';
 import { TIMON_HOME } from './paths.js';
 import { snapshotProject } from './project-snapshot.js';
 import { settingStr } from './settings.js';
+import { projectRepositories } from './project-repositories.js';
 import { listProjects } from './projects.js';
 import { logFinish, type FinishKind, type NotSecuredWhy } from './workday-finish-log.js';
 
@@ -156,12 +157,14 @@ async function secureWork(now: number, hooks: FinishHooks): Promise<Secured> {
   const sameDrive = hooks.sameDrive ?? sameDiskProbe();
   const paused = pausedProjects();
   const seen = new Set<string>();
+  const projectOf = new Map<string, string>();
   const notSecured = (slug: string, why: NotSecuredWhy, reason: string, omitted: { leftOut?: number; ignored?: number } = {}): void =>
-    logFinish({ at: now, kind: 'not_secured', subject: slug, label: slug, project: slug, reason, before: { why, ...omitted } });
+    logFinish({ at: now, kind: 'not_secured', subject: slug, label: slug, project: projectOf.get(slug) ?? slug, reason, before: { why, ...omitted } });
   const unseen = (slug: string, why: NotSecuredWhy, reason: string): void => { out.unseen += 1; notSecured(slug, why, reason); };
-  for (const { slug, cwd } of (hooks.projects ?? registeredProjects)()) {
+  for (const { slug, project, cwd } of projectRepositories((hooks.projects ?? registeredProjects)())) {
+    projectOf.set(slug, project);
     if (hooks.stopped()) { out.stoppedEarly = true; break; }
-    if (paused.has(slug)) { unseen(slug, 'paused', 'paused, not opened'); continue; }
+    if (paused.has(project)) { unseen(slug, 'paused', 'paused, not opened'); continue; }
     if (seen.has(cwd)) continue;
     seen.add(cwd);
     const work = await gitUnsaved(cwd).catch(() => null);
@@ -177,7 +180,7 @@ async function secureWork(now: number, hooks: FinishHooks): Promise<Secured> {
     out.leftOut += r.leftOutCount;
     if (r.state === 'secured') {
       out.secured += 1;
-      logFinish({ at: now, kind: 'secured', subject: r.file, label: slug, project: slug, reason: `copy checked${named}`,
+      logFinish({ at: now, kind: 'secured', subject: r.file, label: slug, project, reason: `copy checked${named}`,
         before: { unchanged: r.unchanged, ...omitted } });
     } else if (r.state === 'same_drive') {
       out.sameDrive += 1;

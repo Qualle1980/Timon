@@ -37,7 +37,8 @@ const { nightConversation } = await import('./night-shift-conversation.js');
 const { dbApi } = await import('./db.js');
 const { invalidateSettingsCache } = await import('./settings.js');
 const store = await import('./night-shift-store.js');
-const { rejectNightRoute, nightRouteAllowed } = await import('./night-shift-guard.js');
+const { rejectNightRoute, nightRouteAllowed, nightBrowserRefusalOf } = await import('./night-shift-guard.js');
+const { BROWSER_SNAPSHOT_SCRIPT } = await import('./browser-snapshot-script.js');
 await mountOfficialProviders();
 
 for (const backend of ['claude', 'codex']) {
@@ -238,4 +239,41 @@ test('the narrator voice is opened by its setting only, and never in a report ni
   assert.equal(nightRouteAllowed('report', 'POST', '/api/gemini-live/speech-files'), false);
   delete process.env.TIMON_NIGHT_SHIFT_SPEECH;
   invalidateSettingsCache();
+});
+
+test('the browser comes back by its setting only, never in a report night', async () => {
+  const path = '/api/native-browser/mission/command';
+  const hasBrowser = (args: string[]): boolean => args.some((arg) => arg.includes('timon-browser'));
+  assert.equal(nightRouteAllowed('on', 'POST', path), false);
+  assert.equal(hasBrowser((await launch('claude.night', 'on')).args), false);
+  process.env.TIMON_NIGHT_SHIFT_BROWSER = 'on';
+  invalidateSettingsCache();
+  try {
+    assert.equal(nightRouteAllowed('on', 'POST', path), true);
+    assert.equal(nightRouteAllowed('report', 'POST', path), false);
+    assert.equal(nightRouteAllowed('on', 'POST', '/api/native-browser/profile/command'), false);
+    assert.equal(hasBrowser((await launch('claude.night', 'on')).args), true);
+    assert.equal(hasBrowser((await launch('claude.night', 'report')).args), false);
+  } finally {
+    delete process.env.TIMON_NIGHT_SHIFT_BROWSER;
+    invalidateSettingsCache();
+  }
+});
+
+test('at night the browser looks: nothing that acts in a page gets through', () => {
+  const missionId = randomUUID();
+  nightRow(missionId, 'on');
+  for (const body of [
+    { action: 'start' }, { action: 'status' }, { action: 'navigate', url: 'https://www.youtube.com/watch?v=x' }, { action: 'newTab', url: 'about:blank' },
+    { action: 'screenshot' }, { action: 'evaluate', expression: BROWSER_SNAPSHOT_SCRIPT }, { action: 'input', event: { type: 'wheel', deltaY: 400 } },
+  ]) assert.equal(nightBrowserRefusalOf(missionId, body), null, JSON.stringify(body));
+  const acting = [
+    { action: 'input', event: { type: 'click', x: 1, y: 1 } }, { action: 'input', event: { type: 'text', text: 'x' } }, { action: 'input', event: { type: 'key', key: 'Enter' } },
+    { action: 'input' }, { action: 'evaluate', expression: 'document.forms[0].submit()' }, { action: 'evaluate' }, { action: 'fillCredential', credentialId: 'x' },
+    { action: 'listCredentials' }, { action: 'fileUploadBegin' }, { action: 'downloadRead' }, { action: 'dialogRespond', accept: true }, { action: 'networkGet', reqid: 1 },
+    { action: 'navigate', url: 'javascript:alert(1)' }, { action: 'navigate', url: 'file:///c:/x' }, { action: 'newTab', url: 5 }, {}, null,
+  ];
+  for (const body of acting) assert.match(nightBrowserRefusalOf(missionId, body) ?? '', /night conversation/, JSON.stringify(body));
+  assert.equal(nightBrowserRefusalOf(randomUUID(), acting[0]), null, 'another mission is not touched');
+  assert.equal(nightBrowserRefusalOf(null, acting[0]), null, 'the person is not touched');
 });
