@@ -14,6 +14,10 @@ export type BackendFailedPayload = {
   missionId?: unknown;
   sessionId?: unknown;
   stderr?: unknown;
+  /** `memory_limit`: the Windows job of the session ended it (orchestrator/src/memory-limit-resume.ts). */
+  cause?: unknown;
+  /** With `memory_limit`: the conversation goes on by itself. */
+  resuming?: unknown;
 };
 
 const DETAIL_CHARS = 400;
@@ -27,6 +31,11 @@ function idsLine(payload: BackendFailedPayload): string {
 }
 
 export function backendFailureNotice(payload: BackendFailedPayload): string {
+  // Not the provider's doing: no exit code, no sign-in to check, no ids to look up.
+  if (payload.cause === 'memory_limit') {
+    const next = payload.resuming === true ? t('chatPage.backendMemoryLimitResuming') : t('chatPage.backendMemoryLimitStopped');
+    return `${t('chatPage.backendMemoryLimit')} ${next}`;
+  }
   const backend = typeof payload.backend === 'string' && payload.backend.trim() ? payload.backend : '?';
   const code = typeof payload.exitCode === 'number' ? String(payload.exitCode) : '?';
   const head = t('chatPage.backendFailed', { backend, code });

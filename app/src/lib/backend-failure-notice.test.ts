@@ -44,3 +44,13 @@ test('the notice gives the mission id, and the session id once the backend annou
     setLocale('en');
   }
 });
+
+test('a session ended at its memory limit is told so, and whether it goes on by itself', () => {
+  setLocale('en');
+  const payload = { backend: 'claude', exitCode: 75, stderr: 'timon-winfence: outer-job=yes', missionId: 'm-1', cause: 'memory_limit' };
+  const resuming = backendFailureNotice({ ...payload, resuming: true });
+  assert.match(resuming, /memory/);
+  assert.match(resuming, /goes on by itself/);
+  assert.doesNotMatch(resuming, /signed in|winfence|m-1|chatPage\./);
+  assert.match(backendFailureNotice({ ...payload, resuming: false }), /Write a message/);
+});

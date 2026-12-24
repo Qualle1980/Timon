@@ -172,6 +172,7 @@ import type { WindowsAccountFence } from './host/windows-fence.js';
 import { derivePlaceBoard, generalReleaseDue, generalWorkdayWaitNeeded, type PlaceBoard, type PlaceLive } from './places.js';
 import { generalOwnWork } from './general-own-work.js';
 import { isGeneralConversation, isMainConversationOnly } from './general-conversation.js';
+import { MEMORY_LIMIT_CAUSE, MEMORY_RESUME_DELAY_MS, MEMORY_RESUME_PROMPT, endedAtMemoryLimit, mayResumeAfterMemoryEnd } from './memory-limit-resume.js';
 import { GeneralBusyElsewhereError } from './general-busy-error.js';
 import { noteInterruptedDelivery } from './project-home.js';
 import { GENERAL_DETAILS_SKILL_ID, VAULT_NOTE_SECTIONS, chatShowMediaBullet, commandsBullet, timonBrowserBullet, uiRenderBullet } from './preamble-details.js';
@@ -3825,9 +3826,10 @@ async function spawnTurn(args: {
     if (failed && agent.followUpOwed && !agent.terminationIntent) dbApi.setMissionClosureIgnored(missionId, false);
     // The turn ended without the backend ever answering, and nobody asked it to stop: the user
     // would otherwise see "thinking", then nothing (TIM-0049). Say that, and show what it wrote.
+    let resumeAfterMemoryEnd = false;
     if (agent.turnActive && !agent.interruptedBy && !agent.terminationIntent
         && !agent.sessionNotFound && !agent.rateLimited && !agent.authFailed) {
-      logBackendFailed(missionId, backend.name, exitCode, agent.stderrTail ?? '');
+      resumeAfterMemoryEnd = logBackendFailed(missionId, backend.name, exitCode, agent.stderrTail ?? '');
     }
     // Process dead mid-turn WITHOUT ever emitting a `result`: same bounce as
     // the sterile result the breaker counts, one step earlier. A CLI whose
@@ -3835,9 +3837,10 @@ async function spawnTurn(args: {
     // without this, the breaker would only cover the backends polite enough to
     // report their own failure. Deliberate kills (reaper, chat STOP, config
     // reload) and the resume retry are excluded: those are OUR gestures, not
-    // the provider bouncing.
+    // the provider bouncing. So is the memory limit of our own Windows job.
     if (failed && agent.turnActive && !agent.interruptedBy
-        && !agent.terminationIntent && !agent.sessionNotFound) {
+        && !agent.terminationIntent && !agent.sessionNotFound
+        && !endedAtMemoryLimit(exitCode, agent.stderrTail ?? '')) {
       // A path the fence refused, named in what the CLI wrote: the thread says so, and the breaker's line too.
       const fenced = noteFenceRefusalIn(agent, agent.stderrTail ?? '');
       if (!fenced) noteFenceSuspicionIn(agent, agent.stderrTail ?? '');
@@ -4037,6 +4040,7 @@ async function spawnTurn(args: {
       if (scope === 'SESSION' && memoryDir) {
         try { rmSync(memoryDir, { recursive: true, force: true }); } catch {}
       }
+      if (resumeAfterMemoryEnd && status === 'failed') scheduleMemoryResume(missionId);
       // Ephemeral agent: purges the entire folder now that the mission
       // is over. The function checks that no other mission of this agent
       // is running (safety against double spawns) and that the
@@ -7092,19 +7096,48 @@ export function stderrExcerpt(raw: string): string {
  * Persisted trace of a backend that ended a turn without answering, rendered as
  * a notice in the thread (TIM-0049). Unlike `spawn_failed` the process did start:
  * the payload carries its exit code and the end of its stderr, the provider's
- * own explanation.
+ * own explanation. Returns whether the conversation goes on by itself: only the
+ * person's own conversation, ended at its memory limit, and not twice in a row.
+ * Delegated work keeps the dispatcher's own retries.
  */
-function logBackendFailed(missionId: string, backendName: string, exitCode: number | null, stderr: string): void {
+function logBackendFailed(missionId: string, backendName: string, exitCode: number | null, stderr: string): boolean {
   // The session id lets a tester find the provider's own logs; a backend that dies before its
   // first `result` (Copilot announces it only there) has none, so the mission id stands in.
   const sessionId = dbApi.getMission(missionId)?.session_id ?? null;
-  const body = { type: 'backend_failed', backend: backendName, exitCode, missionId, sessionId, stderr: stderrExcerpt(stderr) };
+  const memoryEnd = endedAtMemoryLimit(exitCode, stderr);
+  const resuming = memoryEnd && !!sessionId && isMainConversationOnly(missionId)
+    && mayResumeAfterMemoryEnd(dbApi.listEvents(missionId), Date.now());
+  const body = {
+    type: 'backend_failed', backend: backendName, exitCode, missionId, sessionId, stderr: stderrExcerpt(stderr),
+    ...(memoryEnd ? { cause: MEMORY_LIMIT_CAUSE, resuming } : {}),
+  };
   try {
     const row = dbApi.insertEvent(missionId, 'backend_failed', body);
     bus.publish({ kind: 'event', missionId, type: 'backend_failed', timestamp: row.timestamp, payload: body });
   } catch (insertErr) {
     console.warn(`[agent] could not record the backend failure: ${(insertErr as Error).message}`);
+    // Unrecorded, the next end could not tell it is the second: no resume.
+    return false;
   }
+  return resuming;
+}
+
+/** Reopens a conversation its memory limit ended, unless somebody did or it was stopped meanwhile. */
+function scheduleMemoryResume(missionId: string, delayMs = memoryResumeDelayMs): void {
+  const timer = setTimeout(() => {
+    const m = dbApi.getMission(missionId);
+    if (m?.status !== 'failed' || stoppedByPerson(missionId) || running.has(missionId)) return;
+    const origin: UserEventOrigin = { kind: 'system', from: 'orchestrator', mission_id: missionId };
+    void respawnWithResume(missionId, MEMORY_RESUME_PROMPT, undefined, origin)
+      .then((resumed) => { if (!resumed) abandonTurnRetry(missionId, 'the conversation could not be resumed after its memory limit'); })
+      .catch((err: unknown) => abandonTurnRetry(missionId, (err as Error).message));
+  }, delayMs);
+  timer.unref?.();
+}
+
+let memoryResumeDelayMs = MEMORY_RESUME_DELAY_MS;
+export function setMemoryResumeDelayForTest(ms: number): void {
+  memoryResumeDelayMs = ms;
 }
 
 /**
