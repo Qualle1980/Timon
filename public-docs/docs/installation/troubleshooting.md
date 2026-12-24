@@ -181,6 +181,12 @@ When a backend CLI ends a turn without answering, the chat shows a notice with i
 - **Another backend:** run its CLI by hand in a terminal to see the same message, or switch the agent to another backend to confirm the problem is the provider's.
 - **Reporting it:** give the mission id from the notice. The session id, when shown, is the one to look for in the provider's own logs. Remove tokens and personal paths first.
 
+### The conversation used too much memory (Windows)
+
+On Windows, each conversation runs inside a job with a memory limit (`host.isolation.windows.jobMemoryMb`, 6144 MB by default). It covers everything the conversation starts: commands, servers, browsers and helpers. When the limit is reached, Windows ends all of it at once, and the chat says so.
+
+Your conversation with the main agent then goes on by itself after a few seconds. If it reaches the limit again within 30 minutes, Timon waits for your message instead of trying again. Ask the agent to run heavy work one step at a time, or raise the limit if the machine has memory to spare.
+
 ## "Unable to find the main agent" (TIM-0079)
 
 The chat opens your main agent when no agent is named in the address. When it cannot, the screen says why:
