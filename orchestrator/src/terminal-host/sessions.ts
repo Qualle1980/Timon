@@ -79,9 +79,20 @@ type Session = {
   pty: Pty;
   chunks: string[];
   size: number;
+  /** Scrollback was cut: the modes set at its start are gone with it. */
+  trimmed: boolean;
+  /** Whether the program asked for bracketed pastes (DECSET 2004). */
+  bracketedPaste: boolean;
+  /** End of the last output, for a mode sequence cut between two. */
+  modeTail: string;
   clients: Set<TerminalClient>;
   idleTimer: NodeJS.Timeout | null;
 };
+
+// eslint-disable-next-line no-control-regex
+const PRIVATE_MODE = /\u001b\[\?([\d;]+)([hl])/g;
+const MODE_TAIL_CHARS = 32;
+const BRACKETED_PASTE_ON = '\u001b[?2004h';
 
 export const MIN_COLS = 2;
 export const MAX_COLS = 500;
@@ -134,6 +145,9 @@ export class TerminalSessions {
       pty,
       chunks: [],
       size: 0,
+      trimmed: false,
+      bracketedPaste: false,
+      modeTail: '',
       clients: new Set(),
       idleTimer: null,
     };
@@ -180,7 +194,11 @@ export class TerminalSessions {
     this.disarmIdle(s);
     s.clients.add(client);
     s.info.clients = s.clients.size;
-    if (s.size > 0) client.send({ type: 'output', data: s.chunks.join('') });
+    if (s.size > 0) {
+      // Without it a client would paste unbracketed: each line of a paste sent on its own.
+      const modes = s.trimmed && s.bracketedPaste ? BRACKETED_PASTE_ON : '';
+      client.send({ type: 'output', data: modes + s.chunks.join('') });
+    }
     if (s.info.exited) client.send({ type: 'exit', code: s.info.exitCode });
     let attached = true;
     return {
@@ -221,8 +239,14 @@ export class TerminalSessions {
 
   private onOutput(session: Session, data: string): void {
     session.info.lastActivityAt = this.now();
+    const seen = session.modeTail + data;
+    for (const [, modes, action] of seen.matchAll(PRIVATE_MODE)) {
+      if (modes!.split(';').includes('2004')) session.bracketedPaste = action === 'h';
+    }
+    session.modeTail = seen.slice(-MODE_TAIL_CHARS);
     session.chunks.push(data);
     session.size += data.length;
+    if (session.size > this.scrollbackChars) session.trimmed = true;
     while (session.size > this.scrollbackChars && session.chunks.length > 1) {
       session.size -= session.chunks.shift()!.length;
     }
