@@ -220,3 +220,34 @@ test('a half that fails does not cost the other', async () => {
   assert.match(second.detail, /1 old item\(s\).*list broke/);
   assert.equal(statusOf('a'), 'DONE');
 });
+
+test('repositories one folder below the project are copied and read, each under its own name', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-finish-below-'));
+  const shop = join(root, 'shop');
+  mkdirSync(shop);
+  committed(shop, 'Shop Backend');
+  cloned(shop, 'web');
+  mkdirSync(join(shop, 'notes'));
+  const film = join(root, 'film');
+  mkdirSync(film);
+  committed(film, 'cut');
+  project('shop');
+  project('film');
+  dbApi.insertProjectTodo({ project: 'film', text: 'The film (paused since today)' });
+  const projects = () => [{ slug: 'shop', cwd: shop }, { slug: 'film', cwd: film }];
+  await runEveningFinish({ stopped: () => false, projects, sameDrive: () => false });
+  const lines = finishSince(0).map((e) => [e.kind, e.label, e.project]);
+  assert.deepEqual(lines, [
+    ['secured', 'shop/Shop Backend', 'shop'], ['secured', 'shop/web-origin', 'shop'], ['not_secured', 'film/cut', 'film'],
+  ]);
+  assert.ok(readdirSync(projectBackupDir()).some((f) => f.startsWith('shop-Shop-Backend-') && f.endsWith('.bundle')));
+  const { readUnsavedWork } = await import('./unsaved-work.js');
+  const read = await readUnsavedWork({ stopped: () => false, projects: () => [{ slug: 'shop', cwd: shop }] });
+  assert.deepEqual([read.notGit, read.result.checked, read.result.clean], [0, 3, 1]);
+  // A folder inside a repository is read as that repository: what lies below it is not looked for.
+  mkdirSync(join(shop, 'web', 'lib'));
+  committed(join(shop, 'web', 'lib'), 'nested');
+  const { projectRepositories } = await import('./project-repositories.js');
+  const lib = join(shop, 'web', 'lib');
+  assert.deepEqual(projectRepositories([{ slug: 'lib', cwd: lib }]), [{ slug: 'lib', project: 'lib', cwd: lib }]);
+});

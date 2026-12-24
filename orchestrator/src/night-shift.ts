@@ -21,6 +21,7 @@ import {
   type NightMode, type NightPatch, type NightRun,
 } from './night-shift-store.js';
 import { TIMON_HOME } from './paths.js';
+import { projectRepositories } from './project-repositories.js';
 import { listProjects } from './projects.js';
 import { settingStr } from './settings.js';
 
@@ -182,7 +183,7 @@ export async function runNightShift(hooks: NightHooks, deps: NightDeps = default
   const before = new Map<string, { cwd: string; lines: Record<string, string> }>();
   let unreadable = 0;
   // Paused ones too: they are the ones that must stay untouched.
-  for (const { slug, cwd } of deps.projects()) {
+  for (const { slug, cwd } of projectRepositories(deps.projects())) {
     try { before.set(slug, { cwd, lines: await deps.mainLines(cwd) }); } catch { unreadable += 1; }
   }
   if (hooks.stopped()) return step('skipped', 'cancelled');
