@@ -14,10 +14,10 @@ export type BookRule = Pick<
 export const PLAYBOOK_MAX = 40;
 
 /** How many rule lines the general agent is shown at most. */
-export const GENERAL_MAX_RULES = 6;
+export const GENERAL_MAX_RULES = 12;
 
 /** Character bound for the whole general-agent block (joined with newlines). */
-export const GENERAL_MAX_CHARS = 1500;
+export const GENERAL_MAX_CHARS = 3000;
 
 /** Advice longer than this is refused as directive-shaped without further checks. */
 const DIRECTIVE_TEXT_MAX = 2000;
