@@ -53,7 +53,9 @@ import {
   Square,
   Wrench,
   X,
+  Sparkles,
 } from 'lucide-react';
+import { ASSISTANT_NAME, ASSISTANT_NOTE_MAX_CHARS, ASSISTANT_ORIGIN_KIND, offersAssistant } from '@/lib/assistant-chat';
 import type { LucideIcon } from 'lucide-react';
 import { invalidateGit } from '@/lib/git-store';
 import { LlmSwitchProgressBar, type LlmSwitchProgress } from '@/components/chat/llm-switch-progress';
@@ -478,11 +480,25 @@ const ORIGIN_KIND_KEYS: Record<string, string> = {
   fork: 'chatPage.originFork',
   system: 'chatPage.originSystem',
   observer: 'chatPage.originObserver',
+  assistant: 'chatPage.originAssistant',
 };
 
 function originLabel(kind: string): string {
   const key = ORIGIN_KIND_KEYS[kind];
   return key ? i18n(key) : kind;
+}
+
+/** A picture of a stored user turn, as its bubble shows it. */
+function userImageHtml(source: { media_type?: unknown; data?: unknown }): string {
+  // Whitelist the MIME type — anything else falls back to png.
+  const rawMt = String(source.media_type || 'image/png');
+  const mt = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml)$/.test(rawMt) ? rawMt : 'image/png';
+  // base64 alphabet doesn't include HTML-significant chars, so direct interpolation is safe.
+  const data = String(source.data).replace(/[^A-Za-z0-9+/=]/g, '');
+  const src = `data:${mt};base64,${data}`;
+  return `<a href="${src}" target="_blank" rel="noopener noreferrer">`
+    + `<img src="${src}" alt="user image" style="max-width:280px;max-height:280px;border-radius:8px;border:1px solid hsl(var(--border));margin:.2em 0;display:inline-block;" />`
+    + `</a>`;
 }
 
 /** Tolerant reader: an event written by an older daemon has no `origin`,
@@ -572,6 +588,10 @@ type Msg = {
   reply?: ReplyAttachment;
   /** What the human typed, as written: copied from their bubble. */
   typed?: string;
+  /** A `chat_note`: kept in the thread, received by no agent. It opens no turn. */
+  note?: boolean;
+  /** The human wrote it to the assistant beside Timon, not to the agent. */
+  toAssistant?: boolean;
   /** Turn this bubble belongs to. A turn opens on a `user` payload and
    *  closes on `result`. The bucket used to be the wall-clock minute, which
    *  split a bubble in two whenever a turn crossed 11:42 → 11:43 — a
@@ -4667,6 +4687,29 @@ export function ChatClient({
       return;
     }
 
+    // A line no agent receives: to the assistant beside Timon, or from it.
+    if (payload.type === 'chat_note') {
+      const raw = payload.message?.content;
+      const blocks: any[] = typeof raw === 'string' ? [{ type: 'text', text: raw }] : Array.isArray(raw) ? raw : [];
+      const html = blocks.map((b) => (b?.type === 'text' && typeof b.text === 'string' && b.text
+        ? renderPromptText(b.text, payload.origin)
+        : b?.type === 'image' && b.source?.type === 'base64' && b.source.data ? userImageHtml(b.source) : '')).join('');
+      if (!html) return;
+      const text = blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
+      const typed = promptTypedText(text, payload.origin);
+      setMessages((m) => [...m, {
+        id: crypto.randomUUID(),
+        role: 'user',
+        note: true,
+        ...(payload.to === ASSISTANT_ORIGIN_KIND ? { toAssistant: true } : {}),
+        t: fmtTimeAt(meta.timestamp),
+        origin: readOrigin(payload.origin),
+        content: html,
+        ...(typed ? { typed } : {}),
+      }]);
+      return;
+    }
+
     if (payload.type === 'user') {
       // A compaction's rows — Timon's command, the CLI's summary and its
       // "Compacted" — are not the human speaking: one trace line, the
@@ -4749,17 +4792,7 @@ export function ChatClient({
           if (b?.type === 'text' && typeof b.text === 'string' && b.text) {
             html += renderPromptText(b.text, payload.origin);
           } else if (b?.type === 'image' && b.source?.type === 'base64' && b.source.data && !annotations) {
-            // Whitelist the MIME type — anything else falls back to png.
-            const rawMt = String(b.source.media_type || 'image/png');
-            const mt = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml)$/.test(rawMt)
-              ? rawMt : 'image/png';
-            // base64 alphabet doesn't include HTML-significant chars, so
-            // direct interpolation is safe.
-            const data = String(b.source.data).replace(/[^A-Za-z0-9+/=]/g, '');
-            const src = `data:${mt};base64,${data}`;
-            html += `<a href="${src}" target="_blank" rel="noopener noreferrer">`
-              + `<img src="${src}" alt="user image" style="max-width:280px;max-height:280px;border-radius:8px;border:1px solid hsl(var(--border));margin:.2em 0;display:inline-block;" />`
-              + `</a>`;
+            html += userImageHtml(b.source);
           } else if (b?.type === 'tool_result' && typeof b.tool_use_id === 'string') {
             toolResults.push({
               id: b.tool_use_id,
@@ -5400,6 +5433,57 @@ export function ChatClient({
     if (offer && offer.holder.agent.toLowerCase() === agentId.toLowerCase()) setSlotOffer({ offer, text, owner: draftOwnerRef.current });
   }, [agentId]);
 
+  // Who the composer writes to. The agent unless the person picks the assistant;
+  // the choice stays after a send.
+  const [writeToAssistant, setWriteToAssistant] = useState(false);
+  const assistantOffered = offersAssistant(agent) && !setup;
+  const toAssistant = assistantOffered && writeToAssistant;
+
+  /** Keeps the draft as a line to the assistant: no agent receives it, nothing starts or stops. */
+  const sendToAssistant = async (
+    text: string,
+    images: PendingImage[],
+    files: PendingFile[],
+    boxedIds: string[],
+  ): Promise<void> => {
+    const mid = activeMissionId.current;
+    if (!mid) { toast.error(i18n('chatPage.assistantNoConversation', { name: ASSISTANT_NAME, agent: agent.name })); return; }
+    // A reply quotes a message for the agent: it stays armed for it.
+    if (replyRef.current) { toast.error(i18n('chatPage.assistantNoReply', { name: ASSISTANT_NAME, agent: agent.name })); return; }
+    if (text.length > ASSISTANT_NOTE_MAX_CHARS) { toast.error(messageOverBudget()); return; }
+    const wireKey = `note:${sendKey(text, images, files)}`;
+    if (sendsInFlight.current.has(wireKey)) return;
+    sendsInFlight.current.add(wireKey);
+    stickToBottom.current = true;
+    const typed = input;
+    try {
+      const res = await fetch(`/api/ui/missions/${encodeURIComponent(mid)}/notes`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          ...(images.length ? { images: images.map((i) => ({ media_type: i.mediaType, data: i.base64 })) } : {}),
+          ...attachmentFields(files),
+        }),
+      });
+      const answer: unknown = await res.json().catch(() => null);
+      noteSkippedAttachments(answer);
+      // The draft stays as it is: nothing is lost.
+      if (!res.ok) { toast.error(apiErrorMessage(answer, { status: res.status })); return; }
+      // What was typed or added while it was on its way stays.
+      setInput((now) => (now === typed ? '' : now));
+      for (const im of images) URL.revokeObjectURL(im.previewUrl);
+      setPendingImages((now) => now.filter((image) => !images.some((sent) => sent.id === image.id)));
+      setPendingFiles((now) => now.filter((file) => !files.some((sent) => sent.id === file.id)));
+      removePendingAttachments(draftOwner, boxedIds);
+      if (streamIsClosed(activeStream.current)) openStream(mid);
+    } catch {
+      toast.warning(i18n('chatSurface.sendOutcomeUnknown'));
+    } finally {
+      sendsInFlight.current.delete(wireKey);
+    }
+  };
+
   const send = useCallback(async (mode?: WorkingEnterMode) => {
     // While the rail switches conversation no mission is bound, and after a conversation failed to load
     // none is either: a send would start a conversation of its own. The draft stays in the field; a retry
@@ -5453,6 +5537,12 @@ export function ChatClient({
     // budgeted when it is captured (TIM-0125).
     if (turnAttachmentBytes(imgs, files) + fromBox.textBytes > MAX_TURN_BYTES) {
       toast.error(messageOverBudget());
+      return;
+    }
+    // To the assistant: before anything that would answer a card, queue or steer a turn.
+    // A retry or a spoken turn is the agent's, whatever the composer is set to.
+    if (toAssistant && !keepDraft) {
+      await sendToAssistant(txt, imgs, files, boxed.map((item) => item.id));
       return;
     }
     // The backend may have changed while files were waiting: say so before
@@ -5880,7 +5970,7 @@ export function ChatClient({
     input, pendingImages, pendingFiles, draftOwner, agentId, currentSessionId, refreshMissions,
     pendingModelOverride, pendingBackendOverride, pendingReasoningEffort,
     missionModel, missionBackend, missionReasoningEffort, contextPrefix, startProject, acceptsFiles, effBackend, thinking,
-    offerGeneralSlot, projectChatUnopened, awaitingUser,
+    offerGeneralSlot, projectChatUnopened, awaitingUser, toAssistant,
   ]);
 
   // Browser annotations posted from the bubble or the address bar reached a conversation of this
@@ -6200,7 +6290,7 @@ export function ChatClient({
   let retryableLineId: string | null = null;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
-    if (msg.role === 'user') break;
+    if (msg.role === 'user' && !msg.note) break;
     if (msg.retryLine) { retryableLineId = msg.retryLine.state === 'exhausted' ? msg.id : null; break; }
   }
   // Spoken turns wait in `journalQueue` until their thread has a mission to
@@ -6253,7 +6343,8 @@ export function ChatClient({
       const message = thread[i]!;
       if (message.role !== 'user' && message.role !== 'agent') continue;
       // A peer agent's injected turn is not the user speaking.
-      if (message.role === 'user' && message.origin) continue;
+      // Said to the assistant or by it: nothing the voice conversation was told.
+      if (message.role === 'user' && (message.origin || message.note)) continue;
       const html = message.content + (message.text ? agentTextHtml(message.text, currentHighlighterVersion()) : '');
       const text = plain(html).replace(/\s+/g, ' ').trim().slice(0, LIVE_HISTORY_CHARS);
       if (text) out.push({ role: message.role === 'user' ? 'user' : 'assistant', text });
@@ -7144,6 +7235,9 @@ export function ChatClient({
               setInput,
               placeholder,
               send,
+              recipient: assistantOffered
+                ? { agent: agent.name, assistant: toAssistant, choose: setWriteToAssistant }
+                : null,
               taRef,
               fileRef,
               pendingImages,
@@ -7936,8 +8030,10 @@ function MessageBody({
   // A `user` turn pushed by another agent or by the daemon is drawn on the
   // agent side, under the real sender's name: the reader must see who
   // spoke, and it was not the human.
-  const sender = msg.role === 'user' && msg.origin && identityOf ? identityOf(msg.origin.from) : null;
-  const isUser = msg.role === 'user' && !sender;
+  // The assistant beside Timon is no agent of this install: its own name and face.
+  const isAssistant = msg.origin?.kind === ASSISTANT_ORIGIN_KIND;
+  const sender = msg.role === 'user' && msg.origin && identityOf && !isAssistant ? identityOf(msg.origin.from) : null;
+  const isUser = msg.role === 'user' && !sender && !isAssistant;
   // The live observer is no agent: it carries its own name instead of a sender's plus a badge.
   const isObserver = msg.origin?.kind === 'observer';
   const human = isUser ? humanSpeaker(owner, actingUser(me)) : null;
@@ -7966,6 +8062,10 @@ function MessageBody({
         <div className="row-start-1 sm:col-start-3 hidden size-[34px] place-items-center overflow-hidden rounded-[var(--avatar-radius)] border border-muted-foreground/30 bg-muted text-[13px] font-semibold text-foreground sm:grid">
           <HumanFace speaker={human} className="size-full" />
         </div>
+      ) : isAssistant ? (
+        <div data-assistant-avatar="" className="row-start-1 sm:col-start-1 hidden size-[34px] place-items-center rounded-[var(--avatar-radius)] border border-primary/30 bg-primary/10 text-primary sm:grid">
+          <Sparkles className="size-4" aria-hidden />
+        </div>
       ) : sender ? (
         <AgentAvatar identity={sender} className="row-start-1 sm:col-start-1 hidden sm:block" />
       ) : (
@@ -7993,7 +8093,7 @@ function MessageBody({
               isUser ? 'text-primary' : 'text-foreground',
             )}
           >
-            {isUser ? (human?.name.trim() || 'you') : isObserver ? originLabel('observer') : sender ? sender.name : msg.voice === 'voice' ? 'GPT-Live' : (
+            {isUser ? (human?.name.trim() || 'you') : isObserver ? originLabel('observer') : isAssistant ? msg.origin!.from : sender ? sender.name : msg.voice === 'voice' ? 'GPT-Live' : (
               <button
                 type="button"
                 onClick={() => openAgentEditor({ agent: agentName })}
@@ -8004,6 +8104,11 @@ function MessageBody({
               </button>
             )}
           </span>
+          {msg.toAssistant && (
+            <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+              {i18n('chatPage.toRecipient', { name: ASSISTANT_NAME })}
+            </span>
+          )}
           {msg.voice && (
             <span
               className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 tabular-nums text-[10px] lowercase text-primary"
@@ -8123,9 +8228,10 @@ function MessageBody({
           <MessageActionBar
             message={{
               role: isUser ? 'user' : 'agent',
-              eventId: msg.eventId ?? null,
+              // The assistant's line is no turn of this conversation: copied, never replied to.
+              eventId: isAssistant ? null : msg.eventId ?? null,
               missionId,
-              markdown: isUser ? msg.typed ?? '' : (msg.text ?? []).join('\n\n'),
+              markdown: isUser || isAssistant ? msg.typed ?? '' : (msg.text ?? []).join('\n\n'),
               html,
             }}
           />

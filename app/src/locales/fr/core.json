@@ -2062,6 +2062,12 @@
     "originDispatcher": "brief de task",
     "originFork": "fork",
     "originSystem": "système",
+    "originAssistant": "Assistant",
+    "recipient": "Destinataire",
+    "toRecipient": "À {name}",
+    "sendTo": "Envoyer à {name}",
+    "assistantNoConversation": "Écrivez d’abord à {agent} : {name} suit une conversation qui existe.",
+    "assistantNoReply": "Une réponse va à {agent}. Retirez la citation pour écrire à {name}.",
     "originObserver": "Observateur",
     "handover": {
       "titleRecovery": "Session native indisponible",

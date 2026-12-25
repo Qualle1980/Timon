@@ -614,11 +614,19 @@ async function cmdSpawn(argv) {
 }
 
 async function cmdSend(argv) {
+  const asAssistant = takeSwitch(argv, 'as-assistant');
+  const note = takeSwitch(argv, 'note');
   const id = argv[0];
   const input = joinRest(argv, 1).trim();
-  if (!id || !input) {
-    process.stderr.write('usage: timon send <mission_id> <input...>\n');
+  if (!id || !input || (note && !asAssistant)) {
+    process.stderr.write('usage: timon send <mission_id> [--as-assistant [--note]] <input...>\n');
     process.exit(64);
+  }
+  // A note is only written into the thread: no agent receives it.
+  if (note) {
+    const kept = await http('POST', `/api/missions/${encodeURIComponent(id)}/notes`, { text: input, as_assistant: true });
+    process.stdout.write(JSON.stringify(kept) + '\n');
+    return;
   }
   // Real route: /api/agents/:missionId/send (index.ts). The param really is
   // a mission_id despite the /agents prefix — /api/missions/:id/send never
@@ -626,6 +634,7 @@ async function cmdSend(argv) {
   // steer a mission in flight.
   const j = await http('POST', `/api/agents/${encodeURIComponent(id)}/send`, {
     input: input + '\n',
+    ...(asAssistant ? { as_assistant: true } : {}),
   });
   process.stdout.write(JSON.stringify(j) + '\n');
 }
@@ -785,6 +794,8 @@ Agents & missions:
              [--allow "Bash(timon:*)"]     pre-allow tool patterns for this spawn
              [--title "Short name"]        name the mission in the missions list
   timon send <mission_id> <input...>      send a follow-up to a running mission, without stopping its turn
+             [--as-assistant]             signed as the assistant Claudi, never as you
+             [--as-assistant --note]      written into the conversation only, no agent receives it
   timon steer <mission_id> <input...> [--json]
                                          redirect the turn running now: the agent changes course
                                          without waiting for its end

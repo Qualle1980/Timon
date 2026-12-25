@@ -83,7 +83,8 @@ import { forbidden, isMissionAuth, rejectIfDenied, rejectUnlessAny, requireAuth 
 import { RESTRICTED, canonicalPermissionMode, isKnownPermissionMode, overrideAuthority, permissionModeRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import { missionPermissionState, missionPermissionSwitchable } from '../../mission-permission-mode.js';
 import { resolvedPermissionModeFor } from '../../backends/catalog.js';
-import type { UserEventOrigin } from '../../user-origin.js';
+import { ASSISTANT_ORIGIN, assistantTurnText, type UserEventOrigin } from '../../user-origin.js';
+import { AssistantTurnSchema, mayWriteAsAssistant, registerChatNoteRoutes } from './chat-note-routes.js';
 import type { MissionTitleOrigin } from '../../mission-title-source.js';
 import type { PromptPresentation } from '../../prompt-presentation.js';
 import { servedIconUrl } from '../../uploads.js';
@@ -627,7 +628,9 @@ async function deliverMissionTurn(
   } catch (err) {
     return { status: launchErrorStatus(err, 500), body: { ...missionLaunchErrorBody(err) } };
   }
-  const slash = shown ? null : await expandSlashCommand(body.input, {
+  // The assistant's words are plain text: no command of it is expanded in the person's name.
+  const assistant = inputOrigin?.kind === ASSISTANT_ORIGIN.kind;
+  const slash = shown || assistant ? null : await expandSlashCommand(body.input, {
     cwd: sendCwd,
     attended: askedBy.attended,
     ...(sendCwd ? { roots: [sendCwd] } : {}),
@@ -636,8 +639,9 @@ async function deliverMissionTurn(
   const skipped: SkippedAttachment[] = [];
   const persisted = shown ? [] : persistChatAttachments(m.id, body.attachments, skipped);
   const turn = slash ? composeChatTurn(slash, persisted, body.pasted, body.voiceContext, reply.target)
-    : { text: body.input, presentation: shown!.presentation };
-  const logMessage = shown?.text;
+    : assistant ? { text: assistantTurnText(body.input), presentation: undefined }
+      : { text: body.input, presentation: shown!.presentation };
+  const logMessage = assistant ? body.input : shown?.text;
   // A message written in the thread continues it, session or not. A posted batch keeps its
   // own rule: a conversation without a session restarts fresh (browser-annotations/routes.ts).
   const resumeTurn = { replayContext: !shown };
@@ -1606,8 +1610,23 @@ export function registerRoutes(
     res.status(201).json({ posted: true, event_id: row.id });
   });
 
+  registerChatNoteRoutes(app);
+
   app.post('/api/agents/:id/send', async (req, res) => {
-    const body = req.body as MissionTurnBody;
+    let body = req.body as MissionTurnBody & { as_assistant?: unknown };
+    const asAssistant = body?.as_assistant !== undefined;
+    if (asAssistant) {
+      if (!mayWriteAsAssistant(req.auth)) {
+        forbidden(req, res, { kind: 'scope', reason: 'an agent cannot write as the assistant' });
+        return;
+      }
+      const parsed = AssistantTurnSchema.safeParse(body);
+      if (!parsed.success) {
+        res.status(400).json(apiError('invalid_request', 'expected { input: string (1 to 20000 characters), as_assistant: true }'));
+        return;
+      }
+      body = parsed.data;
+    }
     if (typeof body?.input !== 'string') {
       res.status(400).json(apiError('input_required', 'input (string) required'));
       return;
@@ -1621,7 +1640,7 @@ export function registerRoutes(
       res.status(404).json(apiError('mission_not_found', 'mission not found'));
       return;
     }
-    const origin = agentCallerOrigin(req);
+    const origin = asAssistant ? ASSISTANT_ORIGIN : agentCallerOrigin(req);
     if (refusePersonToWorker(req, res, m.id, origin)) return;
     const person = personWrote(req, origin);
     // A message of the person (text and/or attachments) answers the open question

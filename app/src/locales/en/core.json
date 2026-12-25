@@ -2062,6 +2062,12 @@
     "originDispatcher": "task brief",
     "originFork": "fork",
     "originSystem": "system",
+    "originAssistant": "Assistant",
+    "recipient": "Recipient",
+    "toRecipient": "To {name}",
+    "sendTo": "Send to {name}",
+    "assistantNoConversation": "Write to {agent} first: {name} reads along in a conversation that exists.",
+    "assistantNoReply": "A reply goes to {agent}. Drop the quote to write to {name}.",
     "originObserver": "Observer",
     "handover": {
       "titleRecovery": "Native session unavailable",
