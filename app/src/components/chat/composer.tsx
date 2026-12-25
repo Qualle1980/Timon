@@ -39,7 +39,10 @@ import {
   SquarePen,
   SquareTerminal,
   X,
+  Sparkles,
 } from 'lucide-react';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ASSISTANT_NAME } from '@/lib/assistant-chat';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
@@ -144,6 +147,8 @@ export type ChatComposerValue = {
    *  `steer` redirects it now, `queue` waits for its end. Absent = the
    *  user's preference. */
   send: (mode?: WorkingEnterMode) => void;
+  /** Who the message goes to, where there is a choice: `agent` or the assistant beside Timon. */
+  recipient?: { agent: string; assistant: boolean; choose: (assistant: boolean) => void } | null;
   taRef: RefObject<HTMLTextAreaElement | null>;
   fileRef: RefObject<HTMLInputElement | null>;
   pendingImages: PendingImage[];
@@ -307,7 +312,7 @@ function ChatComposer() {
     slashOpen, slashQuery, slashSuggestions, slashKnownIds, slashSel, setSlashSel,
     slashSelectionMoved, setSlashSelectionMoved, setSlashDismissed, acceptSlash,
     recording, toggleDictation, dictationUnavailable, audioLevels, visualizerActive, missionCwd,
-    gptLive, thinking, stopping, turnResumable, stopTurn, onNewConversation, newMission,
+    gptLive, thinking, stopping, turnResumable, stopTurn, onNewConversation, newMission, recipient,
   } = c;
   // Declared by the backend: a remote agent cannot open a file announced by
   // its path on this disk. Images still go inline (paste, drop).
@@ -327,7 +332,10 @@ function ChatComposer() {
     promptHistory.record(input);
     send(workingSendMode(appearance.enterWhileWorking, alternate));
   };
-  const workingPlaceholder = thinking
+  const assistant = recipient?.assistant === true;
+  const workingPlaceholder = assistant
+    ? i18n('chatPage.messagePlaceholder', { name: ASSISTANT_NAME })
+    : thinking
     ? i18n(appearance.enterWhileWorking === 'steer' ? 'chatPage.workingHintSteer' : 'chatPage.workingHintQueue', {
       mod: detectTerminalPlatform() === 'mac' ? '⌘' : 'Ctrl',
     })
@@ -418,6 +426,24 @@ function ChatComposer() {
       <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-2xl border-2 border-dashed border-primary/60 bg-primary/5">
         <span className="text-xs font-medium text-primary">{i18n('chatPage.dropToAttach')}</span>
       </div>
+    )}
+    {recipient && (
+      <Tabs
+        value={recipient.assistant ? 'assistant' : 'agent'}
+        onValueChange={(value) => { recipient.choose(value === 'assistant'); taRef?.current?.focus(); }}
+        className="mb-1"
+      >
+        <TabsList aria-label={i18n('chatPage.recipient')} className="h-7 p-0.5">
+          <TabsTrigger value="agent" className="h-6 px-2.5 text-xs">
+            {i18n('chatPage.toRecipient', { name: recipient.agent })}
+          </TabsTrigger>
+          {/* Filled when chosen: the choice stays after a send and must not be overlooked. */}
+          <TabsTrigger value="assistant" className="h-6 gap-1 px-2.5 text-xs data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+            <Sparkles className="size-3" aria-hidden />
+            {i18n('chatPage.toRecipient', { name: ASSISTANT_NAME })}
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
     )}
     {reply && <ReplyStrip reply={reply} onCancel={() => setReply(null)} compact={dense} />}
     <PendingImageStack
@@ -763,7 +789,7 @@ function ChatComposer() {
         <SendButton
           onClick={() => submit()}
           disabled={!input.trim() && pendingImages.length === 0 && pendingFiles.length === 0 && boxed.length === 0}
-          label={i18n('chatPage.send')}
+          label={assistant ? i18n('chatPage.sendTo', { name: ASSISTANT_NAME }) : i18n('chatPage.send')}
         />
       </div>
     </div>

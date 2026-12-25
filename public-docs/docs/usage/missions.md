@@ -181,6 +181,15 @@ Outside the chat nothing is queued for you: the request is refused, with the rea
 
 Each accepted steer returns how it landed: `method: "live"` when the agent reads the instruction inside the turn, `method: "restart"` when the turn was stopped and the instruction opened the next one. An agent can only steer missions of the account it works for; any other mission does not exist as far as it is concerned.
 
+## Claudi, an assistant beside the General
+
+A coding assistant that runs outside Timon can follow a conversation and write into it. What it writes shows under its own name, **Claudi**, never as your message: it does not answer an open question, does not name the conversation and approves nothing.
+
+- `timon send <mission_id> --as-assistant <text>` gives the message to the agent, which is told it is not from you.
+- `timon send <mission_id> --as-assistant --note <text>` writes it into the conversation only.
+
+In the conversation with the General, the switch above the message field sends to the General (the default) or to Claudi. A message to Claudi is marked **to Claudi**, stays in the conversation and reaches no agent: it can be sent while the General is answering, without interrupting it. Pictures and files go along as usual. Claudi reads it only when it is running and following the conversation. Conversation search does not cover these lines yet.
+
 ## Copying and replying to a message
 
 Hover a message to show its buttons; each one says what it does when you point at it. Under an agent's message:
