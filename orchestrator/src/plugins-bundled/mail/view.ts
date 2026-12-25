@@ -49,7 +49,11 @@ const byImportance = (a: Placed, b: Placed): number =>
 /** Lines of the mailboxes that are switched on, each with its place as of `now`; a switched-off mailbox shows nothing, its old lines wait to be deleted. */
 export function shownMail(owner: string, now: number): Placed[] {
   const on = new Set<MailAccountId>(enabledAccounts());
-  return listMail(owner).filter((row) => on.has(row.account)).map((row) => ({ row, place: placeOf(row, now) }));
+  const rows = listMail(owner).filter((row) => on.has(row.account));
+  // Mail to the studio address is also forwarded to Gmail: while both are read, the studio line stands for both.
+  const studio = new Set(rows.flatMap((row) => (row.account === 'studio' && row.message_id ? [row.message_id] : [])));
+  return rows.filter((row) => !(row.account === 'gmail' && row.message_id !== null && studio.has(row.message_id)))
+    .map((row) => ({ row, place: placeOf(row, now) }));
 }
 const isImportant = (p: Placed): boolean => p.place.group === 'important';
 

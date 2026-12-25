@@ -1,6 +1,7 @@
 /**
  * The settings that name the program the video studio runs (STUDIO_DIR, STUDIO_NODE) and where its mail goes
- * (DOT_MAIL_ENABLED, DOT_MAIL_FROM, DOT_MAIL_TO): only a signed-in person may write them, never a mission token
+ * (DOT_MAIL_ENABLED, DOT_MAIL_FROM, DOT_MAIL_TO), and the mailboxes of the mail module with their own server
+ * (MAIL_CONTACT_*, MAIL_STUDIO_*): only a signed-in person may write them, never a mission token
  * (a developer-owned mission inherits `*`) nor the daemon token the agents hold.
  * Wrong variant caught: these keys writable like any other setting.
  */
@@ -20,10 +21,12 @@ import { issueMissionApiToken } from '../../users/api-tokens.js';
 import { invalidateSettingsCache, resolve, setSetting } from '../../settings.js';
 
 process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
-const KEYS = ['STUDIO_DIR', 'STUDIO_NODE', 'STUDIO_LIBRARY_DIR', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO', 'FLOW_MUSIC_ENABLED', 'FLOW_MUSIC_VOICE', 'FLOW_MUSIC_MAX_PER_DAY'] as const;
+const KEYS = ['STUDIO_DIR', 'STUDIO_NODE', 'STUDIO_LIBRARY_DIR', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO', 'FLOW_MUSIC_ENABLED', 'FLOW_MUSIC_VOICE', 'FLOW_MUSIC_MAX_PER_DAY',
+  'MAIL_CONTACT_ENABLED', 'MAIL_CONTACT_HOST', 'MAIL_CONTACT_PORT', 'MAIL_CONTACT_ADDRESS', 'MAIL_CONTACT_SEND_ENABLED', 'MAIL_CONTACT_SMTP_HOST', 'MAIL_CONTACT_SMTP_PORT', 'MAIL_STUDIO_ENABLED', 'MAIL_STUDIO_HOST', 'MAIL_STUDIO_PORT', 'MAIL_STUDIO_ADDRESS', 'MAIL_STUDIO_SEND_ENABLED', 'MAIL_STUDIO_SMTP_HOST', 'MAIL_STUDIO_SMTP_PORT'] as const;
 const VALUE: Record<(typeof KEYS)[number], string> = {
   STUDIO_DIR: 'C:\\somewhere', STUDIO_NODE: 'C:\\node.exe', STUDIO_LIBRARY_DIR: 'C:\\library', DOT_MAIL_ENABLED: 'true', DOT_MAIL_FROM: 'a@gmail.com', DOT_MAIL_TO: 'b@dotmail.com',
   FLOW_MUSIC_ENABLED: 'true', FLOW_MUSIC_VOICE: 'Other', FLOW_MUSIC_MAX_PER_DAY: '9',
+  MAIL_CONTACT_ENABLED: 'true', MAIL_CONTACT_HOST: 'imap.example.org', MAIL_CONTACT_PORT: '1993', MAIL_CONTACT_ADDRESS: 'me@example.org', MAIL_CONTACT_SEND_ENABLED: 'true', MAIL_CONTACT_SMTP_HOST: 'smtp.example.org', MAIL_CONTACT_SMTP_PORT: '587', MAIL_STUDIO_ENABLED: 'true', MAIL_STUDIO_HOST: 'imap.example.org', MAIL_STUDIO_PORT: '1993', MAIL_STUDIO_ADDRESS: 'me@example.org', MAIL_STUDIO_SEND_ENABLED: 'true', MAIL_STUDIO_SMTP_HOST: 'smtp.example.org', MAIL_STUDIO_SMTP_PORT: '587',
 };
 for (const key of KEYS) delete process.env[key];
 

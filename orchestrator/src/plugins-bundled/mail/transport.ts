@@ -1,7 +1,7 @@
 /**
  * The two ways the mail module goes to a mailbox for ONE message: reading it on demand and sending the answer.
  * Both are injected into the routes, so a test never needs a real mailbox. The accounts are told apart here and
- * nowhere else: Hotmail through the Microsoft 365 mail server, Gmail and the contact address over IMAP and SMTP.
+ * nowhere else: Hotmail through the Microsoft 365 mail server, the others over IMAP and SMTP.
  */
 import { mailConfig, sendConfig, type MailConfig, type SendConfig } from './config.js';
 import type { AttachmentFileResult, AttachmentListResult } from './attachments.js';
@@ -62,7 +62,7 @@ export function attachmentReaderWith(config: () => MailConfig): AttachmentReader
   };
 }
 
-export function sendAnswerWith(config: () => SendConfig): SendAnswer {
+export function sendAnswerWith(config: () => SendConfig, send: typeof sendSmtp = sendSmtp): SendAnswer {
   return async (draft) => {
     const cfg = config();
     if (draft.account === 'hotmail') {
@@ -72,7 +72,7 @@ export function sendAnswerWith(config: () => SendConfig): SendAnswer {
     const smtp = cfg[draft.account].smtp();
     if (!smtp.host || !smtp.user || !isMailAddress(smtp.user)) return { kind: 'failed', reason: 'not_set_up' };
     if (!smtp.password) return { kind: 'failed', reason: 'no_password' };
-    return sendSmtp({
+    return send({
       host: smtp.host, port: smtp.port, user: smtp.user, password: smtp.password, fromAddr: smtp.user, to: draft.to_addr,
       subject: draft.subject, text: draft.text, inReplyTo: draft.in_reply_to, references: draft.refs,
     }, { python: cfg.python });

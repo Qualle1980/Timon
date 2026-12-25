@@ -84,6 +84,7 @@ export function upgradeMailItems(): void {
     add('due', 'TEXT');
     add('due_kind', 'TEXT');
     add('done_at', 'INTEGER');
+    add('message_id', 'TEXT');
     add('rate_fails', 'INTEGER NOT NULL DEFAULT 0');
     // Every line gets its tries back once, with the column: a later start must not hand them out again.
     if (add('sort_version', 'INTEGER NOT NULL DEFAULT 1')) db.exec('UPDATE mail_items SET rate_tries = 0');
@@ -106,6 +107,7 @@ export type MailRow = {
   needs_reply: number | null;
   rate_tries: number;
   fetched_at: number;
+  message_id: string | null;
   category: Category | null;
   /** Local wall time, `2026-12-20` or `2026-12-20T15:30` (see `due.ts`). */
   due: string | null;
@@ -120,7 +122,7 @@ export type MailRow = {
 export const RATE_TRIES_MAX = 3;
 /** A call that broke off says nothing about the messages, so it may happen more often: six hours at one look in half an hour. */
 export const RATE_FAILS_MAX = 12;
-/** More lines than three mailboxes bring in the keeping time: an old important line must not fall off the page. */
+/** More lines than the mailboxes bring in the keeping time: an old important line must not fall off the page. */
 const LIST_MAX = 5_000;
 
 /**
@@ -129,12 +131,17 @@ const LIST_MAX = 5_000;
  */
 export function addMail(owner: string, account: MailAccountId, mail: FetchedMail, now: number): boolean {
   const changes = db.prepare(`INSERT INTO mail_items
-    (owner_user_id, account, ext_id, sender, subject, received_at, snippet, bulk, level, rated_by, fetched_at)
-    VALUES (@owner, @account, @id, @from, @subject, @at, @snippet, @bulk, @level, @by, @now)
+    (owner_user_id, account, ext_id, sender, subject, received_at, snippet, bulk, level, rated_by, fetched_at, message_id)
+    VALUES (@owner, @account, @id, @from, @subject, @at, @snippet, @bulk, @level, @by, @now, @messageId)
     ON CONFLICT(owner_user_id, account, ext_id) DO NOTHING`).run({
     owner, account, id: mail.id, from: mail.from, subject: mail.subject, at: mail.at ?? now, snippet: mail.snippet,
-    bulk: mail.bulk ? 1 : 0, level: mail.bulk ? 0 : null, by: mail.bulk ? 'rule' : null, now,
+    bulk: mail.bulk ? 1 : 0, level: mail.bulk ? 0 : null, by: mail.bulk ? 'rule' : null, now, messageId: mail.message_id || null,
   }).changes;
+  // A line kept before Message-IDs were stored gets it on the next look.
+  if (changes === 0 && mail.message_id) {
+    db.prepare('UPDATE mail_items SET message_id = ? WHERE owner_user_id = ? AND account = ? AND ext_id = ? AND message_id IS NULL')
+      .run(mail.message_id, owner, account, mail.id);
+  }
   return changes > 0;
 }
 

@@ -80,8 +80,8 @@ export type BriefingStructuredItem =
   | { type: 'job_match'; title: string; company: string; remote: 'full' | 'partial' | 'unknown'; score: number; fit: string; important?: boolean }
   | { type: 'job_none'; reason: 'none' | 'pending' | 'unscored'; important?: boolean }
   /** The mail module (`@timon/mail`): one line per mailbox with its numbers, one per important message, and the unrated count. */
-  | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact'; state: string; recent: number; importantCount: number }
-  | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact'; from: string; subject: string; summary: string; level: number; needsReply: boolean; badge?: 'security' | 'today' | 'overdue' | 'important'; due?: string | null; important?: boolean }
+  | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact' | 'studio'; state: string; recent: number; importantCount: number }
+  | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact' | 'studio'; from: string; subject: string; summary: string; level: number; needsReply: boolean; badge?: 'security' | 'today' | 'overdue' | 'important'; due?: string | null; important?: boolean }
   | { type: 'mail_unrated'; count: number; important?: boolean }
   | WorkdayStructuredItem
   | TopStructuredItem;
