@@ -63,7 +63,7 @@ test('a refused file is an error, not a copy', async () => {
 });
 
 test('the name stays a plain file name', () => {
-  assert.equal(documentName("inline; filename=\"L_den.pdf\"; filename*=UTF-8''L%C3%A4den.pdf"), 'Läden.pdf');
+  assert.equal(documentName("inline; filename=\"Stra_e.pdf\"; filename*=UTF-8''Stra%C3%9Fe.pdf"), 'Straße.pdf');
   assert.equal(documentName('inline; filename="..\\\\..\\\\evil.pdf"'), 'evil.pdf');
   assert.equal(documentName('inline; filename="a:b?.pdf"'), 'a_b_.pdf');
   assert.equal(documentName('inline; filename="con.txt"'), 'file-con.txt');
