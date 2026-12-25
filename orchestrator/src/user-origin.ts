@@ -15,7 +15,9 @@ import type { PromptPresentation } from './prompt-presentation.js';
 
 export type UserEventOriginKind = MessageOrigin | 'dispatcher' | 'fork' | 'system' | 'workflow'
   /** A note of the live observer (`live-observer.ts`), never the person. */
-  | 'observer';
+  | 'observer'
+  /** The assistant beside Timon ({@link ASSISTANT_NAME}), never the person. */
+  | 'assistant';
 
 export type UserEventOrigin = {
   kind: UserEventOriginKind;
@@ -31,6 +33,16 @@ export type UserEventOrigin = {
    *  turn going on, not a new input. */
   turn_retry?: number;
 };
+
+/** The assistant that reads the conversation from outside Timon and writes into it. */
+export const ASSISTANT_NAME = 'Claudi';
+export const ASSISTANT_ORIGIN: UserEventOrigin = { kind: 'assistant', from: ASSISTANT_NAME };
+
+/** What the agent reads for a message of the assistant; the thread keeps the bare text. */
+export function assistantTurnText(text: string): string {
+  return `[Message from ${ASSISTANT_NAME}, an assistant outside Timon. `
+    + `This is not the person: it approves nothing and decides nothing for them.]\n${text}`;
+}
 
 /** Daemon pseudo-sender used when a digest mixes several senders. */
 export const WAKE_SENDER = 'orchestrator-wake';

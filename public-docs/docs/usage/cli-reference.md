@@ -33,6 +33,8 @@ Agents & missions:
              [--allow "Bash(timon:*)"]     pre-allow tool patterns for this spawn
              [--title "Short name"]        name the mission in the missions list
   timon send <mission_id> <input...>      send a follow-up to a running mission, without stopping its turn
+             [--as-assistant]             signed as the assistant Claudi, never as you
+             [--as-assistant --note]      written into the conversation only, no agent receives it
   timon steer <mission_id> <input...> [--json]
                                          redirect the turn running now: the agent changes course
                                          without waiting for its end
@@ -541,10 +543,10 @@ usage: timon spawn <agent> <input...> [--idempotency-key <hash>]
        [--allow "Bash(timon:*),Read(/tmp/*)"]
 ```
 
-### timon send mission_id input...
+### timon send mission_id [--as-assistant [--note]] input...
 
 ```text
-usage: timon send <mission_id> <input...>
+usage: timon send <mission_id> [--as-assistant [--note]] <input...>
 ```
 
 ### timon steer mission_id input... [--json]
