@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isTerminalReport, pastedImages, readClipboard, splitTerminalInput, terminalImageProblem,
+  isTerminalReport, pastedFiles, readClipboard, splitTerminalInput, terminalImageProblem, terminalPath,
   TERMINAL_IMAGE_MAX_BYTES, TERMINAL_INPUT_CHUNK_CHARS,
 } from './terminal-input';
 import { holdCursorSteady } from './terminal-cursor';
@@ -54,10 +54,15 @@ function transfer(text: string, ...types: string[]) {
   return { getData: () => text, files: types.map((type) => new File(['x'], 'f', { type })) };
 }
 
-test('a paste gives its pictures only when it holds no text', () => {
-  assert.equal(pastedImages(transfer('', 'image/png', 'application/pdf')).length, 1);
-  assert.deepEqual(pastedImages(transfer('words', 'image/png')), []);
-  assert.deepEqual(pastedImages(null), []);
+test('a paste gives its files only when it holds no text', () => {
+  assert.equal(pastedFiles(transfer('', 'image/png', 'application/pdf')).length, 2);
+  assert.deepEqual(pastedFiles(transfer('words', 'image/png')), []);
+  assert.deepEqual(pastedFiles(null), []);
+});
+
+test('a path with a space stays one word', () => {
+  assert.equal(terminalPath('D:\\a\\offer.pdf'), 'D:\\a\\offer.pdf ');
+  assert.equal(terminalPath('D:\\my files\\offer.pdf'), '"D:\\my files\\offer.pdf" ');
 });
 
 test('only the four formats up to 10 MB are sent', () => {

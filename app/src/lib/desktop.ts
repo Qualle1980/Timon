@@ -10,6 +10,8 @@ declare global {
       selectPluginSource?: (kind: 'folder' | 'archive') => Promise<string | null>;
       /** Native picker for a backend CLI binary (TODO #413); absent from an older desktop. */
       selectExecutable?: (defaultPath?: string) => Promise<string | null>;
+      /** Where a pasted or dropped file lies on this computer, '' when nowhere; absent from an older desktop. */
+      pathForFile?: (file: File) => string;
       revealPath?: (request: { agentId: string; path: string }) => Promise<unknown>;
       /** Absent from a desktop older than 0.1.5. */
       appInfo?: () => Promise<{ version: string }>;

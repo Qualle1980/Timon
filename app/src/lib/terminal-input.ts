@@ -65,12 +65,17 @@ type Transfer = {
 };
 
 /**
- * The pictures of a paste, or none when it also holds text: text is what a
+ * The files of a paste, or none when it also holds text: text is what a
  * terminal expects, and an office program puts a picture of the text beside it.
  */
-export function pastedImages(data: Transfer | null): File[] {
+export function pastedFiles(data: Transfer | null): File[] {
   if (!data || data.getData('text/plain')) return [];
-  return Array.from(data.files).filter((file) => file.type.startsWith('image/'));
+  return Array.from(data.files);
+}
+
+/** A path as the chat program reads it: one word, and apart from what follows. */
+export function terminalPath(path: string): string {
+  return /\s/.test(path) ? `"${path}" ` : `${path} `;
 }
 
 type ReadableClipboard = {

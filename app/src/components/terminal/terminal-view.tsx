@@ -21,7 +21,7 @@ import { apiErrorMessage } from '@/lib/api-error';
 import { copyToClipboard } from '@/lib/clipboard';
 import { t } from '@/lib/i18n';
 import { holdCursorSteady } from '@/lib/terminal-cursor';
-import { isTerminalReport, pastedImages, readClipboard, splitTerminalInput, terminalImageProblem } from '@/lib/terminal-input';
+import { isTerminalReport, pastedFiles, readClipboard, splitTerminalInput, terminalImageProblem, terminalPath } from '@/lib/terminal-input';
 import { detectTerminalPlatform, isTerminalNewlineChord, TERMINAL_NEWLINE_SEQUENCE, terminalClipboardAction } from '@/lib/terminal-keys';
 import { ctrlSequence, fetchTerminalStatus, terminalStreamUrl, uploadAssistantImage } from '@/lib/terminal-web';
 import { cn } from '@/lib/utils';
@@ -149,12 +149,18 @@ export function TerminalView({
 
   /**
    * Keeps each picture on the daemon and types its path at the prompt, as a
-   * paste and without Enter: the chat program there reads it as a picture.
+   * paste and without Enter: the chat program there reads it as a picture. Any
+   * other file is named by its own path, which the desktop app knows.
    */
-  const addImages = useCallback(async (images: readonly Blob[]) => {
-    for (const image of images) {
+  const addFiles = useCallback(async (files: readonly Blob[]) => {
+    for (const image of files) {
       const problem = terminalImageProblem(image);
-      if (problem) { toast.error(t(`terminal.image.${problem}`)); continue; }
+      if (problem) {
+        const own = image instanceof File ? window.timonDesktop?.pathForFile?.(image) : '';
+        if (own) { termRef.current?.paste(terminalPath(own)); termRef.current?.focus(); }
+        else toast.error(t(`terminal.image.${problem}`));
+        continue;
+      }
       const id = toast.loading(t('terminal.image.uploading'));
       try {
         const path = await uploadAssistantImage(image);
@@ -315,26 +321,26 @@ export function TerminalView({
     };
   }, [sessionId, connect, sendInput, copyText]);
 
-  // A picture pasted or dropped on the assistant. Listened in the capture
+  // A file pasted or dropped on the assistant. Listened in the capture
   // phase: xterm takes the paste event for itself and reads only its text.
   useEffect(() => {
     const host = hostRef.current;
     if (!assistant || !host) return;
     const consume = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
     const onPaste = (event: ClipboardEvent) => {
-      const images = pastedImages(event.clipboardData);
-      if (images.length === 0) return;
+      const files = pastedFiles(event.clipboardData);
+      if (files.length === 0) return;
       consume(event);
-      void addImages(images);
+      void addFiles(files);
     };
     const onDragOver = (event: DragEvent) => {
       if (event.dataTransfer?.types.includes('Files')) consume(event);
     };
     const onDrop = (event: DragEvent) => {
       if (!event.dataTransfer?.types.includes('Files')) return;
-      // Taken even when it is no picture: the browser would leave the app to show the file.
+      // Always taken: the browser would leave the app to show the file.
       consume(event);
-      void addImages(Array.from(event.dataTransfer.files));
+      void addFiles(Array.from(event.dataTransfer.files));
     };
     host.addEventListener('paste', onPaste, true);
     host.addEventListener('dragover', onDragOver);
@@ -344,7 +350,7 @@ export function TerminalView({
       host.removeEventListener('dragover', onDragOver);
       host.removeEventListener('drop', onDrop);
     };
-  }, [assistant, addImages]);
+  }, [assistant, addFiles]);
 
   // Follow the container: window resized, docked panel dragged, keyboard opened.
   useEffect(() => {
@@ -415,12 +421,14 @@ export function TerminalView({
         readText: () => clipboard.readText(),
       });
       if (content && 'text' in content) termRef.current?.paste(content.text);
-      else if (content) void addImages([content.image]);
+      else if (content) void addFiles([content.image]);
+      // A copied file cannot be read from here, only by the keyboard paste: say so rather than do nothing.
+      else toast.error(t('terminal.clipboard.pasteFailed'));
     } catch {
       toast.error(t('terminal.clipboard.pasteFailed'));
     }
     termRef.current?.focus();
-  }, [addImages]);
+  }, [addFiles]);
 
   // Without a selection nor a readable clipboard (plain http), the browser's
   // own menu stays: xterm puts its input under the pointer, so its Paste works.
