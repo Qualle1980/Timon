@@ -81,6 +81,10 @@ A page that shows nothing but itself has no arrangement to save: split it first.
 
 An agent can save an arrangement for you too, or list the ones you kept ([agent tools](agent-tools.md#splitting-your-screen-into-islands)); it never adds one to the main menu.
 
+## Links
+
+A click on an `http://` or `https://` address opens it in your browser, also when the address runs over two lines of the terminal. Other kinds of links open nothing.
+
 ## Copy and paste
 
 Select text with the mouse, then:

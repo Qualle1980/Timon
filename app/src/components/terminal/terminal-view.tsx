@@ -23,6 +23,7 @@ import { t } from '@/lib/i18n';
 import { holdCursorSteady } from '@/lib/terminal-cursor';
 import { isTerminalReport, pastedFiles, readClipboard, splitTerminalInput, terminalImageProblem, terminalPath } from '@/lib/terminal-input';
 import { detectTerminalPlatform, isTerminalNewlineChord, TERMINAL_NEWLINE_SEQUENCE, terminalClipboardAction } from '@/lib/terminal-keys';
+import { openWebLink, webLinksAt } from '@/lib/terminal-links';
 import { ctrlSequence, fetchTerminalStatus, terminalStreamUrl, uploadAssistantImage } from '@/lib/terminal-web';
 import { cn } from '@/lib/utils';
 import { TerminalKeyBar } from './terminal-key-bar';
@@ -262,12 +263,18 @@ export function TerminalView({
       ]);
       const host = hostRef.current;
       if (disposed || !host) return;
+      const openLink = (event: MouseEvent, url: string) => openWebLink(event, url, term.hasSelection());
       const term = new XTerm({
         cursorBlink: !assistantRef.current,
         fontFamily: TERMINAL_FONT_FAMILY,
         fontSize: window.innerWidth < 768 ? 12 : 13,
         scrollback: 5_000,
         theme: TERMINAL_THEME,
+        // OSC 8 links; addresses printed as plain text come from the provider below.
+        linkHandler: { activate: openLink },
+      });
+      term.registerLinkProvider({
+        provideLinks: (y, callback) => callback(webLinksAt(term.buffer.active, y).map((link) => ({ ...link, activate: openLink }))),
       });
       const fit = new Fit();
       term.loadAddon(fit);
