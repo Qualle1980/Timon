@@ -267,6 +267,41 @@ test('a proposal waiting from an older adviser run gets German text and a fresh 
   assert.equal(A.proposalAdviserReasonDe(id), 'Die Ver\u00f6ffentlichung ist extern.');
 });
 
+test('an earlier question is looked at again the next evening and decided; an unchanged one is not written twice', async () => {
+  const id = propose('Only push to private repositories.');
+  const german = { text_de: 'Nur in private Repositories hochladen.', reason_de: 'Betrifft das Hochladen.' };
+  await evening(() => ({ decision: 'ask', reason: 'concerns publishing', ...german }));
+  const asks = (): number => (db.prepare(`SELECT COUNT(*) AS n FROM adviser_decisions WHERE subject = ? AND decision = 'ask'`).get(String(id)) as { n: number }).n;
+  clock += DAY;
+  const second = await evening(() => ({ decision: 'ask', reason: 'concerns publishing', ...german }));
+  assert.equal(second.asked.length, 1, 'looked at again');
+  assert.equal(asks(), 1, 'nothing changed: no second record');
+  assert.equal(second.result.result!.askedEntries[0]!.proposalId, id, 'the report still names it');
+  clock += DAY;
+  await evening(() => ({ decision: 'wait', reason: 'unsure' }));
+  assert.equal(A.proposalAdviserView(dbApi.getProposal(id)!, now()), 'ask', 'an unsure look keeps the card');
+  clock += DAY;
+  await evening(() => ({ decision: 'adopt', reason: 'only stricter' }));
+  assert.equal(statusOf(id), 'accepted');
+});
+
+test('the model reads a long proposal whole; one beyond the maximum is never judged on a cut text', async () => {
+  const long = propose(`${'Label every sample price as fictional. '.repeat(30)}END-OF-LONG`);
+  const huge = propose(`${'Check the lockfile diff. '.repeat(200)}END-OF-HUGE`);
+  const { asked } = await evening(() => 'adopt');
+  const message = asked.map((a) => a.message).join('\n');
+  assert.ok(message.includes('END-OF-LONG'));
+  assert.ok(!message.includes(`[p${huge}]`), 'not sent cut');
+  assert.equal(statusOf(long), 'accepted');
+  assert.equal(statusOf(huge), 'pending');
+  assert.match(A.proposalAdviserReason(huge) ?? '', /too long/);
+});
+
+test('the rules prompt has the adviser decide rules that only make things stricter', () => {
+  assert.match(A.RULES_SYSTEM_PROMPT, /only tightens or restates/);
+  assert.doesNotMatch(A.RULES_SYSTEM_PROMPT, /concerns money, credentials/);
+});
+
 test('the model is shown the rules in force of the same audience, fenced as untrusted', async () => {
   dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'Rule in force about backups.', source: 'manual', trust: 'person' });
   propose('Verify backups after writing them.');
