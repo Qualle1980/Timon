@@ -261,6 +261,10 @@
       "saveFailed": "The annotation could not be saved.",
       "pinTitle": "Annotation {count}: click to edit",
       "full": "The queue is full: send it before adding more."
+    },
+    "resultFile": {
+      "failed": "The file could not be opened",
+      "failedDetail": "Try again. If it still fails, the file may no longer exist."
     }
   }
 }

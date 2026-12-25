@@ -247,6 +247,10 @@
       "saveFailed": "No se pudo guardar la anotación.",
       "pinTitle": "Anotación {count}: haz clic para editar",
       "full": "La cola está llena: envíala antes de añadir más."
+    },
+    "resultFile": {
+      "failed": "No se pudo abrir el archivo",
+      "failedDetail": "Inténtalo de nuevo. Si vuelve a fallar, puede que el archivo ya no exista."
     }
   }
 }

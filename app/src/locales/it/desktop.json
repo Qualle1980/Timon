@@ -247,6 +247,10 @@
       "saveFailed": "Impossibile salvare l’annotazione.",
       "pinTitle": "Annotazione {count}: clicca per modificare",
       "full": "La coda è piena: inviala prima di aggiungerne altre."
+    },
+    "resultFile": {
+      "failed": "Impossibile aprire il file",
+      "failedDetail": "Riprova. Se non funziona ancora, il file potrebbe non esistere più."
     }
   }
 }

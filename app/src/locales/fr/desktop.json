@@ -256,6 +256,10 @@
       "saveFailed": "L’annotation n’a pas pu être enregistrée.",
       "pinTitle": "Annotation {count} : cliquer pour la modifier",
       "full": "La file est pleine : envoyez-la avant d’en ajouter."
+    },
+    "resultFile": {
+      "failed": "Impossible d'ouvrir le fichier",
+      "failedDetail": "Réessayez. Si cela échoue encore, le fichier n'existe peut-être plus."
     }
   }
 }

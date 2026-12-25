@@ -247,6 +247,10 @@
       "saveFailed": "Nie udało się zapisać adnotacji.",
       "pinTitle": "Adnotacja {count}: kliknij, aby edytować",
       "full": "Kolejka jest pełna: wyślij ją, zanim dodasz kolejne."
+    },
+    "resultFile": {
+      "failed": "Nie udało się otworzyć pliku",
+      "failedDetail": "Spróbuj ponownie. Jeśli to nie pomoże, plik mógł zostać usunięty."
     }
   }
 }

@@ -247,6 +247,10 @@
       "saveFailed": "De annotatie kon niet worden opgeslagen.",
       "pinTitle": "Annotatie {count}: klik om te bewerken",
       "full": "De wachtrij is vol: verstuur haar voordat je er meer toevoegt."
+    },
+    "resultFile": {
+      "failed": "Het bestand kon niet worden geopend",
+      "failedDetail": "Probeer het opnieuw. Lukt het nog steeds niet, dan bestaat het bestand misschien niet meer."
     }
   }
 }
