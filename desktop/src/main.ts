@@ -13,7 +13,7 @@
 import { checkWithWindow, verifyReleaseInWorker } from './release-check.js';
 import { assignBootstrapPorts } from './bootstrap.js';
 import { spawn } from 'node:child_process';
-import { accessSync, constants, createReadStream, mkdirSync, realpathSync, existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, createReadStream, mkdirSync, mkdtempSync, realpathSync, existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { hostname } from 'node:os';
@@ -67,6 +67,7 @@ import {
   writeUiZoom, zoomShortcut, type UiZoomFactor,
 } from './ui-zoom.js';
 import { externalUrl, navigationAction } from './external-links.js';
+import { isResultFile, openDocument } from './open-document.js';
 import { keepDictionariesLocal } from './spellcheck.js';
 import {
   clearServiceRefused, declineServiceRepair, markServiceRefusedNotice, recordServiceRefused, serviceRefusedMessage, serviceRefusedNoticeDue,
@@ -681,6 +682,10 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
   contents.on('did-navigate-in-page', (_event, target, isMainFrame) => { if (isMainFrame) noteRoute(record, page, target); });
   // External links (docs, provider consoles) belong in the real browser.
   contents.setWindowOpenHandler(({ url: target }) => {
+    if (isResultFile(target, record.origin)) {
+      void openResultFile({ record, page }, target);
+      return { action: 'deny' };
+    }
     const external = externalUrl(target);
     if (external) void shell.openExternal(external);
     return { action: 'deny' };
@@ -1545,6 +1550,23 @@ function pageFetch(caller: Caller): (url: string, init?: RequestInit) => Promise
     if (caller.page.machineId !== null) headers.set('X-Timon-Machine', caller.page.machineId);
     return contentsOf(caller.page).session.fetch(url, { ...init, headers });
   };
+}
+
+/** Opens a result file the page links to; a failure is said, since the click shows nothing by itself. */
+async function openResultFile(caller: Caller, url: string): Promise<void> {
+  try {
+    await openDocument(url, {
+      fetch: (target) => pageFetch(caller)(target, { signal: AbortSignal.timeout(60_000) }),
+      makeFolder: () => mkdtempSync(join(app.getPath('temp'), 'timon-file-')),
+      write: (path, bytes) => writeFileSync(path, bytes),
+      openPath: (path) => shell.openPath(path),
+      showItemInFolder: (path) => shell.showItemInFolder(path),
+    });
+  } catch (err) {
+    console.error('[desktop] result file not opened:', err);
+    const t = shellText(uiLocale());
+    dialog.showErrorBox(t('resultFile.failed'), t('resultFile.failedDetail'));
+  }
 }
 
 /**

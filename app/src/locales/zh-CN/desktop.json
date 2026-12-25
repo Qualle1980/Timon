@@ -247,6 +247,10 @@
       "saveFailed": "无法保存标注。",
       "pinTitle": "标注 {count}：点击编辑",
       "full": "队列已满，请先发送现有标注再添加。"
+    },
+    "resultFile": {
+      "failed": "无法打开文件",
+      "failedDetail": "请重试。如果仍然失败，该文件可能已不存在。"
     }
   }
 }

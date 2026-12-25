@@ -1,11 +1,13 @@
 // Sandboxed preloads must be CommonJS and expose capabilities, never raw IPC.
-const { contextBridge, ipcRenderer, webFrame } = require('electron') as typeof import('electron');
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron') as typeof import('electron');
 
 contextBridge.exposeInMainWorld('timonDesktop', {
   selectDirectory: (defaultPath?: string): Promise<string | null> => ipcRenderer.invoke('timon:select-directory', defaultPath),
   selectPluginSource: (kind: 'folder' | 'archive'): Promise<string | null> => ipcRenderer.invoke('timon:select-plugin-source', kind),
   selectExecutable: (defaultPath?: string): Promise<string | null> => ipcRenderer.invoke('timon:select-executable', defaultPath),
   revealPath: (request: { agentId: string; path: string }): Promise<unknown> => ipcRenderer.invoke('timon:reveal-path', request),
+  /** Where a file the user pasted or dropped lies; '' when it is no file of this computer. */
+  pathForFile: (file: File): string => webUtils.getPathForFile(file),
   setupRestartPending: (): Promise<boolean> => ipcRenderer.invoke('timon:setup-restart-pending'),
   restartAfterSetup: (): Promise<void> => ipcRenderer.invoke('timon:restart-after-setup'),
   // End of a first setup: the service takes over, then the window opens `route`, a path of the interface.

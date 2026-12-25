@@ -261,6 +261,10 @@
       "saveFailed": "Die Annotation konnte nicht gespeichert werden.",
       "pinTitle": "Annotation {count}: klicken zum Bearbeiten",
       "full": "Die Warteschlange ist voll: Sende sie, bevor du weitere hinzufügst."
+    },
+    "resultFile": {
+      "failed": "Die Datei ließ sich nicht öffnen",
+      "failedDetail": "Versuche es noch einmal. Klappt es wieder nicht, gibt es die Datei vielleicht nicht mehr."
     }
   }
 }

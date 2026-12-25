@@ -104,6 +104,7 @@ test('a file is served to the owner, and not once it became a link or has anothe
   assert.equal(file.status, 200);
   assert.equal(file.text, 'film bytes');
   assert.match(file.headers.get('content-type') ?? '', /^video\/mp4/);
+  assert.equal(file.headers.get('content-disposition'), 'inline; filename="film.mp4"');
   assert.equal((await call('GET', `/api/night-shift/file/${id}/1`, owner)).status, 404);
   const outside = mkdtempSync(join(tmpdir(), 'timon-night-outside-'));
   mkdirSync(join(outside, 'film.mp4'));
