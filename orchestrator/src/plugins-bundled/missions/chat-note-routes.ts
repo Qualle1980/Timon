@@ -30,6 +30,8 @@ const NoteSchema = z.object({
   as_assistant: z.boolean().optional(),
   images: z.array(z.object({ media_type: z.string().max(100), data: z.string() })).max(20).optional(),
   attachments: z.array(z.unknown()).max(20).optional(),
+  /** Long clipboard pastes the composer pulled out of the text. */
+  pasted: z.array(z.unknown()).max(20).optional(),
 }).strict();
 
 /**
@@ -66,7 +68,7 @@ export function registerChatNoteRoutes(app: express.IRouter): void {
     const skipped: SkippedAttachment[] = [];
     const files = persistChatAttachments(mission.id, attachments, skipped);
     // As in a normal message: a file is named by its path, a picture travels in the event.
-    const turn = composeChatTurn({ expanded: parsed.data.text.trim() }, files);
+    const turn = composeChatTurn({ expanded: parsed.data.text.trim() }, files, parsed.data.pasted);
     if (!turn.text.trim() && !images?.length) {
       res.status(400).json({ ...apiError('input_required', 'nothing to keep'), skipped_attachments: skipped });
       return;

@@ -175,6 +175,7 @@ test('a picture and a file of the person are kept as in a normal message', async
   const missionId = chatMission();
   const r = await post(`/api/missions/${missionId}/notes`, {
     text: '',
+    pasted: [{ name: 'Pasted', text: 'a long log' }],
     images: [{ media_type: 'image/png', data: 'aGVsbG8=' }],
     attachments: [
       { name: 'notes.txt', mime: 'text/plain', data: Buffer.from('hi').toString('base64') },
@@ -187,6 +188,7 @@ test('a picture and a file of the person are kept as in a normal message', async
   assert.deepEqual(content.map((b) => b.type), ['text', 'image']);
   const path = /[^\s`"']+notes\.txt/.exec(content[0]!.text!)?.[0];
   assert.ok(path && existsSync(path), `the file is named by a path that exists: ${content[0]!.text}`);
+  assert.match(content[0]!.text!, /a long log/);
 });
 
 test('only a person writes to the assistant; an agent never writes as the assistant', async () => {
