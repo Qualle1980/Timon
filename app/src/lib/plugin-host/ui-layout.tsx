@@ -171,7 +171,7 @@ export function AppFrame(): React.ReactElement {
           compact
           hideWhenEmpty
           label={t('layout.rightWidgets')}
-          className="timon-island flex w-72 shrink-0 flex-col gap-3 overflow-y-auto p-3 [--timon-island-fill:hsl(var(--surface-1))]"
+          className="timon-island hidden md:flex w-72 shrink-0 flex-col gap-3 overflow-y-auto p-3 [--timon-island-fill:hsl(var(--surface-1))]"
           emptyClassName="w-56 border-dashed bg-transparent"
         />
       </main>

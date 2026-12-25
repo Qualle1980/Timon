@@ -99,7 +99,7 @@ export function BoardProjectPicker({ focus, fresh = false }: { focus: string | n
     : fresh ? t('cockpit.board.newProject') : t('cockpit.board.allProjects');
 
   return (
-    <div className="relative z-10 flex shrink-0 items-center gap-2 px-2 pt-2 md:px-3 md:pt-3" data-board-project={focus ?? ''} data-board-new={fresh ? '' : undefined}>
+    <div className="relative z-10 flex shrink-0 items-center gap-2 px-2 pt-2 max-md:min-w-0 max-md:shrink md:px-3 md:pt-3" data-board-project={focus ?? ''} data-board-new={fresh ? '' : undefined}>
       <span className="shrink-0 text-[11px] font-medium uppercase tracking-[0.1em] text-muted-foreground">
         {t('cockpit.board.project')}
       </span>
