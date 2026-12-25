@@ -1535,13 +1535,15 @@ test('night step: a run stored before the step existed still opens', async () =>
 });
 
 test('a finished evening dismisses the older reports and alerts, not open questions or what is new', async () => {
-  const card = (id: string, type: 'report' | 'alert' | 'action_required', createdAt: number): void => {
-    dbApi.createNotification({ id, type, title: id });
+  const card = (id: string, type: 'report' | 'alert' | 'action_required', createdAt: number, anchor?: string): void => {
+    dbApi.createNotification({ id, type, title: id, anchor });
     db.prepare('UPDATE notifications SET created_at = ? WHERE id = ?').run(createdAt, id);
   };
   card('old-report', 'report', clock - 1_000);
   card('old-alert', 'alert', clock - 1_000);
   card('old-question', 'action_required', clock - 1_000);
+  const lasting = ['health:event-loop', '/license', 'backup:nightly', 'backend-binary:claude'];
+  for (const anchor of lasting) card(anchor, 'alert', clock - 1_000, anchor);
   card('of-this-run', 'report', clock + 1_000);
   withDeps({});
   assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
@@ -1550,6 +1552,7 @@ test('a finished evening dismisses the older reports and alerts, not open questi
   assert.ok(!open.includes('old-report') && !open.includes('old-alert'), 'older news is cleared');
   assert.ok(open.includes('old-question'), 'an open question stays');
   assert.ok(open.includes('of-this-run'));
+  for (const anchor of lasting) assert.ok(open.includes(anchor), `${anchor} lasts until its source closes it`);
 });
 
 test('a cancelled evening clears nothing', async () => {

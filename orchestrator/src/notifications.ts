@@ -267,13 +267,19 @@ export function sweepExpiredNotifications(now = Date.now()): number {
   return dismissRows(dbApi.listExpiredNotifications(now), 'expired');
 }
 
+/** Alerts whose source closes them on recovery: health checks, the licence, the backup, a backend's binary. */
+const lasting = (n: Pick<NotificationRow, 'type' | 'anchor'>): boolean =>
+  n.type === 'alert' && /^(?:health:|\/license$|backup:|backend-binary:)/.test(n.anchor ?? '');
+
 /**
  * Empties the centre of old news: reports and alerts older than `before`. An `action_required`
- * card is a question that is still open (it closes itself once answered) and always stays.
+ * card is a question that is still open (it closes itself once answered) and always stays. So does an
+ * alert about a condition that lasts: it is raised once and closes itself on recovery, so clearing it
+ * would hide a problem that is still there.
  */
 export function dismissNewsBefore(before: number): number {
   return dismissRows(
-    dbApi.listActiveNotifications().filter((n) => n.type !== 'action_required' && n.created_at < before),
+    dbApi.listActiveNotifications().filter((n) => n.type !== 'action_required' && !lasting(n) && n.created_at < before),
     'end of day',
   );
 }
