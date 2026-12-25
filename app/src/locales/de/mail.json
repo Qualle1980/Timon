@@ -54,7 +54,8 @@
     "account": {
       "hotmail": "Hotmail",
       "gmail": "Gmail",
-      "contact": "Kontakt-Adresse"
+      "contact": "Kontakt-Adresse",
+      "studio": "Studio-Adresse"
     },
     "state": {
       "off": "Aus",

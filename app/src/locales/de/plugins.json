@@ -170,7 +170,7 @@
       },
       "@timon/mail": {
         "label": "E-Mails",
-        "description": "Liest deine Postfächer Hotmail, Gmail und Kontakt-Adresse, nur lesend, trennt Wichtiges vom Rest und zeigt es auf einer Seite und im Morgenbericht. Es sendet, löscht und verschiebt nichts."
+        "description": "Liest deine Postfächer Hotmail, Gmail, Kontakt-Adresse und Studio-Adresse, nur lesend, trennt Wichtiges vom Rest und zeigt es auf einer Seite und im Morgenbericht. Es sendet, löscht und verschiebt nichts."
       },
       "@timon/google": {
         "label": "Google Kalender und Docs",

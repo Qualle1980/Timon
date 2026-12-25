@@ -528,7 +528,7 @@ export function MailPage() {
           <p className="text-[12px] text-muted-foreground">{t('mailPage.foreign')}</p>
         </section>
 
-        <ul className="grid gap-2 sm:grid-cols-3">
+        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {reply.accounts.map((account) => <Account key={account.id} account={account} />)}
         </ul>
       </div>
