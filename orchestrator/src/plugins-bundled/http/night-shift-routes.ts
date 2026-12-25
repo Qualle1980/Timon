@@ -101,8 +101,10 @@ export function registerNightShiftRoutes(app: IRouter): void {
     const shown = SHOWN[extname(checked.path).toLowerCase()];
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', 'sandbox');
+    // Always with its name: the desktop app opens a copy under it.
+    res.attachment(basename(checked.path));
+    if (shown) res.setHeader('Content-Disposition', String(res.getHeader('Content-Disposition')).replace(/^attachment/, 'inline'));
     res.setHeader('Content-Type', shown?.type ?? 'application/octet-stream');
-    if (!shown) res.attachment(basename(checked.path));
     res.sendFile(checked.path, { dotfiles: 'allow' });
   });
 
