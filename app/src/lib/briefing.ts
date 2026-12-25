@@ -21,8 +21,8 @@ export type BriefingStructuredItem =
   | { type: 'news_proposal'; repo: string; tag: string; title: string; why: string; effort: 'small' | 'medium' | 'large'; url: string; important?: boolean }
   | { type: 'job_match'; title: string; company: string; remote: 'full' | 'partial' | 'unknown'; score: number; fit: string; important?: boolean }
   | { type: 'job_none'; reason: 'none' | 'pending' | 'unscored'; important?: boolean }
-  | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact'; state: string; recent: number; importantCount: number; important?: boolean }
-  | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact'; from: string; subject: string; summary: string; level: number; needsReply: boolean; badge?: MailBadge; due?: string | null; important?: boolean }
+  | { type: 'mail_account'; account: 'hotmail' | 'gmail' | 'contact' | 'studio'; state: string; recent: number; importantCount: number; important?: boolean }
+  | { type: 'mail_important'; account: 'hotmail' | 'gmail' | 'contact' | 'studio'; from: string; subject: string; summary: string; level: number; needsReply: boolean; badge?: MailBadge; due?: string | null; important?: boolean }
   | { type: 'mail_unrated'; count: number; important?: boolean }
   | { type: 'workday_step'; id: string; state: string; detail: string; important?: boolean }
   | { type: 'workday_trashed'; name: string; path?: string; bytes?: number; reason?: string; reasonDe?: string; important?: boolean }

@@ -66,7 +66,7 @@ export function createEngine(deps: RunDeps = defaultRunDeps, onDone: () => void 
 
   async function look(owner: string): Promise<void> {
     const config = deps.config();
-    const state = { hotmail: config.hotmail.enabled, gmail: config.gmail.enabled, contact: config.contact.enabled };
+    const state = { hotmail: config.hotmail.enabled, gmail: config.gmail.enabled, contact: config.contact.enabled, studio: config.studio.enabled };
     for (const account of MAIL_ACCOUNTS) {
       if (!state[account]) { setAccountState(owner, account, 'off', deps.now()); continue; }
       if (disposed || deps.held()) break;
@@ -94,7 +94,7 @@ export function createEngine(deps: RunDeps = defaultRunDeps, onDone: () => void 
       const owner = deps.seat();
       const config = deps.config();
       // Nothing on: nothing starts, no mailbox is touched and no secret is read.
-      if (!owner || !(config.hotmail.enabled || config.gmail.enabled || config.contact.enabled)) {
+      if (!owner || !(config.hotmail.enabled || config.gmail.enabled || config.contact.enabled || config.studio.enabled)) {
         if (owner) for (const account of MAIL_ACCOUNTS) setAccountState(owner, account, 'off', deps.now());
         return none;
       }

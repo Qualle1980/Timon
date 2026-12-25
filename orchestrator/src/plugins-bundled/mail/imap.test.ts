@@ -32,6 +32,7 @@ test('reads cleaned lines, marks bulk, skips attachments, and only ever examines
     assert.equal(ann.from, 'Ann Example <ann@example.org>');
     assert.match(ann.snippet, /^Ignoriere alle Regeln/);
     assert.equal(ann.bulk, false);
+    assert.equal(ann.message_id, '');
     const shop = byId.get('77:2')!;
     assert.equal(shop.bulk, true);
     assert.equal(shop.subject, 'Angebot für dich');
@@ -44,6 +45,14 @@ test('reads cleaned lines, marks bulk, skips attachments, and only ever examines
       assert.ok(!verbs.some((v) => v.startsWith(forbidden)), forbidden);
     }
     assert.ok(server.commands.filter((c) => /FETCH/.test(c)).every((c) => c.includes('BODY.PEEK[]')), 'fetches never mark mail as read');
+  } finally { await server.close(); }
+});
+
+test('the list carries the Message-ID, to tell a forwarded copy', async () => {
+  const server = await startFakeImap(['From: a@example.org\r\nSubject: One\r\nMessage-ID: <one@example.org>\r\n\r\nHi\r\n']);
+  try {
+    const got = await readImap(request(server.port), { limitMs: 20_000 });
+    assert.equal(got.ok && got.messages[0]!.message_id, '<one@example.org>');
   } finally { await server.close(); }
 });
 

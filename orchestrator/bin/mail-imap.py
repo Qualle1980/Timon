@@ -9,7 +9,7 @@ marked as read, moved, deleted or sent. Only the first bytes of a message are fe
 downloaded; only text parts are decoded; HTML is reduced to text; nothing is loaded from the network and no link
 is opened. The one exception is the person's own request for the attachments of ONE message (the modes below).
 
-Answer: {"ok": true, "messages": [{"id", "from", "subject", "at", "bulk", "snippet"}]}
+Answer: {"ok": true, "messages": [{"id", "from", "subject", "at", "bulk", "snippet", "message_id"}]}
      or {"ok": false, "code": "..."} with code one of bad_input, connect_failed, timeout, login_refused, protocol.
 
 With "mode": "read" and "id": "<uidvalidity>:<uid>" it reads that ONE message instead (the same read-only rules):
@@ -162,6 +162,7 @@ def describe(uid_key, raw):
         'at': at,
         'bulk': bulk,
         'snippet': part_text(msg),
+        'message_id': tidy(header(msg, 'Message-ID'), 300),
     }
 
 

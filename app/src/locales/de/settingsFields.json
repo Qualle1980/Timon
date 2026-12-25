@@ -807,6 +807,22 @@
       "label": "Kontakt-Adresse (Anmeldename)",
       "description": "Die Adresse des Postfachs, zugleich der Anmeldename. Das Passwort ist das Geheimnis MAIL_CONTACT_PASSWORD im Tresor. Nur eine angemeldete Person kann sie ändern."
     },
+    "MAIL_STUDIO_ENABLED": {
+      "label": "Studio-Adresse lesen",
+      "description": "Liest den Posteingang deiner Studio-Adresse über IMAP, nur lesend. Braucht Server, Port, Adresse und das Geheimnis MAIL_STUDIO_PASSWORD im Tresor. Standardmäßig aus. Nur eine angemeldete Person kann es ändern."
+    },
+    "MAIL_STUDIO_HOST": {
+      "label": "IMAP-Server der Studio-Adresse",
+      "description": "Der IMAP-Servername des Mail-Anbieters, zum Beispiel imap.example.org. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_STUDIO_PORT": {
+      "label": "IMAP-Port der Studio-Adresse",
+      "description": "Der verschlüsselte IMAP-Port, meist 993. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_STUDIO_ADDRESS": {
+      "label": "Studio-Adresse (Anmeldename)",
+      "description": "Die Adresse des Postfachs, zugleich der Anmeldename. Das Passwort ist das Geheimnis MAIL_STUDIO_PASSWORD im Tresor. Nur eine angemeldete Person kann sie ändern."
+    },
     "MAIL_HOTMAIL_SEND_ENABLED": {
       "label": "Antworten von Hotmail senden",
       "description": "Erlaubt dir, auf der Seite E-Mails mit dem Knopf Senden eine Antwort auf eine Hotmail-Nachricht zu schicken, nachdem du den ganzen Text gesehen hast. Der General kann nur einen Entwurf schreiben. Braucht eine zweite Anmeldung, die das Senden erlaubt. Getrennt vom Lese-Schalter; standardmäßig aus. Nur eine angemeldete Person kann ihn ändern."
@@ -825,6 +841,18 @@
     },
     "MAIL_CONTACT_SMTP_PORT": {
       "label": "SMTP-Port der Kontakt-Adresse",
+      "description": "465 (von Anfang an verschlüsselt) oder 587 (STARTTLS, wird verlangt). Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_STUDIO_SEND_ENABLED": {
+      "label": "Antworten von der Studio-Adresse senden",
+      "description": "Erlaubt dir, auf der Seite E-Mails mit dem Knopf Senden eine Antwort auf eine Nachricht der Studio-Adresse zu schicken, nachdem du den ganzen Text gesehen hast. Der General kann nur einen Entwurf schreiben. Braucht MAIL_STUDIO_SMTP_HOST. Getrennt vom Lese-Schalter; standardmäßig aus. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_STUDIO_SMTP_HOST": {
+      "label": "SMTP-Server der Studio-Adresse",
+      "description": "Der SMTP-Servername des Mail-Anbieters, zum Beispiel smtp.example.org. Die Verbindung ist verschlüsselt und das Zertifikat wird geprüft. Anmeldename und Passwort sind dieselben wie beim Lesen. Die gesendete Antwort wird nicht in den Ordner Gesendet dieses Postfachs kopiert. Nur eine angemeldete Person kann ihn ändern."
+    },
+    "MAIL_STUDIO_SMTP_PORT": {
+      "label": "SMTP-Port der Studio-Adresse",
       "description": "465 (von Anfang an verschlüsselt) oder 587 (STARTTLS, wird verlangt). Nur eine angemeldete Person kann ihn ändern."
     },
     "MAIL_PYTHON": {

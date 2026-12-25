@@ -10,6 +10,8 @@ const { db, dbApi } = await import('../../db.js');
 const { createEngine } = await import('./run.js');
 const store = await import('./store.js');
 const { setSetting } = await import('../../settings.js');
+const { sendConfig } = await import('./config.js');
+const { sendAnswerWith } = await import('./transport.js');
 const { buildTriagePrompt, parseTriageAnswer, TRIAGE_SYSTEM_PROMPT } = await import('./triage.js');
 const { briefingPart, mailPage } = await import('./view.js');
 const { setMailBriefingSource } = await import('../../mail-briefing.js');
@@ -31,12 +33,13 @@ const config = (on: Partial<Record<MailAccountId, boolean>>): MailConfig => ({
   hotmail: { enabled: on.hotmail === true, dir: 'x' },
   gmail: { enabled: on.gmail === true, imap: () => { vaultReads.push('gmail'); return { host: 'h', port: 993, user: 'u', password: 'p' }; } },
   contact: { enabled: on.contact === true, imap: () => { vaultReads.push('contact'); return { host: 'h', port: 993, user: 'u', password: 'p' }; } },
+  studio: { enabled: on.studio === true, imap: () => { vaultReads.push('studio'); return { host: 'h', port: 993, user: 'u', password: 'p' }; } },
 });
 const vaultReads: string[] = [];
 const reads: string[] = [];
 const deps = (on: Partial<Record<MailAccountId, boolean>>, answers: Partial<Record<MailAccountId, FetchResult>>, over: Partial<RunDeps> = {}): RunDeps => {
   // The page and the briefing read the real switches: they follow the same map as the stand-in config.
-  for (const [id, key] of [['hotmail', 'MAIL_HOTMAIL_ENABLED'], ['gmail', 'MAIL_GMAIL_ENABLED'], ['contact', 'MAIL_CONTACT_ENABLED']] as const) setSetting(key, on[id] === true ? 'true' : 'false');
+  for (const [id, key] of [['hotmail', 'MAIL_HOTMAIL_ENABLED'], ['gmail', 'MAIL_GMAIL_ENABLED'], ['contact', 'MAIL_CONTACT_ENABLED'], ['studio', 'MAIL_STUDIO_ENABLED']] as const) setSetting(key, on[id] === true ? 'true' : 'false');
   return {
   config: () => config(on),
   readAccount: async (account) => { reads.push(account); return answers[account] ?? { ok: false, problem: 'not_set_up' }; },
@@ -67,7 +70,7 @@ test('only the accounts that are on are read; the others stay off', async () => 
   await look(deps({ gmail: true }, { gmail: { ok: true, messages: [mail('1'), mail('2')] } }));
   assert.deepEqual(reads, ['gmail']);
   const states = Object.fromEntries(store.accountStates(OWNER).map((s) => [s.account, s.state]));
-  assert.deepEqual(states, { hotmail: 'off', gmail: 'ok', contact: 'off' });
+  assert.deepEqual(states, { hotmail: 'off', gmail: 'ok', contact: 'off', studio: 'off' });
   assert.equal(store.listMail(OWNER).length, 2);
 });
 
@@ -193,4 +196,51 @@ test('with no mailbox on there is no briefing part', () => {
 
 test('the end-of-day run holds the look back', () => {
   assert.equal(createEngine(deps({ gmail: true }, {}, { held: () => true })).start('auto').started, false);
+});
+
+test('the studio address is read like the contact address, only while its switch is on', async () => {
+  await look(deps({ studio: true }, { studio: { ok: true, messages: [mail('1')] } }));
+  assert.deepEqual(reads, ['studio']);
+  assert.equal(mailPage(OWNER).accounts.find((a) => a.id === 'studio')!.count, 1);
+  setSetting('MAIL_STUDIO_ENABLED', 'false');
+  assert.equal(mailPage(OWNER).accounts.find((a) => a.id === 'studio')!.count, 0);
+});
+
+test('mail to the studio address that was forwarded to Gmail is shown once, as long as the studio mailbox is on', async () => {
+  const forwarded = mail('g1', { message_id: '<same@example.org>' });
+  const answers: Partial<Record<MailAccountId, FetchResult>> = {
+    gmail: { ok: true, messages: [forwarded, mail('g2', { message_id: '<other@example.org>' }), mail('g3')] },
+    studio: { ok: true, messages: [mail('s1', { message_id: '<same@example.org>' })] },
+  };
+  const shown = () => mailPage(OWNER).rest.unrated.items.map((m) => m.subject).sort();
+  await look(deps({ gmail: true, studio: true }, answers));
+  assert.deepEqual(shown(), ['Subject g2', 'Subject g3', 'Subject s1']);
+  setSetting('MAIL_STUDIO_ENABLED', 'false');
+  assert.deepEqual(shown(), ['Subject g1', 'Subject g2', 'Subject g3']);
+});
+
+test('a line kept without a Message-ID gets it on the next look', async () => {
+  await look(deps({ gmail: true }, { gmail: { ok: true, messages: [mail('1')] } }));
+  await look(deps({ gmail: true }, { gmail: { ok: true, messages: [mail('1', { message_id: '<late@example.org>' })] } }));
+  assert.deepEqual(store.listMail(OWNER).map((r) => r.message_id), ['<late@example.org>']);
+});
+
+test('an answer of the studio mailbox leaves from the studio address through its own server and secret', async () => {
+  setSetting('MAIL_STUDIO_ADDRESS', 'studio@example.org');
+  setSetting('MAIL_STUDIO_SMTP_HOST', 'smtp.example.org');
+  setSetting('MAIL_CONTACT_ADDRESS', 'contact@example.org');
+  const asked: string[] = [];
+  const realSecrets = dbApi.getSecretsByName;
+  dbApi.getSecretsByName = (name: string) => { asked.push(name); return []; };
+  const sentRequests: import('./smtp.js').SmtpRequest[] = [];
+  const draft = { account: 'studio', to_addr: 'jo@example.org', subject: 'Re: Hi', text: 'Yes.', in_reply_to: null, refs: null } as import('./drafts.js').DraftRow;
+  const send = sendAnswerWith(() => {
+    const real = sendConfig();
+    return { ...real, studio: { enabled: true, smtp: () => ({ ...real.studio.smtp(), password: 'p' }) } };
+  }, async (request) => { sentRequests.push(request); return { kind: 'sent' }; });
+  try {
+    assert.deepEqual(await send(draft), { kind: 'sent' });
+  } finally { dbApi.getSecretsByName = realSecrets; }
+  assert.deepEqual(sentRequests.map((r) => [r.fromAddr, r.user, r.host, r.port, r.to]), [['studio@example.org', 'studio@example.org', 'smtp.example.org', 465, 'jo@example.org']]);
+  assert.deepEqual([...new Set(asked)], ['MAIL_STUDIO_PASSWORD']);
 });

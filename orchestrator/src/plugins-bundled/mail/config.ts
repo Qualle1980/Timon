@@ -11,6 +11,7 @@ import { DOT_MAIL_FROM_SETTING, DOT_MAIL_SECRET } from '../video-factory/dot-mai
 import type { MailAccountId } from './types.js';
 
 export const CONTACT_SECRET = 'MAIL_CONTACT_PASSWORD';
+export const STUDIO_SECRET = 'MAIL_STUDIO_PASSWORD';
 
 export type ImapAccountConfig = { host: string; port: number; user: string; password: string | null };
 export type MailConfig = {
@@ -18,6 +19,7 @@ export type MailConfig = {
   hotmail: { enabled: boolean; dir: string };
   gmail: { enabled: boolean; imap: () => ImapAccountConfig };
   contact: { enabled: boolean; imap: () => ImapAccountConfig };
+  studio: { enabled: boolean; imap: () => ImapAccountConfig };
 };
 
 /** A global row wins over scoped duplicates; spaces are not part of an app password. Null when the vault is off or holds none. */
@@ -30,7 +32,7 @@ function readSecret(name: string): string | null {
 }
 
 export function enabledAccounts(): MailAccountId[] {
-  return ([['hotmail', 'MAIL_HOTMAIL_ENABLED'], ['gmail', 'MAIL_GMAIL_ENABLED'], ['contact', 'MAIL_CONTACT_ENABLED']] as const)
+  return ([['hotmail', 'MAIL_HOTMAIL_ENABLED'], ['gmail', 'MAIL_GMAIL_ENABLED'], ['contact', 'MAIL_CONTACT_ENABLED'], ['studio', 'MAIL_STUDIO_ENABLED']] as const)
     .filter(([, key]) => settingBool(key)).map(([id]) => id);
 }
 
@@ -54,6 +56,13 @@ export function mailConfig(): MailConfig {
         user: settingStr('MAIL_CONTACT_ADDRESS').trim(), password: readSecret(CONTACT_SECRET),
       }),
     },
+    studio: {
+      enabled: settingBool('MAIL_STUDIO_ENABLED'),
+      imap: () => ({
+        host: settingStr('MAIL_STUDIO_HOST').trim(), port: settingInt('MAIL_STUDIO_PORT'),
+        user: settingStr('MAIL_STUDIO_ADDRESS').trim(), password: readSecret(STUDIO_SECRET),
+      }),
+    },
   };
 }
 
@@ -68,6 +77,7 @@ export type SendConfig = {
   hotmail: { enabled: boolean; dir: string };
   gmail: { enabled: boolean; smtp: () => SmtpAccountConfig };
   contact: { enabled: boolean; smtp: () => SmtpAccountConfig };
+  studio: { enabled: boolean; smtp: () => SmtpAccountConfig };
 };
 
 export function sendConfig(): SendConfig {
@@ -87,6 +97,13 @@ export function sendConfig(): SendConfig {
       smtp: () => ({
         host: settingStr('MAIL_CONTACT_SMTP_HOST').trim(), port: settingInt('MAIL_CONTACT_SMTP_PORT'),
         user: settingStr('MAIL_CONTACT_ADDRESS').trim(), password: readSecret(CONTACT_SECRET),
+      }),
+    },
+    studio: {
+      enabled: settingBool('MAIL_STUDIO_SEND_ENABLED'),
+      smtp: () => ({
+        host: settingStr('MAIL_STUDIO_SMTP_HOST').trim(), port: settingInt('MAIL_STUDIO_SMTP_PORT'),
+        user: settingStr('MAIL_STUDIO_ADDRESS').trim(), password: readSecret(STUDIO_SECRET),
       }),
     },
   };

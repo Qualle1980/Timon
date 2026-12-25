@@ -1,7 +1,7 @@
 /** Shapes shared by the mail module: the accounts, what a reader returns, and the states shown to the person. */
 import { z } from 'zod';
 
-export const MAIL_ACCOUNTS = ['hotmail', 'gmail', 'contact'] as const;
+export const MAIL_ACCOUNTS = ['hotmail', 'gmail', 'contact', 'studio'] as const;
 export type MailAccountId = (typeof MAIL_ACCOUNTS)[number];
 
 /** Most characters of a message's start that are ever kept. */
@@ -17,6 +17,8 @@ export const FetchedMailSchema = z.object({
   at: z.number().nullable(),
   bulk: z.boolean(),
   snippet: z.string().max(5000),
+  /** IMAP only: the Message-ID, to tell that a forwarded copy is the same message. */
+  message_id: z.string().max(400).optional(),
 });
 export type FetchedMail = z.infer<typeof FetchedMailSchema>;
 

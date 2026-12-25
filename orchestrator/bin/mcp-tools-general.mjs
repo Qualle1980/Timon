@@ -126,7 +126,7 @@ export const tools = [
     inputSchema: {
       type: 'object',
       properties: {
-        account: { type: 'string', enum: ['hotmail', 'gmail', 'contact'], description: 'Only this mailbox; default all that are switched on.' },
+        account: { type: 'string', enum: ['hotmail', 'gmail', 'contact', 'studio'], description: 'Only this mailbox; default all that are switched on.' },
         min_level: { type: 'integer', minimum: 0, maximum: 3 },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Default 20, newest first.' },
       },

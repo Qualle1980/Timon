@@ -33,7 +33,7 @@ const mail = (id: string, over: Partial<FetchedMail> = {}): FetchedMail => ({ id
 const add = (m: FetchedMail): MailRow => { store.addMail(OWNER, 'gmail', m, NOON); return store.listMail(OWNER).find((r) => r.ext_id === m.id)!; };
 const imap = () => ({ host: 'h', port: 1, user: 'u', password: 'p' });
 const look = (ask: (system: string, user: string) => Promise<string>, messages: FetchedMail[] = []) => createEngine({
-  config: () => ({ python: '', hotmail: { enabled: false, dir: '' }, gmail: { enabled: true, imap }, contact: { enabled: false, imap } }),
+  config: () => ({ python: '', hotmail: { enabled: false, dir: '' }, gmail: { enabled: true, imap }, contact: { enabled: false, imap }, studio: { enabled: false, imap } }),
   readAccount: async () => ({ ok: true, messages }), seat: () => OWNER, now: () => NOON, held: () => false, ask,
 }).start('manual').done;
 

@@ -2,7 +2,7 @@
 import { t } from '@/lib/i18n';
 import { formatDate, formatDateTime, formatTime } from '@/lib/intl';
 
-export const MAIL_ACCOUNTS = ['hotmail', 'gmail', 'contact'] as const;
+export const MAIL_ACCOUNTS = ['hotmail', 'gmail', 'contact', 'studio'] as const;
 export type MailAccount = (typeof MAIL_ACCOUNTS)[number];
 
 /** The folded groups, in the order of the page (the sent answers stand before `done`). */

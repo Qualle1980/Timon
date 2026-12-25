@@ -807,6 +807,22 @@
       "label": "Contact address (login name)",
       "description": "The address of the mailbox, also the login name. The password is the secret MAIL_CONTACT_PASSWORD in the vault. Only a signed-in person can change it."
     },
+    "MAIL_STUDIO_ENABLED": {
+      "label": "Read the studio address",
+      "description": "Reads the inbox of your studio mail address over IMAP, read only. Needs the host, the port, the address and the secret MAIL_STUDIO_PASSWORD in the vault. Off by default. Only a signed-in person can change it."
+    },
+    "MAIL_STUDIO_HOST": {
+      "label": "IMAP server of the studio address",
+      "description": "The IMAP server name of the mail provider, for example imap.example.org. Only a signed-in person can change it."
+    },
+    "MAIL_STUDIO_PORT": {
+      "label": "IMAP port of the studio address",
+      "description": "The encrypted IMAP port, normally 993. Only a signed-in person can change it."
+    },
+    "MAIL_STUDIO_ADDRESS": {
+      "label": "Studio address (login name)",
+      "description": "The address of the mailbox, also the login name. The password is the secret MAIL_STUDIO_PASSWORD in the vault. Only a signed-in person can change it."
+    },
     "MAIL_HOTMAIL_SEND_ENABLED": {
       "label": "Send answers from Hotmail",
       "description": "Lets you send an answer to a Hotmail message from the page E-mails, with the button Send, after you have seen the whole text. The General can only write a draft. Needs a second sign-in that includes the right to send. Separate from the reading switch; off by default. Only a signed-in person can change it."
@@ -825,6 +841,18 @@
     },
     "MAIL_CONTACT_SMTP_PORT": {
       "label": "SMTP port of the contact address",
+      "description": "465 (encrypted from the start) or 587 (STARTTLS, required). Only a signed-in person can change it."
+    },
+    "MAIL_STUDIO_SEND_ENABLED": {
+      "label": "Send answers from the studio address",
+      "description": "Lets you send an answer to a message of the studio address from the page E-mails, with the button Send, after you have seen the whole text. The General can only write a draft. Needs MAIL_STUDIO_SMTP_HOST. Separate from the reading switch; off by default. Only a signed-in person can change it."
+    },
+    "MAIL_STUDIO_SMTP_HOST": {
+      "label": "SMTP server of the studio address",
+      "description": "The SMTP server name of the mail provider, for example smtp.example.org. The connection is encrypted and the certificate is checked. Login name and password are the same as for reading. The sent answer is not copied to the Sent folder of this mailbox. Only a signed-in person can change it."
+    },
+    "MAIL_STUDIO_SMTP_PORT": {
+      "label": "SMTP port of the studio address",
       "description": "465 (encrypted from the start) or 587 (STARTTLS, required). Only a signed-in person can change it."
     },
     "MAIL_PYTHON": {

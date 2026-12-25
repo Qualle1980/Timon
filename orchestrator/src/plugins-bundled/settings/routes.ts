@@ -30,9 +30,10 @@ const sessionModeSchema = z.object({ mode: z.enum(SERVICE_SESSION_MODES) }).stri
 /** Settings that name the program the studio runs and where its mail goes: only a signed-in person writes them. */
 const STUDIO_PERSON_ONLY_KEYS: ReadonlySet<string> = new Set(['STUDIO_DIR', 'STUDIO_LIBRARY_DIR', 'STUDIO_NODE', 'DOT_MAIL_ENABLED', 'DOT_MAIL_FROM', 'DOT_MAIL_TO', 'FLOW_MUSIC_ENABLED', 'FLOW_MUSIC_VOICE', 'FLOW_MUSIC_MAX_PER_DAY',
   // Which mailboxes the mail module reads and with which login.
-  'MAIL_HOTMAIL_ENABLED', 'MAIL_HOTMAIL_MCP_DIR', 'MAIL_GMAIL_ENABLED', 'MAIL_GMAIL_ADDRESS', 'MAIL_CONTACT_ENABLED', 'MAIL_CONTACT_HOST', 'MAIL_CONTACT_PORT', 'MAIL_CONTACT_ADDRESS', 'MAIL_PYTHON',
+  'MAIL_HOTMAIL_ENABLED', 'MAIL_HOTMAIL_MCP_DIR', 'MAIL_GMAIL_ENABLED', 'MAIL_GMAIL_ADDRESS', 'MAIL_CONTACT_ENABLED', 'MAIL_CONTACT_HOST', 'MAIL_CONTACT_PORT', 'MAIL_CONTACT_ADDRESS', 'MAIL_STUDIO_ENABLED', 'MAIL_STUDIO_HOST', 'MAIL_STUDIO_PORT', 'MAIL_STUDIO_ADDRESS', 'MAIL_PYTHON',
   // Which mailboxes may send, and through which server.
   'MAIL_HOTMAIL_SEND_ENABLED', 'MAIL_GMAIL_SEND_ENABLED', 'MAIL_CONTACT_SEND_ENABLED', 'MAIL_CONTACT_SMTP_HOST', 'MAIL_CONTACT_SMTP_PORT',
+  'MAIL_STUDIO_SEND_ENABLED', 'MAIL_STUDIO_SMTP_HOST', 'MAIL_STUDIO_SMTP_PORT',
   // Whether the General reaches the person's Google account, and with which saved sign-in.
   'GOOGLE_ENABLED', 'GOOGLE_DIR']);
 
