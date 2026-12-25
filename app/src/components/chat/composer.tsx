@@ -1127,7 +1127,8 @@ function ComposerHeader({
   }
 
   return (
-    <div className={cn(!compact && !narrow && 'mx-auto max-w-[calc(var(--chat-col,780px)+48px)]')}>
+    // Hidden while a phone's keyboard is open: the conversation needs the height.
+    <div className={cn(!compact && !narrow && 'mx-auto max-w-[calc(var(--chat-col,780px)+48px)]', '[@media(max-width:767px)_and_(max-height:600px)]:hidden')}>
       <div className={cn(
         'group/composer-bar relative z-0 flex items-center justify-between gap-2 tabular-nums text-muted-foreground',
         compact
@@ -1262,7 +1263,8 @@ function ComposerSettingsPills({
   }
 
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
+    // On a phone the pills do not all fit beside the buttons: they scroll there instead of sliding under them.
+    <div data-composer-pills="" className="flex min-w-0 items-center gap-1.5 max-md:scrollbar-none max-md:overflow-x-auto">
       {appearance.showModel && !!effModel && (
         <LlmMenu
           backend={effBackend}

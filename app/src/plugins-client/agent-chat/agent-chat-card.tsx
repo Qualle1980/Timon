@@ -269,8 +269,9 @@ export function AgentChatCard({
     >
       <div className="flex min-h-0 flex-1 flex-col">
         {/* The one picture of the card: one avatar per agent, the current
-            one larger. Right-click on one opens its menu. */}
-        <div className="flex shrink-0 items-center justify-center pr-2">
+            one larger. Right-click on one opens its menu. Hidden while a
+            phone's keyboard is open: the conversation needs the height. */}
+        <div data-agent-faces="" className="flex shrink-0 items-center justify-center pr-2 [@media(max-width:767px)_and_(max-height:600px)]:hidden">
           <AgentShortcuts
             modes={modes}
             active={agent}

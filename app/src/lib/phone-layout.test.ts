@@ -20,6 +20,21 @@ test('the right widget rail takes no room below md', () => {
   assert.ok(!classes.includes('flex'), classes.join(' '));
 });
 
+test('the pills under the composer scroll on a phone instead of sliding under its buttons', () => {
+  const pills = /data-composer-pills="" className="([^"]+)"/.exec(source('components', 'chat', 'composer.tsx'))?.[1]?.split(' ') ?? [];
+  assert.ok(pills.includes('min-w-0') && pills.includes('max-md:overflow-x-auto'), pills.join(' '));
+});
+
+test('the worker count leaves the phone line to the project and the end-of-day button', () => {
+  const line = source('components', 'cockpit', 'board-activity-line.tsx');
+  assert.match(/className="([^"]+)" data-board-activity-workers/.exec(line)?.[1] ?? '', /max-md:hidden/);
+});
+
+test('an open phone keyboard leaves its height to the conversation', () => {
+  const card = source('plugins-client', 'agent-chat', 'agent-chat-card.tsx');
+  assert.match(/data-agent-faces="" className="([^"]+)"/.exec(card)?.[1] ?? '', /max-height:600px\)\]:hidden/);
+});
+
 test('a long project name gives way on a phone instead of pushing the cockpit controls off', () => {
   const picker = source('components', 'cockpit', 'board-project-picker.tsx');
   const root = /className="([^"]+)" data-board-project/.exec(picker)?.[1]?.split(' ') ?? [];
