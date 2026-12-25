@@ -34,7 +34,7 @@ import {
   nextRunFromCron,
   runNightlyBackup,
 } from './routines.js';
-import { createNotification } from './notifications.js';
+import { createNotification, dismissNewsBefore } from './notifications.js';
 import { TIMON_HOME } from './paths.js';
 import { settingStr } from './settings.js';
 import { runVaultDupeWeek } from './vault-dupe-week.js';
@@ -994,6 +994,11 @@ async function runSteps(run: WorkdayRun): Promise<void> {
 
   // Cancelled, replaced or restarted meanwhile: the row, the contract and the hold belong to someone else now.
   if (stopped(run)) return;
+  // The evening is done: what was reported before it began is cleared. What it raised itself (a failed
+  // backup check) and the morning briefing are newer and stay.
+  try { dismissNewsBefore(Date.parse(run.startedAt)); } catch (err) {
+    console.error(`[workday-end] notifications not cleared: ${(err as Error).message}`);
+  }
   const live = getWorkdayRun(run.id) ?? run;
   live.state = 'ready';
   live.endedAt = new Date(nowMs()).toISOString();

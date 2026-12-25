@@ -267,6 +267,17 @@ export function sweepExpiredNotifications(now = Date.now()): number {
   return dismissRows(dbApi.listExpiredNotifications(now), 'expired');
 }
 
+/**
+ * Empties the centre of old news: reports and alerts older than `before`. An `action_required`
+ * card is a question that is still open (it closes itself once answered) and always stays.
+ */
+export function dismissNewsBefore(before: number): number {
+  return dismissRows(
+    dbApi.listActiveNotifications().filter((n) => n.type !== 'action_required' && n.created_at < before),
+    'end of day',
+  );
+}
+
 const EXPIRY_SWEEP_MS = 60_000;
 
 /** Daemon codes of a block that waits for the General by design: never the person's news. */
