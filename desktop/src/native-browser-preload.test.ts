@@ -191,8 +191,22 @@ test('browser preload exposes only the synchronous prompt capability to the page
 
 test('the main frame runs the window.chrome shim, the very copy of native-browser-chrome-shim.ts, once', () => {
   const { mainWorld } = load();
-  assert.equal(mainWorld.length, 1);
+  assert.equal(mainWorld.filter((code) => code === CHROME_SHIM_SOURCE).length, 1);
   assert.equal(mainWorld[0], CHROME_SHIM_SOURCE);
+});
+
+test('a page cannot write a number on Timon\'s taskbar button', async () => {
+  const { mainWorld } = load();
+  const written: number[] = [];
+  class Navigator {
+    setAppBadge(count: number): Promise<void> { written.push(count); return Promise.resolve(); }
+    clearAppBadge(): Promise<void> { written.push(0); return Promise.resolve(); }
+  }
+  const navigator = new Navigator();
+  for (const code of mainWorld.slice(1)) runInNewContext(code, { Navigator });
+  await navigator.setAppBadge(52);
+  await navigator.clearAppBadge();
+  assert.deepEqual(written, []);
 });
 
 test('the recorder stays silent until the main process turns it on, and stops when turned off', () => {

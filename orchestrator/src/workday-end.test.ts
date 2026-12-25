@@ -1533,3 +1533,34 @@ test('night step: a run stored before the step existed still opens', async () =>
     JSON.stringify([{ id: 'adviser', state: 'done' }, { id: 'backup', state: 'done' }]));
   assert.deepEqual(getWorkdayRun(id)!.steps.map((s) => s.id), ['adviser', 'backup']);
 });
+
+test('a finished evening dismisses the older reports and alerts, not open questions or what is new', async () => {
+  const card = (id: string, type: 'report' | 'alert' | 'action_required', createdAt: number, anchor?: string): void => {
+    dbApi.createNotification({ id, type, title: id, anchor });
+    db.prepare('UPDATE notifications SET created_at = ? WHERE id = ?').run(createdAt, id);
+  };
+  card('old-report', 'report', clock - 1_000);
+  card('old-alert', 'alert', clock - 1_000);
+  card('old-question', 'action_required', clock - 1_000);
+  const lasting = ['health:event-loop', '/license', 'backup:nightly', 'backend-binary:claude'];
+  for (const anchor of lasting) card(anchor, 'alert', clock - 1_000, anchor);
+  card('of-this-run', 'report', clock + 1_000);
+  withDeps({});
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.state === 'ready', 'ready');
+  const open = dbApi.listActiveNotifications().map((n) => n.id);
+  assert.ok(!open.includes('old-report') && !open.includes('old-alert'), 'older news is cleared');
+  assert.ok(open.includes('old-question'), 'an open question stays');
+  assert.ok(open.includes('of-this-run'));
+  for (const anchor of lasting) assert.ok(open.includes(anchor), `${anchor} lasts until its source closes it`);
+});
+
+test('a cancelled evening clears nothing', async () => {
+  dbApi.createNotification({ id: 'kept-report', type: 'report', title: 'kept' });
+  db.prepare('UPDATE notifications SET created_at = ? WHERE id = ?').run(clock - 1_000, 'kept-report');
+  withDeps({ runJudge: () => new Promise(() => {}) });
+  assert.equal((await startWorkdayEnd({ probe: false })).ok, true);
+  await waitUntil(() => latestWorkdayRun()?.steps.some((s) => s.id === 'judge' && s.state === 'running') === true, 'judge');
+  assert.equal(cancelWorkdayEnd().ok, true);
+  assert.ok(dbApi.listActiveNotifications().some((n) => n.id === 'kept-report'));
+});
