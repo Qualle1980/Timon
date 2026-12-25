@@ -840,7 +840,7 @@ async function reviewRules(ctx: RunCtx): Promise<void> {
       continue;
     }
     if (oneLine(p.text, Infinity).length > PROPOSAL_TEXT_MAX) {
-      handToPerson(ctx, p, 'the wording is too long to be judged in full', { reasonDe: 'Der Text ist zu lang, um vollst\u00e4ndig beurteilt zu werden.' });
+      handToPerson(ctx, p, 'the wording is too long to be judged in full', { reasonDe: 'Der Text ist zu lang f\u00fcr eine vollst\u00e4ndige Pr\u00fcfung.' });
       continue;
     }
     candidates.push(p);
