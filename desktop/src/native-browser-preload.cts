@@ -46,6 +46,17 @@ const CHROME_SHIM_SOURCE = String.raw`(() => {
   Function.prototype.toString = toString;
 })();`;
 try { void webFrame.executeJavaScript(CHROME_SHIM_SOURCE).catch(() => {}); } catch { /* Never break the page. */ }
+
+// Electron paints `navigator.setAppBadge` of any page on the host app's own taskbar button (on
+// Windows as an overlay icon), so a web mail or messenger tab would put its unread count on Timon.
+const NO_APP_BADGE_SOURCE = `(() => {
+  for (const name of ['setAppBadge', 'clearAppBadge']) {
+    if (typeof Navigator === 'function' && name in Navigator.prototype) {
+      Object.defineProperty(Navigator.prototype, name, { configurable: true, writable: true, value: () => Promise.resolve() });
+    }
+  }
+})();`;
+try { void webFrame.executeJavaScript(NO_APP_BADGE_SOURCE).catch(() => {}); } catch { /* Never break the page. */ }
 contextBridge.exposeInMainWorld('__timonNativePrompt', (message: string, defaultPrompt: string): string | null =>
   ipcRenderer.sendSync('timon:native-browser-prompt', message, defaultPrompt));
 
