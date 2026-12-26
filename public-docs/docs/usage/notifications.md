@@ -34,7 +34,7 @@ When some kinds are hidden, the bell's badge only counts the kinds shown, and **
 
 The button at the top of the archive page turns on push (system) notifications for the device you are on. The browser asks for permission the first time; each device is switched on separately.
 
-A device receives what waits for you, and the answers of your conversation with the General and of Claudi. An answer is not shown on a device where Timon is open on screen, and answers are only sent on an install used by a single account.
+A device receives what waits for you, the questions the General asks you in the chat, and the answers of your conversation with the General and of Claudi. On Chrome for Android you can type your answer straight into the notification; elsewhere the button opens the chat. An answer is not shown on a device where Timon is open on screen, and answers are only sent on an install used by a single account.
 
 Push needs a key pair on the computer that runs Timon: `node orchestrator/scripts/generate-vapid.mjs` prints one. Keep the private key in the vault (`timon secret set TIMON_VAPID_PRIVATE_KEY --stdin`), put the public key in the setting `TIMON_VAPID_PUBLIC_KEY`, and restart Timon.
 

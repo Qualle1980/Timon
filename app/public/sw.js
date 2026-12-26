@@ -10,7 +10,7 @@
 //
 // The payload is produced by orchestrator/src/push.ts and is either
 //   { kind: 'notification', id, title, body, tag, url, urgent, permissionId, machineId }
-//   { kind: 'reply', title, body, tag, url }   <- an answer of the chat
+//   { kind: 'reply', title, body, tag, url, missionId, answerTo }   <- an answer or a question of the chat
 //   { kind: 'close', tag }   <- the permission was resolved/expired
 //
 // A non-null `permissionId` -> the decision is a plain yes/no, so the
@@ -37,7 +37,7 @@
 //     site with a plain navigation.
 /**
  * The worker's own strings. It is a static file outside the bundle, so it has
- * no `t()`: it carries its two languages here, like a plugin's own translator,
+ * no `t()`: it carries its languages here, like a plugin's own translator,
  * and follows the browser's language (the cookie that stores the app's choice
  * is out of a worker's reach).
  */
@@ -49,6 +49,24 @@ const STRINGS = {
     denied: 'Permission denied ✓',
     gone: 'This request was already resolved or has expired.',
     failed: 'The answer failed (HTTP {status}). Open Timon to decide.',
+    answer: 'Answer',
+    placeholder: 'Your answer',
+    sent: 'Sent ✓',
+    unsent: 'Not sent. Open Timon. Your text: {text}',
+    unsure: 'No confirmation. Check in Timon. Your text: {text}',
+  },
+  de: {
+    approve: 'Erlauben',
+    deny: 'Ablehnen',
+    allowed: 'Erlaubt ✓',
+    denied: 'Abgelehnt ✓',
+    gone: 'Diese Anfrage ist schon erledigt oder abgelaufen.',
+    failed: 'Die Antwort hat nicht geklappt (HTTP {status}). Bitte in Timon entscheiden.',
+    answer: 'Antworten',
+    placeholder: 'Deine Antwort',
+    sent: 'Gesendet ✓',
+    unsent: 'Nicht gesendet. Bitte Timon öffnen. Dein Text: {text}', // french-ok: German
+    unsure: 'Keine Bestätigung. Bitte in Timon nachsehen. Dein Text: {text}', // french-ok: German
   },
   fr: {
     approve: 'Approuver',
@@ -57,6 +75,11 @@ const STRINGS = {
     denied: 'Permission refusée ✓',
     gone: 'Cette demande était déjà résolue ou expirée.',
     failed: 'Échec de la réponse (HTTP {status}). Ouvre Timon pour décider.',
+    answer: 'Répondre',
+    placeholder: 'Ta réponse',
+    sent: 'Envoyé ✓',
+    unsent: 'Non envoyé. Ouvre Timon. Ton texte : {text}',
+    unsure: 'Pas de confirmation. Vérifie dans Timon. Ton texte : {text}',
   },
 };
 
@@ -157,6 +180,8 @@ self.addEventListener('push', (event) => {
       permissionId: data.permissionId || null,
       tag: data.tag || 'timon',
       machineId: data.machineId || null,
+      missionId: data.missionId || null,
+      answerTo: data.answerTo || null,
     },
   };
   // Answer from the lock screen, without unlocking or opening the app: that is
@@ -171,6 +196,10 @@ self.addEventListener('push', (event) => {
   // An answer already on this device's screen needs no notification; each new one may ring.
   const isReply = data.kind === 'reply';
   if (isReply) options.renotify = true;
+  // A text field in the notification itself. A browser without it shows a plain button, which opens the chat.
+  if (isReply && data.missionId && data.answerTo) {
+    options.actions = [{ action: 'answer', type: 'text', title: text('answer'), placeholder: text('placeholder') }];
+  }
   // The name and icon come from the instance: on the maintainer's phone, a
   // notification from the dev copy must announce itself as such.
   event.waitUntil(
@@ -262,6 +291,31 @@ function resolvePermissionInline(permissionId, behavior, data) {
 }
 
 /**
+ * Sends what was typed into the notification the way the chat's own composer does, through the same
+ * routes: a line to the assistant is a note; one to the agent answers its question or redirects the
+ * running turn, and is an ordinary message when no turn runs. The text is never lost silently: what
+ * did not arrive for certain is shown again.
+ */
+function sendAnswer(data, typed) {
+  const mission = `/api/ui/missions/${encodeURIComponent(data.missionId)}`;
+  const post = (path, body) => fetch(mission + path, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const sending = data.answerTo === 'assistant'
+    ? post('/notes', { text: typed })
+    : post('/steer', { input: typed }).then((res) => {
+      if (res.ok) return res;
+      return res.json().catch(() => ({})).then((body) => (['no_turn_to_steer', 'mission_not_running'].includes(body.code) ? post('/send', { input: typed }) : res));
+    });
+  return sending
+    .then((res) => ackNotification(data, res.ok ? text('sent') : text('unsent', { text: typed }), res.ok))
+    .catch(() => ackNotification(data, text('unsure', { text: typed }), false));
+}
+
+/**
  * Switches this origin's interface to `machine`; true when done.
  * Capped at 3 s: the window opening that follows must stay within the
  * interaction credit the click gives the worker.
@@ -317,6 +371,12 @@ self.addEventListener('notificationclick', (event) => {
   // Approve / Deny button: answer in place, the app does not open.
   if ((event.action === 'allow' || event.action === 'deny') && data.permissionId) {
     event.waitUntil(resolvePermissionInline(data.permissionId, event.action, data));
+    return;
+  }
+
+  const typed = typeof event.reply === 'string' ? event.reply.trim() : '';
+  if (event.action === 'answer' && typed && data.missionId) {
+    event.waitUntil(sendAnswer(data, typed));
     return;
   }
 

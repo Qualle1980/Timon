@@ -62,7 +62,7 @@ function worker(answer: (call: Call) => { status: number; body?: unknown } = () 
   return {
     calls, shown, navigated, opened, client,
     push: (data: unknown) => dispatch('push', { data: { json: () => data } }),
-    click: (data: Record<string, unknown>, action = '') => dispatch('notificationclick', { action, notification: { data, close: () => undefined } }),
+    click: (data: Record<string, unknown>, action = '', reply?: string) => dispatch('notificationclick', { action, reply, notification: { data, close: () => undefined } }),
   };
 }
 
@@ -137,4 +137,37 @@ test('an answer of the chat is shown while Timon is closed or hidden, not while 
   assert.equal(sw.shown.length, 1);
   await sw.push(card);
   assert.equal(sw.shown.length, 2, 'a card that needs the person is always shown');
+});
+
+test('text typed into the notification goes where the composer would send it, and is shown again when it did not arrive', async () => {
+  const chat = { kind: 'reply', title: 'Jarvis', body: 'Which colour?', tag: 'timon-question-q1', url: '/chat?mission=m1', missionId: 'm1', answerTo: 'agent' };
+  const asked = worker();
+  await asked.push(chat);
+  assert.equal((asked.shown[0]?.options.actions as { type?: string }[])[0]?.type, 'text');
+  await asked.click(chat, 'answer', ' Rose ');
+  assert.deepEqual(asked.calls.map((c) => [c.url, c.body]), [['/api/ui/missions/m1/steer', { input: 'Rose' }]]);
+  assert.equal(asked.shown.at(-1)?.options.body, 'Sent ✓');
+
+  for (const [status, code] of [[409, 'no_turn_to_steer'], [404, 'mission_not_running']] as const) {
+    const idle = worker((call) => (call.url.endsWith('/steer') ? { status, body: { code } } : { status: 200 }));
+    await idle.click(chat, 'answer', 'Go on');
+    assert.deepEqual(idle.calls.map((c) => c.url), ['/api/ui/missions/m1/steer', '/api/ui/missions/m1/send']);
+    assert.equal(idle.shown.at(-1)?.options.body, 'Sent ✓');
+  }
+
+  const aside = worker();
+  await aside.click({ ...chat, answerTo: 'assistant' }, 'answer', 'Thanks');
+  assert.deepEqual(aside.calls.map((c) => [c.url, c.body]), [['/api/ui/missions/m1/notes', { text: 'Thanks' }]]);
+
+  const refused = worker(() => ({ status: 403 }));
+  await refused.click(chat, 'answer', 'Rose');
+  assert.match(String(refused.shown.at(-1)?.options.body), /Not sent.*Rose/);
+  const lost = worker(() => { throw new Error('offline'); });
+  await lost.click(chat, 'answer', 'Rose');
+  assert.match(String(lost.shown.at(-1)?.options.body), /No confirmation.*Rose/);
+
+  // a browser without the text field sends no reply: the chat opens
+  const plain = worker();
+  await plain.click(chat, 'answer');
+  assert.deepEqual(plain.navigated, [`${ORIGIN}/chat?mission=m1`]);
 });
