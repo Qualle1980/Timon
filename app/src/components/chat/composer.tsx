@@ -39,7 +39,6 @@ import {
   SquarePen,
   SquareTerminal,
   X,
-  Sparkles,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ASSISTANT_NAME } from '@/lib/assistant-chat';
@@ -55,6 +54,7 @@ import {
 import { t as i18n } from '@/lib/i18n';
 import type { GptLiveState } from '@/lib/gpt-live/use-gpt-live';
 import { BRAND } from '@/lib/brand';
+import { ClaudeIcon } from '@/components/brand-icons';
 import { BrandMark } from '@/components/brand-mark';
 import { LlmMenu, type SwitchContextChoice } from '@/components/chat/llm-menu';
 import { chipModelName } from '@/lib/model-version';
@@ -438,8 +438,8 @@ function ChatComposer() {
             {i18n('chatPage.toRecipient', { name: recipient.agent })}
           </TabsTrigger>
           {/* Filled when chosen: the choice stays after a send and must not be overlooked. */}
-          <TabsTrigger value="assistant" className="h-6 gap-1 px-2.5 text-xs data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
-            <Sparkles className="size-3" aria-hidden />
+          <TabsTrigger value="assistant" className="group/assistant h-6 gap-1 px-2.5 text-xs data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+            <ClaudeIcon className="size-3 text-[#D97757] group-data-[state=active]/assistant:text-current" />
             {i18n('chatPage.toRecipient', { name: ASSISTANT_NAME })}
           </TabsTrigger>
         </TabsList>
