@@ -23,7 +23,7 @@ test('the plugin spec satisfies the neutral core schema (wrong variant: a spec f
   assert.equal(parsed.success, true, parsed.success ? '' : JSON.stringify(parsed.error.issues));
 });
 
-test('Ahmad decisions: hint Jarvis, display name ChatGPT Plan (wrong variant: the old Timon hint)', () => {
+test('the maintainer decisions: hint Jarvis, display name ChatGPT Plan (wrong variant: the old Timon hint)', () => {
   assert.equal(AGENT_NAME_HINT, 'Jarvis');
   assert.equal(DISPLAY_NAME, 'ChatGPT Plan');
   assert.equal(OAUTH_SESSION_SPEC.clientRegistration.mode, 'dynamic');

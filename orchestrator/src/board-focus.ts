@@ -1,5 +1,5 @@
 /**
- * The cockpit's board (formerly `/general`'s) follows the project the main agent creates (Ahmad,
+ * The cockpit's board (formerly `/general`'s) follows the project the main agent creates (the maintainer,
  * 05/12/2026): handed a new project, the General starts it and the person sees its board at once,
  * without picking it in the project menu. Only the main agent's own missions move the board, and only their owner's: a worker
  * or a project orchestrator creating a project changes nobody's screen.

@@ -14,7 +14,7 @@ test('cmdLine: bare paths only, a path that needs quoting is not tested', () => 
   // A quoted path reaches cmd.exe in the slot as \"...\" and fails as a bad file name (measured 30.11.).
   assert.equal(cmdLine`type ${'W:\\runtime\\accept-1\\probe.txt'}`, 'type W:\\runtime\\accept-1\\probe.txt');
   assert.equal(cmdLine`ren ${'W:\\runtime\\a'} ${'accept-moved-2'}`, 'ren W:\\runtime\\a accept-moved-2');
-  assert.equal(cmdLine`echo x> ${'C:\\Users\\AHMAD_~1\\AppData\\Local\\Temp\\x.txt'}`, 'echo x> C:\\Users\\AHMAD_~1\\AppData\\Local\\Temp\\x.txt');
+  assert.equal(cmdLine`echo x> ${'C:\\Users\\JDOE_~1\\AppData\\Local\\Temp\\x.txt'}`, 'echo x> C:\\Users\\JDOE_~1\\AppData\\Local\\Temp\\x.txt');
   for (const bad of ['C:\\Users\\Jane Doe\\x.txt', 'W:\\a"b', 'W:\\a&calc', 'W:\\%PATH%', 'W:\\a^b', 'W:\\(x)', '']) {
     assert.equal(cmdLine`type ${bad}`, null, bad);
   }

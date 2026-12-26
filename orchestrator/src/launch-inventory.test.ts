@@ -7,7 +7,7 @@
  * agent launch (Z, through the launch boundary) or something else.
  *
  * Classes: Z agent work through `fenceMissionCommand` / `gateTurn` /
- * `launchPrecheck`; O operator path (a person's session, as Ahmad); P plugin
+ * `launchPrecheck`; O operator path (a person's session, as the maintainer); P plugin
  * code (allowlist, never an agent CLI); S the daemon itself with fixed
  * arguments; R refused for fenced missions (P16d replaces it on Windows).
  *
@@ -47,7 +47,7 @@ const INVENTORY: Record<string, Cls> = {
   'src/host/darwin.ts': 'O',
   'src/host/reveal.ts': 'O',
   'src/host/desktop-session.ts': 'O',
-  'src/deploy-hook.ts': 'O', // approved by Ahmad, only on SHAs Timon landed
+  'src/deploy-hook.ts': 'O', // approved by the maintainer, only on SHAs Timon landed
   'src/orchestrator-self.ts': 'O',
   'src/project-demo.ts': 'O',
   'src/export.ts': 'O',
@@ -212,7 +212,7 @@ test('every Z file goes through the launch boundary (wrong: an agent launch with
   assert.deepEqual(ungated, []);
 });
 
-test('the plugin exec allowlist can never grant an agent CLI (wrong: a plugin launches claude as Ahmad)', async () => {
+test('the plugin exec allowlist can never grant an agent CLI (wrong: a plugin launches claude as the maintainer)', async () => {
   const { execDeniedReason } = await import('./plugins/policy.js');
   for (const cli of ['claude', 'codex', 'grok', 'gemini', 'C:/tools/claude.exe', '/usr/local/bin/codex']) {
     assert.ok(execDeniedReason(cli), cli);

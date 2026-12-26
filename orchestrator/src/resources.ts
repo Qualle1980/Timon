@@ -720,7 +720,7 @@ function launchProvenanceOf(options: FenceMissionOptions, target: FenceTarget): 
 /**
  * P16a-2 (F1): an approved script of a trigger or a workflow node runs as
  * agent work, inside the fence (its working folder writable), or waits with
- * the reason (`LaunchRefusedError`). It never falls back to Ahmad's account:
+ * the reason (`LaunchRefusedError`). It never falls back to the maintainer's account:
  * that is an operator script, marked and approved apart (§4.2).
  */
 export function fenceScriptCommand(

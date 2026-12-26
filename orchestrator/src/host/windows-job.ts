@@ -50,7 +50,7 @@ export interface WindowsJobDeps {
    * `cmd.exe` can start it, which the launcher does not do.
    */
   resolve(cmd: string, args: string[]): { file: string; args: string[] } | null;
-  /** The long final spelling of a path (the wire refuses `AHMAD~1`); the path itself when it cannot be read. */
+  /** The long final spelling of a path (the wire refuses `JDOEXX~1`); the path itself when it cannot be read. */
   finalPath?(path: string): string;
   warn?(line: string): void;
 }

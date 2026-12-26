@@ -2,7 +2,7 @@
  * A worker slot comes back once the work in it is done (Kreislauf 3, 2026-12-01): with three
  * Windows worker slots, a General, a finished Claude worker (idle up to 1 min) and an idle chat
  * (up to 10 min) held every slot, so the Codex review was refused after 90 s of waiting.
- * Ahmad's rule: a worker and a chat give their slot back as soon as all their work is done.
+ * The maintainer's rule: a worker and a chat give their slot back as soon as all their work is done.
  *
  * Fake CLI, synthetic process tables, throwaway TIMON_HOME. Each test names the wrong variant.
  */

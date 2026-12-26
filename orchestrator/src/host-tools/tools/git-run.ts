@@ -63,7 +63,7 @@ export interface GitRunContext {
   /**
    * The fence the mission's current process runs in (`missionFenceMechanism`).
    * `windows-account`: the clone belongs to a Windows worker account, and git
-   * run as Ahmad would read that account's configuration and hooks there; every
+   * run as the maintainer would read that account's configuration and hooks there; every
    * git tool is refused (P16d-7).
    */
   readonly fenceMechanism?: 'windows-account' | null;
@@ -230,7 +230,7 @@ export async function runNeutralGit(
   ctx: GitRunContext,
   options: RunGitOptions = {},
 ): Promise<GitOutcome> {
-  // Before anything runs: the worker clone is the slot account's, never Ahmad's git.
+  // Before anything runs: the worker clone is the slot account's, never the maintainer's git.
   if (ctx.fenceMechanism === 'windows-account') return { ok: false, error: GIT_REFUSED_WORKER_ACCOUNT };
   const exec = ctx.exec ?? defaultGitExec;
   const realRoot = realOrNull(root);

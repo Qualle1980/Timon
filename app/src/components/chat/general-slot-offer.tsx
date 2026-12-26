@@ -11,7 +11,7 @@ import { refreshPlaces } from '@/lib/places-store';
 
 /**
  * Said above the composer when a message to the General was refused because its own slot is
- * held by another conversation (Ahmad, 05/12/2026): an idle one is ended in one click and the
+ * held by another conversation (the maintainer, 05/12/2026): an idle one is ended in one click and the
  * message goes again; one that works or waits on its workers is only named, with a way to it.
  * After `general_busy_elsewhere` the person decides (23/12/2026): stop it there and send here.
  * Ending goes through the mission's own stop (`DELETE /api/missions/:id`).

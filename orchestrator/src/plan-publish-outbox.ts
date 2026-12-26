@@ -1,5 +1,5 @@
 /**
- * The outbox of the plans' branches (transactional outbox; Ahmad, 07/12/2026).
+ * The outbox of the plans' branches (transactional outbox; the maintainer, 07/12/2026).
  *
  * The General's integration records the commit a plan's pull request must get
  * (`integrations.publish_pending_sha`) before the plan's branch moves

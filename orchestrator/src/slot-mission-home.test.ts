@@ -16,7 +16,7 @@ import { createSlotHomes } from './slot-mission-home.js';
 
 const HOME = 'D:\\timon-live-home';
 const BIN = 'D:\\wt\\timon-live5\\orchestrator\\bin';
-const OPERATOR = 'C:\\Users\\ahmad';
+const OPERATOR = 'C:\\Users\\jdoe';
 const W1 = 'D:\\TimonWorkers\\w1';
 const P1 = 'C:\\Users\\timon-w1';
 const MISSION = 'aaaaaaaa-0000-4000-8000-00000000000a';
@@ -79,7 +79,7 @@ test('only a mission launch on a backend that keeps its sessions per mission get
   assert.deepEqual(homes.launchHome(MISSION), { dir: dirOf('provider-grok'), signIns: [] });
 
   // A configuration the provider writes names the slot account's profile, not the operator's.
-  assert.equal(site.rewrite!('HOME = "C:\\\\Users\\\\ahmad"'), 'HOME = "C:\\\\Users\\\\timon-w1"');
+  assert.equal(site.rewrite!('HOME = "C:\\\\Users\\\\jdoe"'), 'HOME = "C:\\\\Users\\\\timon-w1"');
 });
 
 test('the sign-in a provider asks to link is recorded as the slot account\'s own, never linked from the operator (wrong: the operator\'s auth.json path is handed to the fence, or a sign-in Timon keeps in its home is taken for the slot\'s)', () => {
@@ -92,7 +92,7 @@ test('the sign-in a provider asks to link is recorded as the slot account\'s own
     dir: dirOf('provider-codex'),
     signIns: [{ name: 'auth.json', profilePath: '.codex\\auth.json', provider: 'Codex (GPT)', signInCommand: 'codex login' }],
   });
-  assert.equal(JSON.stringify(homes.launchHome(MISSION)).includes('ahmad'), false, 'no path of the operator is handed on');
+  assert.equal(JSON.stringify(homes.launchHome(MISSION)).includes('jdoe'), false, 'no path of the operator is handed on');
 
   // The host's sign-in kept by Timon, or one an operator variable moved: the slot's own is still in the provider's folder.
   site.link(`${HOME}\\backend-accounts\\hostcodex\\auth.json`, 'auth.json');
@@ -190,7 +190,7 @@ test('C0: with claudeHome mission a new claude mission gets its own folder, the 
   assert.deepEqual(home.signIns, [CLAUDE_SIGN_IN]);
   assert.equal(home.configDir?.env, 'CLAUDE_CONFIG_DIR');
   assert.deepEqual(home.configDir?.seed.map((file) => [file.name, JSON.parse(file.text)]), [['settings.json', { cleanupPeriodDays: 3650 }]]);
-  assert.equal(JSON.stringify(home).includes('ahmad'), false, 'no path of the operator is handed on');
+  assert.equal(JSON.stringify(home).includes('jdoe'), false, 'no path of the operator is handed on');
 
   // A second mission on the same slot: its own folder.
   homes.begin(OTHER, null);

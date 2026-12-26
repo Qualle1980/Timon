@@ -281,7 +281,7 @@ test('employee mission token reads its own kanban and closes its own task, but w
     bearer: adaToken,
     body: { type: 'report', title: 'ada report' },
   });
-  // Allowed, but a worker's notice goes to the General, not to the person (Ahmad, 04/12/2026).
+  // Allowed, but a worker's notice goes to the General, not to the person (the maintainer, 04/12/2026).
   assert.equal(notify.status, 202, JSON.stringify(notify.json));
   assert.deepEqual(notify.json, { routed_to: 'general' });
 });

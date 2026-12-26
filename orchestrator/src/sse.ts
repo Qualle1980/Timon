@@ -443,7 +443,7 @@ export function sseHandler(req: Request, res: Response): void {
     if (!filter && ev.kind === 'turn_complete' && ev.outcome !== 'failed' && ev.outcome !== 'cancelled') {
       const mission = scope.getMission(ev.missionId);
       // Only a turn the person asked for: a General woken by its workers' requests and returns
-      // rang once per wake-up, for decisions it took alone (Ahmad, 04/12/2026: a sound only when
+      // rang once per wake-up, for decisions it took alone (the maintainer, 04/12/2026: a sound only when
       // the person is needed).
       // Nor a turn that ended without a message (`silent-answer.ts`).
       if (mission && !mission.task_id && !dbApi.lastInputNotByPerson(ev.missionId) && !dbApi.lastAnswerSilent(ev.missionId)) {

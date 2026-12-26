@@ -3,7 +3,7 @@
  * the Live API reference (camelCase JSON, as the WebSocket delivers them):
  * what the hooks receive is the same normalized event JSON GPT-Live's data
  * channel gives them, the `delegate` call becomes a client delegation, and
- * the voice never hears itself (Dodaios, 2026-11-13: every echo syllable
+ * the voice never hears itself (an earlier project, 2026-11-13: every echo syllable
  * became a user turn and cut the running answer into pieces).
  */
 import assert from 'node:assert/strict';

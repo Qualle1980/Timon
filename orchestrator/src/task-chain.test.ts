@@ -546,7 +546,7 @@ test('code iteration: takes over the LLM of the reviewed iteration (backend, mod
   assert.equal(iter2?.fallback_model_override, 'opus');
   assert.equal(iter2?.permission_mode_override, 'auto');
 
-  // The correction waits for the General (Ahmad 05/12/2026): blocked until he checked the findings.
+  // The correction waits for the General (the maintainer 05/12/2026): blocked until he checked the findings.
   assert.equal(iter2?.status, 'BLOCKED');
   assert.match(iter2?.blocked_reason_code ?? '', /review_findings_for_general/);
 

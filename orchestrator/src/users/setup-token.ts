@@ -45,7 +45,7 @@ export function apiAuthRequired(cfg: {
 /**
  * Whether the first account needs the one-time setup token (P16a §4.3). On
  * Windows always: a worker slot account on the same PC reaches the loopback
- * too, and only Ahmad's own account reads the Timon home where the token
+ * too, and only the maintainer's own account reads the Timon home where the token
  * lies. The desktop app reads it and hands it over, so nobody types it.
  */
 export function setupTokenRequired(

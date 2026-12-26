@@ -25,7 +25,7 @@ function countingExec(): { exec: GitExec; calls: string[][] } {
 }
 
 test('a mission in a Windows worker account gets no git, and nothing runs', async () => {
-  // Wrong: Ahmad's git runs in the slot clone (safe.directory, the slot account's hooks and config).
+  // Wrong: the maintainer's git runs in the slot clone (safe.directory, the slot account's hooks and config).
   const { exec, calls } = countingExec();
   for (const argv of [['status', '--porcelain=v1'], ['log', '--max-count=1'], ['commit', '-m', 'x']]) {
     const out = await runNeutralGit(argv, root, { exec, fenceMechanism: 'windows-account' });

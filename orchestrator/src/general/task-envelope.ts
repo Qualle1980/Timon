@@ -59,7 +59,7 @@ const CHECK_SCRIPTS: ReadonlySet<string> = new Set([
 const NPX_CHECKERS: ReadonlySet<string> = new Set(['tsc', 'eslint', 'vitest', 'jest', 'mocha', 'prettier']);
 
 /**
- * The project's own allowlist (`projects.<slug>.workerAllow` in the configuration, Ahmad
+ * The project's own allowlist (`projects.<slug>.workerAllow` in the configuration, the maintainer
  * 06/12/2026): what the owner allowed the workers of one project on top of the fixed list
  * above, so the General is not asked about it every time. The idea is upstream's
  * "Always allow covers the command" (ai-timon/timon f72b5c4a0): a shell pattern is a program
@@ -468,7 +468,7 @@ function isWorkerResultBundlePath(path: string): boolean {
 }
 
 /**
- * Flags a dependency install may carry (Ahmad 12/12/2026, live test 12: `npm install` and `npm ci`
+ * Flags a dependency install may carry (the maintainer 12/12/2026, live test 12: `npm install` and `npm ci`
  * of a project's own lock file run without asking, in every project). Only the project's own
  * dependencies: no package names, nothing global, no other registry or folder.
  */

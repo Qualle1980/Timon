@@ -1,5 +1,5 @@
 /**
- * One pull request per work plan (phase 3, step D10; Ahmad, 06/12/2026).
+ * One pull request per work plan (phase 3, step D10; the maintainer, 06/12/2026).
  *
  * In a project that lands through pull requests (`project-integration.ts`,
  * mode `pr`), every code package of a plan goes to ONE integration branch,

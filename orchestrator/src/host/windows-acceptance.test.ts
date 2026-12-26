@@ -27,7 +27,7 @@ mkdirSync(join(TH, 'winfence'), { recursive: true });
 const HULL = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
 const HULL_SHA = 'a'.repeat(64);
 const BUILD = '26100';
-const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\ahmad\\.timon'];
+const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\jdoe\\.timon'];
 
 const MANIFEST: WindowsFenceManifest = {
   version: 1,

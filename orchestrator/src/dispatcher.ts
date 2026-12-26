@@ -764,7 +764,7 @@ async function prepareFencedTaskStart(task: TaskRow): Promise<FencedStart | 'non
   let cause: string;
   try {
     if (task.type !== 'code') return await prepareFencedStart(task, cfg.cwd, base);
-    // A code task never starts on its base (Ahmad, 04/12/2026): Timon makes its own
+    // A code task never starts on its base (the maintainer, 04/12/2026): Timon makes its own
     // branch first, records it, and the worker clones and commits there. A repair
     // iteration continues the chain's branch (`landing-pump.ts`), which holds its result.
     const taskBranch = task.branch_name?.startsWith('timon/task/') && task.branch_name !== base

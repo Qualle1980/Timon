@@ -72,7 +72,7 @@ export type ReviewRoute =
 
 export function independentReviewRoute(backend: string, model: string | null, deps: ReviewRouteDeps): ReviewRoute {
   const planned = { ok: true as const, backend, model, switched: false };
-  // A named review provider (Ahmad, 04/12/2026: "the review always goes through Codex") comes
+  // A named review provider (the maintainer, 04/12/2026: "the review always goes through Codex") comes
   // first, wherever the review was planned, as long as it can run it and, with independence
   // on, is not the vendor that wrote the code. Otherwise the usual route below.
   const preferred = deps.preferred?.() ?? null;

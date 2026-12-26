@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 
 const EXE: &str = env!("CARGO_BIN_EXE_timon-winfence");
 
-/// A long, final path without the `\\?\` prefix: the wire refuses short names (AHMAD~1).
+/// A long, final path without the `\\?\` prefix: the wire refuses short names (JDOEXX~1).
 fn final_path(p: &std::path::Path) -> String {
     let full = std::fs::canonicalize(p).expect("canonicalize");
     let text = full.to_string_lossy().to_string();
@@ -95,7 +95,7 @@ fn forwards_the_exit_code_of_the_child() {
 
 #[test]
 fn n_j5_breakaway_is_refused_inside_the_job() {
-    // Wrong: the job allows breakaway and a grandchild escapes the kill (Dodaios RunCommand orphans).
+    // Wrong: the job allows breakaway and a grandchild escapes the kill (orphans of a run command, seen in an earlier project).
     let out = run("breakaway", Req { args: fixture(&["breakaway"]), ..Default::default() });
     let stdout = text(&out.stdout);
     assert!(stdout.contains("breakaway=refused"), "stdout: {stdout} stderr: {}", text(&out.stderr));

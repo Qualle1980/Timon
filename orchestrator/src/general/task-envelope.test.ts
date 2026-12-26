@@ -262,7 +262,7 @@ test('T-1: the reviewer starts its own test server without asking', () => {
 });
 
 // Live test 12 (12/12/2026): 41 single approvals, most of them the project's own install and
-// checks; Ahmad decided that `npm install` and `npm ci` run without asking in every project.
+// checks; the maintainer decided that `npm install` and `npm ci` run without asking in every project.
 test('the project\'s own dependency install is inside (live test 12)', () => {
   for (const command of [
     'npm install',

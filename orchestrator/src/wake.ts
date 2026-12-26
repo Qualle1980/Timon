@@ -1851,7 +1851,7 @@ function leadOf(task: TaskRow): { lead: MissionRow | null; knowsJob: boolean } {
 const TAKE_OVER_DESCRIPTION_MAX = 1500;
 
 /**
- * What a conversation that never saw the job needs to take it over (Ahmad,
+ * What a conversation that never saw the job needs to take it over (the maintainer,
  * 04/12/2026: whoever handles a blocked task must know what to do): the
  * original assignment, the branches, and what is expected next.
  */

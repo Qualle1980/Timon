@@ -199,7 +199,7 @@ test('a command only cmd.exe can start runs as before, with a warning', () => {
 test('a path the wire refuses (a short name) runs as before, with a warning, never a failed start', () => {
   // Wrong: a WinfenceContractError escapes and the mission fails to start.
   setHostForTest(fakeHost('win32'));
-  const launch = wrapMissionLaunch(CLI, [], MISSION, { cwd: 'C:\\Users\\AHMAD_~1\\work' });
+  const launch = wrapMissionLaunch(CLI, [], MISSION, { cwd: 'C:\\Users\\JDOE_~1\\work' });
   assert.equal(launch.cmd, CLI);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /path_short_name/);

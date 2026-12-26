@@ -25,7 +25,7 @@ mkdirSync(join(TH, 'run', 'fence'), { recursive: true });
 const HULL = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
 const NODE = 'C:\\Program Files\\nodejs\\node.exe';
 // Windows paths only: on Linux CI the temporary home is a POSIX path the Windows path rules cannot place.
-const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\ahmad\\.timon'];
+const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\jdoe\\.timon'];
 const GENERAL = 'aaaaaaaa-0000-4000-8000-00000000000a';
 /** Shares the General's first eight characters: only its full id tells it apart. */
 const LOOKALIKE = 'aaaaaaaa-1111-4000-8000-00000000000b';
@@ -69,7 +69,7 @@ function machine(manifest: WindowsFenceManifest = FULL, settings: WindowsAccount
     settings: () => settings, timonHome: () => TH, readManifest: () => manifest,
     readBinding: () => buildReadinessBinding({ manifest, configProtectedPaths: PROTECTED, taskXmlSha256: {}, acceptancePassedAt: '2026-12-01T01:00:00.000Z' }),
     sha256File: () => 'a'.repeat(64), runHull: () => READY,
-    env: () => ({ PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows', USERPROFILE: 'C:\\Users\\ahmad' }),
+    env: () => ({ PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows', USERPROFILE: 'C:\\Users\\jdoe' }),
     protectedPaths: () => PROTECTED, windowsBuild: () => '26100', fileExists: () => false, slotFs: folders(),
     binDir: () => 'C:\\Program Files\\Timon\\bin', warn: () => {}, slots,
   });

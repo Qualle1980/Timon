@@ -414,7 +414,7 @@ function missionStopBlockedReason(req: Pick<Request, 'auth'>): string {
 }
 
 /**
- * Ahmad, 04/12/2026: the person never instructs a worker directly, as a president
+ * The maintainer, 04/12/2026: the person never instructs a worker directly, as a president
  * speaks to the general and never to a soldier: an instruction for a worker goes to
  * the General, which checks it and passes it on. So a person's message into a worker
  * mission (`generalFor`) is refused with the way to the General; the General's own

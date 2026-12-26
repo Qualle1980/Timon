@@ -24,7 +24,7 @@ export function parseReviewRoles(raw: string | null | undefined): ReviewRole[] {
 }
 
 /**
- * `code` always, plus exactly what the General asked for. No lens is added on its own (Ahmad
+ * `code` always, plus exactly what the General asked for. No lens is added on its own (the maintainer
  * 05/12/2026: a second review never starts automatically, the General decides every time; the
  * former security-path rule doubled reviews nobody had asked for). The changed files stay a
  * parameter for the callers' sake and are no longer read.
@@ -39,7 +39,7 @@ export function requiredReviewRoles(requested: readonly unknown[] | null, _chang
  * The lenses of a correction round (iteration 2+). `code` always: the correction changed the
  * code, so its correctness is judged again. An extra lens (security, ux, ui) only when it did not
  * pass the round before, or was not part of it: a lens that passed is not spent again on a fix
- * another lens asked for (Ahmad 06/12/2026, one review per task unless the General decides).
+ * another lens asked for (the maintainer 06/12/2026, one review per task unless the General decides).
  */
 export function correctionRoundRoles(
   required: readonly ReviewRole[],

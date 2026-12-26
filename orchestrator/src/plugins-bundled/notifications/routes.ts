@@ -104,7 +104,7 @@ export function registerRoutes(app: Router): void {
       res.status(404).json(apiError('mission_not_found', 'mission not found'));
       return;
     }
-    // A worker's notice goes to its General, never to the person directly (Ahmad, 04/12/2026).
+    // A worker's notice goes to its General, never to the person directly (the maintainer, 04/12/2026).
     const caller = req.auth;
     if (isMissionAuth(caller) && caller?.missionId && noticeToGeneral(caller.missionId, {
       type,

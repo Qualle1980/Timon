@@ -72,7 +72,7 @@ export const coreAgentsClient: BundledClientPlugin = {
       },
       Component: WorkingAgentsWidget,
     });
-    // The slot bar (Ahmad, 05/12/2026): G, W1, W2, W3 always on the top bar, who holds each and
+    // The slot bar (the maintainer, 05/12/2026): G, W1, W2, W3 always on the top bar, who holds each and
     // whether it works, waits or is locked. The same overview as a card for the cockpit, under
     // a key of its own so the bar stays put when the card is placed. Their route is this
     // module's (`GET /api/places`).

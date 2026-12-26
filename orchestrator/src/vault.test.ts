@@ -37,7 +37,7 @@ const vault = await import('./vault.js');
 const CORPUS: Record<string, string> = {
   'Projects/timon-build.md': '# TIMON build\nThe orchestrator daemon runs missions and the librarian documents them.\n',
   'Projects/jarvis-voice.md': '# Jarvis voice\nRealtime voice call with a memory tool loop and boot optimisation.\n',
-  'People/ahmad-preferences.md': '# Preferences\nAhmad prefers German answers, short reports and evidence before claims.\n',
+  'People/owner-preferences.md': '# Preferences\nThe owner prefers German answers, short reports and evidence before claims.\n',
   'Ops/backup-routine.md': '# Backup routine\nNightly snapshot of the database, restore drill every quarter.\n',
   'Ops/git-workflow.md': '# Git workflow\nBranch per package, pull request, squash merge, never force the main branch.\n',
   'Recipes/lentil-soup.md': '# Lentil soup\nOnions, red lentils, cumin and lemon.\n',
@@ -125,7 +125,7 @@ test('search finds the note, skips the .obsidian folder, names the trust per hit
 
 test('search hit rate on the corpus: the expected note is the first hit for every probe', () => {
   const probes: [string, string][] = [
-    ['voice call memory', 'Projects/jarvis-voice.md'], ['german answers', 'People/ahmad-preferences.md'],
+    ['voice call memory', 'Projects/jarvis-voice.md'], ['german answers', 'People/owner-preferences.md'],
     ['restore drill', 'Ops/backup-routine.md'], ['squash merge', 'Ops/git-workflow.md'],
     ['red lentils cumin', 'Recipes/lentil-soup.md'], ['obsidian adapter', 'Daily/2026-11-27.md'],
   ];

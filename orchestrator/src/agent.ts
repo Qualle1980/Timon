@@ -2752,7 +2752,7 @@ export function missionModel(
 
 /**
  * The General runs the model its agent is configured with, the way the operator's own main session
- * runs one fixed model (Ahmad, 2026-12-04). The app keeps a model pick per agent across
+ * runs one fixed model (the maintainer, 2026-12-04). The app keeps a model pick per agent across
  * conversations (`timon:model-override:<agent>`), so one cheap pick silently ran every later
  * conversation with the main agent on it: five Jarvis conversations on `haiku`, 02.–04.12., the
  * General of cycle test 3b among them. A pick that also moves the backend is a deliberate launch on
@@ -3581,7 +3581,7 @@ async function spawnTurn(args: {
     // desktop tool among them) act as the operator, outside the fence. Timon's own servers still go with `--mcp-config`.
     ...(generalOnlyTimon || nightMode || slotLaunchCutsAccountConnectors(backend.name) ? { onlyMissionMcp: true } : {}),
     // The General needs none of the CLI's own prompt or the person's configuration: its tools are
-    // Timon's MCP servers plus the read-only Read/Glob/Grep (Ahmad's global CLAUDE.md is private and stays out too).
+    // Timon's MCP servers plus the read-only Read/Glob/Grep (the maintainer's global CLAUDE.md is private and stays out too).
     ...(leanLaunch ? { leanLaunch: true } : {}),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
@@ -7816,7 +7816,7 @@ export function reapStaleMissions(processTable?: readonly ProcessEntry[], now = 
       hung++;
       continue;
     }
-    // The General's own slot: given back only by Ahmad's rule (05/12/2026), never by the chat
+    // The General's own slot: given back only by the maintainer's rule (05/12/2026), never by the chat
     // or autonomous idle reap below. A General with workers out keeps it, even for an hour:
     // their reports wake it in this same process. Ended as idle-released (`terminationIntent`
     // 'idle'): the conversation stays resumable and no agent hears of a kill.

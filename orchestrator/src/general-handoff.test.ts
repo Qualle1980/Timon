@@ -20,7 +20,7 @@ function freshDir(): string {
 const filler = 'Mehr Kontext zu diesem Punkt, damit die Datei nicht als Stummel gilt. '.repeat(4);
 function handoff(overrides: Partial<Record<'Auftrag' | 'Stand' | 'Offene Punkte' | 'Nächste Schritte' | 'Belege', string | null>> = {}): string {
   const sections: Record<string, string | null> = {
-    Auftrag: `Ahmad will die Übergabe vor der Grenze. ${filler}`,
+    Auftrag: `Die Person will die Übergabe vor der Grenze. ${filler}`,
     Stand: `- Erledigt + geprüft: Schritt 1 (Commit 3460e9fc)\n- In Arbeit: Schritt 4\n${filler}`,
     'Laufende Worker': 'keine',
     'Offene Punkte': `- PR noch nicht offen\n${filler}`,

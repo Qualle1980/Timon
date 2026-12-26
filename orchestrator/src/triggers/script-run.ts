@@ -421,7 +421,7 @@ export function startScript(trigger: Trigger, action: ScriptAction, index: numbe
   const env: NodeJS.ProcessEnv = { ...systemEnv(), TIMON_HOME, ...secrets };
 
   // F1 (P16a-2): the approved script runs inside the fence, its folder
-  // writable, or waits with the reason; it never falls back to Ahmad's account.
+  // writable, or waits with the reason; it never falls back to the maintainer's account.
   // An operator script (§4.2) runs on his account, only with the one-time
   // approval a person gave, used up here; without one it waits, never fenced.
   let launch: MissionLaunch;

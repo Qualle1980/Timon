@@ -567,7 +567,7 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         // `loadSecretsAtBoot` puts there would reach any program a workflow names
         // (same rule as a trigger's script, `triggers/script-run.ts`).
         // F1 (P16a-2): inside the fence, or held back with the reason (thrown,
-        // the node fails with it); never on Ahmad's account.
+        // the node fails with it); never on the maintainer's account.
         const launch = fenceScriptCommand(cfg.bin, [...(cfg.args ?? [])], { cwd: cwd ?? process.cwd(), subjectId: `${runId}:${nodeId}`, cause: 'workflow' });
         const tmp = launch.fence?.state === 'fenced' && launch.fence.tmpDir ? { TMPDIR: launch.fence.tmpDir } : {};
         // Over, however it ended (time limit, start failure): the fence gets the

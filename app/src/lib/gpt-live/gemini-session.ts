@@ -23,7 +23,7 @@
  * for word. Mid-session `clientContent` is refused by the 3.x Live models
  * (only initial history), hence realtime text.
  *
- * Echo (measured in Dodaios, 2026-11-13): Gemini heard its own voice through
+ * Echo (measured in an earlier project, 2026-11-13): Gemini heard its own voice through
  * the microphone, and every echo syllable became a new user turn that cut the
  * running answer into pieces. So while Gemini's audio plays, and for
  * `ECHO_TAIL_MS` after, no microphone frame is sent and any input transcript

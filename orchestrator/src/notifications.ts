@@ -340,7 +340,7 @@ export function startNotificationResolver(): () => void {
       // loop hands it the same reason. The card stays in the list, without the urgent mark (cycle
       // test 3c, 04/12/2026: a review blocked on its slot rang the person; test 8, 05/12/2026: a
       // merge the General held rang too). Only `ask_person`/`notify` and the person's own approvals
-      // are urgent then (Ahmad 06/12/2026: an alert only when he is needed).
+      // are urgent then (the maintainer 06/12/2026: an alert only when the person is needed).
       const forGeneral = generalSeatedOverFence();
       if (generalOwnsBlock(ev, task, forGeneral)) return;
       createNotification({

@@ -87,7 +87,7 @@ test('a plan with a package left to do is not asked for its report', () => {
   assert.equal(reportRequests(plan.id).length, 0);
 });
 
-test('a settled plan asks the General once, naming every package without a table (Ahmad 09/12: no detail tables in the chat)', () => {
+test('a settled plan asks the General once, naming every package without a table (the maintainer 09/12: no detail tables in the chat)', () => {
   const { plan, items } = newPlan('Settles');
   dbApi.dropPlanItem(items[0]!.id, 'not needed after all');
   dbApi.dropPlanItem(items[1]!.id, 'answered by the person');
