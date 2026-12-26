@@ -263,7 +263,8 @@ export function AgentChatCard({
       // The header row only exists while editing the layout, for the drag
       // handle. Everything else about the card is on the avatars' right-click
       // menu; new conversation and voice live in the composer.
-      className={cn(className)}
+      // Always the full height given: a short conversation must not leave the composer in mid-air.
+      className={cn('flex-1', className)}
       bodyClassName="p-0"
       actions={editing ? handle : undefined}
     >

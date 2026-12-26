@@ -36,6 +36,7 @@ test('an open phone keyboard leaves its height to the conversation', () => {
   const faces = card.slice(card.indexOf('data-agent-faces=""'), card.indexOf('<AgentShortcuts'));
   assert.match(faces, /max-height:600px\)\]:hidden/);
   assert.match(faces, /modes\.length < 2 \? 'max-md:hidden'/);
+  assert.match(card, /className=\{cn\('flex-1', className\)\}/, 'the composer sits at the bottom, however short the conversation');
 });
 
 test('on a phone the head keeps the project, the end of day and the way to the rest', () => {
