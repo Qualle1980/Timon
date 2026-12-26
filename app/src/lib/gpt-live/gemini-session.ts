@@ -10,7 +10,8 @@
  * - server → hooks: the normalized events GPT-Live's data channel carries
  *   (`session.started`, `session.input_transcript.delta`,
  *   `session.output_transcript.delta`, `session.delegation.created`,
- *   `session.closed`, `error`);
+ *   `session.closed`, `error`), plus `session.speech.unheard` with the `text`
+ *   of a read-out the person did not hear;
  * - hooks → server: the client events the hooks send (`session.close`,
  *   `session.commentary.append`, `session.thinking.append`) become Live API
  *   messages.
@@ -46,6 +47,9 @@ export const DELEGATE_FUNCTION = 'delegate';
 const SPEAK_INSTRUCTION = 'Say the following answer aloud in natural, fluent, conversational speech, as if it were your own words, in its language. Keep every fact, name, number and date; add nothing and leave nothing out; never read markdown symbols aloud:';
 const DELEGATE_ACK = 'Timon is working on it. Stay silent until its answer arrives.';
 
+/** A read-out with no audio by then will not get any. */
+export const NO_AUDIO_MS = 20_000;
+
 /** A read-out never reported over gets this long, plus a little per character, before the reader moves on. */
 function speakTimeoutMs(text: string): number {
   return 20_000 + 100 * text.length;
@@ -63,12 +67,14 @@ export interface GeminiSessionHooks {
   play: (pcm: Int16Array, rate: number) => void;
   /** Stop and empty the playback queue. */
   stopPlayback: () => void;
+  /** False while the browser refuses to play; absent means it plays. */
+  audible?: () => boolean;
   /** Close the socket. */
   close: () => void;
   onSetupComplete?: () => void;
 }
 
-type Speech = { done: () => void; heard: boolean; cancels: Array<() => void> };
+type Speech = { text: string; done: () => void; heard: boolean; cancels: Array<() => void> };
 
 type FunctionCall = { id?: unknown; name?: unknown; args?: { request?: unknown } };
 type ServerMessage = {
@@ -191,8 +197,9 @@ export class GeminiSessionCore {
   }
 
   private startSpeech(text: string, done: () => void): void {
-    const speech: Speech = { done, heard: false, cancels: [] };
+    const speech: Speech = { text, done, heard: false, cancels: [] };
     this.speech = speech;
+    speech.cancels.push(this.schedule(() => { if (!speech.heard) this.finishSpeech(speech); }, NO_AUDIO_MS));
     speech.cancels.push(this.schedule(() => this.finishSpeech(speech), speakTimeoutMs(text)));
     this.hooks.sendServer({ realtimeInput: { text: `${GEMINI_SPEAK_MARKER} ${SPEAK_INSTRUCTION}\n${text}` } });
   }
@@ -268,6 +275,11 @@ export class GeminiSessionCore {
     if (this.speech !== speech) return;
     speech.cancels.forEach((cancel) => cancel());
     this.speech = null;
+    if (!speech.heard || this.hooks.audible?.() === false) {
+      // Whatever is still queued must not start later, on top of a second playing.
+      this.stopAudio();
+      this.emit({ type: 'session.speech.unheard', text: speech.text });
+    }
     speech.done();
     const next = this.queue.shift();
     if (next && !this.closed) this.startSpeech(next.text, next.done);

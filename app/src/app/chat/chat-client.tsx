@@ -241,6 +241,7 @@ import { markAllSpoken, unspokenAnswer, type SpokenMarks } from '@/lib/gpt-live/
 import { useVoiceProvider } from '@/lib/gpt-live/status';
 import { useGptLive, type LiveHistoryMessage } from '@/lib/gpt-live/use-gpt-live';
 import { GptLiveStage } from '@/components/chat/gpt-live-stage';
+import { VoiceUnheard } from '@/components/chat/voice-unheard';
 import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
 import { HumanFace, humanSpeaker, parseMissionOwner } from '@/components/chat/human-speaker';
 import type { MissionOwner } from '@/components/chat/chat-types';
@@ -6313,8 +6314,13 @@ export function ChatClient({
     history: liveHistory,
     provider: voiceProvider ?? 'gemini',
   });
-  const { reply: gptLiveReply, inform: gptLiveInform, state: gptLiveState, start: gptLiveStart, stop: gptLiveStop, turns: gptLiveTurns } = gptLive;
-  gptLiveStopRef.current = gptLiveStop;
+  const { reply: gptLiveReply, inform: gptLiveInform, state: gptLiveState, start: gptLiveStart, stop: gptLiveStop, turns: gptLiveTurns, setUnheard: setGptLiveUnheard } = gptLive;
+  // A stop on purpose (button, another conversation) drops what was still owed an answer.
+  gptLiveStopRef.current = () => {
+    liveDelegations.current = [];
+    setGptLiveUnheard('');
+    gptLiveStop();
+  };
 
   // Live bubbles: every turn still open or held is drawn in the thread as it
   // is heard, at the place it began; the journal echo lands on the same id.
@@ -6355,27 +6361,29 @@ export function ChatClient({
   useEffect(() => {
     const ended = wasThinking.current && !thinking;
     wasThinking.current = thinking;
-    if (!ended || gptLiveState !== 'live' || !spokenMarks.current) return;
+    // Not live but still owing an answer: the session dropped while the agent worked.
+    if (!ended || !spokenMarks.current || (gptLiveState !== 'live' && liveDelegations.current.length === 0)) return;
     const { html, marks } = unspokenAnswer(messages, spokenMarks.current, liveProseHtml);
     spokenMarks.current = marks;
     const text = spokenAnswer(html, (fragment) => new DOMParser().parseFromString(fragment, 'text/html').body.textContent ?? '');
     if (!text) return;
     const head = liveDelegations.current.shift();
-    if (head) gptLiveReply(head.id, text, true);
+    if (gptLiveState !== 'live') setGptLiveUnheard(text);
+    else if (head) gptLiveReply(head.id, text, true);
     else gptLiveInform(text);
-  }, [thinking, messages, gptLiveState, gptLiveReply, gptLiveInform]);
+  }, [thinking, messages, gptLiveState, gptLiveReply, gptLiveInform, setGptLiveUnheard]);
 
   useEffect(() => {
     if (gptLive.error) toast.error(gptLive.error);
   }, [gptLive.error]);
 
   const toggleGptLive = useCallback(() => {
-    if (gptLiveState !== 'idle') { gptLiveStop(); return; }
+    if (gptLiveState !== 'idle') { gptLiveStopRef.current(); return; }
     liveDelegations.current = [];
     spokenMarks.current = markAllSpoken(messagesRef.current, liveProseHtml);
     liveThread.current = { id: activeMissionId.current };
     void gptLiveStart();
-  }, [gptLiveState, gptLiveStop, gptLiveStart]);
+  }, [gptLiveState, gptLiveStart]);
 
   // A running session keeps its button even if the settings change under it.
   const composerGptLive = voiceProvider || gptLiveState !== 'idle'
@@ -7133,6 +7141,10 @@ export function ChatClient({
           </ComposerTrays>
 
 
+
+          {gptLive.unheard && (
+            <VoiceUnheard text={gptLive.unheard} onClose={() => setGptLiveUnheard('')} />
+          )}
 
           {gptLiveState !== 'idle' && (
             <GptLiveStage

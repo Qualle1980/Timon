@@ -115,6 +115,8 @@ export class GeminiLiveTransport {
       sendServer: (message) => this.wsSend(message),
       play: (pcm, rate) => this.play(pcm, rate),
       stopPlayback: () => this.stopPlayback(),
+      // A phone suspends or interrupts the context behind the page's back.
+      audible: () => this.out?.state === 'running',
       close: () => this.close(),
       onSetupComplete: () => onSetup(),
     });

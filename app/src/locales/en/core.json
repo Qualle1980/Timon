@@ -3727,6 +3727,8 @@
     "errorGeneric": "The voice conversation could not start: {detail}",
     "errorDropped": "The voice conversation was interrupted.",
     "closing": "Ending the voice conversation\u2026",
+    "unheard": "The answer was not read aloud.",
+    "play": "Play the answer",
     "voiceTag": "voice",
     "voiceUserHint": "Spoken during a voice conversation (transcription)",
     "voiceAgentHint": "Said aloud by the voice"

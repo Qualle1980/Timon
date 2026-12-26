@@ -17,6 +17,8 @@ export type GptLiveState = 'idle' | 'connecting' | 'live' | 'closing';
 type LiveEvent = {
   type: string;
   delta?: unknown;
+  /** `session.speech.unheard`: what should have been said. */
+  text?: unknown;
   start_ms?: unknown;
   end_ms?: unknown;
   /** `request`: Gemini's `delegate` argument, used when no transcript was heard. */
@@ -86,9 +88,14 @@ export function useGptLive(opts: {
   /** `written`: the text is the agent's answer, already in the thread. */
   reply: (delegationId: string, text: string, written: boolean) => void;
   inform: (text: string) => void;
+  /** An answer the person did not hear, to say so and offer it again; '' when none. */
+  unheard: string;
+  /** `''` dismisses; a text marks an answer no session was left to say. */
+  setUnheard: (text: string) => void;
 } {
   const [state, setState] = useState<GptLiveState>('idle');
   const [error, setError] = useState('');
+  const [unheard, setUnheard] = useState('');
   const [turns, setTurns] = useState<LiveTurns>(NO_TURNS);
   const [streams, setStreams] = useState<{ mic: MediaStream | null; remote: MediaStream | null }>({ mic: null, remote: null });
   const transport = useRef<VoiceTransport | null>(null);
@@ -128,6 +135,7 @@ export function useGptLive(opts: {
   }, []);
 
   const reply = useCallback((delegationId: string, text: string, written: boolean) => {
+    setUnheard('');
     send({ type: 'session.commentary.append', delegation_id: delegationId, content: text });
     if (written) apply(startRelay(transcript.current));
   }, [send, apply]);
@@ -135,6 +143,7 @@ export function useGptLive(opts: {
   // A null delegation id is OpenAI's "general session context": GPT-Live
   // paraphrases commentary aloud whether or not it delegated anything.
   const inform = useCallback((text: string) => {
+    setUnheard('');
     send({ type: 'session.commentary.append', delegation_id: null, content: text });
     apply(startRelay(transcript.current));
   }, [send, apply]);
@@ -159,6 +168,9 @@ export function useGptLive(opts: {
         ));
         return;
       }
+      case 'session.speech.unheard':
+        if (typeof event.text === 'string') setUnheard(event.text);
+        return;
       case 'session.delegation.created': {
         const id = event.delegation?.id;
         // Client mode is the only one this session opens, and OpenAI omits
@@ -195,6 +207,7 @@ export function useGptLive(opts: {
   const start = useCallback(async () => {
     if (transport.current) return;
     setError('');
+    setUnheard('');
     setState('connecting');
     finalized.current = false;
     const live = createVoiceTransport(callbacks.current.provider ?? 'gemini');
@@ -247,5 +260,5 @@ export function useGptLive(opts: {
     cleanup();
   }, [cleanup]);
 
-  return { state, error, turns, streams, start, stop, reply, inform };
+  return { state, error, turns, streams, start, stop, reply, inform, unheard, setUnheard };
 }

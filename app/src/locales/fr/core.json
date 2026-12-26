@@ -3727,6 +3727,8 @@
     "errorGeneric": "La conversation vocale n'a pas pu d\u00e9marrer : {detail}",
     "errorDropped": "La conversation vocale a \u00e9t\u00e9 interrompue.",
     "closing": "Fin de la conversation vocale\u2026",
+    "unheard": "La réponse n’a pas été lue à voix haute.",
+    "play": "Écouter la réponse",
     "voiceTag": "voix",
     "voiceUserHint": "Dit pendant une conversation GPT-Live (transcription)",
     "voiceAgentHint": "Dit \u00e0 voix haute par GPT-Live"

@@ -4134,6 +4134,8 @@
     "errorGeneric": "Die Sprachunterhaltung konnte nicht starten: {detail}",
     "errorDropped": "Die Sprachunterhaltung wurde unterbrochen.",
     "closing": "Sprachunterhaltung wird beendet…",
+    "unheard": "Die Antwort wurde nicht vorgelesen.",
+    "play": "Antwort abspielen",
     "voiceTag": "Stimme",
     "voiceUserHint": "Während einer Sprachunterhaltung gesprochen (Transkription)",
     "voiceAgentHint": "Von der Stimme laut gesagt"
