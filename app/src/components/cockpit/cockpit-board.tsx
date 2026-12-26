@@ -1,6 +1,7 @@
 'use client';
 
 import { cn } from '@/lib/utils';
+import { CockpitMoreHead } from './cockpit-more';
 import { COCKPIT_CENTER, COCKPIT_RIGHT_RAIL, COCKPIT_LEFT_RAIL, COCKPIT_SLOT } from './cockpit-zones';
 import { WidgetZone } from '@/components/widget-host/widget-zone';
 import { t } from '@/lib/i18n';
@@ -58,7 +59,8 @@ export function CockpitBoard() {
         {/* Pane 2: the rails, stacked and scrolling as one. On desktop this
             container dissolves (`display: contents`) to make the two rails
             siblings of the central pane, as before. */}
-        <div className="order-2 flex h-full w-full shrink-0 snap-start flex-col gap-3 overflow-y-auto overscroll-contain p-2 md:contents">
+        <div className="order-2 flex h-full w-full shrink-0 snap-start flex-col gap-3 overflow-y-auto overscroll-contain p-2 md:contents" data-cockpit-more="">
+          <CockpitMoreHead />
           <WidgetZone
             zone={COCKPIT_LEFT_RAIL}
             slot={RAIL_SLOT}

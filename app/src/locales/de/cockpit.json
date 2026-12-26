@@ -90,6 +90,11 @@
       "connectAccountAsk": "Bitte einen Administrator, dieses Konto erneut anzumelden.",
       "error": "Nutzung nicht verfügbar"
     },
+    "phone": {
+      "more": "Mehr",
+      "chat": "Chat",
+      "moreWaiting": "{count, plural, one {Mehr, # Sache wartet auf dich} other {Mehr, # Sachen warten auf dich}}"
+    },
     "board": {
       "move": "{title} verschieben",
       "resize": "Größe von {title} ändern",

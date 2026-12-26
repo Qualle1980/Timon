@@ -85,6 +85,11 @@
       "connectAccountAsk": "Ask an administrator to sign this account in again.",
       "error": "Usage unavailable"
     },
+    "phone": {
+      "more": "More",
+      "chat": "Chat",
+      "moreWaiting": "{count, plural, one {More, # item waits for you} other {More, # items wait for you}}"
+    },
     "board": {
       "move": "Move {title}",
       "resize": "Resize {title}",

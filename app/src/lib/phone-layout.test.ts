@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { moreIsOpen, publishNeedsYou, readNeedsYou } from './phone-cockpit';
 import { cn } from './utils';
 
 const source = (...path: string[]) => readFileSync(join(import.meta.dirname, '..', ...path), 'utf8');
@@ -32,7 +33,35 @@ test('the worker count leaves the phone line to the project and the end-of-day b
 
 test('an open phone keyboard leaves its height to the conversation', () => {
   const card = source('plugins-client', 'agent-chat', 'agent-chat-card.tsx');
-  assert.match(/data-agent-faces="" className="([^"]+)"/.exec(card)?.[1] ?? '', /max-height:600px\)\]:hidden/);
+  const faces = card.slice(card.indexOf('data-agent-faces=""'), card.indexOf('<AgentShortcuts'));
+  assert.match(faces, /max-height:600px\)\]:hidden/);
+  assert.match(faces, /modes\.length < 2 \? 'max-md:hidden'/);
+});
+
+test('on a phone the head keeps the project, the end of day and the way to the rest', () => {
+  const header = source('components', 'cockpit', 'cockpit-header.tsx');
+  const phone = header.slice(header.indexOf('if (phone)'), header.indexOf('  return (\n    <>'));
+  for (const part of ['<BoardProjectPicker', '<WorkdayEndControls phone />', '<CockpitMoreButton />']) assert.ok(phone.includes(part), part);
+  for (const part of ['BoardActivityLine', 'BoardHealth', 'MorningBriefingCard']) assert.ok(!phone.includes(part), part);
+  // What left the head is on the second pane, not gone.
+  const more = source('components', 'cockpit', 'cockpit-more.tsx');
+  for (const part of ['<BoardActivityLine />', '<BoardHealth />', '<BoardPictureOrders />', '<MorningBriefingCard />']) assert.ok(more.includes(part), part);
+  const board = source('components', 'cockpit', 'cockpit-board.tsx');
+  assert.match(board, /data-cockpit-more="">\s*<CockpitMoreHead \/>/);
+});
+
+test('the head follows the number of things that wait, and knows which pane is on screen', () => {
+  publishNeedsYou(3);
+  assert.equal(readNeedsYou(), 3);
+  publishNeedsYou(0);
+  assert.equal(readNeedsYou(), 0);
+  assert.equal(moreIsOpen({ offsetWidth: 390, parentElement: { scrollLeft: 0 } }), false);
+  assert.equal(moreIsOpen({ offsetWidth: 390, parentElement: { scrollLeft: 390 } }), true);
+});
+
+test('a running end of day folds on a phone, the countdown never does', () => {
+  const panel = source('components', 'cockpit', 'workday-end-panel.tsx');
+  assert.match(panel, /const folded = phone && !unfolded && !inCountdown;/);
 });
 
 test('a long project name gives way on a phone instead of pushing the cockpit controls off', () => {

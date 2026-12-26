@@ -60,6 +60,8 @@
       "reportTrial": "Essai : le PC est resté allumé.",
       "dismiss": "Fermer",
       "duration": "Durée {minutes} min {seconds} s",
+      "runningShort": "Fin de journée {done}/{total}",
+      "fold": "Réduire",
       "count": "{done} sur {total}",
       "steps": {
         "finish": "Terminer ce qui reste",

@@ -25,6 +25,7 @@ import { chatHref } from '@/lib/chat-island-params';
 import { formatBytes } from '@/lib/intl';
 import { t } from '@/lib/i18n';
 import { needsYouView } from '@/lib/needs-you';
+import { publishNeedsYou } from '@/lib/phone-cockpit';
 import type { LeftoversNotice } from '@/lib/own-scratch-leftovers';
 import { pendingApprovalRows } from '@/lib/pending-approvals';
 import { pendingRuleProposalRows } from '@/lib/pending-rule-proposals';
@@ -61,6 +62,9 @@ export function NeedsYouWidget({ handle, className }: WidgetProps) {
     sources: [permissions.source, rulesSource, blockedTasks.source, leftovers.source],
   }), [permissions, rules, rulesSource, blockedTasks, agentProjects, slug, fresh, leftovers.notice, leftovers.source]);
   const waiting = view.total > 0;
+  // A phone shows this card on its second pane only: the head says that something waits there.
+  useEffect(() => { publishNeedsYou(view.total); }, [view.total]);
+  useEffect(() => () => publishNeedsYou(0), []);
   // What the evening adviser looks at tonight is no card: one calm line.
   const adviserLines = [
     adviserWaiting > 0 ? t('cockpit.needsYou.adviser.rules', { count: adviserWaiting }) : null,

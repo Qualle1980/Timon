@@ -60,6 +60,8 @@
       "reportTrial": "Probelauf: der PC blieb an.",
       "dismiss": "Schließen",
       "duration": "Dauer {minutes} Min. {seconds} s",
+      "runningShort": "Feierabend {done}/{total}",
+      "fold": "Kleiner",
       "count": "{done} von {total}",
       "steps": {
         "finish": "Offenes abschließen",
