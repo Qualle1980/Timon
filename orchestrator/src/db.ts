@@ -8797,7 +8797,7 @@ export const dbApi = {
     const rows = quietTurnRowsStmt.all(missionId) as Array<{ type: string; payload: string }>;
     let earlierTurn = false;
     for (const row of rows) {
-      let p: { uuid?: unknown; isSynthetic?: unknown; timon_silent?: unknown; origin?: { kind?: unknown } | null; message?: { content?: unknown } };
+      let p: { uuid?: unknown; isSynthetic?: unknown; timon_silent?: unknown; origin?: { kind?: unknown; quiet?: unknown } | null; message?: { content?: unknown } };
       try { p = JSON.parse(row.payload); } catch { return true; }
       const content = p.message?.content;
       const blocks = Array.isArray(content) ? content as Array<{ type?: unknown; text?: unknown }> : [];
@@ -8810,6 +8810,8 @@ export const dbApi = {
       // The CLI's own rows (a helper's notification, a replay) and tool results are no input.
       if (p.uuid !== undefined || p.isSynthetic === true) continue;
       if (blocks.some((b) => b?.type === 'tool_result')) continue;
+      // Timon's own note (a long-running helper, a handoff): nobody waits on it.
+      if (p.origin?.quiet === true) continue;
       const kind = p.origin?.kind;
       if (typeof kind !== 'string' || !RETURN_INPUT_KINDS.has(kind)) return true;
     }

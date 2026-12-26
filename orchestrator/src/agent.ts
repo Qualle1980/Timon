@@ -41,7 +41,7 @@ import {
   clearSteerSendStarted, generalEventField, generalGate, GeneralTurnError, linkQueuedSteer, recordLaunchStarted,
   recordSteerQueued, recordSteerSendStarted, recordUserEvent, type GeneralTurnKey,
 } from './general-turn.js';
-import { originFromSpawnSource, type UserEventOrigin } from './user-origin.js';
+import { originFromSpawnSource, QUIET_NOTE_ORIGIN, type UserEventOrigin } from './user-origin.js';
 import { clearUsage, noteSteps, noteTokens, usageWarning, type UsageTrip } from './usage-guard.js';
 import type { PromptPresentation } from './prompt-presentation.js';
 import { recordRequestDelivery } from './agent-request-replies.js';
@@ -5024,7 +5024,7 @@ async function compactGeneralInPlace(live: RunningAgent, handoffPath: string, op
   timer.unref?.();
   try {
     const sent = await sendToAgent(missionId, `${command} ${generalCompactInstruction(handoffPath)}`, undefined,
-      { kind: 'system', from: 'orchestrator' }, null, undefined, { agentCommand: true });
+      QUIET_NOTE_ORIGIN, null, undefined, { agentCommand: true });
     if (sent !== 'delivered') {
       if (opts.requestId !== undefined && sent === 'turn_in_flight') freshSessionRequests.delete(opts.requestId);
       if (sent === 'turn_in_flight') return 'busy';
@@ -5048,7 +5048,7 @@ async function compactGeneralInPlace(live: RunningAgent, handoffPath: string, op
     if (running.get(missionId) !== live || stoppedByPerson(missionId)) return 'compacted';
     // Still under the lock: nothing that waited may slip in before the General reads its handoff.
     const kickoff = compactedKickoff(handoffPath, { facts: opts.facts, lateMessages: opts.lateMessages });
-    const delivered = await sendToAgent(missionId, kickoff, undefined, { kind: 'system', from: 'orchestrator' });
+    const delivered = await sendToAgent(missionId, kickoff, undefined, QUIET_NOTE_ORIGIN);
     if (delivered !== 'delivered') console.warn(`[context] mission ${missionId.slice(0, 8)}: compacted, but the kickoff was not delivered (${delivered})`);
     return 'compacted';
   } finally {
@@ -5153,7 +5153,7 @@ function recordHandoffEvent(missionId: string, type: string, payload: Record<str
  */
 function sendHandoffText(agent: RunningAgent, text: string): void {
   const missionId = agent.missionId;
-  void sendToAgent(missionId, text, undefined, { kind: 'system', from: 'orchestrator' }).then((outcome) => {
+  void sendToAgent(missionId, text, undefined, QUIET_NOTE_ORIGIN).then((outcome) => {
     if (outcome !== 'delivered') console.warn(`[context] mission ${missionId.slice(0, 8)}: handoff request not delivered (${outcome}); the deadline decides`);
   }).catch((err: unknown) => {
     console.warn(`[context] mission ${missionId.slice(0, 8)}: handoff request not sent: ${err instanceof Error ? err.message : String(err)}`);
@@ -5407,7 +5407,7 @@ function noticeGeneralHelperOverruns(agent: RunningAgent, now: number = Date.now
   for (const helper of due) {
     markHelperNoticed(agent.missionId, helper.task_id);
     const text = helperOverrunNoticeText(helper, now);
-    void sendToAgent(agent.missionId, text, undefined, { kind: 'system', from: 'orchestrator' }).then((outcome) => {
+    void sendToAgent(agent.missionId, text, undefined, QUIET_NOTE_ORIGIN).then((outcome) => {
       if (outcome !== 'delivered') {
         console.warn(`[helpers] mission ${agent.missionId.slice(0, 8)}: helper notice not delivered (${outcome})`);
       }
