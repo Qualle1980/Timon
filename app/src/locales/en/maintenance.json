@@ -60,6 +60,8 @@
       "reportTrial": "Trial run: the PC stayed on.",
       "dismiss": "Dismiss",
       "duration": "Took {minutes} min {seconds} s",
+      "runningShort": "End of day {done}/{total}",
+      "fold": "Minimize",
       "count": "{done} of {total}",
       "steps": {
         "finish": "Finish what is left over",

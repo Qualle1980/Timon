@@ -293,13 +293,19 @@ export function createReadAloud(deps: ReadAloudDeps, onChange: () => void = () =
 
 export const READ_ALOUD_URL = '/api/ui/gemini-live/read-aloud';
 
-async function fetchPieceFromDaemon(text: string, signal: AbortSignal): Promise<ArrayBuffer> {
-  const res = await fetch(READ_ALOUD_URL, {
+/**
+ * One piece from the daemon. A piece Google did not read to its end (502) is asked for once more: a
+ * single bad reading must not hand the whole rest of a briefing to the browser voice.
+ */
+export async function fetchPieceFromDaemon(text: string, signal: AbortSignal, get: typeof fetch = fetch): Promise<ArrayBuffer> {
+  const ask = () => get(READ_ALOUD_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ text }),
     signal,
   });
+  let res = await ask();
+  if (res.status === 502) res = await ask();
   if (!res.ok) throw new Error(`read-aloud ${res.status}`);
   return res.arrayBuffer();
 }

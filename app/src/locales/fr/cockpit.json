@@ -85,6 +85,11 @@
       "connectAccountAsk": "Demandez à un administrateur de reconnecter ce compte.",
       "error": "Usage indisponible"
     },
+    "phone": {
+      "more": "Plus",
+      "chat": "Chat",
+      "moreWaiting": "{count, plural, one {Plus, # élément vous attend} other {Plus, # éléments vous attendent}}"
+    },
     "board": {
       "move": "Déplacer {title}",
       "resize": "Redimensionner {title}",

@@ -1031,6 +1031,24 @@ test('nothing waiting is a skipped step, and every decision is on record with it
   assert.ok(row.at > 0 && row.rule_id > 0);
 });
 
+test('a proposal whose rule changed since is refused in the evening, without a question', async () => {
+  const target = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'Stale target.', source: 'manual', trust: 'person' });
+  const id = propose('Stale target, reworded.', { action: 'merge', targetRuleId: target });
+  dbApi.updateRule(target, { text: 'Stale target changed by a person.' });
+  const { asked } = await evening(() => 'adopt');
+  assert.equal(statusOf(id), 'rejected');
+  assert.equal(asked.length, 0);
+  assert.equal(dbApi.getRule(target)!.text, 'Stale target changed by a person.');
+});
+
+test('a second end of day on the same date looks at an open question again', async () => {
+  const id = propose('Label invented sample prices as fictional.');
+  await evening(() => ({ decision: 'ask', reason: 'concerns publishing' }));
+  assert.equal(statusOf(id), 'pending');
+  await evening(() => ({ decision: 'adopt', reason: 'only stricter' }));
+  assert.equal(statusOf(id), 'accepted');
+});
+
 test('acceptMemoryProposal stays the one door: the stale and core-lowering checks still refuse', async () => {
   const target = dbApi.insertRule({ scope: 'global', kind: 'pitfall', text: 'Target.', source: 'manual', trust: 'person' });
   const id = propose('Target, reworded.', { action: 'merge', targetRuleId: target });

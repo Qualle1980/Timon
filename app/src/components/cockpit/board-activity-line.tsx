@@ -89,7 +89,7 @@ export function BoardActivityLine() {
         <span className="min-w-0 truncate text-muted-foreground" title={line}>{line}</span>
       </button>
       {seatsText ? (
-        <span className="shrink-0 whitespace-nowrap text-muted-foreground" data-board-activity-workers="">{seatsText}</span>
+        <span className="shrink-0 whitespace-nowrap text-muted-foreground max-md:hidden" data-board-activity-workers="">{seatsText}</span>
       ) : null}
       {busy && open ? (
         <ul

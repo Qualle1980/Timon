@@ -202,11 +202,16 @@ function StepRow({ step }: { step: WorkdayStep }): ReactElement {
   );
 }
 
-export function WorkdayEndControls(): ReactElement | null {
+/**
+ * `phone`: a run is one small button with its progress, so the chat stays free; it opens the box and
+ * the box folds back. The countdown before the PC switches off is always shown in full.
+ */
+export function WorkdayEndControls({ phone = false }: { phone?: boolean } = {}): ReactElement | null {
   const me = useMe();
   const [status, setStatus] = useState<WorkdayEndStatus | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [probe, setProbe] = useState(false);
+  const [unfolded, setUnfolded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -241,6 +246,8 @@ export function WorkdayEndControls(): ReactElement | null {
   const guard = status.guard;
   const inCountdown = active && guard?.state === 'countdown' && guard.runId === current?.id;
   const seconds = inCountdown ? countdownSeconds(guard?.shutdownAt, now) : null;
+
+  const folded = phone && !unfolded && !inCountdown;
 
   async function start(): Promise<void> {
     setBusy(true);
@@ -293,6 +300,15 @@ export function WorkdayEndControls(): ReactElement | null {
         </Button>
       ) : null}
 
+      {active && current && folded ? (
+        <Button type="button" variant="secondary" size="sm" onClick={() => setUnfolded(true)} data-testid="workday-end-folded">
+          {t('maintenance.workdayEnd.runningShort', {
+            done: current.steps.filter((s) => s.state !== 'waiting' && s.state !== 'running').length,
+            total: current.steps.length,
+          })}
+        </Button>
+      ) : null}
+
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent className="max-w-md" data-testid="workday-end-confirm">
           <DialogHeader>
@@ -328,7 +344,7 @@ export function WorkdayEndControls(): ReactElement | null {
         </DialogContent>
       </Dialog>
 
-      {active && current ? (
+      {active && current && !folded ? (
         <div
           className={`${BOX_CLASS} z-40`}
           data-testid="workday-end-panel"
@@ -341,9 +357,16 @@ export function WorkdayEndControls(): ReactElement | null {
                 ? t(current.probe ? 'maintenance.workdayEnd.countdownTrialTitle' : 'maintenance.workdayEnd.countdownTitle')
                 : t('maintenance.workdayEnd.runningTitle')}
             </h2>
-            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { void cancel(); }} data-testid="workday-end-cancel">
-              {t('maintenance.workdayEnd.cancel')}
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              {phone && !inCountdown ? (
+                <Button type="button" variant="secondary" size="sm" onClick={() => setUnfolded(false)} data-testid="workday-end-fold">
+                  {t('maintenance.workdayEnd.fold')}
+                </Button>
+              ) : null}
+              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { void cancel(); }} data-testid="workday-end-cancel">
+                {t('maintenance.workdayEnd.cancel')}
+              </Button>
+            </div>
           </div>
           <div className={LIST_CLASS} data-testid="workday-end-scroll">
           {inCountdown && seconds != null ? (

@@ -263,14 +263,23 @@ export function AgentChatCard({
       // The header row only exists while editing the layout, for the drag
       // handle. Everything else about the card is on the avatars' right-click
       // menu; new conversation and voice live in the composer.
-      className={cn(className)}
+      // Always the full height given: a short conversation must not leave the composer in mid-air.
+      className={cn('flex-1', className)}
       bodyClassName="p-0"
       actions={editing ? handle : undefined}
     >
       <div className="flex min-h-0 flex-1 flex-col">
         {/* The one picture of the card: one avatar per agent, the current
-            one larger. Right-click on one opens its menu. */}
-        <div className="flex shrink-0 items-center justify-center pr-2">
+            one larger. Right-click on one opens its menu. Hidden while a
+            phone's keyboard is open: the conversation needs the height. */}
+        <div
+          data-agent-faces=""
+          className={cn(
+            'flex shrink-0 items-center justify-center pr-2',
+            // One face on a phone chooses nothing and only takes room.
+            modes.length < 2 ? 'max-md:hidden' : '[@media(max-width:767px)_and_(max-height:600px)]:hidden',
+          )}
+        >
           <AgentShortcuts
             modes={modes}
             active={agent}
