@@ -9289,13 +9289,14 @@ export const dbApi = {
     return (countUserTurnsStmt.get(missionId) as { n: number }).n;
   },
   /** Whether the mission's latest input came from the daemon or an agent (a wake-up, a mission
-   *  return: `payload.origin` set) rather than from the person. False when there is none. */
+   *  return: `payload.origin.kind` set) rather than from the person. False when there is none.
+   *  An origin without a kind only sections the person's own text (a slash command, a long paste). */
   lastInputNotByPerson(missionId: string): boolean {
     const row = lastUserPayloadStmt.get(missionId) as { payload: string } | undefined;
     if (!row) return false;
     try {
-      const payload = JSON.parse(row.payload) as { origin?: unknown };
-      return payload.origin !== undefined && payload.origin !== null;
+      const payload = JSON.parse(row.payload) as { origin?: { kind?: unknown } | null };
+      return typeof payload.origin?.kind === 'string';
     } catch {
       return false;
     }

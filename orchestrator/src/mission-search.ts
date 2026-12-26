@@ -15,7 +15,8 @@
  * What is indexed, and why this subset:
  *   - the mission's initial prompt (`missions.mission`);
  *   - the `text` blocks of the `assistant` events (what the agent ANSWERED);
- *   - the `text` blocks of the `user` events (what the human WROTE).
+ *   - the `text` blocks of the `user` events (what the human WROTE);
+ *   - the notes between the person and the assistant beside Timon (`chat_note`).
  * Left out: `thinking` (noise + base64 signature), `tool_use` (the commands
  * are already searchable in the code), and above all `tool_result` — on its own 1 GB
  * of the 1.3 GB of events, for content that is never what one looks for when
@@ -57,9 +58,11 @@ export function extractSearchFragments(type: string, payload: unknown): SearchFr
     pushText(out, voice?.role === 'user' ? 'user' : 'assistant', voice?.text);
     return out;
   }
-  if (type !== 'assistant' && type !== 'user') return [];
+  if (type !== 'assistant' && type !== 'user' && type !== 'chat_note') return [];
   const out: SearchFragment[] = [];
-  const role: SearchRole = type === 'assistant' ? 'assistant' : 'user';
+  const byAssistant = type === 'assistant'
+    || (type === 'chat_note' && (payload as { origin?: { kind?: unknown } } | null)?.origin?.kind === 'assistant');
+  const role: SearchRole = byAssistant ? 'assistant' : 'user';
   const message = (payload as { message?: unknown } | null)?.message as
     | { content?: unknown }
     | undefined;

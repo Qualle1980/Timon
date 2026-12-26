@@ -40,6 +40,8 @@ test('the General\'s answer to the person is sent, a wake-up and a quiet ending 
   assert.equal(sent?.title, 'Jarvis');
   assert.equal(sent?.body, 'The page is ready.');
   assert.equal(endOfTurn(says('The helper is done.'), { kind: 'wake', from: 'timon' }), null);
+  // a long paste only sections the person's own text, it is still their question
+  assert.equal(endOfTurn(says('Read it.'), { presentation: { version: 1, parts: [] } })?.body, 'Read it.');
   assert.equal(endOfTurn(says('NO_UPDATE', { timon_silent: true })), null);
 });
 
