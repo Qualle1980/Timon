@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { createNotification, registerPushSink, resolveAnchor, resolveAnchorPrefix, resolveGoneAnchor } = await import('./notifications.js');
-const { dismissOrphanedPermissionNotifications } = await import('./permissions.js');
+const { dismissOrphanedPermissionNotifications, expireOrphanedPermissionCards } = await import('./permissions.js');
 const { TimonConfigSchema } = await import('./config/schema.js');
 const { setConfig, resetConfig } = await import('./config/load.js');
 const { assertSpawnAllowed, resetPluginPolicyState, PluginPolicyError, spawnCardsSettled } = await import('./plugins/policy.js');
@@ -43,6 +43,21 @@ test('a permission card orphaned by a restart is closed at boot, other cards sta
   assert.equal(active(orphan.id), false);
   assert.equal(active(document.id), true, 'a document outlives the restart');
   assert.equal(active(plain.id), true);
+});
+
+test('a card left open by a restart is expired in its conversation, once, at the time of the card', () => {
+  const mission = randomUUID();
+  dbApi.createMission(mission, 'timon.coder', 'ask');
+  const [open, answered] = [randomUUID(), randomUUID()];
+  const asked = dbApi.insertEvent(mission, 'permission_request', { id: open, tool_name: 'ask_user' });
+  dbApi.insertEvent(mission, 'permission_request', { id: answered, tool_name: 'ask_user' });
+  dbApi.insertEvent(mission, 'permission_resolved', { id: answered, behavior: 'allow' });
+
+  expireOrphanedPermissionCards();
+  const expired = dbApi.listEvents(mission).filter((e) => e.type === 'permission_expired');
+  assert.deepEqual(expired.map((e) => (JSON.parse(e.payload) as { id: string }).id), [open]);
+  assert.equal(expired[0]?.timestamp, asked.timestamp);
+  assert.equal(expireOrphanedPermissionCards(), 0);
 });
 
 test('a plugin spawning after its approval closes the approval card', async () => {

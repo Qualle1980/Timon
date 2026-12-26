@@ -37,6 +37,7 @@ import type { PushFanoutResult } from '../../notifications.js';
 import { relayedMachineId } from '../../machines/relayed.js';
 import { vaultEnabled } from '../../secrets/availability.js';
 import { readSecretValue } from '../../secrets/store.js';
+import type { ReplyPush } from './replies.js';
 
 /**
  * The private key from the vault, where SECRETS.md tells the operator to put
@@ -273,13 +274,15 @@ export async function pushNotification(
  * notification of the centre. One line per conversation, the newest answer replacing the one before;
  * the service worker shows nothing on a device whose Timon is on screen.
  */
-export async function pushReply(reply: { missionId: string; title: string; body: string }): Promise<void> {
+export async function pushReply(reply: ReplyPush): Promise<void> {
   if (!ensureConfigured()) return;
   const payload = {
     kind: 'reply' as const,
     title: reply.title,
     body: reply.body,
-    tag: `timon-reply-${reply.missionId}`,
+    tag: reply.tag ?? `timon-reply-${reply.missionId}`,
+    missionId: reply.missionId,
+    answerTo: reply.answerTo ?? null,
     url: notificationHref({ mission_id: reply.missionId, task_id: null, anchor: null }),
   };
   await Promise.all(dbApi.listPushSubscriptions().map((sub) => sendRaw(sub, payload)));

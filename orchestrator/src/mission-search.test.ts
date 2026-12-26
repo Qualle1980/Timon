@@ -54,6 +54,12 @@ test('thinking, tool_use et tool_result restent HORS index', () => {
   );
 });
 
+test('a note to or from the assistant beside Timon is indexed under who wrote it', () => {
+  const note = (extra: object) => extractSearchFragments('chat_note', { type: 'chat_note', message: { role: 'user', content: 'the price list' }, ...extra });
+  assert.deepEqual(note({ to: 'assistant' }), [{ role: 'user', text: 'the price list' }]);
+  assert.deepEqual(note({ origin: { kind: 'assistant', from: 'Claudi' } }), [{ role: 'assistant', text: 'the price list' }]);
+});
+
 test('a user message in raw text (string) is indexed', () => {
   const f = extractSearchFragments('user', { type: 'user', message: { role: 'user', content: 'relance le merge' } });
   assert.deepEqual(f, [{ role: 'user', text: 'relance le merge' }]);

@@ -53,8 +53,8 @@ import {
   Square,
   Wrench,
   X,
-  Sparkles,
 } from 'lucide-react';
+import { ClaudeIcon } from '@/components/brand-icons';
 import { ASSISTANT_NAME, ASSISTANT_NOTE_MAX_CHARS, ASSISTANT_ORIGIN_KIND, offersAssistant } from '@/lib/assistant-chat';
 import type { LucideIcon } from 'lucide-react';
 import { invalidateGit } from '@/lib/git-store';
@@ -8020,8 +8020,8 @@ function MessageBody({
           <HumanFace speaker={human} className="size-full" />
         </div>
       ) : isAssistant ? (
-        <div data-assistant-avatar="" className="row-start-1 sm:col-start-1 hidden size-[34px] place-items-center rounded-[var(--avatar-radius)] border border-primary/30 bg-primary/10 text-primary sm:grid">
-          <Sparkles className="size-4" aria-hidden />
+        <div data-assistant-avatar="" className="row-start-1 sm:col-start-1 hidden size-[34px] place-items-center rounded-[var(--avatar-radius)] bg-[#D97757] text-white sm:grid">
+          <ClaudeIcon className="size-5" />
         </div>
       ) : sender ? (
         <AgentAvatar identity={sender} className="row-start-1 sm:col-start-1 hidden sm:block" />
@@ -8044,6 +8044,12 @@ function MessageBody({
             isUser && 'flex-row-reverse',
           )}
         >
+          {/* The avatar column is gone on a phone and in a compact cell: the mark moves to the name. */}
+          {isAssistant && (
+            <span data-assistant-mark="" className={cn('grid size-4 place-items-center rounded bg-[#D97757] text-white', !compact && 'sm:hidden')}>
+              <ClaudeIcon className="size-2.5" />
+            </span>
+          )}
           <span
             className={cn(
               'text-[11.5px] font-medium',
