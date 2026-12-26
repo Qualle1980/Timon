@@ -4,7 +4,9 @@ import test from 'node:test';
 
 import {
   DICTATION_GRACE_MS,
+  DICTATION_RESTART_DELAY_MS,
   composeDictation,
+  createDictationRun,
   shouldRestartDictation,
   isFatalDictationError,
   sessionText,
@@ -163,4 +165,80 @@ test('dictate A, restart, dictate B: the field holds "A B", once each', () => {
 
   session = sessionText([{ isFinal: false, transcript: 'deuxième phrase' }]);
   assert.equal(composeDictation(base, session), 'première phrase deuxième phrase');
+});
+
+/** A phone engine on a fake clock: `end()` is its `onend`, fired only while it listens. */
+function dictation() {
+  let now = 0;
+  const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
+  const seen = { starts: 0, stops: 0, closed: 0, listening: false };
+  const run = createDictationRun({
+    recognition: {
+      start: () => { seen.starts += 1; seen.listening = true; },
+      stop: () => { seen.stops += 1; },
+      abort: () => { seen.stops += 1; },
+    },
+    onRelaunch: () => {},
+    onClosed: () => { seen.closed += 1; },
+    clock: () => now,
+    schedule: (fn, ms) => {
+      const timer = { at: now + ms, fn, live: true };
+      timers.push(timer);
+      return () => { timer.live = false; };
+    },
+  });
+  const advance = (ms: number): void => {
+    const until = now + ms;
+    for (;;) {
+      const next = timers.filter((t) => t.live && t.at <= until).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      now = next.at;
+      next.live = false;
+      next.fn();
+    }
+    now = until;
+  };
+  const end = (): void => {
+    if (!seen.listening) return;
+    seen.listening = false;
+    run.ended();
+  };
+  return { run, seen, advance, end };
+}
+
+test('silent sessions shorter than the window do not relaunch for ever', () => {
+  const h = dictation();
+  h.run.begin();
+  for (let session = 0; session < 20 && h.seen.closed === 0; session += 1) {
+    h.run.started();
+    h.advance(1_500);
+    h.end();
+    h.advance(DICTATION_RESTART_DELAY_MS);
+  }
+  assert.equal(h.seen.closed, 1);
+  assert.ok(h.seen.starts <= 3, `relaunched ${h.seen.starts} times`);
+});
+
+test('a stop between two sessions closes at once and nothing starts again', () => {
+  const h = dictation();
+  h.run.begin();
+  h.run.started();
+  h.run.heard();
+  h.end(); // the engine ends its turn; the relaunch is pending
+  h.run.stop();
+  assert.equal(h.seen.closed, 1, 'no onend will come: closed by the tap itself');
+  h.advance(10_000);
+  assert.equal(h.seen.starts, 1);
+});
+
+test('a stop while listening waits for the engine, which may still deliver words', () => {
+  const h = dictation();
+  h.run.begin();
+  h.run.started();
+  h.run.stop();
+  assert.equal(h.seen.closed, 0);
+  h.end();
+  assert.equal(h.seen.closed, 1);
+  h.advance(10_000);
+  assert.equal(h.seen.starts, 1);
 });

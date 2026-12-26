@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createWidthRefit, fitTextarea, observeTextareaWidth, type FitTarget } from './textarea-autosize';
+import { createWidthRefit, fitTextarea, observeTextareaWidth, type FitTarget, fitComposer } from './textarea-autosize';
 
 function fake(height: string, scrollHeight: number, scrollTop = 0): FitTarget & { writes: string[] } {
   const writes: string[] = [];
@@ -154,4 +154,19 @@ test('a new placeholder refits the field, until the teardown', () => {
   } finally {
     if (previous === undefined) delete g.MutationObserver; else g.MutationObserver = previous;
   }
+});
+
+test('while a phone dictates, a revised shorter text never re-lays the box out', () => {
+  const writes: string[] = [];
+  let height = '';
+  const el = {
+    scrollTop: 0,
+    scrollHeight: 72,
+    style: { get height() { return height; }, set height(v: string) { height = v; writes.push(v); } },
+  };
+  let last = fitComposer(el, 200, 80, 0, true);
+  last = fitComposer(el, 200, 40, last, true);
+  assert.ok(!writes.includes('auto'), 'no shrink while dictating');
+  fitComposer(el, 200, 40, last, false);
+  assert.ok(writes.includes('auto'), 'the first fit after the dictation shrinks to the final text');
 });

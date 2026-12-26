@@ -192,7 +192,7 @@ import { composerModelAlias } from '@/lib/composer-model-alias';
 import { answeredModel } from '@/lib/model-version';
 import { isSilentPayload, visibleStreamText } from '@/lib/silent-answer';
 import { TopBar } from '@/components/topbar';
-import { estConflitMicro, interdireVisualiseur, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
+import { estConflitMicro, interdireVisualiseur, microExclusif, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
   abonnerPushToTalk,
   chargerPushToTalk,
@@ -200,12 +200,11 @@ import {
   PUSH_TO_TALK_DEFAUT,
 } from '@/lib/push-to-talk';
 import {
-  DICTATION_GRACE_MS,
-  DICTATION_RESTART_DELAY_MS,
   composeDictation,
-  shouldRestartDictation,
   isFatalDictationError,
   sessionText,
+  createDictationRun,
+  type DictationRun,
 } from '@/lib/stt-dictation';
 import { choiceFailure, createRecognition, dictationLang, useDictationRoute } from '@/lib/dictation/recognition';
 import { presentEngineConsent } from '@/components/dictation/engine-consent-card';
@@ -298,7 +297,7 @@ import type { SetupAvatarRequest } from '@/components/chat/setup-avatar-card';
 import { DelegationsBar } from '@/components/chat/delegations-bar';
 import { ComposerTrays, composerTrayClass } from '@/components/chat/composer-trays';
 import { useDelegations } from '@/hooks/use-delegations';
-import { COMPOSER_MAX_HEIGHT, fitTextarea } from '@/lib/textarea-autosize';
+import { COMPOSER_MAX_HEIGHT, fitComposer } from '@/lib/textarea-autosize';
 import { copyToClipboard } from '@/lib/clipboard';
 import { sseOn, streamClientQuery } from '@/lib/sse-stream';
 import { RAIL_FALLBACK_POLL_MS, RAIL_FRAMES, RAIL_REFRESH_DEBOUNCE_MS, railFrameMatters } from '@/lib/mission-rail-refresh';
@@ -1558,10 +1557,8 @@ export function ChatClient({
   const [visualiseurActif, setVisualiseurActif] = useState(false);
   const recognitionRef = useRef<RecognitionLike | null>(null);
   const dictationBaseRef = useRef('');
-  /** A stop requested by the user produces a legitimate `aborted` error:
-   *  it's the ONLY case we silence. The previous filter hid `aborted` in
-   *  all circumstances — including when the system engine lost the mic. */
-  const manualStopRef = useRef(false);
+  /** The running dictation (lib/stt-dictation): owns its stop and its timers. */
+  const dictationRunRef = useRef<DictationRun | null>(null);
   /** At least one word transcribed in the current dictation session: as
    *  long as it's false, an `aborted` is suspicious rather than routine. */
   const sttOkRef = useRef(false);
@@ -1571,27 +1568,10 @@ export function ChatClient({
   /** The visualizer was requested (`getUserMedia` may still be in
    *  flight): enough to attribute a mic steal to it. */
   const visualiseurDemandeRef = useRef(false);
-  /** Timestamp of the last recognized speech (or of the start when nothing has
-   *  been said yet): the grace window is measured from it. */
-  const derniereActiviteRef = useRef(0);
   /** Text of the CURRENT recognition session. Folded into `dictationBaseRef`
    *  before every relaunch — a new session restarts from an empty
    *  `event.results` and would otherwise overwrite what precedes it. */
   const texteSessionRef = useRef('');
-  /** A relaunch-proof error was received (mic refused or stolen): closes the
-   *  dictation instead of retrying every 250 ms until the window expires. */
-  const dicteeFataleRef = useRef(false);
-  /** Inactivity timer that ends the dictation, and the relaunch timer. Both
-   *  cleared on stop and on unmount: an orphan timer would reopen the mic on a
-   *  page the user has left. */
-  const silenceTimerRef = useRef<number | null>(null);
-  const restartTimerRef = useRef<number | null>(null);
-  const clearDictationTimers = useCallback(() => {
-    if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-    if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
-    silenceTimerRef.current = null;
-    restartTimerRef.current = null;
-  }, []);
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
   const audioFrameRef = useRef<number | null>(null);
@@ -1667,13 +1647,12 @@ export function ChatClient({
     }
   }, []);
   useEffect(() => () => {
-    // Unmount = deliberate stop: don't toast the `aborted` that follows.
-    manualStopRef.current = true;
-    clearDictationTimers();
-    recognitionRef.current?.stop();
+    // Unmount = deliberate stop: an orphan timer would reopen the mic on a
+    // page the user has left.
+    dictationRunRef.current?.stop();
     stopAudioVisualiser();
     window.speechSynthesis?.cancel();
-  }, [clearDictationTimers, stopAudioVisualiser]);
+  }, [stopAudioVisualiser]);
   /** Persistent per-agent model override. Null = uses agent.model
    *  (config). Only visible when no mission is running. Sticky via
    *  localStorage to survive auto-respawns (dead mission → fallback in
@@ -3813,10 +3792,10 @@ export function ChatClient({
   function autoresize() {
     const t = taRef.current;
     if (!t) return;
-    fitTextarea(t, COMPOSER_MAX_HEIGHT, input.length < lastInputLen.current);
-    lastInputLen.current = input.length;
+    // A phone engine revises its words all the time: while it listens the box only grows.
+    lastInputLen.current = fitComposer(t, COMPOSER_MAX_HEIGHT, input.length, lastInputLen.current, recording && microExclusif());
   }
-  useEffect(autoresize, [input]);
+  useEffect(autoresize, [input, recording]);
 
   function fmtTimeAt(ms?: number) {
     if (!ms) return nowTime();
@@ -6013,9 +5992,7 @@ export function ChatClient({
 
   const toggleDictation = useCallback(() => {
     if (recording) {
-      manualStopRef.current = true;
-      clearDictationTimers();
-      recognitionRef.current?.stop();
+      dictationRunRef.current?.stop();
       stopAudioVisualiser();
       return;
     }
@@ -6040,13 +6017,10 @@ export function ChatClient({
     /** The mic-steal heuristics below belong to Web Speech on Android: on the
      *  desktop's engine an `audio-capture` is a real capture failure. */
     const webSpeech = dictationRoute === 'web-speech';
-    manualStopRef.current = false;
     dictationBaseRef.current = input;
     dictationDraftRef.current = beginDictationDraft(draftOwner, input);
     texteSessionRef.current = '';
-    dicteeFataleRef.current = false;
     sttOkRef.current = false;
-    derniereActiviteRef.current = Date.now();
     recognition.lang = dictationLang();
     // Continuous listening: a pause no longer ends the turn at all, so most
     // hesitations cost neither a relaunch, nor a text fold, nor a blink of the
@@ -6055,29 +6029,39 @@ export function ChatClient({
     // stream. The end of the dictation is ours to decide: the silence timer.
     recognition.continuous = true;
     recognition.interimResults = true;
-    /** Ends the dictation on its own once the speaker has gone quiet for the
-     *  whole grace window. Marked as a deliberate stop: the `aborted` that
-     *  follows `stop()` is ours, and no relaunch must contest it. */
-    const armSilenceTimer = () => {
-      if (silenceTimerRef.current !== null) window.clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = window.setTimeout(() => {
-        silenceTimerRef.current = null;
-        manualStopRef.current = true;
-        recognition.stop();
-      }, DICTATION_GRACE_MS);
-    };
-    armSilenceTimer();
+    const run = createDictationRun({
+      recognition,
+      // The session text is folded into the base BEFORE relaunching: the new
+      // session starts from an empty `event.results` and its first `onresult`
+      // would otherwise wipe everything said so far. `recording` stays true,
+      // the button doesn't blink.
+      onRelaunch: () => {
+        dictationBaseRef.current = composeDictation(dictationBaseRef.current, texteSessionRef.current);
+        texteSessionRef.current = '';
+      },
+      onClosed: () => {
+        recognitionRef.current = null;
+        setRecording(false);
+        stopAudioVisualiser();
+        if (relanceApresConflitRef.current) {
+          relanceApresConflitRef.current = false;
+          // Let the system engine reclaim the mic before requesting it again.
+          window.setTimeout(() => toggleDictationRef.current?.(), 300);
+        }
+      },
+    });
     // The silence window counts from when the engine listens: the desktop's
     // local engine loads its model for ~2 s on a first start, and a timer
     // armed at the click would end the dictation before its first words.
     recognition.onstart = () => {
-      derniereActiviteRef.current = Date.now();
-      armSilenceTimer();
+      run.started();
       // Local engine: the visualizer's microphone opens once the engine
       // listens, never for a start that ends on a missing model.
       if (!webSpeech) void startAudioVisualiser();
     };
     recognition.onresult = (event) => {
+      // Late words of a dictation a newer one replaced.
+      if (recognitionRef.current !== null && recognitionRef.current !== recognition) return;
       // The whole `results` array, never from `event.resultIndex`: in
       // continuous listening the index points at the only segment that just
       // changed, and composing from it would drop everything said before the
@@ -6096,25 +6080,20 @@ export function ChatClient({
       if (!written) {
         // The user typed in the field, or left for another conversation: the
         // field is theirs now. This dictation stops writing and stops.
-        if (recognitionRef.current === recognition) {
-          manualStopRef.current = true;
-          clearDictationTimers();
-          recognition.abort();
-        }
+        run.stop('abort');
         return;
       }
       dictationDraftRef.current = written;
       liveInputRef.current = next;
       sttOkRef.current = true;
-      derniereActiviteRef.current = Date.now();
-      armSilenceTimer();
+      run.heard();
       texteSessionRef.current = text;
       setInput(next);
     };
     recognition.onerror = (event) => {
-      if (manualStopRef.current) return;
+      if (run.stopped || recognitionRef.current !== recognition) return;
       if (isLocalDictationError(event.error)) {
-        dicteeFataleRef.current = true;
+        run.fail();
         const message = localDictationErrorMessage(event.error);
         if (message) toast.error(message);
         return;
@@ -6130,7 +6109,7 @@ export function ChatClient({
         return;
       }
       if (isFatalDictationError(event.error)) {
-        dicteeFataleRef.current = true;
+        run.fail();
         toast.error(i18n('chatPage.dictationUnavailable', { error: event.error }));
         return;
       }
@@ -6145,54 +6124,17 @@ export function ChatClient({
     };
     recognition.onend = () => {
       if (recognitionRef.current !== recognition) return;
-      if (
-        !relanceApresConflitRef.current &&
-        shouldRestartDictation({
-          stoppedByUser: manualStopRef.current,
-          fatalError: dicteeFataleRef.current,
-          sinceLastActivity: Date.now() - derniereActiviteRef.current,
-        })
-      ) {
-        // Still within the grace window: the speaker is looking for their
-        // words. The session text is folded into the base BEFORE relaunching —
-        // the new session starts from an empty `event.results` and its first
-        // `onresult` would otherwise wipe everything said so far. `recording`
-        // stays true, the button doesn't blink.
-        dictationBaseRef.current = composeDictation(dictationBaseRef.current, texteSessionRef.current);
-        texteSessionRef.current = '';
-        if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
-        restartTimerRef.current = window.setTimeout(() => {
-          restartTimerRef.current = null;
-          if (manualStopRef.current || recognitionRef.current !== recognition) return;
-          try {
-            recognition.start();
-            armSilenceTimer();
-          } catch {
-            // The engine still holds the previous instance: its own `onend`
-            // will come back through here.
-          }
-        }, DICTATION_RESTART_DELAY_MS);
-        return;
-      }
-      manualStopRef.current = false;
-      clearDictationTimers();
-      recognitionRef.current = null;
-      setRecording(false);
-      stopAudioVisualiser();
-      if (relanceApresConflitRef.current) {
-        relanceApresConflitRef.current = false;
-        // Let the system engine reclaim the mic before requesting it again.
-        window.setTimeout(() => toggleDictationRef.current?.(), 300);
-      }
+      run.ended(relanceApresConflitRef.current);
     };
     recognitionRef.current = recognition;
+    dictationRunRef.current = run;
     setRecording(true);
-    recognition.start();
+    run.begin();
     // The visualizer opens a second mic stream, dismissed where the
     // recognition engine requires exclusive access to the mic (cf.
     // lib/stt-mic-exclusif). The local engine opens it from `onstart`.
     if (webSpeech) void startAudioVisualiser();
-  }, [clearDictationTimers, dictationRoute, dictationUnavailable, draftOwner, input, recording, startAudioVisualiser, stopAudioVisualiser]);
+  }, [dictationRoute, dictationUnavailable, draftOwner, input, recording, startAudioVisualiser, stopAudioVisualiser]);
   /** The post-conflict relaunch originates from a recognition callback,
    *  which can't capture a fresh `toggleDictation` closure. */
   const toggleDictationRef = useRef(toggleDictation);
@@ -6252,12 +6194,9 @@ export function ChatClient({
     if (!recording || !chatFocused) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const recognition = recognitionRef.current;
-      if (!recognition) return;
+      if (!recognitionRef.current) return;
       event.preventDefault();
-      manualStopRef.current = true;
-      clearDictationTimers();
-      recognition.abort();
+      dictationRunRef.current?.stop('abort');
       stopAudioVisualiser();
       const draft = dictationDraftRef.current;
       dictationDraftRef.current = null;
@@ -6266,7 +6205,7 @@ export function ChatClient({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [recording, chatFocused, clearDictationTimers, stopAudioVisualiser, setInput]);
+  }, [recording, chatFocused, stopAudioVisualiser, setInput]);
 
   // ── Voice conversation (Gemini Live by default, GPT-Live when selected):
   // the voice carries the conversation, the mission does the work. Each
