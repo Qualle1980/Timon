@@ -102,7 +102,7 @@ const GUARDED_MODES: readonly string[] = ['default', 'acceptEdits', 'auto', 'don
  * asked for anything but `plan` with no tool at all: a task there can only fail.
  * Inside the worker fence the account itself is the boundary (its own profile,
  * ACLs on what it may write, the provider's fixed `--deny` rules still apply),
- * so such an agent gets `bypassPermissions` there (Ahmad's decision, 04/12/2026).
+ * so such an agent gets `bypassPermissions` there (the maintainer's decision, 04/12/2026).
  * An explicit `plan` (or `read-only`) stays read-only; outside the worker fence,
  * and on any provider with a guarded mode or no list, this is
  * `resolveSupportedPermissionMode` unchanged (fail-closed).

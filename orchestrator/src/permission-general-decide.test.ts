@@ -1,5 +1,5 @@
 /**
- * Permission requests go to the General first (Ahmad, 04/12/2026, after Kreislauf test 2):
+ * Permission requests go to the General first (the maintainer, 04/12/2026, after Kreislauf test 2):
  * the General gives its workers what they need for their task, as the main session does;
  * only person-only actions reach the person, and the person is alerted only when the
  * General lets its window pass. Each test names the wrong variant it guards against.
@@ -53,7 +53,7 @@ function alertsFor(worker: string): number {
   return dbApi.listNotifications({ limit: 200 }).filter((n) => n.mission_id === worker && n.type === 'action_required').length;
 }
 
-test('a worker request goes to its General, not to the person (Wrong: every Bash alerts Ahmad)', async () => {
+test('a worker request goes to its General, not to the person (Wrong: every Bash alerts the maintainer)', async () => {
   const { general, worker } = delegated();
   const pending = requestPermission(bash(worker, 'node scripts/seed.js'));
   await tick();
@@ -97,7 +97,7 @@ test('a General deny reaches the worker with the reason', async () => {
   assert.match((decision as { message: string }).message, /the task needs no network/);
 });
 
-test('a person-only request goes to the General too; it cannot allow it, only hand it on (Ahmad: no worker alerts me directly)', async () => {
+test('a person-only request goes to the General too; it cannot allow it, only hand it on (the maintainer: no worker alerts me directly)', async () => {
   const { general, worker } = delegated();
   assert.deepEqual(generalDeciderFor(bash(worker, 'rm -rf src')), { agent: GENERAL, missionId: general });
   const pending = requestPermission(bash(worker, 'git push origin HEAD'));
@@ -163,7 +163,7 @@ test('a worker on a task nobody leads goes to the General agent too; the General
   assert.equal(generalDeciderFor({ mission_id: chat, tool_name: 'Bash', input: { command: 'node x.js' } }), null);
 });
 
-test('a worker\'s question goes to the General, which answers it or hands it on (Ahmad: the General checks first)', async () => {
+test('a worker\'s question goes to the General, which answers it or hands it on (the maintainer: the General checks first)', async () => {
   const { general, worker } = delegated();
   const questions = [{ question: 'Which coupon code gives 10 % off?' }];
   const pending = requestPermission({ mission_id: worker, agent: 'p.coder', tool_name: 'ask_user', input: { questions }, tool_use_id: randomUUID() });
@@ -179,7 +179,7 @@ test('a worker\'s question goes to the General, which answers it or hands it on 
   assert.match((decision as { message: string }).message, /PIZZA10, as the task says/);
 });
 
-test('a worker\'s notice goes to the General, not to the person (Ahmad: nothing of a worker reaches me directly)', () => {
+test('a worker\'s notice goes to the General, not to the person (the maintainer: nothing of a worker reaches me directly)', () => {
   const { general, worker, taskId } = delegated();
   assert.equal(noticeToGeneral(worker, { type: 'alert', title: 'I am stuck', body: 'tests fail', taskId }), true);
   assert.match(inboxOf(general).at(-1)!, /WORKER-NOTICE/);
@@ -189,7 +189,7 @@ test('a worker\'s notice goes to the General, not to the person (Ahmad: nothing 
   assert.equal(noticeToGeneral(chat, { type: 'report', title: 'done', body: null, taskId: null }), false, 'the General notifies the person itself');
 });
 
-test('without the General\'s answer in its window, the General is woken again, the person is not (Wrong: the worker alerts Ahmad)', async () => {
+test('without the General\'s answer in its window, the General is woken again, the person is not (Wrong: the worker alerts the maintainer)', async () => {
   setGeneralDecideMsForTest(60);
   try {
     const { general, worker } = delegated();
@@ -264,7 +264,7 @@ test('route: only a mission token reaches it; the person-only /resolve stays clo
   }
 });
 
-test('route: a person cannot write to a worker, only to the General (Ahmad: a president never orders a soldier)', async () => {
+test('route: a person cannot write to a worker, only to the General (the maintainer: a president never orders a soldier)', async () => {
   const { general, worker } = delegated();
   const app = express();
   app.use(express.json());

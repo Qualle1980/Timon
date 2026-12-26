@@ -66,10 +66,10 @@ function sampleManifest(overrides: Partial<WindowsFenceManifest> = {}): WindowsF
     ],
     launcher: { path: 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe', sha256: HASH_A },
     policy: { path: 'C:\\Program Files\\Timon\\winfence\\policy.json', sha256: HASH_B },
-    protectedPaths: ['D:\\wt\\main', 'C:\\Users\\ahmad\\.timon'],
+    protectedPaths: ['D:\\wt\\main', 'C:\\Users\\jdoe\\.timon'],
     acls: [
       {
-        path: 'C:\\Users\\ahmad\\.timon',
+        path: 'C:\\Users\\jdoe\\.timon',
         sddlBefore: 'D:P(A;;FA;;;BA)',
         sddlAfter: 'D:P(A;;FA;;;BA)(D;;FA;;;S-1-5-32-1001)',
       },
@@ -100,7 +100,7 @@ function sampleConfig(overrides: Partial<WindowsFenceStatusConfig> = {}): Window
 
 function sampleProvisionConfig(overrides: Partial<ProvisionConfig> = {}): ProvisionConfig {
   return {
-    protectedPaths: ['D:\\wt\\main', 'C:\\Users\\ahmad\\.timon'],
+    protectedPaths: ['D:\\wt\\main', 'C:\\Users\\jdoe\\.timon'],
     workersRoot: 'D:\\TimonWorkers',
     launcherPath: 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe',
     operatorSid: 'S-1-5-21-9-9-9-1000',

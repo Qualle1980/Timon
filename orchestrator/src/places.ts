@@ -210,10 +210,10 @@ export type GeneralReleaseInput = {
 };
 
 /**
- * Ahmad's rule (05/12/2026): the General's slot is given back only once the General has had
+ * The maintainer's rule (05/12/2026): the General's slot is given back only once the General has had
  * no turn for the limit AND none of its work is still out. Workers running, even for an hour,
  * keep it: it is waiting on them, and their report wakes it in the same process.
- * Ahmad 14/12/2026: the General builds through its own sub-agents in the background, as Claude Code
+ * The maintainer 14/12/2026: the General builds through its own sub-agents in the background, as Claude Code
  * does. Stopping its process would kill them, so a running helper holds the slot too, up to a ceiling.
  */
 export function generalReleaseDue(i: GeneralReleaseInput): boolean {

@@ -1,5 +1,5 @@
 /**
- * The person's yes before the General integrates into a base (Ahmad, 04/12/2026 evening).
+ * The person's yes before the General integrates into a base (the maintainer, 04/12/2026 evening).
  *
  * The General runs in `auto` mode: Claude Code's own classifier lets `task_integrate` through
  * without asking Timon, so in cycle test 3b the General merged into main on its own. The daemon
@@ -111,7 +111,7 @@ export function staleApproval(approved: string | null, now: string | null): stri
 
 /**
  * Why integrating this merge task needs the person's card, or null when it is routine
- * (Ahmad, 07/12/2026: routine approvals yes, safety limits no). Routine is a package of a
+ * (the maintainer, 07/12/2026: routine approvals yes, safety limits no). Routine is a package of a
  * work plan going into the plan's own branch, never the target: its review passed on the
  * one commit that would be merged, named a check that ran and none that failed, and found
  * nothing critical or high. Merging the plan's pull request into the target stays the
@@ -120,7 +120,7 @@ export function staleApproval(approved: string | null, now: string | null): stri
  */
 export function routineRefusal(task: TaskRow): string | null {
   // A project that integrates locally ('branch' mode) never reaches a forge by this merge: pushing
-  // stays a separate step behind the person's yes. Ahmad, 09/12/2026: the General integrates such
+  // stays a separate step behind the person's yes. The maintainer, 09/12/2026: the General integrates such
   // reviewed packages himself; a card per package only made the person click through (Livetest 9).
   // Local projects carry no mode at all (salon-termine: integration_mode null) or 'branch'.
   const local = task.integration_mode !== 'pr' && task.landing !== 'pr';

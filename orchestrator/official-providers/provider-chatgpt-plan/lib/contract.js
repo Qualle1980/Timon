@@ -16,9 +16,9 @@
  * never guessed.
  */
 
-/** Ahmad decision 2026-11-27: the agent registers as "Jarvis". */
+/** The maintainer's decision, 2026-11-27: the agent registers as "Jarvis". */
 export const AGENT_NAME_HINT = 'Jarvis';
-/** Ahmad decision 2026-11-27. */
+/** The maintainer's decision, 2026-11-27. */
 export const DISPLAY_NAME = 'ChatGPT Plan';
 
 /** The only hosts this plugin may contact (manifest http.hosts in S5). */

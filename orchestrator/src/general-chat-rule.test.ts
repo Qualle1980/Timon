@@ -1,5 +1,5 @@
 /**
- * Ahmad, 09/12/2026: the General tells the person only the result, in a few plain
+ * The maintainer, 09/12/2026: the General tells the person only the result, in a few plain
  * sentences; the orchestrator role's "regular summaries to the user" stays for
  * other pilots. Fable analysis: 9.2k characters of chat in a 14-minute run.
  *

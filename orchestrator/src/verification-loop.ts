@@ -69,7 +69,7 @@ import { mainAgentName } from './main-agent.js';
 import { ACCEPTANCE_HEADING, MAX_REVIEW_ROUNDS } from './plan-stage.js';
 
 const exec = execFileHost;
-// Two full attempts per chain, the first one included (Ahmad 05/12/2026): after the second
+// Two full attempts per chain, the first one included (the maintainer 05/12/2026): after the second
 // review without a pass the General analyses the cause instead of a blind third round.
 // The number lives with the plan stages, which show "round n/2" from the same value.
 const MAX_ITERATIONS = MAX_REVIEW_ROUNDS;
@@ -904,7 +904,7 @@ function createRepairIteration(
     console.log(`[verification] review ${task.id} sent back by the General → code ${codeId} (iter ${nextIter}, ready with the General's instructions)`);
     return codeId;
   }
-  // The correction does not start on its own (Ahmad 05/12/2026): the General first checks every
+  // The correction does not start on its own (the maintainer 05/12/2026): the General first checks every
   // finding against the mission, writes exact instructions into the task and unblocks it. Same
   // synchronous turn as the creation, so the dispatcher never sees it PENDING. The blocked task
   // wakes the General through the usual "task blocked" return.

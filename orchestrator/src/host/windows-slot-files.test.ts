@@ -31,7 +31,7 @@ mkdirSync(join(RUN_HOME, 'worktrees', 'task-1'), { recursive: true });
 const HOME = 'D:\\timon-live-home';
 const CODE = 'D:\\wt\\timon-live5\\orchestrator';
 const BIN = `${CODE}\\bin`;
-const OPERATOR = 'C:\\Users\\ahmad';
+const OPERATOR = 'C:\\Users\\jdoe';
 const SLOT_ROOT = 'W:\\w1';
 const RUNTIME = 'W:\\runtime';
 const SLOT_PROFILE = 'C:\\Users\\timon-w1';
@@ -160,7 +160,7 @@ test('what a slot account reads: its own folders and the system drive, never a d
     assert.equal(slotCanRead(open, r), true, open);
   }
   for (const closed of [PROMPT, `${BIN}\\timon-mcp.mjs`, 'D:\\Project-System\\codex\\codex.exe', `${OPERATOR}\\.ssh\\id_ed25519`, 'C:\\Users\\timon-w2\\.claude\\x',
-    'W:\\w2\\repo', 'W:\\other', 'E:\\data', 'C:\\Users\\AHMAD_~1\\AppData\\Local\\Temp\\x', `${SLOT_ROOT}\\..\\w2`, 'relative\\path', '\\\\server\\share\\x']) {
+    'W:\\w2\\repo', 'W:\\other', 'E:\\data', 'C:\\Users\\JDOE_~1\\AppData\\Local\\Temp\\x', `${SLOT_ROOT}\\..\\w2`, 'relative\\path', '\\\\server\\share\\x']) {
     assert.equal(slotCanRead(closed, r), false, closed);
   }
 });

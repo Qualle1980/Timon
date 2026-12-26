@@ -150,7 +150,7 @@ test('an approved script runs inside the fence with its folder writable', () => 
   assert.equal(fence.wraps, 1);
 });
 
-test('a script without a fence on linux waits with the reason and never falls back to the account (wrong: it ran as Ahmad)', () => {
+test('a script without a fence on linux waits with the reason and never falls back to the account (wrong: it ran as the maintainer)', () => {
   const fence = countingFence(false);
   assert.throws(
     () => fenceScriptCommand('/usr/bin/node', ['job.js'], { cwd: TH, subjectId: 'trig-2#0', cause: 'trigger' }, { mode: 'auto', fence, platform: 'linux', warn: () => {} }),
@@ -324,7 +324,7 @@ test('row 1 holds unattended work back once accounts fell back to none, not befo
 
 // ── P16d-8: default block once a binding exists ─────────────────────────
 
-test('no setting, no binding → warn (wrong: after the merge everything stalls for Ahmad)', async () => {
+test('no setting, no binding → warn (wrong: after the merge everything stalls for the maintainer)', async () => {
   const { windowsUnattendedMode } = await import('./launch-gate.js');
   const { invalidateSettingsCache } = await import('./settings.js');
   setSetting('TIMON_WINDOWS_UNATTENDED', null);
@@ -349,7 +349,7 @@ test('no setting, stale binding → block (wrong: drift opens the unprotected pa
   assert.equal(windowsUnattendedMode(() => true), 'block');
 });
 
-test('explicit setting warn with a valid binding → warn (wrong: Ahmad\'s choice is overwritten)', async () => {
+test('explicit setting warn with a valid binding → warn (wrong: the maintainer\'s choice is overwritten)', async () => {
   const { windowsUnattendedMode } = await import('./launch-gate.js');
   assert.deepEqual(setSetting('TIMON_WINDOWS_UNATTENDED', 'warn'), { ok: true });
   try {

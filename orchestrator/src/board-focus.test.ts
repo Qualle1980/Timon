@@ -1,5 +1,5 @@
 /**
- * The `/general` board follows a project the main agent creates (Ahmad, 05/12/2026, app test 5):
+ * The `/general` board follows a project the main agent creates (the maintainer, 05/12/2026, app test 5):
  * only the main agent's mission moves it, only for that mission's owner, and nothing else does.
  *
  * `npm test -- src/board-focus.test.ts`
@@ -24,11 +24,11 @@ const { boardOwnerOfMainAgentRequest, focusBoardAfterCreate } = await import('./
 
 upsertAgent({ name: 'boss', system_prompt: '# b\n', config: { role: 'orchestrator' } });
 upsertAgent({ name: 'calc.coder', system_prompt: '# c\n', config: { role: 'coder' } });
-const ahmad = createTestAccount(dbApi, { email: 'owner@example.test', name: 'Owner', passwordHash: 'x', isSuperadmin: true });
+const owner = createTestAccount(dbApi, { email: 'owner@example.test', name: 'Owner', passwordHash: 'x', isSuperadmin: true });
 
 function missionRequest(agent: string): Request {
   const id = randomUUID();
-  dbApi.createMission(id, agent, 'board focus test', undefined, ahmad.id);
+  dbApi.createMission(id, agent, 'board focus test', undefined, owner.id);
   return { auth: { kind: 'api-token', missionId: id } } as unknown as Request;
 }
 
@@ -45,13 +45,13 @@ function focusEvents(run: () => void): Array<{ ownerUserId: string; project: str
 test('the main agent creating a project points its owner\'s board at it', () => {
   assert.equal(mainAgentName(), 'boss');
   const req = missionRequest('boss');
-  assert.equal(boardOwnerOfMainAgentRequest(req), ahmad.id);
-  assert.deepEqual(focusEvents(() => focusBoardAfterCreate(req, 'calc')), [{ ownerUserId: ahmad.id, project: 'calc' }]);
+  assert.equal(boardOwnerOfMainAgentRequest(req), owner.id);
+  assert.deepEqual(focusEvents(() => focusBoardAfterCreate(req, 'calc')), [{ ownerUserId: owner.id, project: 'calc' }]);
 });
 
 test('another agent, a browser or an unknown mission moves no board (wrong: every creation pulls the screen)', () => {
   const coder = missionRequest('calc.coder');
-  const browser = { auth: { kind: 'session', user: { id: ahmad.id } } } as unknown as Request;
+  const browser = { auth: { kind: 'session', user: { id: owner.id } } } as unknown as Request;
   const unknown = { auth: { kind: 'api-token', missionId: randomUUID() } } as unknown as Request;
   for (const req of [coder, browser, unknown]) {
     assert.equal(boardOwnerOfMainAgentRequest(req), null);

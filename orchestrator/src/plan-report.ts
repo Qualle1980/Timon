@@ -116,7 +116,7 @@ function timesRow(item: PlanItemView): string {
 
 /**
  * Who the plan said builds the package, and who its code runs really were
- * (G4, Ahmad 07/12/2026: the wish goes into the pull request, what ran into the
+ * (G4, the maintainer 07/12/2026: the wish goes into the pull request, what ran into the
  * report). A run's model is only known when it was set for that mission; else
  * it ran on its agent's own setting, and the row says so rather than guessing.
  */
@@ -137,7 +137,7 @@ function whoRow(item: PlanItemView): string {
 /**
  * The plan's record: every package with its review and merge, the measured
  * times, and who built it. Stored with the General's report (`withPlanRecord`),
- * so the board keeps the full data; never sent into the General's chat (Ahmad,
+ * so the board keeps the full data; never sent into the General's chat (the maintainer,
  * 09/12/2026: no detail tables in the General chat, the data stays on record).
  */
 export function planReportRecord(items: readonly PlanItemView[]): string {

@@ -141,7 +141,7 @@ test('winfenceEnv: names compare case-insensitively (wrong: Path is lost because
   assert.deepEqual(out.env, { Path: 'C:\\TimonTest\\bin' });
 });
 
-test('winfenceEnv: a forced TEMP is dropped and listed like any NEVER name (wrong: TEMP points into Ahmad\'s profile; the launcher sets it)', () => {
+test('winfenceEnv: a forced TEMP is dropped and listed like any NEVER name (wrong: TEMP points into the maintainer\'s profile; the launcher sets it)', () => {
   const out = winfenceEnv({}, { names: [], prefixes: [] }, { TEMP: 'C:\\TimonTest\\tmp', TIMON_MISSION_ID: 'm1' });
   assert.deepEqual(out.env, { TIMON_MISSION_ID: 'm1' });
   assert.deepEqual(out.dropped, ['TEMP']);
@@ -463,7 +463,7 @@ test('decode refuses a value the encoder would never write (wrong: two encodings
 
 // 9. Limits through a cast --------------------------------------------------
 
-test('limits: allowBreakaway forced to true through a cast is refused (wrong: the Dodaios default slips in)', () => {
+test('limits: allowBreakaway forced to true through a cast is refused (wrong: an older default slips in)', () => {
   const run = fullRun();
   const cast = (patch: object) => ({ ...run, limits: { ...run.limits, ...patch } }) as unknown as WinfenceRun;
   refusal(() => encodeWinfenceRun(cast({ allowBreakaway: true }), PROTECTED), 'limits_invalid');

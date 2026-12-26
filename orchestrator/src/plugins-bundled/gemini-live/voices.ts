@@ -1,6 +1,6 @@
 /**
  * The prebuilt voices the Live API accepts (Live API capabilities guide; the
- * same roster Dodaios offers, and the one the TTS models speak). The voices of
+ * same roster an earlier project offers, and the one the TTS models speak). The voices of
  * Google's Gemini app (Orbit, Vega …) are not among them: the API does not
  * know those names. Kept apart from the routes so the settings table can offer
  * the list without importing the plugin.

@@ -22,7 +22,7 @@ const BUILT = fileURLToPath(new URL('../../../native/timon-winfence/build/win32-
 const skip = process.platform !== 'win32' ? 'Windows only' : !existsSync(BUILT) ? 'no launcher built (node native/timon-winfence/build.mjs)' : false;
 const EXE = skip ? BUILT : realpathSync.native(BUILT);
 
-/** A long final path: os.tmpdir() may hold a short name (AHMAD~1), which the wire refuses. */
+/** A long final path: os.tmpdir() may hold a short name (JDOEXX~1), which the wire refuses. */
 function scratch(): string {
   return realpathSync.native(mkdtempSync(join(tmpdir(), 'timon-winfence-run-')));
 }

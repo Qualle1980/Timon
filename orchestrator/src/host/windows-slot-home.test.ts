@@ -34,7 +34,7 @@ mkdirSync(join(RUN_HOME, 'worktrees', 'task-1'), { recursive: true });
 // The made-up Windows machine, as the live one was measured (30.11.2026).
 const HOME = 'D:\\timon-live-home';
 const BIN = 'D:\\wt\\timon-live5\\orchestrator\\bin';
-const OPERATOR = 'C:\\Users\\ahmad';
+const OPERATOR = 'C:\\Users\\jdoe';
 const W1 = 'D:\\TimonWorkers\\w1';
 const W2 = 'D:\\TimonWorkers\\w2';
 // P16d-11: Timon's MCP scripts lie on the worker drive, where the slots only read them.
@@ -233,7 +233,7 @@ test('a grok mission is built inside its slot: its folder, its configuration and
   const config = slotProfileText([shell, serializeGrokMcpToml(withHome)].join('\n'), OPERATOR, home.slot);
   fs.write(`${home.dir}\\config.toml`, config);
   fs.write(`${home.dir}\\rules\\timon.md`, 'System prompt witness.');
-  fs.write(`${home.dir}\\prompt.txt`, 'Bitte lies C:\\Users\\ahmad\\notes.txt');
+  fs.write(`${home.dir}\\prompt.txt`, 'Bitte lies C:\\Users\\jdoe\\notes.txt');
 
   const inBin = published(fs);
   assert.equal(config.includes(`[mcp_servers.timon]
@@ -245,7 +245,7 @@ args = [${JSON.stringify(`${inBin}\\timon-mcp.mjs`)}]`), true, config);
   never(config, 'TIMON_HOME', 'config.toml');
   never(config, 'timon-live5', 'config.toml');
   never(config, 'TIMON_API_TOKEN', 'config.toml');
-  never(config, 'Users\\\\ahmad', 'config.toml');
+  never(config, 'Users\\\\jdoe', 'config.toml');
   assert.match(config, /set = \{ HOME = "C:\\\\Users\\\\timon-w1", USERPROFILE = "C:\\\\Users\\\\timon-w1", APPDATA = "C:\\\\Users\\\\timon-w1\\\\AppData\\\\Roaming"/, 'the agent\'s shell gets the slot account\'s own profile');
   assert.match(config, /TIMON_ORCH_URL = "http:\/\/localhost:3000"/);
   assert.match(config, /TIMON_MISSION_ID = "aaaaaaaa-/);
@@ -284,7 +284,7 @@ args = [${JSON.stringify(`${inBin}\\timon-mcp.mjs`)}]`), true, config);
     never(fs.text(path), TOKEN, path);
     never(fs.text(path), OPERATOR_SIGN_IN, path);
   }
-  assert.equal(fs.text(`${home.dir}\\prompt.txt`), 'Bitte lies C:\\Users\\ahmad\\notes.txt', 'the person\'s own words are never rewritten');
+  assert.equal(fs.text(`${home.dir}\\prompt.txt`), 'Bitte lies C:\\Users\\jdoe\\notes.txt', 'the person\'s own words are never rewritten');
   never(warnings.join('\n'), TOKEN, 'the log');
 });
 
@@ -446,7 +446,7 @@ test('a mission placed beside another mission\'s folder is never silent: allow w
   }
 });
 
-test('a slot that is not signed in to codex refuses the launch with the command, and the operator\'s sign-in never stands in (wrong: Ahmad\'s auth.json is copied into the slot, or codex starts signed out and answers 401)', () => {
+test('a slot that is not signed in to codex refuses the launch with the command, and the operator\'s sign-in never stands in (wrong: the maintainer\'s auth.json is copied into the slot, or codex starts signed out and answers 401)', () => {
   const fs = machine({ without: [`${P1}\\.codex\\auth.json`] });
   const { fence, slots } = fenceOn(fs);
   const home = fence.missionHome(MISSION, CODEX_PLUGIN, 'open')!;
@@ -565,7 +565,7 @@ test('the end of the mission takes its folder out of the slot, which is then bou
   assert.equal(planted.paths().some((p) => p.toUpperCase().includes(GROK_PLUGIN.toUpperCase())), false, 'nothing was made through the link');
 });
 
-test('what a provider wrote for the operator, as the slot reads it (wrong: a server of Timon\'s on a Node the slot cannot read starts without a word; `C:\\Users\\ahmadx` is taken for the operator\'s profile)', () => {
+test('what a provider wrote for the operator, as the slot reads it (wrong: a server of Timon\'s on a Node the slot cannot read starts without a word; `C:\\Users\\jdoex` is taken for the operator\'s profile)', () => {
   const set = `${RUNTIME}\\0123456789abcdef`;
   const reach: SlotReach = { slot: MANIFEST.slots[0]!, systemDrive: 'C:', timonHome: HOME, binDir: BIN, runtimeRoot: RUNTIME, runtime: () => set, closed: [OPERATOR, ...PROTECTED, W2, P2] };
   const site = { missionId: MISSION, reach, operatorProfile: OPERATOR };
@@ -583,9 +583,9 @@ test('what a provider wrote for the operator, as the slot reads it (wrong: a ser
     (err: unknown) => err instanceof SlotLaunchRefusal && /Timon's MCP server "timon"/.test(err.reason) && /Node\.js machine-wide/.test(err.nextStep));
 
   const slot = MANIFEST.slots[0]!;
-  assert.equal(slotProfileText('HOME = "C:\\\\Users\\\\ahmad"\nA = "c:\\\\users\\\\AHMAD\\\\AppData"\nraw C:\\Users\\ahmad\\x', OPERATOR, slot),
+  assert.equal(slotProfileText('HOME = "C:\\\\Users\\\\jdoe"\nA = "c:\\\\users\\\\JDOE\\\\AppData"\nraw C:\\Users\\jdoe\\x', OPERATOR, slot),
     'HOME = "C:\\\\Users\\\\timon-w1"\nA = "C:\\\\Users\\\\timon-w1\\\\AppData"\nraw C:\\Users\\timon-w1\\x');
-  assert.equal(slotProfileText('"C:\\\\Users\\\\ahmadx" C:\\Users\\ahmad-2\\y', OPERATOR, slot), '"C:\\\\Users\\\\ahmadx" C:\\Users\\ahmad-2\\y', 'only a whole path step is the operator\'s profile');
+  assert.equal(slotProfileText('"C:\\\\Users\\\\jdoex" C:\\Users\\jdoe-2\\y', OPERATOR, slot), '"C:\\\\Users\\\\jdoex" C:\\Users\\jdoe-2\\y', 'only a whole path step is the operator\'s profile');
   assert.equal(slotProfileText('x', undefined, slot), 'x');
 });
 

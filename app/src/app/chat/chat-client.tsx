@@ -190,7 +190,7 @@ import { readerFollowsBottom, scrollOnBlockResize } from '@/lib/chat-scroll-anch
 import { permissionCardBadgeKey } from '@/lib/permission-card-badge';
 import { composerModelAlias } from '@/lib/composer-model-alias';
 import { answeredModel } from '@/lib/model-version';
-import { isSilentPayload, visibleStreamText } from '@/lib/silent-answer';
+import { isQuietNote, isSilentPayload, visibleStreamText } from '@/lib/silent-answer';
 import { TopBar } from '@/components/topbar';
 import { estConflitMicro, interdireVisualiseur, microExclusif, visualiseurInterdit } from '@/lib/stt-mic-exclusif';
 import {
@@ -4711,6 +4711,12 @@ export function ChatClient({
           const row = readCompactionUser(payload, openTraceOf(m));
           return row ? foldCompactionInto(m, userTracePatch(row), meta.timestamp) : m;
         });
+        return;
+      }
+      // Timon's own note to the agent opens a turn, but says nothing to the person.
+      if (isQuietNote(payload)) {
+        turnSeq.current += 1;
+        setThinking(true);
         return;
       }
       // Content may be a plain string (pre-multimodal path) or an array

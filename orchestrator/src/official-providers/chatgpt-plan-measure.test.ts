@@ -19,7 +19,7 @@ import { componentBytes, summarize } from '../context/replay.js';
 
 type Seen = { url: string; init: RequestInit };
 const USAGE = { input_tokens: 100, output_tokens: 7, input_tokens_details: { cached_tokens: 64 }, output_tokens_details: { reasoning_tokens: 2 } };
-const SECRET_TEXT = 'Ahmads private note: the door code is 4711';
+const SECRET_TEXT = 'A private note: the door code is 4711';
 const SECRET_OUTPUT = 'file content that must never reach a measurement';
 
 function sse(events: Array<Record<string, unknown>>): Response {

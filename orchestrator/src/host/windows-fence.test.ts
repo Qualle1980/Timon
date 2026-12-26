@@ -35,7 +35,7 @@ const TARGET = { timonHome: TH, cwd: join(TH, 'worktrees', 'task-1'), missionId:
 const HULL = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
 const HULL_SHA = 'a'.repeat(64);
 const CLI = 'C:\\Tools\\node\\node.exe';
-const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\ahmad\\.timon'];
+const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\jdoe\\.timon'];
 const BUILD = '26100';
 const SECRET = 'sk-vault-value-0123456789';
 
@@ -80,8 +80,8 @@ function deps(over: Partial<WindowsAccountFenceDeps> = {}): WindowsAccountFenceD
     },
     env: () => ({
       PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows', TIMON_HOME: TH, TIMON_DAEMON_TOKEN: SECRET, TIMON_VAULT_OPENAI: SECRET,
-      USERPROFILE: 'C:\\Users\\ahmad', APPDATA: 'C:\\Users\\ahmad\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\ahmad\\AppData\\Local',
-      TEMP: 'C:\\Users\\ahmad\\AppData\\Local\\Temp', ANTHROPIC_API_KEY: SECRET, Path_extra: SECRET,
+      USERPROFILE: 'C:\\Users\\jdoe', APPDATA: 'C:\\Users\\jdoe\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\jdoe\\AppData\\Local',
+      TEMP: 'C:\\Users\\jdoe\\AppData\\Local\\Temp', ANTHROPIC_API_KEY: SECRET, Path_extra: SECRET,
     }),
     protectedPaths: () => PROTECTED,
     windowsBuild: () => BUILD,
@@ -213,7 +213,7 @@ test('a slot the broker once saw out of its job stays locked by the daemon until
   assert.match(readFileSync(join(TH, 'winfence', 'out-of-job.log'), 'utf8'), /slot=w1 unlocked by the operator\n$/);
 });
 
-test('wrap returns the hull with a request file under run/, which the hull launches (wrong: the CLI is spawned directly as Ahmad)', () => {
+test('wrap returns the hull with a request file under run/, which the hull launches (wrong: the CLI is spawned directly as the maintainer)', () => {
   const fence = createWindowsAccountFence(deps());
   const policyFile = fencePolicyFile(TH, 'unit-wrap');
   const policy = { mode: 'auto', enabled: true, ro: [], rw: [], exec: [], deny: [], denyUnderTimonHome: [], unixSockets: 'deny', ignored: [] } as never;
@@ -224,7 +224,7 @@ test('wrap returns the hull with a request file under run/, which the hull launc
   assert.equal(run.mode, 'job');
   assert.equal(run.program, CLI);
   assert.deepEqual(run.args, ['--print', 'hi']);
-  assert.equal(run.cwd, 'D:\\TimonWorkers\\w1', 'the child works in its slot, never in a path of Ahmad');
+  assert.equal(run.cwd, 'D:\\TimonWorkers\\w1', 'the child works in its slot, never in a path of the maintainer');
   assert.equal(run.limits.allowBreakaway, false);
   assert.match(run.requestId, /^unit-wrap-[0-9a-f]{8}$/);
   // A cmd.exe shim cannot be started by the broker: refused, never handed over.
@@ -237,7 +237,7 @@ test('a CLI from the operator profile runs as the slot\'s own copy, a missing co
   const present = new Set([OWN]);
   const fence = createWindowsAccountFence(deps({ fileExists: (p) => present.has(p) }));
   const policyFile = fencePolicyFile(TH, 'unit-own-cli');
-  fence.wrap({} as never, 'C:\\Users\\Ahmad\\.local\\bin\\claude.exe', ['-p'], policyFile);
+  fence.wrap({} as never, 'C:\\Users\\Jdoe\\.local\\bin\\claude.exe', ['-p'], policyFile);
   assert.equal(decodeWinfenceRun(readFileSync(policyFile), PROTECTED).program, OWN, 'same place in the slot profile, any case of the operator path');
   // A program outside the operator profile is left as it is.
   const outside = fencePolicyFile(TH, 'unit-outside');
@@ -245,7 +245,7 @@ test('a CLI from the operator profile runs as the slot\'s own copy, a missing co
   assert.equal(decodeWinfenceRun(readFileSync(outside), PROTECTED).program, CLI);
   // No copy in the slot: a sentence with the next step, no request file.
   const missing = fencePolicyFile(TH, 'unit-no-copy');
-  assert.throws(() => fence.wrap({} as never, 'C:\\Users\\ahmad\\.grok\\bin\\grok.exe', [], missing),
+  assert.throws(() => fence.wrap({} as never, 'C:\\Users\\jdoe\\.grok\\bin\\grok.exe', [], missing),
     /timon-w1.*\.grok\\bin\\grok\.exe.*runas \/user:timon-w1/s);
   assert.equal(existsSync(missing), false);
 });

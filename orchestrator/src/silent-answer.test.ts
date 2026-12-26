@@ -65,6 +65,13 @@ test('a system notice and another agent are waited on like the person', () => {
   assert.equal(waits(...answered, input('agent')), true);
 });
 
+test('Timon\'s own quiet note is not waited on, a question before it still is', () => {
+  const note = input('system', { origin: { kind: 'system', from: 'orchestrator', quiet: true } });
+  assert.equal(waits(...answered, note), false);
+  assert.equal(waits(...answered, input(), note), true);
+  assert.equal(waits(input(), ended, note), true, 'the question before it had no shown answer');
+});
+
 test('the CLI\'s own row after an answered question may end quietly', () => {
   assert.equal(waits(...answered, input(undefined, { isSynthetic: true, uuid: 'u1' })), false);
 });

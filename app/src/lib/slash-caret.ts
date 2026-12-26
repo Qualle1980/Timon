@@ -43,7 +43,7 @@ export function applySlash(
 
 /**
  * Commands the provider CLI answers itself (not skills, so not in the skill list). Typed
- * exactly, Enter sends them as typed (LT8 L8-4: `/context` became `/ahmad-context`).
+ * exactly, Enter sends them as typed (LT8 L8-4: `/context` became `/team-context`).
  */
 export const CLI_BUILTIN_SLASH_COMMANDS: readonly string[] = Object.freeze([
   'clear', 'compact', 'context', 'cost', 'help', 'memory', 'model', 'status', 'usage',
@@ -57,7 +57,7 @@ export type SlashEnterDecision =
  * What Enter does while the slash popup is open.
  *
  * An exact known command (e.g. `/context`) is sent as typed — the popup must
- * not rewrite it to a longer sibling (`/ahmad-context`). A partial query takes
+ * not rewrite it to a longer sibling (`/team-context`). A partial query takes
  * the highlighted suggestion. Arrow/Tab picking always takes that suggestion.
  */
 export function slashEnterDecision(input: {

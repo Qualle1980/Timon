@@ -193,7 +193,7 @@ const STALE_CLOSE_FLAG_SENTENCES: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /**
- * What the General says in the chat (Ahmad, 09/12/2026): only the result. The
+ * What the General says in the chat (the maintainer, 09/12/2026): only the result. The
  * live run's chat held 9.2k characters of overviews, part reports and a line
  * after each permission; the details are on the board and in the plan report.
  */

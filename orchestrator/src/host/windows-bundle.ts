@@ -189,7 +189,7 @@ export async function createBaseBundle(options: { repo: string; baseRef: string;
 /**
  * The task's own branch in the user's repository, made by Timon before the
  * worker starts: a worker never works on the base, not even in its slot's
- * clone (Ahmad, 04/12/2026). Created at `baseRef` when missing (`update-ref`
+ * clone (the maintainer, 04/12/2026). Created at `baseRef` when missing (`update-ref`
  * with an empty old value: it never moves a branch that exists), left as it is
  * when it exists, so a repair round continues the chain's result. Returns the
  * branch's SHA.

@@ -212,7 +212,7 @@ test('a required clone only for code and merge tasks (E2) (wrong: a research or 
 const TH = join(realpathSync.native(mkdtempSync(join(tmpdir(), 'winfence-slots-'))), '.timon');
 mkdirSync(join(TH, 'run'), { recursive: true });
 const HULL = 'C:\\Program Files\\Timon\\winfence\\timon-winfence.exe';
-const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\ahmad\\.timon'];
+const PROTECTED = ['D:\\wt\\main', 'C:\\Users\\jdoe\\.timon'];
 const slotOf = (id: WorkerSlotId, n: number) => ({
   id, account: `timon-${id}`, sid: `S-1-5-21-1-2-3-100${n}`, root: `D:\\TimonWorkers\\${id}`, profile: `C:\\Users\\timon-${id}`,
   task: { name: `TimonWinfence-${id}`, guid: `{1111111${n}-1111-1111-1111-111111111111}` }, capabilitySid: `S-1-5-21-10-20-30-4${n}`,

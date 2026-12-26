@@ -255,7 +255,7 @@ test('only an agent that can hand work to others reads the parallel-split sectio
   assert.match(of('inj-lead'), /volets differ in difficulty, give each a short `group` name/);
   assert.match(of('inj-lead'), /still no model names from you/);
   // The main agent is the General (here the only orchestrator): it sets its workers up itself and
-  // never hands the person a plan form (Ahmad, 04/12/2026, Kreislauf test 3b F-3). How it sizes, splits
+  // never hands the person a plan form (the maintainer, 04/12/2026, Kreislauf test 3b F-3). How it sizes, splits
   // and briefs is in its own CLAUDE.md since live test 7 (08/12/2026): its preamble keeps only Timon's
   // mechanics, short.
   assert.equal(mainAgentName(), 'inj-boss');

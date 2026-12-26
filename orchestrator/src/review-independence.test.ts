@@ -29,7 +29,7 @@ function deps(over: Partial<Deps> = {}): Deps {
   };
 }
 
-test('a preferred review provider comes first (Ahmad: the review always goes through Codex; Kreislauf 3b ran it on Grok)', () => {
+test('a preferred review provider comes first (the maintainer: the review always goes through Codex; Kreislauf 3b ran it on Grok)', () => {
   const route = independentReviewRoute('claude', 'sonnet', deps({ preferred: () => 'codex' }));
   assert.deepEqual(route, { ok: true, backend: 'codex', model: 'codex-default', switched: true });
   // Also over a planned reviewer that would itself be independent.

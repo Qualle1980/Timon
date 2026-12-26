@@ -32,7 +32,13 @@ export type UserEventOrigin = {
   /** Timon's replay `n` of a turn the provider dropped (TODO #459): the same
    *  turn going on, not a new input. */
   turn_retry?: number;
+  /** Timon's own note to the agent, nobody waits for its answer: the General may end that
+   *  turn quietly (`silent-answer.ts`) and the chat draws no bubble for it. */
+  quiet?: true;
 };
+
+/** Sender of such a note. */
+export const QUIET_NOTE_ORIGIN: UserEventOrigin = { kind: 'system', from: 'orchestrator', quiet: true };
 
 /** The assistant that reads the conversation from outside Timon and writes into it. */
 export const ASSISTANT_NAME = 'Claudi';

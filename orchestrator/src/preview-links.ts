@@ -1,6 +1,6 @@
 /**
  * In-memory preview links for the Jobs panel: a worker (or the General)
- * announces the localhost URL of an app under test, and Ahmad opens it from
+ * announces the localhost URL of an app under test, and the maintainer opens it from
  * the panel. No DB table — a restart starts empty; entries older than 12 h
  * are dropped on read and write. Last write per project wins.
  */

@@ -1,5 +1,5 @@
 /**
- * The General's own slot comes back on its own (Ahmad, 05/12/2026): a finished General kept
+ * The General's own slot comes back on its own (the maintainer, 05/12/2026): a finished General kept
  * `wg`, and a new conversation with it was refused until someone hunted the old one down.
  * Rule: no turn for `TIMON_REAP_GENERAL_IDLE_MS` AND none of its work out (a live child, an
  * open task, a question). Workers still running keep it, even for an hour; a turn keeps it.

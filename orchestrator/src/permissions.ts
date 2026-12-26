@@ -933,7 +933,7 @@ function projectWorkerAllow(project: string | null | undefined): readonly string
  * Why a request is inside its task's envelope, or null. Only the mission of a code, review
  * or doc task, live in a worker slot: a code task also already works on its own `timon/task/`
  * branch (`prepareFencedTaskStart`); a review reads a bundle of the commit and a doc task
- * hands nothing back through the landing (Ahmad 06/12/2026: their checks flooded the General
+ * hands nothing back through the landing (the maintainer 06/12/2026: their checks flooded the General
  * with requests). A chat, a merge, the General or an unfenced run asks as before. The
  * project's own allowlist (`projects.<slug>.workerAllow`) is read here, before any routing to
  * the General; a person-only tool is never inside, whatever the list says.
@@ -973,7 +973,7 @@ export function setGeneralDecideMsForTest(ms: number | null): void {
 
 /** Tool names whose card only a signed-in person may allow, whatever their input (P24.3, P24.4). */
 // `mcp__timon__task_integrate`: the General's merge into a base waits for the person's yes
-// (`general-integrate-approval.ts`, Ahmad 04/12/2026); no remembered rule answers it.
+// (`general-integrate-approval.ts`, the maintainer 04/12/2026); no remembered rule answers it.
 // `mcp__timon__path_delete`: the General's deletion into the trash waits for the person's yes
 // (`general-path-delete.ts`); no remembered rule and no other caller answers it.
 export const PERSON_ONLY_TOOLS: ReadonlySet<string> = new Set(['deploy_rebuild', 'browser_start', 'mcp__timon__task_integrate', 'mcp__timon__path_delete', 'mcp__timon__project_delete']);
@@ -984,7 +984,7 @@ function isPersonOnlyRequest(toolName: string, input: unknown): boolean {
 
 /**
  * The word every permission request to the General opens with, so the General knows at
- * once that a worker waits for its decision (Ahmad, 04/12/2026). Its handbook names it.
+ * once that a worker waits for its decision (the maintainer, 04/12/2026). Its handbook names it.
  */
 export const GENERAL_PERMISSION_WAKE_WORD = 'PERMISSION-REQUEST';
 
@@ -995,7 +995,7 @@ export type GeneralTarget = { agent: string; missionId: string | null };
  * The General that receives what a worker mission would send the person, or null
  * when `missionId` is not a worker's.
  *
- * Ahmad, 04/12/2026: nothing goes from a worker to the person directly, and nothing from
+ * The maintainer, 04/12/2026: nothing goes from a worker to the person directly, and nothing from
  * the person to a worker: the General stands between them both ways, as a president
  * speaks to the general, never to a soldier, and the general checks before it passes
  * anything on. A worker is a mission doing a task or started by another mission; the
@@ -1098,7 +1098,7 @@ export const GENERAL_NOTICE_WAKE_WORD = 'WORKER-NOTICE';
 
 /**
  * A notice a worker addressed to the person (`notify`): it goes to its General instead,
- * which checks it and tells the person what matters (Ahmad, 04/12/2026: nothing of a
+ * which checks it and tells the person what matters (the maintainer, 04/12/2026: nothing of a
  * worker reaches the person directly). False when `missionId` is not a worker's.
  */
 export function noticeToGeneral(
@@ -1550,7 +1550,7 @@ export function requestPermission(input: RequestInput): Promise<PermissionDecisi
       // The General decides, as the main session would: no alert, no push. It stays a
       // card in the worker's thread; the person hears of it only when the General
       // forwards it (`ask_person`). A General that lets the window pass is woken again,
-      // never bypassed: no request of a worker reaches the person directly (Ahmad,
+      // never bypassed: no request of a worker reaches the person directly (the maintainer,
       // 04/12/2026). Past the card's own delay, the worker gets its refusal as usual.
       pending.notify_person = notifyPerson;
       askGeneral(pending, generalMission);

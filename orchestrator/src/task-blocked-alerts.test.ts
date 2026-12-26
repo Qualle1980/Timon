@@ -1,5 +1,5 @@
 /**
- * "Task blocked" cards only when the person is needed (Ahmad 06/12/2026, scan of app test 8, B3):
+ * "Task blocked" cards only when the person is needed (the maintainer 06/12/2026, scan of app test 8, B3):
  * with the General seated, a correction round parked for the General and a task the General
  * blocked itself raise no card, no blocked task rings as urgent, and the actor of a block is read
  * from the mission token only. Without the General, a blocked task still rings.

@@ -34,13 +34,13 @@ test('accepting replaces the token alone, never the sentence around it', () => {
 });
 
 test('Enter on an exact command sends it; partial and arrow-picked take a suggestion', () => {
-  const known = ['context', 'ahmad-context', 'compact'];
-  // `/context` is itself a command — do not rewrite to ahmad-context (first suggestion).
+  const known = ['context', 'team-context', 'compact'];
+  // `/context` is itself a command — do not rewrite to team-context (first suggestion).
   assert.deepEqual(
     slashEnterDecision({
       query: 'context',
       knownIds: known,
-      suggestionIds: ['ahmad-context', 'context'],
+      suggestionIds: ['team-context', 'context'],
       selectedIndex: 0,
       selectionMoved: false,
     }),
@@ -51,28 +51,28 @@ test('Enter on an exact command sends it; partial and arrow-picked take a sugges
     slashEnterDecision({
       query: 'cont',
       knownIds: known,
-      suggestionIds: ['ahmad-context', 'context'],
+      suggestionIds: ['team-context', 'context'],
       selectedIndex: 0,
       selectionMoved: false,
     }),
-    { kind: 'accept', id: 'ahmad-context' },
+    { kind: 'accept', id: 'team-context' },
   );
   // Arrow-picked row wins even when the typed token is an exact command.
   assert.deepEqual(
     slashEnterDecision({
       query: 'context',
       knownIds: known,
-      suggestionIds: ['ahmad-context', 'context'],
+      suggestionIds: ['team-context', 'context'],
       selectedIndex: 0,
       selectionMoved: true,
     }),
-    { kind: 'accept', id: 'ahmad-context' },
+    { kind: 'accept', id: 'team-context' },
   );
   assert.deepEqual(
     slashEnterDecision({
       query: 'cont',
       knownIds: known,
-      suggestionIds: ['ahmad-context', 'context'],
+      suggestionIds: ['team-context', 'context'],
       selectedIndex: 1,
       selectionMoved: true,
     }),
@@ -80,12 +80,12 @@ test('Enter on an exact command sends it; partial and arrow-picked take a sugges
   );
 });
 
-test('Enter on /context sends the CLI command even when only /ahmad-context is a skill (LT8 L8-4)', () => {
+test('Enter on /context sends the CLI command even when only /team-context is a skill (LT8 L8-4)', () => {
   assert.deepEqual(
     slashEnterDecision({
       query: 'context',
-      knownIds: [...CLI_BUILTIN_SLASH_COMMANDS, 'ahmad-context'],
-      suggestionIds: ['ahmad-context'],
+      knownIds: [...CLI_BUILTIN_SLASH_COMMANDS, 'team-context'],
+      suggestionIds: ['team-context'],
       selectedIndex: 0,
       selectionMoved: false,
     }),
