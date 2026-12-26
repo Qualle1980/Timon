@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createReadAloud, htmlToSpeechInput, markdownToSpeech, splitForSpeech, webAudioPlayer, type ReadAloudDeps } from './read-aloud';
+import { createReadAloud, fetchPieceFromDaemon, htmlToSpeechInput, markdownToSpeech, splitForSpeech, webAudioPlayer, type ReadAloudDeps } from './read-aloud';
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 async function settle() { for (let i = 0; i < 8; i += 1) await tick(); }
@@ -352,4 +352,16 @@ test('fallback: the pieces still being made are given up when the browser voice 
   assert.deepEqual(f.browser, [splitForSpeech(BRIEFING).join(' ')]);
   assert.equal(f.fetches.length, 3);
   assert.ok(f.fetches.every((x) => x.signal.aborted));
+});
+
+test('a piece Google did not finish is asked for once more, any other refusal is not', async () => {
+  const run = async (statuses: number[]) => {
+    let asked = 0;
+    const get = (async () => new Response(new ArrayBuffer(4), { status: statuses[asked++] })) as typeof fetch;
+    const ok = await fetchPieceFromDaemon('Guten Morgen.', new AbortController().signal, get).then(() => true, () => false);
+    return { ok, asked };
+  };
+  assert.deepEqual(await run([502, 200]), { ok: true, asked: 2 });
+  assert.deepEqual(await run([502, 502]), { ok: false, asked: 2 });
+  assert.deepEqual(await run([429]), { ok: false, asked: 1 });
 });
