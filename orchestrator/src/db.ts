@@ -8776,6 +8776,19 @@ export const dbApi = {
     }
     return false;
   },
+  /** The words of the mission's last answer, null when it wrote none lately. */
+  lastAnswerText(missionId: string): string | null {
+    const rows = lastAssistantEventsStmt.all(missionId, 20) as Array<{ payload: string }>;
+    for (const row of rows) {
+      const p = JSON.parse(row.payload) as { parent_tool_use_id?: unknown; message?: { content?: unknown } };
+      const content = p.message?.content;
+      if (p.parent_tool_use_id || !Array.isArray(content)) continue;
+      const text = (content as Array<{ type?: unknown; text?: unknown }>)
+        .filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text as string).join('\n').trim();
+      if (text) return text;
+    }
+    return null;
+  },
   /**
    * Whether the person (or anyone who is not Timon's own return of work) still waits for shown words:
    * they wrote in the running turn, or earlier with no shown answer since. Unknown reads as waiting.

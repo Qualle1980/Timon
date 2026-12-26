@@ -269,6 +269,23 @@ export async function pushNotification(
 }
 
 /**
+ * An answer of the chat (`replies.ts`), on every subscribed device. No delivery trace: it is no
+ * notification of the centre. One line per conversation, the newest answer replacing the one before;
+ * the service worker shows nothing on a device whose Timon is on screen.
+ */
+export async function pushReply(reply: { missionId: string; title: string; body: string }): Promise<void> {
+  if (!ensureConfigured()) return;
+  const payload = {
+    kind: 'reply' as const,
+    title: reply.title,
+    body: reply.body,
+    tag: `timon-reply-${reply.missionId}`,
+    url: notificationHref({ mission_id: reply.missionId, task_id: null, anchor: null }),
+  };
+  await Promise.all(dbApi.listPushSubscriptions().map((sub) => sendRaw(sub, payload)));
+}
+
+/**
  * Closes the notifications carrying this tag on the devices — called when the
  * permission is resolved or expires: the card is no longer actionable, leaving
  * it in the phone's drawer is only a false positive.
