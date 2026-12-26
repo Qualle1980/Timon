@@ -10,9 +10,10 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ModuleManifest } from '../../kernel/registry.js';
 import { bus, type BusEvent } from '../../bus.js';
 import { registerPushSink } from '../../notifications.js';
+import { onQuestionEvent } from '../../question-bus.js';
 import { registerRoutes } from './routes.js';
 import { isPushConfigured, pushCloseTag, pushNotification, pushReply, pushTag, pushTagForAnchor } from './push.js';
-import { replyPushOf } from './replies.js';
+import { questionPushOf, questionTag, replyPushOf } from './replies.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/web-push',
@@ -52,4 +53,15 @@ export function apply(ctx: Context): void {
     bus.on('event', onEvent);
     return () => { bus.off('event', onEvent); };
   });
+
+  // A question in the chat stops the work until it is answered, on whichever device.
+  ctx.effect(() => onQuestionEvent((ev) => {
+    if (!isPushConfigured()) return;
+    if (ev.type === 'resolved') {
+      void pushCloseTag(questionTag(ev.question.id));
+      return;
+    }
+    const question = questionPushOf(ev);
+    if (question) void pushReply(question).catch((err) => console.warn('[push] question failed:', (err as Error).message));
+  }));
 }
