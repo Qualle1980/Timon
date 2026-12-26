@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  DELEGATION_SETTLE_MS, ECHO_TAIL_MS, GEMINI_NOTE_MARKER, GEMINI_SPEAK_MARKER, GeminiSessionCore,
+  DELEGATION_SETTLE_MS, ECHO_TAIL_MS, GEMINI_NOTE_MARKER, GEMINI_SPEAK_MARKER, GeminiSessionCore, NO_AUDIO_MS,
 } from './gemini-session';
 import { pcm16ToBase64 } from './gemini-audio';
 
@@ -26,7 +26,7 @@ type Harness = {
 };
 
 /** A fake clock with its own timers, so delays run in order without waiting. */
-function harness(): Harness {
+function harness(extra: { audible?: () => boolean } = {}): Harness {
   const now = { ms: 1_000_000 };
   const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
   const h: Harness = {
@@ -61,6 +61,7 @@ function harness(): Harness {
     play: (pcm) => { h.played.push(pcm); },
     stopPlayback: () => { h.stops += 1; },
     close: () => { h.closes += 1; },
+    ...extra,
   });
   return h;
 }
@@ -281,4 +282,19 @@ test('goAway and malformed frames never throw; goAway is reported as an error ev
   h.core.server(JSON.stringify(null));
   server(h, { goAway: { timeLeft: '10s' } });
   assert.deepEqual(h.events, [{ type: 'error', error: { message: 'Gemini Live will end the session soon (goAway, 10s left)', code: 'go_away' } }]);
+});
+
+test('a read-out the browser refuses to play, or that brings no audio, is reported', () => {
+  const unheard = (audible: boolean, audio: boolean) => {
+    const h = harness({ audible: () => audible });
+    let done = false;
+    h.core.speak('Die Antwort.', () => { done = true; });
+    if (audio) server(h, { serverContent: { modelTurn: { parts: [audioPart(100)] }, turnComplete: true } });
+    h.advance(audio ? 200 : NO_AUDIO_MS);
+    assert.ok(done, 'the reader moves on');
+    return h.events.filter((e) => e.type === 'session.speech.unheard').map((e) => e.text);
+  };
+  assert.deepEqual(unheard(false, true), ['Die Antwort.']);
+  assert.deepEqual(unheard(true, false), ['Die Antwort.']);
+  assert.deepEqual(unheard(true, true), []);
 });

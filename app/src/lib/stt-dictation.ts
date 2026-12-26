@@ -75,6 +75,118 @@ export function shouldRestartDictation(state: DictationEndState): boolean {
   return state.sinceLastActivity < (state.graceMs ?? DICTATION_GRACE_MS);
 }
 
+/** What a dictation run drives of a recognizer. */
+export type DictationRecognizer = { start: () => void; stop: () => void; abort: () => void };
+
+export type DictationRunDeps = {
+  recognition: DictationRecognizer;
+  /** Before a relaunch: keep what the ending session heard. */
+  onRelaunch: () => void;
+  /** Once: the dictation is over. */
+  onClosed: () => void;
+  clock?: () => number;
+  /** A timer; returns its cancel. */
+  schedule?: (fn: () => void, ms: number) => () => void;
+};
+
+/**
+ * One dictation over as many recognition sessions as the engine needs. A phone
+ * engine ends its turn every few seconds, which made two rules necessary:
+ *
+ * - A relaunch is not activity. Its `onstart` used to restart the grace window,
+ *   so a silent dictation relaunched for ever.
+ * - A stop between two sessions closes at once: `stop()` on a recognizer that
+ *   is not listening fires no `onend`, and the button stayed on for good.
+ */
+export function createDictationRun(deps: DictationRunDeps) {
+  const now = deps.clock ?? Date.now;
+  const schedule = deps.schedule ?? ((fn: () => void, ms: number) => {
+    const timer = setTimeout(fn, ms);
+    return () => clearTimeout(timer);
+  });
+  const { recognition } = deps;
+  let lastActivity = now();
+  let started = false;
+  let listening = false;
+  let stopped = false;
+  let fatal = false;
+  let closed = false;
+  let cancelSilence: (() => void) | null = null;
+  let cancelRestart: (() => void) | null = null;
+
+  const clear = (): void => {
+    cancelSilence?.();
+    cancelRestart?.();
+    cancelSilence = cancelRestart = null;
+  };
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    clear();
+    deps.onClosed();
+  };
+  const stop = (how: 'stop' | 'abort' = 'stop'): void => {
+    if (stopped || closed) return;
+    stopped = true;
+    clear();
+    recognition[how]();
+    if (!listening) close();
+  };
+  /** Ends the dictation once the speaker has been quiet for the whole window. */
+  const arm = (): void => {
+    cancelSilence?.();
+    cancelSilence = schedule(() => stop(), Math.max(0, DICTATION_GRACE_MS - (now() - lastActivity)));
+  };
+
+  return {
+    /** True once a stop was asked for: the errors that follow are our own. */
+    get stopped(): boolean { return stopped; },
+    begin(): void {
+      arm();
+      listening = true;
+      recognition.start();
+    },
+    /** `onstart`. Only the first one counts: the desktop's engine loads its model for ~2 s. */
+    started(): void {
+      if (stopped || closed) return;
+      if (!started) lastActivity = now();
+      started = true;
+      arm();
+    },
+    /** `onresult`. */
+    heard(): void {
+      if (stopped || closed) return;
+      lastActivity = now();
+      arm();
+    },
+    /** An error after which relaunching is pointless. */
+    fail(): void { fatal = true; },
+    /** `onend`. `final`: never relaunch from here. */
+    ended(final = false): void {
+      listening = false;
+      if (closed) return;
+      const state = { stoppedByUser: stopped || final, fatalError: fatal, sinceLastActivity: now() - lastActivity };
+      if (!shouldRestartDictation(state)) { close(); return; }
+      deps.onRelaunch();
+      cancelRestart?.();
+      cancelRestart = schedule(() => {
+        cancelRestart = null;
+        if (stopped || closed) return;
+        try {
+          recognition.start();
+          listening = true;
+        } catch {
+          // The engine still holds the previous instance: its own `onend`
+          // comes back through here, or the silence timer closes.
+        }
+      }, DICTATION_RESTART_DELAY_MS);
+    },
+    stop,
+  };
+}
+
+export type DictationRun = ReturnType<typeof createDictationRun>;
+
 /**
  * Folds the text of one session into the dictation's base.
  *

@@ -27,6 +27,16 @@ export function fitTextarea(el: FitTarget, max: number, shrink: boolean): void {
 }
 
 /**
+ * The fit of one text change; returns the length to compare the next one with.
+ * `hold` (a phone dictating) never shrinks: each shrink re-lays the box out and
+ * moves the page. The first fit after the hold shrinks to the final text.
+ */
+export function fitComposer(el: FitTarget, max: number, length: number, lastLength: number, hold: boolean): number {
+  fitTextarea(el, max, !hold && length < lastLength);
+  return hold ? Number.POSITIVE_INFINITY : length;
+}
+
+/**
  * Refit when the box gets a new width, never on a height-only change.
  *
  * A textarea mounted narrow (an island before its first measure, a closed side
