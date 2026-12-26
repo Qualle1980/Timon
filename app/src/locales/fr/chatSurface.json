@@ -24,6 +24,7 @@
     "toolEmpty": "(vide)",
     "imageTooLarge": "Image trop lourde ({size}, max {max})",
     "fileTooLarge": "{name} : fichier trop lourd ({size}, max {max})",
+    "shareLost": "Le contenu partagé n'a pas pu être conservé. Partage-le à nouveau.",
     "attachFailed": "Échec de la pièce jointe : {error}",
     "reasoningChangeFailed": "Impossible de changer le niveau de réflexion",
     "saveFailed": "Échec de l'enregistrement : {error}",

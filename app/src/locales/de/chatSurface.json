@@ -24,6 +24,7 @@
     "toolEmpty": "(leer)",
     "imageTooLarge": "Bild zu groß ({size}, max. {max})",
     "fileTooLarge": "{name} — Datei zu groß ({size}, max. {max})",
+    "shareLost": "Das Geteilte konnte nicht übernommen werden. Bitte noch einmal teilen.",
     "attachFailed": "Anhängen fehlgeschlagen: {error}",
     "reasoningChangeFailed": "Die Reasoning-Stufe konnte nicht geändert werden",
     "saveFailed": "Speichern fehlgeschlagen: {error}",

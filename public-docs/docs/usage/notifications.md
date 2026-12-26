@@ -38,6 +38,10 @@ A device receives what waits for you, the questions the General asks you in the 
 
 Push needs a key pair on the computer that runs Timon: `node orchestrator/scripts/generate-vapid.mjs` prints one. Keep the private key in the vault (`timon secret set TIMON_VAPID_PRIVATE_KEY --stdin`), put the public key in the setting `TIMON_VAPID_PUBLIC_KEY`, and restart Timon.
 
+## Share from your phone
+
+On Android, once Timon is installed as an app from Chrome (menu, **Add to home screen**, **Install**), it appears in the **Share** menu of the other apps: share a photo, a voice message, a document or a text, choose Timon, and it lands in the message field of your current conversation. Nothing is sent until you press Send. An app installed before this version may need a day, or a new installation, before it shows up there.
+
 ## Sounds
 
 Timon can play a short sound when:

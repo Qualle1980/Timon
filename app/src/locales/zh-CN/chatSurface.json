@@ -21,6 +21,7 @@
     "toolEmpty": "（空）",
     "imageTooLarge": "图片过大（{size}，最大 {max}）",
     "fileTooLarge": "{name} — 文件过大（{size}，最大 {max}）",
+    "shareLost": "无法保留所分享的内容，请重新分享。",
     "attachFailed": "添加附件失败：{error}",
     "reasoningChangeFailed": "无法更改推理级别",
     "saveFailed": "保存失败：{error}",
