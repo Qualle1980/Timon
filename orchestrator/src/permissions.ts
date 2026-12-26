@@ -432,6 +432,20 @@ export function dismissOrphanedPermissionNotifications(): number {
   return closed;
 }
 
+/**
+ * The same orphans in the conversations themselves: without its closing event the card stays
+ * "pending" for good, and the chat keeps announcing a question nobody waits for. Runs at boot,
+ * before any agent can raise a card.
+ */
+export function expireOrphanedPermissionCards(): number {
+  const orphans = dbApi.orphanedPermissionRequests().filter((o) => !PENDING.has(o.requestId));
+  for (const { missionId, requestId, timestamp } of orphans) {
+    dbApi.expireOrphanedPermission(missionId, { id: requestId, behavior: 'expired', origin: 'client_disconnected' satisfies DecisionOrigin }, timestamp);
+  }
+  if (orphans.length > 0) console.log(`[permissions] ${orphans.length} orphan card(s) expired at startup`);
+  return orphans.length;
+}
+
 /* ─────────────────────────────────────────────────────────────────────────────
  * `ask_user`: a form the UI cannot render must no longer pass for a refusal
  *

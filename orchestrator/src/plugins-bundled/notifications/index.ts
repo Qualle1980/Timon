@@ -11,7 +11,7 @@ import type { ModuleManifest } from '../../kernel/registry.js';
 import { registerRoutes } from './routes.js';
 import { registerSoundRoutes } from './sound-routes.js';
 import { startNotificationResolver } from '../../notifications.js';
-import { dismissOrphanedPermissionNotifications } from '../../permissions.js';
+import { dismissOrphanedPermissionNotifications, expireOrphanedPermissionCards } from '../../permissions.js';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -40,4 +40,5 @@ export function apply(ctx: Context): void {
   ctx.effect(() => startNotificationResolver());
   // Cards whose permission died with the previous process cannot be answered.
   dismissOrphanedPermissionNotifications();
+  expireOrphanedPermissionCards();
 }

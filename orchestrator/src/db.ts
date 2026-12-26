@@ -2271,6 +2271,10 @@ db.exec(`CREATE INDEX IF NOT EXISTS idx_missions_started ON missions(started_at)
 // 1M-event home, with the event loop frozen. `mission_id` makes it covering
 // for the per-agent join.
 db.exec(`CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp, mission_id)`);
+// Permission cards are a few hundred rows among all events, and startup reads every one of them
+// (`orphanedPermissionRequests`): the partial index keeps that read off the whole table.
+const PERMISSION_EVENTS_SQL = `type IN ('permission_request', 'permission_resolved', 'permission_expired')`;
+db.exec(`CREATE INDEX IF NOT EXISTS idx_events_permission ON events(mission_id, id) WHERE ${PERMISSION_EVENTS_SQL}`);
 /**
  * Partial index of the chat view's rows (docs/MISSION-HISTORY-PAGES.md § 8).
  * `idx_events_mission` holds every row, and 61 % of them are per-token noise
@@ -4273,6 +4277,11 @@ const markReleasedAfterTurnStmt = db.prepare(`UPDATE missions SET released_after
 // Every `permission_resolved` of a mission, newest first. Used to recover a decision
 // already taken for a given tool_use_id when the shim reconnects (after an
 // orchestrator restart, the in-memory cache is empty).
+const permissionEventsStmt = db.prepare(
+  `SELECT mission_id, type, timestamp, json_extract(payload, '$.id') AS request_id
+     FROM events INDEXED BY idx_events_permission
+    WHERE ${PERMISSION_EVENTS_SQL}`,
+);
 const hasPermissionRequestStmt = db.prepare(
   `SELECT 1 FROM events
     WHERE mission_id = ? AND type = 'permission_request' AND json_extract(payload, '$.id') = ?
@@ -8057,6 +8066,17 @@ export const dbApi = {
       } catch { /* malformed payload — ignore */ }
     }
     return null;
+  },
+  /** The permission cards that were raised and never closed, in any mission. */
+  orphanedPermissionRequests(): Array<{ missionId: string; requestId: string; timestamp: number }> {
+    const rows = permissionEventsStmt.all() as Array<{ mission_id: string; type: string; timestamp: number; request_id: string | null }>;
+    const closed = new Set(rows.filter((r) => r.type !== 'permission_request').map((r) => r.request_id));
+    return rows.flatMap((r) => (r.type === 'permission_request' && r.request_id && !closed.has(r.request_id)
+      ? [{ missionId: r.mission_id, requestId: r.request_id, timestamp: r.timestamp }] : []));
+  },
+  /** `at` is the time of the card: dated today, it would bring an old conversation back to the top of the list. */
+  expireOrphanedPermission(missionId: string, payload: { id: string; behavior: 'expired'; origin: string }, at: number): void {
+    insertEventStmt.run(missionId, 'permission_expired', at, JSON.stringify(payload));
   },
   /** Whether `anchor` is the id of a permission card this mission once raised (its persisted `permission_request`). */
   hasPermissionRequest(missionId: string, anchor: string): boolean {
