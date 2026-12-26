@@ -54,6 +54,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { takeSharedIn } from '@/lib/shared-in';
 import { ClaudeIcon } from '@/components/brand-icons';
 import { ASSISTANT_NAME, ASSISTANT_NOTE_MAX_CHARS, ASSISTANT_ORIGIN_KIND, offersAssistant } from '@/lib/assistant-chat';
 import type { LucideIcon } from 'lucide-react';
@@ -1935,6 +1936,21 @@ export function ChatClient({
   const [projectChatUnopened, setProjectChatUnopened] = useState(false);
   /** Whether the history of the conversation being opened is still being read, was read, or could not be. */
   const [bindStatus, setBindStatus] = useState<BindStatus>(initialFresh ? 'idle' : 'loading');
+  // What the phone's "Share" handed over (`lib/shared-in.ts`): it waits for the conversation to be
+  // bound, whose draft it joins. Nothing is sent before the person presses Send.
+  const sharedParam = useRef(!compact && !inIsland ? params.get('shared') : null);
+  useEffect(() => {
+    if (!sharedParam.current || bindStatus === 'loading' || (!currentMissionId && bindStatus === 'ready')) return;
+    const failed = sharedParam.current === 'failed';
+    sharedParam.current = null;
+    void (failed ? Promise.reject(new Error(i18n('chatSurface.shareLost'))) : takeSharedIn())
+      .then(async (shared) => {
+        if (!shared) return;
+        if (shared.text) setInput((typed) => (typed.trim() ? `${typed}\n${shared.text}` : shared.text));
+        if (shared.files.length) await addAnyFiles(shared.files);
+      })
+      .catch((err: Error) => toast.error(i18n('chatSurface.attachFailed', { error: err.message })));
+  }, [bindStatus, currentMissionId, addAnyFiles, setInput]);
   /** Bumped by "try again": the bind effect looks the project's chat up once more. */
   const [projectLookupRound, setProjectLookupRound] = useState(0);
   /** "Try again" was pressed: what was written meanwhile is for the project's chat. */

@@ -31,6 +31,19 @@ export default function manifest(): MetadataRoute.Manifest {
     display: 'standalone',
     orientation: 'portrait',
     background_color: '#0a0a0a',
+    // "Share" of another app on the phone (a photo, a voice message): answered by
+    // the service worker (`public/sw.js`), which hands it to the chat's composer.
+    share_target: {
+      action: '/share-target',
+      method: 'POST',
+      enctype: 'multipart/form-data',
+      params: {
+        title: 'title',
+        text: 'text',
+        url: 'url',
+        files: [{ name: 'files', accept: ['image/*', 'audio/*', 'video/*', 'text/*', 'application/*'] }],
+      },
+    },
     // theme_color is omitted on purpose: ThemeColorSync writes
     // <meta name="theme-color"> from `--primary` at runtime so a third-party
     // theme rethemes the URL bar. A baked hex here would win on install and

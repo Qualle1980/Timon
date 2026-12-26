@@ -104,9 +104,36 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener('fetch', () => {
-  // Intentionally empty — let the network handle every request.
+self.addEventListener('fetch', (event) => {
+  // One request is answered here, the "Share" of another app (`share_target` in
+  // the manifest). Everything else goes to the network untouched.
+  const { method, url } = event.request;
+  if (method === 'POST' && new URL(url).pathname === '/share-target') event.respondWith(receiveShare(event.request));
 });
+
+/**
+ * Keeps what was shared until the chat takes it (`src/lib/shared-in.ts` spells
+ * the same names out: a static worker imports nothing), then opens the chat. A
+ * share only ever fills the composer: sending stays the person's own gesture.
+ */
+async function receiveShare(request) {
+  try {
+    const form = await request.formData();
+    await caches.delete('timon-shared-in');
+    const cache = await caches.open('timon-shared-in');
+    const text = ['title', 'text', 'url'].map((k) => form.get(k)).filter((v) => typeof v === 'string' && v.trim());
+    await cache.put('/share-target/text', new Response([...new Set(text)].join('\n'), { headers: { 'x-shared-at': String(Date.now()) } }));
+    // A share without a file may still carry an empty, unnamed one.
+    const files = form.getAll('files').filter((f) => typeof f !== 'string' && f.size > 0);
+    await Promise.all(files.map((file, i) => cache.put(`/share-target/file/${i}`, new Response(file, {
+      headers: { 'content-type': file.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
+    }))));
+  } catch (err) {
+    console.warn('[sw] share not kept:', err);
+    return Response.redirect('/chat?shared=failed', 303);
+  }
+  return Response.redirect('/chat?shared=1', 303);
+}
 
 /**
  * The instance's identity (product or dev copy), read FROM THE MANIFEST.

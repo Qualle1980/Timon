@@ -24,6 +24,7 @@
     "toolEmpty": "(empty)",
     "imageTooLarge": "Image too large ({size}, max {max})",
     "fileTooLarge": "{name} — file too large ({size}, max {max})",
+    "shareLost": "What you shared could not be kept. Please share it again.",
     "attachFailed": "Attachment failed: {error}",
     "reasoningChangeFailed": "Could not change the reasoning level",
     "saveFailed": "Save failed: {error}",
