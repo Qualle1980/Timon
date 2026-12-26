@@ -153,6 +153,30 @@ export function playSound(choice: SoundChoice, volume: number, event?: SoundEven
   }
 }
 
+const VIBRATION = [120, 60, 120];
+
+type VibratingDevice = { matchMedia?: (query: string) => { matches: boolean }; vibrate?: (pattern: number[]) => boolean };
+
+function thisDevice(): VibratingDevice {
+  if (typeof window === 'undefined') return {};
+  return {
+    matchMedia: (query) => window.matchMedia(query),
+    vibrate: typeof navigator.vibrate === 'function' ? (pattern) => navigator.vibrate(pattern) : undefined,
+  };
+}
+
+/**
+ * A phone is told by touch: the sound of an open page is media to the system, so it rings through
+ * the phone's own "no sound" for the app. True when the device vibrated; false where a sound is the
+ * way (a computer, a phone whose browser cannot vibrate).
+ */
+export function vibrateInstead(device: VibratingDevice = thisDevice()): boolean {
+  if (!device.vibrate || !device.matchMedia?.('(pointer: coarse) and (hover: none)').matches) return false;
+  // A refusal (no gesture yet, vibration off in the system) stays silent: never the tone instead.
+  try { device.vibrate(VIBRATION); } catch { /* same */ }
+  return true;
+}
+
 /** The settings' "listen" button: called from a click, so it may unlock. */
 export function previewSound(id: SoundChoice, volume: number, event?: SoundEvent): void {
   const ctx = ensureContext();

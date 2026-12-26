@@ -34,6 +34,10 @@ When some kinds are hidden, the bell's badge only counts the kinds shown, and **
 
 The button at the top of the archive page turns on push (system) notifications for the device you are on. The browser asks for permission the first time; each device is switched on separately.
 
+A device receives what waits for you, and the answers of your conversation with the General and of Claudi. An answer is not shown on a device where Timon is open on screen, and answers are only sent on an install used by a single account.
+
+Push needs a key pair on the computer that runs Timon: `node orchestrator/scripts/generate-vapid.mjs` prints one. Keep the private key in the vault (`timon secret set TIMON_VAPID_PRIVATE_KEY --stdin`), put the public key in the setting `TIMON_VAPID_PUBLIC_KEY`, and restart Timon.
+
 ## Sounds
 
 Timon can play a short sound when:
@@ -43,6 +47,8 @@ Timon can play a short sound when:
 - **Task blocked or failed**: a Kanban task stops — blocked, failed, or out of quota (Timon closes a failed task as blocked, so both share this sound, distinct from the "done" one by default);
 - **Approval needed**: an agent waits on you, with a permission card or a question card;
 - **Mission finished**: an agent ends its turn in a conversation you started (the missions run for Kanban tasks have their own done and blocked sounds, and do not play this one).
+
+On a phone that can vibrate, an open Timon vibrates for these events and plays no sound.
 
 Set them in **Settings › Interface › Notifications**, under **Sounds**:
 
