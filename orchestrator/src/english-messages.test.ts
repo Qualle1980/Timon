@@ -113,6 +113,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
     'Nicht der Markierung wert.',
     'Eine Notiz sieht aus, als enthielte sie ein Geheimnis.',
     'Der Text ist zu lang f\u00fcr eine vollst\u00e4ndige Pr\u00fcfung.',
+    'Die betroffene Regel wurde inzwischen ge\u00e4ndert oder entfernt.',
   ].map((fragment) => ({
     file: 'evening-adviser.ts',
     fragment,
