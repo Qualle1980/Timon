@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { currentNotificationSoundPrefs, subscribeNotificationSoundPrefs } from '@/hooks/use-notification-sound-prefs';
 import { isPageSurfaceAllowed } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
-import { audioUnlocked, browserClaimEnv, installAudioUnlock, playSound } from '@/lib/notification-sound-player';
+import { audioUnlocked, browserClaimEnv, installAudioUnlock, playSound, vibrateInstead } from '@/lib/notification-sound-player';
 import { restoreCustomSound } from '@/lib/notification-custom-sounds';
 import { CUSTOM_SOUND, SOUND_EVENTS } from '@/lib/notification-sounds';
 import { sseOn } from '@/lib/sse-stream';
@@ -40,7 +40,7 @@ export const notificationSoundsClient: BundledClientPlugin = {
       canPlay: audioUnlocked,
       visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
       claimEnv: browserClaimEnv,
-      play: playSound,
+      play: (sound, volume, event) => vibrateInstead() || playSound(sound, volume, event),
       toast: (title) => { toast(t('notifications.sounds.toast.taskStarted'), title ? { description: title } : undefined); },
       wait: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
     }));

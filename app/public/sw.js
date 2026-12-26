@@ -10,6 +10,7 @@
 //
 // The payload is produced by orchestrator/src/push.ts and is either
 //   { kind: 'notification', id, title, body, tag, url, urgent, permissionId, machineId }
+//   { kind: 'reply', title, body, tag, url }   <- an answer of the chat
 //   { kind: 'close', tag }   <- the permission was resolved/expired
 //
 // A non-null `permissionId` -> the decision is a plain yes/no, so the
@@ -111,6 +112,14 @@ function instanceIdentity() {
   return identityPromise;
 }
 
+/** Is Timon open and visible on this device? */
+function timonOnScreen() {
+  return self.clients
+    .matchAll({ type: 'window', includeUncontrolled: true })
+    .then((list) => list.some((client) => client.visibilityState === 'visible'))
+    .catch(() => false);
+}
+
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -139,6 +148,7 @@ self.addEventListener('push', (event) => {
     tag: data.tag || 'timon',
     renotify: Boolean(data.urgent),
     requireInteraction: Boolean(data.urgent),
+    vibrate: [120, 60, 120],
     // Relative: resolved against the SW's origin, so we reopen the origin the
     // device subscribed through (tailnet or localhost) with no config.
     data: {
@@ -158,15 +168,20 @@ self.addEventListener('push', (event) => {
       { action: 'deny', title: text('deny') },
     ];
   }
+  // An answer already on this device's screen needs no notification; each new one may ring.
+  const isReply = data.kind === 'reply';
+  if (isReply) options.renotify = true;
   // The name and icon come from the instance: on the maintainer's phone, a
   // notification from the dev copy must announce itself as such.
   event.waitUntil(
-    instanceIdentity().then((instance) =>
-      self.registration.showNotification(data.title || instance.name, {
-        ...options,
-        icon: instance.icon,
-        badge: instance.icon,
-      }),
+    (isReply ? timonOnScreen() : Promise.resolve(false)).then((onScreen) =>
+      onScreen ? undefined : instanceIdentity().then((instance) =>
+        self.registration.showNotification(data.title || instance.name, {
+          ...options,
+          icon: instance.icon,
+          badge: instance.icon,
+        }),
+      ),
     ),
   );
 });

@@ -25,6 +25,7 @@ function worker(answer: (call: Call) => { status: number; body?: unknown } = () 
   const opened: string[] = [];
   const client = {
     url: `${ORIGIN}/chat`,
+    visibilityState: 'hidden',
     navigate: async (url: string) => { navigated.push(url); return { focus: async () => undefined }; },
     focus: async () => undefined,
   };
@@ -59,7 +60,7 @@ function worker(answer: (call: Call) => { status: number; body?: unknown } = () 
     await pending;
   }
   return {
-    calls, shown, navigated, opened,
+    calls, shown, navigated, opened, client,
     push: (data: unknown) => dispatch('push', { data: { json: () => data } }),
     click: (data: Record<string, unknown>, action = '') => dispatch('notificationclick', { action, notification: { data, close: () => undefined } }),
   };
@@ -123,4 +124,17 @@ test('an answer the network lost opens the card on its machine', async () => {
   assert.deepEqual(sw.calls.map((c) => c.url), ['/api/ui/permissions/remote-perm/resolve', '/api/ui/machines/active']);
   assert.deepEqual(sw.calls[1]?.body, { id: 'vps' });
   assert.deepEqual(sw.navigated, [`${ORIGIN}/notifications`]);
+});
+
+test('an answer of the chat is shown while Timon is closed or hidden, not while it is on screen', async () => {
+  const reply = { kind: 'reply', title: 'Claudi', body: 'Done.', tag: 'timon-reply-m1', url: '/chat?mission=m1' };
+  const sw = worker();
+  await sw.push(reply);
+  assert.equal(sw.shown[0]?.title, 'Claudi');
+  assert.equal(sw.shown[0]?.options.renotify, true, 'a newer answer rings again');
+  sw.client.visibilityState = 'visible';
+  await sw.push(reply);
+  assert.equal(sw.shown.length, 1);
+  await sw.push(card);
+  assert.equal(sw.shown.length, 2, 'a card that needs the person is always shown');
 });

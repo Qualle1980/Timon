@@ -8,9 +8,11 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { ModuleManifest } from '../../kernel/registry.js';
+import { bus, type BusEvent } from '../../bus.js';
 import { registerPushSink } from '../../notifications.js';
 import { registerRoutes } from './routes.js';
-import { pushCloseTag, pushNotification, pushTag, pushTagForAnchor } from './push.js';
+import { isPushConfigured, pushCloseTag, pushNotification, pushReply, pushTag, pushTagForAnchor } from './push.js';
+import { replyPushOf } from './replies.js';
 
 export const manifest: ModuleManifest = {
   name: '@timon/web-push',
@@ -34,4 +36,20 @@ export function apply(ctx: Context): void {
     closeFor: (n) => pushCloseTag(pushTag(n)),
     closeForAnchor: (anchor) => pushCloseTag(pushTagForAnchor(anchor)),
   }));
+
+  // Answers of the chat are no notifications of the centre: they come straight from the bus.
+  ctx.effect(() => {
+    const onEvent = (ev: BusEvent): void => {
+      if (ev.kind !== 'turn_complete' && !(ev.kind === 'event' && ev.type === 'chat_note')) return;
+      if (!isPushConfigured()) return;
+      try {
+        const reply = replyPushOf(ev);
+        if (reply) void pushReply(reply).catch((err) => console.warn('[push] reply failed:', (err as Error).message));
+      } catch (err) {
+        console.warn('[push] reply failed:', (err as Error).message);
+      }
+    };
+    bus.on('event', onEvent);
+    return () => { bus.off('event', onEvent); };
+  });
 }

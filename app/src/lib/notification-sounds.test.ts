@@ -10,7 +10,7 @@ import {
   writeNotificationSoundPrefs,
 } from './notification-sounds';
 import { renderSound } from './notification-sound-synth';
-import { CLAIM_TTL_MS, SOUND_GAP_MS, claimInStorage, claimSound, volumeGain, type ClaimLocks } from './notification-sound-player';
+import { CLAIM_TTL_MS, SOUND_GAP_MS, claimInStorage, claimSound, vibrateInstead, volumeGain, type ClaimLocks } from './notification-sound-player';
 
 /**
  * A sound when a Kanban task is done, when one stops, and when an agent waits
@@ -172,4 +172,16 @@ test('a worker request the General decides rings nothing; the same card for the 
   assert.equal(soundTriggerOf('event', byGeneral), null);
   const forPerson = JSON.stringify({ kind: 'event', missionId: 'w', type: 'permission_request', timestamp: 1, payload: { id: 'p2', tool_name: 'Bash' } });
   assert.deepEqual(soundTriggerOf('event', forPerson), { event: 'approval', key: 'permission:p2' });
+});
+
+test('a phone vibrates and never rings, a computer rings', () => {
+  const patterns: number[][] = [];
+  const vibrate = (pattern: number[]): boolean => { patterns.push(pattern); return true; };
+  const touch = (matches: boolean) => () => ({ matches });
+  assert.equal(vibrateInstead({ matchMedia: touch(true), vibrate }), true);
+  assert.equal(patterns.length, 1);
+  assert.equal(vibrateInstead({ matchMedia: touch(true), vibrate: () => false }), true, 'refused: silent, no tone');
+  assert.equal(vibrateInstead({ matchMedia: touch(false), vibrate }), false);
+  assert.equal(vibrateInstead({ matchMedia: touch(true) }), false, 'no vibration in this browser');
+  assert.equal(patterns.length, 1);
 });
