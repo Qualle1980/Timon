@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isSilentPayload, visibleStreamText } from './silent-answer.js';
+import { isQuietNote, isSilentPayload, visibleStreamText } from './silent-answer.js';
 import { answerFromEvents } from './general-view.js';
 
 const answer = (text: string, extra: Record<string, unknown> = {}) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] }, ...extra });
@@ -9,6 +9,13 @@ test('only an answer the daemon marked is silent', () => {
   assert.equal(isSilentPayload(answer('NO_UPDATE', { timon_silent: true })), true);
   assert.equal(isSilentPayload(answer('NO_UPDATE')), false, 'another agent may say the word: it is shown');
   assert.equal(isSilentPayload(null), false);
+});
+
+test('only a note Timon marked quiet draws no bubble', () => {
+  const note = (origin?: object) => ({ type: 'user', message: { content: 'Helper still running' }, ...(origin ? { origin } : {}) });
+  assert.equal(isQuietNote(note({ kind: 'system', from: 'orchestrator', quiet: true })), true);
+  assert.equal(isQuietNote(note({ kind: 'system', from: 'orchestrator' })), false);
+  assert.equal(isQuietNote(note()), false, 'what the person typed is always shown');
 });
 
 test('the word being typed is not previewed; other text is', () => {

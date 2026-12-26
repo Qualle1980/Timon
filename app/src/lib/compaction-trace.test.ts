@@ -28,6 +28,7 @@ const OUTCOME = { type: 'compact', operation_id: 'op', mode: 'native', outcome: 
 
 test('the CLI rows and the command are read as compaction, not as the human', () => {
   assert.deepEqual(readCompactionUser(COMMAND), { kind: 'command' });
+  assert.deepEqual(readCompactionUser({ ...COMMAND, message: { role: 'user', content: '/compact Summarize ONLY the handoff path.' } }), { kind: 'command' });
   assert.deepEqual(readCompactionUser(SUMMARY), { kind: 'summary', text: 'This session is being continued from a previous conversation…' });
   assert.deepEqual(readCompactionUser(ACK), { kind: 'ack' });
 });

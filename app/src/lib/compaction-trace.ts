@@ -64,8 +64,8 @@ function awaitsSummary(trace: CompactionTraceView | null | undefined): boolean {
 
 /**
  * A `user` row that belongs to a compaction, or null for any other one.
- * The command is told by its sender AND its shape — a bare slash command
- * from the daemon — so a daemon prompt in prose stays a normal row.
+ * The command is told by its sender AND its shape — a slash command from the
+ * daemon, with or without instructions after it — so a daemon prompt in prose stays a normal row.
  * A synthetic row is the summary by its opening words, or — should the CLI
  * reword them — by coming while `open`, the thread's last trace, still
  * waits for one; `isSynthetic` alone also marks image notes and skill bodies.
@@ -82,7 +82,7 @@ export function readCompactionUser(payload: unknown, open?: CompactionTraceView 
   // `--replay-user-messages`: only the local command's output is the ack.
   if (p.isReplay === true && text.includes('<local-command-stdout>')) return { kind: 'ack' };
   const origin = p.origin && typeof p.origin === 'object' ? p.origin as Record<string, unknown> : null;
-  if (origin?.kind === 'system' && origin.from === 'orchestrator' && /^\/[\w-]+$/.test(text)) return { kind: 'command' };
+  if (origin?.kind === 'system' && origin.from === 'orchestrator' && /^\/[\w-]+(?:\s|$)/.test(text)) return { kind: 'command' };
   return null;
 }
 
