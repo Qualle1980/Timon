@@ -253,7 +253,7 @@ export function proposalAdviserView(p: MemoryProposalRow, now: number = Date.now
   if (!adviserConfigured() || !adviserOwnsProposal(p)) return null;
   const last = latestDecision.get('rule', String(p.id)) as { decision: string; reason: string } | undefined;
   if (last?.decision === 'ask' && !forcedAsk(last)) return 'ask';
-  // It can only be refused, which the adviser never does for it: the person sees it.
+  // It can only be refused. The next evening does that; until then the person sees it.
   if (dbApi.proposalStale(p)) return null;
   return overdue(p.created_at, now) ? null : 'waiting';
 }
@@ -824,8 +824,14 @@ async function reviewRules(ctx: RunCtx): Promise<void> {
     if (ctx.hooks.stopped()) { ctx.stoppedEarly = true; return; }
     const subject = ruleSubject(p);
     const before = latestDecision.get('rule', subject) as { decision: string; reason: string } | undefined;
-    if (askedToday(ctx, 'rule', subject) || dbApi.proposalStale(p)) continue;
-    // An earlier "ask" is looked at again: the card stays unless this look decides it.
+    if (dbApi.proposalStale(p)) {
+      // Nobody can accept it any more: left alone it would be a card for good.
+      refuseProposal(ctx, p, 'the rule it changes was changed or removed since', { reasonDe: 'Die betroffene Regel wurde inzwischen ge\u00e4ndert oder entfernt.' });
+      continue;
+    }
+    // An earlier "ask" is looked at again: the card stays unless this look decides it. That holds for a
+    // second end of day on the same date too; the day's limit on questions bounds it.
+    if (askedToday(ctx, 'rule', subject) && before?.decision !== 'ask') continue;
     if (scanForSecrets(p.text).length > 0) {
       if (p.action === 'new') refuseProposal(ctx, p, 'the wording holds a secret', { reasonDe: 'Der Text enth\u00e4lt ein Geheimnis.' });
       else if (before?.decision !== 'ask' || forcedAsk(before)) handToPerson(ctx, p, 'the wording holds a secret', { reasonDe: 'Der Text enth\u00e4lt ein Geheimnis.' });
