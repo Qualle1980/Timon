@@ -3679,6 +3679,13 @@ export function ChatClient({
     setThinking(true);
     openStreamLatest.current(mid);
   }), []);
+  // The same for a line from beside the agent: it also reaches a conversation that has ended, whose
+  // stream closed with it. The replay brings the line; no turn runs, so nothing is "thinking".
+  useEffect(() => sseOn('chat_note', (ev) => {
+    const mid = activeMissionId.current;
+    if (!mid || !startedTurnOpensStream(String(ev.data), mid, streamIsClosed(activeStream.current))) return;
+    openStreamLatest.current(mid);
+  }), []);
   const sendAsOwner = useCallback(async (missionId: string, text: string): Promise<'sent' | 'queued' | 'failed'> => {
     const mid = activeMissionId.current;
     if (!mid || mid !== missionId) return 'failed';

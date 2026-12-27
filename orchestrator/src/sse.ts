@@ -110,6 +110,11 @@ export function turnDoneStamp(ev: object): number {
 const PERMISSION_STATE_TYPES: ReadonlySet<string> = new Set([
   'permission_request', 'permission_resolved', 'permission_expired', 'permission_timeout_adapted',
 ]);
+/**
+ * A line beside the agent also reaches a conversation whose process has ended. Its window holds no
+ * stream of its own then, so the global stream names the line and the window opens one.
+ */
+const NAMED_ON_GLOBAL: ReadonlySet<string> = new Set([...PERMISSION_STATE_TYPES, 'chat_note']);
 const permissionAliases = new WeakMap<object, object>();
 function permissionAlias(ev: { type: string; missionId: string }): object {
   let alias = permissionAliases.get(ev);
@@ -433,7 +438,7 @@ export function sseHandler(req: Request, res: Response): void {
       }
     }
     writeEvent(ev.kind, ev, true);
-    if (!filter && ev.kind === 'event' && PERMISSION_STATE_TYPES.has(ev.type)) {
+    if (!filter && ev.kind === 'event' && NAMED_ON_GLOBAL.has(ev.type)) {
       writeEvent(ev.type, permissionAlias(ev), true);
     }
     // "The agent finished its turn", for the sound of the same name: only a

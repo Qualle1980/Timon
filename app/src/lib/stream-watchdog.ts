@@ -63,6 +63,7 @@ export function streamIsClosed(stream: { readyState: number } | null): boolean {
  * until another chat was clicked (live test 6, L6-2). A `turn_started` frame of
  * the global stream for that mission (`data`, its JSON) opens it: the daemon
  * replays the mission on connection, so nothing logged before is missed.
+ * A `chat_note` frame does the same for a line written into a conversation that has ended.
  */
 export function startedTurnOpensStream(data: string, boundMission: string | null, streamClosed: boolean): boolean {
   if (!boundMission || !streamClosed) return false;

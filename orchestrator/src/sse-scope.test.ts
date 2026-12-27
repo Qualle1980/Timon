@@ -475,6 +475,25 @@ test('a finished turn sounds for an interactive mission of the viewer, never a t
   }
 });
 
+test('BUG 2026-12-27: a chat note is named on the global stream, ids only, for who may read the mission', () => {
+  const owner = fakeStream({ auth: adaAuth });
+  const perMission = fakeStream({ missionId: adaMission, auth: adaAuth });
+  const foreign = randomUUID();
+  dbApi.createMission(foreign, 'other.agent', 'not hers', undefined, admin.id);
+  const marks = [owner.chunks.length, perMission.chunks.length];
+  try {
+    for (const missionId of [adaMission, foreign]) {
+      bus.publish({ kind: 'event', missionId, type: 'chat_note', timestamp: Date.now() + 1, payload: { message: { role: 'user', content: 'hello' } } });
+    }
+    const text = owner.chunks.slice(marks[0]!).join('');
+    const named = [...text.matchAll(/event: chat_note\ndata: (.*)\n/g)].map((m) => JSON.parse(m[1]!) as unknown);
+    assert.deepEqual(named, [{ kind: 'chat_note', missionId: adaMission }]);
+    assert.doesNotMatch(perMission.chunks.slice(marks[1]!).join(''), /event: chat_note/, 'the open chat already gets the line itself');
+  } finally {
+    owner.close(); perMission.close();
+  }
+});
+
 test('a turn that ended without a message rings nothing', () => {
   const general = randomUUID();
   dbApi.createMission(general, 'ada.agent', 'the General', undefined, ada.id);
