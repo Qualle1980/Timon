@@ -14,9 +14,10 @@ import express from 'express';
 const { dbApi } = await import('./db.js');
 const { setSetting, invalidateSettingsCache } = await import('./settings.js');
 const {
-  BRIEFING_LATEST_KEY, briefingDue, briefingSummary, briefingWatchList, collectBriefing, latestBriefing, localDay, runDailyBriefing,
+  BRIEFING_LATEST_KEY, briefingDue, briefingSummary, briefingWatchList, collectBriefing, latestBriefing, localDay, runDailyBriefing, startDailyBriefing,
 } = await import('./daily-briefing.js');
 const { getBriefingArchiveByDay, listBriefingArchive, markBriefingSeen, unseenBriefingForDay } = await import('./briefings-store.js');
+const { releaseBootWork, resetBootWorkForTests } = await import('./deferred-boot.js');
 const { recentVaultNotes } = await import('./vault-map.js');
 const { registerBriefingRoutes } = await import('./plugins-bundled/general/briefing-routes.js');
 
@@ -104,7 +105,46 @@ test('the briefing is due only when on, not yet made today, and at start or afte
   }
 });
 
-test('vault notes changed since the last briefing are listed, newest first', () => {
+test('BUG 2026-12-27: the first start of the day does not make the briefing before the first view is ready', () => {
+  reset();
+  resetBootWorkForTests();
+  briefingOn(true);
+  const runs: number[] = [];
+  const run = async (now: number) => { runs.push(now); };
+  const stop = startDailyBriefing(run);
+  try {
+    assert.equal(runs.length, 0, 'the start goes first');
+    releaseBootWork();
+    assert.equal(runs.length, 1, 'then the briefing, without waiting for the morning hour');
+    resetBootWorkForTests();
+    startDailyBriefing(run)();
+    releaseBootWork();
+    assert.equal(runs.length, 1, 'a module stopped meanwhile makes none');
+  } finally {
+    stop();
+    briefingOn(false);
+    resetBootWorkForTests();
+  }
+});
+
+test('the sections are read one after the other and let other work in between', async () => {
+  let open = 0;
+  let most = 0;
+  const order: string[] = [];
+  const slow = (name: string) => async () => {
+    open += 1;
+    most = Math.max(most, open);
+    order.push(name);
+    await new Promise((done) => setTimeout(done, 5));
+    open -= 1;
+    return { count: 0, items: [] };
+  };
+  await collectBriefing(at(1) - 1000, at(1), sources({ approvals: slow('approvals'), blocked: slow('blocked'), vault: slow('vault') }));
+  assert.deepEqual(order, ['approvals', 'blocked', 'vault']);
+  assert.equal(most, 1);
+});
+
+test('vault notes changed since the last briefing are listed, newest first', async () => {
   const root = mkdtempSync(join(tmpdir(), 'briefing-vault-'));
   mkdirSync(join(root, 'General'));
   writeFileSync(join(root, 'General', 'old.md'), '# Old note\n');
@@ -117,8 +157,9 @@ test('vault notes changed since the last briefing are listed, newest first', () 
   utimesSync(join(root, 'General', 'new.md'), mid, mid);
   const late = new Date(2026, 11, 3);
   utimesSync(join(root, 'newer.md'), late, late);
-  const notes = recentVaultNotes(root, since);
+  const notes = await recentVaultNotes(root, since);
   assert.deepEqual(notes.map((n) => n.path.replace(/\\/g, '/')), ['newer.md', 'General/new.md']);
+  assert.deepEqual(notes.map((n) => n.title), ['Newer note', 'New note']);
 });
 
 type Who = { kind: 'session' | 'device' | 'api-token' | 'daemon-token' } | null;
