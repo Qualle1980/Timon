@@ -386,6 +386,35 @@ test('a new-project handoff waits while a background helper runs and fires at th
   killAgent(missionId, { source: 'test' });
 });
 
+test('a new-project request still held back is dropped once the context was compacted for another reason', async () => {
+  // Measured 2026-12-27: held back by helpers for 45 minutes, the request outlived the threshold
+  // compaction and cleared a five minute old context, stopping three helpers.
+  mode('write');
+  const missionId = await general();
+  assert.equal(await sendToAgent(missionId, 'small'), 'delivered');
+  await until(() => resultCount(missionId) === 2, 'the first turn');
+  const assistants = events(missionId, 'assistant').length;
+  assert.equal(await sendToAgent(missionId, 'medium-bg'), 'delivered');
+  await until(() => events(missionId, 'assistant').length > assistants, 'the answer with its usage');
+  dbApi.linkProjectConversation('earlier-project', missionId);
+  assert.equal(requestGeneralFreshOnProject('outlived-project'), true);
+  await until(() => resultCount(missionId) === 3, 'the turn that leaves a helper running');
+  assert.equal(await sendToAgent(missionId, 'big'), 'delivered');
+  await until(() => events(missionId, 'context_compacted').length === 1, 'the threshold compaction');
+  assert.equal(payloadOf(events(missionId, 'context_compacted')[0]!).reason, 'handoff_threshold');
+  await settle(600);
+  // The new context grows past the minimum while the helper still runs, then the helper ends.
+  for (const line of ['small', 'bg-done']) {
+    const before = resultCount(missionId);
+    assert.equal(await sendToAgent(missionId, line), 'delivered');
+    await until(() => resultCount(missionId) > before, `the turn "${line}" after the compaction`);
+    await settle(300);
+  }
+  assert.equal(events(missionId, 'context_handoff_requested').length, 1, 'the context is fresh already: no second handoff');
+  killAgent(missionId, { source: 'test' });
+  await until(() => !isRunning(missionId), 'the conversation is gone');
+});
+
 test('a conversation that belongs to no other project keeps its context when it creates one', async () => {
   // Measured: four runs were cleared 7 to 53 minutes in, right when the General created the project
   // the conversation had been about all along.

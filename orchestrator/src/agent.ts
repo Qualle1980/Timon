@@ -4439,6 +4439,7 @@ async function startFreshGeneralSession(live: RunningAgent, handoffPath: string 
     await stopProcessAndWait(live);
     if (stoppedByPerson(missionId)) return 'refused';
     if (dbApi.getMission(missionId)?.status !== 'running') dbApi.reopenMission(missionId);
+    takePendingFreshOnProject(missionId);
     const reason: FreshSessionReason = opts.reason ?? 'auto_compact';
     const payload = {
       reason,
@@ -4954,6 +4955,9 @@ function generalCompactCommand(agent: RunningAgent): string | null {
 /** The thread of a General conversation says its context was compacted, and the screen hears it. */
 function recordContextCompacted(missionId: string, payload: ContextCompactedPayload): void {
   recordHandoffEvent(missionId, 'context_compacted', { ...payload });
+  // A new-project request still waiting for helpers has what it asked for: kept, it would clear the
+  // young context a second time and stop the helpers started since.
+  takePendingFreshOnProject(missionId);
 }
 
 /** After a compaction the context is measured again from its new size: no handoff on the old figure. */
