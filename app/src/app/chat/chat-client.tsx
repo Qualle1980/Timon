@@ -56,6 +56,7 @@ import {
 } from 'lucide-react';
 import { takeSharedIn } from '@/lib/shared-in';
 import { ClaudeIcon } from '@/components/brand-icons';
+import { useAssistantWriting } from '@/hooks/use-assistant-writing';
 import { ASSISTANT_NAME, ASSISTANT_NOTE_MAX_CHARS, ASSISTANT_ORIGIN_KIND, offersAssistant } from '@/lib/assistant-chat';
 import type { LucideIcon } from 'lucide-react';
 import { invalidateGit } from '@/lib/git-store';
@@ -3686,6 +3687,7 @@ export function ChatClient({
     if (!mid || !startedTurnOpensStream(String(ev.data), mid, streamIsClosed(activeStream.current))) return;
     openStreamLatest.current(mid);
   }), []);
+  const assistantWriting = useAssistantWriting(currentMissionId, offersAssistant(agent));
   const sendAsOwner = useCallback(async (missionId: string, text: string): Promise<'sent' | 'queued' | 'failed'> => {
     const mid = activeMissionId.current;
     if (!mid || mid !== missionId) return 'failed';
@@ -7092,6 +7094,7 @@ export function ChatClient({
                   wide={larg}
                 />
               )}
+              {assistantWriting && <AssistantWriting compact={dense || etroit} />}
             </div>
             </ChatDocumentHostProvider>
             </BlockResizeContext.Provider>
@@ -9012,6 +9015,34 @@ const Thinking = memo(function Thinking({
 
 /* ────────────────────────────────────────────────────────────────────────── */
 
+
+/** The assistant beside Timon has seen the message and answers: same face and place as its lines. */
+function AssistantWriting({ compact }: { compact: boolean }) {
+  const { flatBubbles } = useChatAppearance();
+  return (
+    <div
+      role="status"
+      data-assistant-writing=""
+      className={cn('grid grid-cols-1 items-center gap-3', !compact && 'sm:grid-cols-[34px_minmax(0,1fr)_34px]')}
+    >
+      {!compact && (
+        <div className="hidden size-[34px] place-items-center rounded-[var(--avatar-radius)] bg-[#D97757] text-white sm:grid">
+          <ClaudeIcon className="size-5" />
+        </div>
+      )}
+      <div className={cn(
+        'inline-flex w-full min-w-0 flex-wrap items-center gap-2 rounded-xl rounded-tl-sm px-3.5 py-3 text-[12px] text-muted-foreground',
+        flatBubbles ? FLAT_BUBBLE_BOX : 'border border-border bg-card',
+      )}>
+        <span className={cn('grid size-4 place-items-center rounded bg-[#D97757] text-white', !compact && 'sm:hidden')}>
+          <ClaudeIcon className="size-2.5" />
+        </span>
+        <span>{i18n('chatPage.assistantWriting', { name: ASSISTANT_NAME })}</span>
+        <ThinkingDots />
+      </div>
+    </div>
+  );
+}
 
 /** Opens a panel of the narrow chat. Opaque: it floats over the thread, whose
  *  text would otherwise show through the icon. */

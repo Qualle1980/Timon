@@ -2065,6 +2065,7 @@
     "originAssistant": "Assistant",
     "recipient": "Destinataire",
     "toRecipient": "À {name}",
+    "assistantWriting": "{name} écrit",
     "sendTo": "Envoyer à {name}",
     "assistantNoConversation": "Écrivez d’abord à {agent} : {name} suit une conversation qui existe.",
     "assistantNoReply": "Une réponse va à {agent}. Retirez la citation pour écrire à {name}.",

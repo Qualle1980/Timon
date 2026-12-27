@@ -413,6 +413,8 @@ export function sseHandler(req: Request, res: Response): void {
     // pushing it there would send thousands of fragments per turn and per open
     // tab, for nothing.
     if (!filter && ev.kind === 'event_delta') return;
+    // An ended conversation holds no stream of its own: the global one tells every window.
+    if (filter && ev.kind === 'assistant_writing') return;
     if (filter && ev.missionId !== filter) return;
     const started = ev.kind === 'event' && ev.type === 'mission_start';
     if (!filter && !missionVisible(ev.missionId, started)) return;

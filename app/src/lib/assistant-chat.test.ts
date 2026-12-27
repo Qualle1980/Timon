@@ -77,6 +77,7 @@ async function withChat(role: string | null, run: (posted: Posted[], act: (fn: (
     if (url.startsWith('/api/ui/missions?')) {
       return Response.json({ missions: [{ id: 'm1', agent: 'jarvis', started_at: 1, last_event_at: 4, running: false }] });
     }
+    if (url === '/api/ui/missions/m1/writing') return Response.json({ left_ms: 0 });
     if (url.startsWith('/api/ui/missions/m1')) return Response.json(MISSION);
     return Response.json({ modules: [], ui: { hidden: [] }, agents: [], missions: [], items: [] });
   });
@@ -180,6 +181,28 @@ test('BUG 2026-12-27: a line that arrives in an ended conversation appears witho
     assert.ok(bubbleWith('Here is the answer.'));
     await named('m1');
     assert.equal(chat().length, 1, 'an open stream is left alone');
+  });
+});
+
+test('the thread says the assistant is writing, in an ended conversation too, until it stops', async () => {
+  await withChat('orchestrator', async (_posted, act) => {
+    const row = () => document.querySelector('[data-assistant-writing]');
+    const say = (missionId: string, leftMs: number) => act(() => {
+      for (const s of streams.filter((x) => x.url.startsWith('/api/ui/stream') && x.readyState !== 2)) {
+        s.emit('assistant_writing', { kind: 'assistant_writing', missionId, leftMs });
+      }
+    });
+    assert.equal(row(), null);
+    await say('another', 60_000);
+    assert.equal(row(), null, 'another conversation');
+    await say('m1', 60_000);
+    assert.ok(row()?.textContent?.includes('Claudi is writing'), row()?.textContent ?? 'nothing drawn');
+    await say('m1', 0);
+    assert.equal(row(), null);
+    await say('m1', 1500);
+    assert.ok(row());
+    await act(() => new Promise((done) => setTimeout(done, 1600)));
+    assert.equal(row(), null, 'it lapses without a word from the daemon');
   });
 });
 

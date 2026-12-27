@@ -35,6 +35,8 @@ Agents & missions:
   timon send <mission_id> <input...>      send a follow-up to a running mission, without stopping its turn
              [--as-assistant]             signed as the assistant Claudi, never as you
              [--as-assistant --note]      written into the conversation only, no agent receives it
+             [--as-assistant --writing]   shows "Claudi is writing" until its next note, 5 minutes at most
+             [--as-assistant --not-writing]  takes it back
   timon steer <mission_id> <input...> [--json]
                                          redirect the turn running now: the agent changes course
                                          without waiting for its end

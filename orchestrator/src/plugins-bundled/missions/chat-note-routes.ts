@@ -10,6 +10,7 @@
 import type express from 'express';
 import { z } from 'zod';
 import { apiError } from '../../api-error.js';
+import { assistantWritingLeft, setAssistantWriting } from '../../assistant-writing.js';
 import { bus } from '../../bus.js';
 import { composeChatTurn, persistChatAttachments, type SkippedAttachment } from '../../chat-attachments.js';
 import { dbApi } from '../../db.js';
@@ -34,6 +35,8 @@ const NoteSchema = z.object({
   pasted: z.array(z.unknown()).max(20).optional(),
 }).strict();
 
+const WritingSchema = z.object({ as_assistant: z.literal(true), writing: z.boolean() }).strict();
+
 /**
  * Who may sign a line with the assistant's name: the operator's own CLI or a
  * person. Never a token issued to a mission (the General's included) or a plugin.
@@ -44,6 +47,34 @@ export function mayWriteAsAssistant(auth: RequestAuth | undefined): boolean {
 }
 
 export function registerChatNoteRoutes(app: express.IRouter): void {
+  app.get('/api/missions/:id/writing', (req, res) => {
+    const mission = scopedDb(viewerFromRequest(req)).getMission(req.params.id as string);
+    if (!mission) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    res.json({ left_ms: assistantWritingLeft(mission.id) });
+  });
+
+  app.post('/api/missions/:id/writing', (req, res) => {
+    if (!mayWriteAsAssistant(req.auth)) {
+      forbidden(req, res, { kind: 'scope', reason: 'an agent cannot write as the assistant' });
+      return;
+    }
+    const parsed = WritingSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json(apiError('invalid_request', 'expected { as_assistant: true, writing: boolean }'));
+      return;
+    }
+    const mission = scopedDb(viewerFromRequest(req)).getMission(req.params.id as string);
+    if (!mission) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    setAssistantWriting(mission.id, parsed.data.writing);
+    res.json({ ok: true, left_ms: assistantWritingLeft(mission.id) });
+  });
+
   app.post('/api/missions/:id/notes', (req, res) => {
     const parsed = NoteSchema.safeParse(req.body ?? {});
     const asAssistant = (req.body as { as_assistant?: unknown } | undefined)?.as_assistant === true;
@@ -94,6 +125,7 @@ export function registerChatNoteRoutes(app: express.IRouter): void {
       kind: 'event', missionId: mission.id, type: 'chat_note', timestamp: row.timestamp,
       payload: JSON.parse(row.payload) as unknown, id: row.id,
     });
+    if (asAssistant) setAssistantWriting(mission.id, false);
     res.status(201).json({
       ok: true, event_id: row.id, ...(skipped.length ? { skipped_attachments: skipped } : {}),
     });

@@ -209,3 +209,43 @@ test('only a person writes to the assistant; an agent never writes as the assist
   assert.equal(longSend.status, 400);
   assert.equal(stored(missionId, 'chat_note').length + stored(missionId, 'user').length, 0);
 });
+
+test('the assistant says it is writing; its line, a stop or the time ends it; nobody else may say so', async () => {
+  const { bus } = await import('./bus.js');
+  const { ASSISTANT_WRITING_MS, assistantWritingLeft } = await import('./assistant-writing.js');
+  const missionId = chatMission();
+  const path = `/api/missions/${missionId}/writing`;
+  let heard: number[] = [];
+  const listen = (ev: { kind: string; missionId?: string; leftMs?: number }): void => {
+    if (ev.kind === 'assistant_writing' && ev.missionId === missionId) heard = [...heard, ev.leftMs!];
+  };
+  bus.on('event', listen);
+  try {
+    const on = { as_assistant: true, writing: true };
+    for (const caller of ['agent', 'anonymous'] as const) {
+      assert.equal((await post(path, on, caller)).status, 403, caller);
+    }
+    assert.equal((await post(path, { writing: true }, 'daemon')).status, 400);
+    assert.equal((await post(`/api/missions/${randomUUID()}/writing`, on, 'daemon')).status, 404);
+    assert.equal(assistantWritingLeft(missionId), 0);
+
+    assert.equal((await post(path, on, 'daemon')).status, 200);
+    const read = await fetch(`${base}${path}`, { headers: { 'x-test-auth': 'person' } });
+    assert.ok((await read.json() as { left_ms: number }).left_ms > 0, 'a window opened later learns it too');
+    await post(`/api/missions/${missionId}/notes`, { text: 'mine' }, 'person');
+    assert.ok(assistantWritingLeft(missionId) > 0, 'a line of the person ends nothing');
+    await post(`/api/missions/${missionId}/notes`, { text: 'the answer', as_assistant: true }, 'daemon');
+    assert.equal(assistantWritingLeft(missionId), 0, 'its line ends it');
+
+    await post(path, on, 'daemon');
+    await post(path, { as_assistant: true, writing: false }, 'daemon');
+    assert.deepEqual(heard, [ASSISTANT_WRITING_MS, 0, ASSISTANT_WRITING_MS, 0]);
+
+    await post(path, on, 'daemon');
+    const now = Date.now;
+    try {
+      Date.now = () => now() + ASSISTANT_WRITING_MS + 1;
+      assert.equal(assistantWritingLeft(missionId), 0, 'an assistant that died does not write for ever');
+    } finally { Date.now = now; }
+  } finally { bus.off('event', listen); }
+});

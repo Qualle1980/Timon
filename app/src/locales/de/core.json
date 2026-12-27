@@ -2332,6 +2332,7 @@
     "originAssistant": "Assistent",
     "recipient": "Empfänger",
     "toRecipient": "An {name}",
+    "assistantWriting": "{name} schreibt",
     "sendTo": "An {name} senden",
     "assistantNoConversation": "Schreib zuerst an {agent}: {name} liest in einem bestehenden Gespräch mit.",
     "assistantNoReply": "Eine Antwort geht an {agent}. Entferne das Zitat, um an {name} zu schreiben.",
