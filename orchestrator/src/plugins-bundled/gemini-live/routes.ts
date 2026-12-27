@@ -696,36 +696,76 @@ export function judgeRead(text: string, result: SampleResult, opts: { lenientSho
 
 export type ReadAloudResult = { pcm: Buffer; coverage: number; strategy: ReadStrategy };
 
-/** Tries A, B, A; the first try the judge accepts wins. All three failing is a SampleIncompleteError. */
+/**
+ * Tries A, B, A; the first try the judge accepts wins. All three failing is a SampleIncompleteError.
+ * `raceRetries` is for someone who is listening: after a rejected first try the other two run side by
+ * side, so a bad reading costs one more wait instead of two. The slower one is ended.
+ */
 export async function readAloudWithFallback(
   key: string, voice: string | null, text: string, sample: ReadSampler, style?: string,
-  opts: { signal?: AbortSignal; lenientShort?: boolean; onReject?: (why: string) => void } = {},
+  opts: { signal?: AbortSignal; lenientShort?: boolean; raceRetries?: boolean; onReject?: (why: string) => void } = {},
 ): Promise<ReadAloudResult> {
   let best = 0;
   let lastError: unknown = null;
-  for (const strategy of READ_STRATEGY_ORDER) {
-    // Nobody waits any more: no further session.
-    if (opts.signal?.aborted) throw new LiveSampleError(null);
+  /** One try: the accepted reading, or null with the reason reported. */
+  const attempt = async (strategy: ReadStrategy, signal: AbortSignal | undefined): Promise<ReadAloudResult | null> => {
     let result: SampleResult;
     try {
-      result = opts.signal ? await sample(key, voice, strategy, text, style, opts.signal)
+      result = signal ? await sample(key, voice, strategy, text, style, signal)
         : style ? await sample(key, voice, strategy, text, style) : await sample(key, voice, strategy, text);
     } catch (error) {
+      // An ended session is not a refusal.
+      if (signal?.aborted) return null;
       lastError = error;
-      if (!opts.signal?.aborted) {
-        const code = error instanceof LiveSampleError ? error.closeCode : null;
-        opts.onReject?.(code === null ? 'no-answer' : `close-${code}`);
-      }
-      continue;
+      const code = error instanceof LiveSampleError ? error.closeCode : null;
+      opts.onReject?.(code === null ? 'no-answer' : `close-${code}`);
+      return null;
     }
+    if (signal?.aborted) return null;
     const verdict = judgeRead(text, result, opts);
     best = Math.max(best, verdict.coverage);
     if (verdict.ok) return { pcm: result.pcm, coverage: verdict.coverage, strategy };
     opts.onReject?.(`${Math.round(verdict.coverage * 100)}%`);
+    return null;
+  };
+  const rounds: ReadStrategy[][] = opts.raceRetries
+    ? [READ_STRATEGY_ORDER.slice(0, 1), READ_STRATEGY_ORDER.slice(1)]
+    : READ_STRATEGY_ORDER.map((strategy) => [strategy]);
+  for (const round of rounds) {
+    // Nobody waits any more: no further session.
+    if (opts.signal?.aborted) throw new LiveSampleError(null);
+    const won = round.length === 1 ? await attempt(round[0]!, opts.signal) : await firstAccepted(round, attempt, opts.signal);
+    if (won) return won;
   }
+  if (opts.signal?.aborted) throw new LiveSampleError(null);
   // Every try ended in a refusal or a closed session, none in a wrong reading: that is not "incomplete".
   if (best === 0 && lastError !== null) throw lastError;
   throw new SampleIncompleteError(best);
+}
+
+/** Runs the tries side by side: the first accepted reading, or null when none is. The others are ended. */
+async function firstAccepted(
+  strategies: readonly ReadStrategy[],
+  attempt: (strategy: ReadStrategy, signal: AbortSignal) => Promise<ReadAloudResult | null>,
+  outer: AbortSignal | undefined,
+): Promise<ReadAloudResult | null> {
+  const control = new AbortController();
+  const end = (): void => control.abort();
+  outer?.addEventListener('abort', end, { once: true });
+  try {
+    return await new Promise<ReadAloudResult | null>((resolve, reject) => {
+      let left = strategies.length;
+      for (const strategy of strategies) {
+        attempt(strategy, control.signal).then((won) => {
+          left -= 1;
+          if (won || left === 0) resolve(won);
+        }, reject);
+      }
+    });
+  } finally {
+    outer?.removeEventListener('abort', end);
+    control.abort();
+  }
 }
 
 /** WAV as given, or raw 16-bit mono PCM wrapped in a WAV header so any browser plays it. */

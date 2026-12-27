@@ -116,6 +116,7 @@ export function createReadPieces(deps: { read: ReadSampler; now: () => number; d
         const result = await readAloudWithFallback(request.key, request.voice, request.text, deps.read, undefined, {
           signal: abort.signal,
           lenientShort: true,
+          raceRetries: request.by === 'click',
           onReject: (why) => { rejected.push(why); },
         });
         if (result.pcm.length === 0) { log('no_audio', rejected.length + 1, result.strategy); throw new NoAudioError(); }

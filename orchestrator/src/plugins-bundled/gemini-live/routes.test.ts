@@ -513,6 +513,45 @@ test('read-aloud sequence A, B, A: the first accepted try wins, three wrong read
   assert.equal((await refused.run).strategy, 'B');
 });
 
+test('read-aloud for a listener: after a wrong first reading the other two run side by side, the slower one is ended', async () => {
+  const seen: string[] = [];
+  const rejected: string[] = [];
+  let slowEnded = false;
+  const won = await readAloudWithFallback('k', null, READ_TEXT, (_k, _v, strategy, _t, _s, signal) => {
+    seen.push(strategy);
+    if (seen.length === 1) return Promise.resolve(greetOnly);
+    if (strategy === 'A') return new Promise((resolve) => { setImmediate(() => resolve(readsOk)); });
+    return new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => { slowEnded = true; reject(new LiveSampleError(null)); });
+    });
+  }, undefined, { raceRetries: true, onReject: (why) => { rejected.push(why); } });
+  assert.equal(won.strategy, 'A');
+  assert.deepEqual(seen, ['A', 'B', 'A']);
+  assert.equal(slowEnded, true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(rejected.length, 1);
+
+  // A good first reading costs one session only; three wrong ones still end as incomplete.
+  let sessions = 0;
+  await readAloudWithFallback('k', null, READ_TEXT, async () => { sessions += 1; return readsOk; }, undefined, { raceRetries: true });
+  assert.equal(sessions, 1);
+  await assert.rejects(readAloudWithFallback('k', null, READ_TEXT, async () => greetOnly, undefined, { raceRetries: true }), /covers only/);
+
+  // Leaving during the race ends both sessions.
+  const control = new AbortController();
+  let open = 0;
+  let calls = 0;
+  const left = readAloudWithFallback('k', null, READ_TEXT, (_k, _v, _strategy, _t, _s, signal) => {
+    calls += 1;
+    if (calls === 1) return Promise.resolve(greetOnly);
+    open += 1;
+    if (open === 2) setImmediate(() => control.abort());
+    return new Promise((_, reject) => { signal!.addEventListener('abort', () => { open -= 1; reject(new LiveSampleError(null)); }); });
+  }, undefined, { raceRetries: true, signal: control.signal });
+  await assert.rejects(left, (e: unknown) => e instanceof LiveSampleError);
+  assert.equal(open, 0);
+});
+
 test('POST /api/gemini-live/read-aloud: gated, validated, WAV with coverage and strategy headers, cached, never logs the text', async () => {
   assert.equal((await postRead({ text: READ_TEXT }, null)).status, 401);
   assert.equal((await postRead({ text: '' })).status, 400);
@@ -527,10 +566,11 @@ test('POST /api/gemini-live/read-aloud: gated, validated, WAV with coverage and 
   assert.equal(res.headers.get('x-timon-read-strategy'), 'B');
   assert.equal(res.headers.get('x-timon-read-coverage'), '100');
   assert.deepEqual(Buffer.from(await res.arrayBuffer()).subarray(44), readsOk.pcm);
-  assert.deepEqual(reads.slice(before).map((r) => r.strategy), ['A', 'B']);
+  // A click waits: after the wrong first reading the other two run side by side.
+  assert.deepEqual(reads.slice(before).map((r) => r.strategy), ['A', 'B', 'A']);
   // Same text again: from memory.
   assert.equal((await postRead({ text: READ_TEXT })).status, 200);
-  assert.equal(reads.length, before + 2);
+  assert.equal(reads.length, before + 3);
 
   // Voice follows the setting; empty keeps Google's default.
   setSetting(GEMINI_LIVE_VOICE_SETTING, 'Kore');
@@ -609,7 +649,7 @@ test('read-aloud writes one line per piece with tries and coverage, never the te
   assert.equal((await postRead({ text })).status, 200);
   const lines = logged.slice(before).filter((l) => l.includes('read-aloud piece'));
   assert.equal(lines.length, 2);
-  assert.match(lines[0]!, new RegExp(`chars=${text.length} by=click result=ok tries=2 strategy=B ms=\\d+ rejected=\\d+%$`));
+  assert.match(lines[0]!, new RegExp(`chars=${text.length} by=click result=ok tries=3 strategy=B ms=\\d+ rejected=\\d+%,0%$`));
   assert.match(lines[1]!, /result=cached tries=0 /);
   assert.ok(!lines.some((l) => l.includes('Boss') || l.includes('Aufgaben') || l.includes(KEY)));
 });

@@ -12,7 +12,7 @@ import type { Briefing } from '../../daily-briefing.js';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-briefing-preload-'));
 
 const { createReadPieces, READ_CACHE_MAX_FILES } = await import('./read-pieces.js');
-const { createBriefingPreload } = await import('./briefing-preload.js');
+const { createBriefingPreload, MAX_ROUNDS } = await import('./briefing-preload.js');
 const { localDay } = await import('../../daily-briefing.js');
 type Sampler = import('./routes.js').ReadSampler;
 
@@ -95,6 +95,33 @@ test('a failure ends that text with its one line and is not tried again', async 
   const lines = logged.slice(before);
   assert.equal(lines.filter((l) => !l.includes('result=ok')).length, 1);
   assert.ok(!lines.some((l) => l.includes('Zwei')));
+});
+
+test('BUG 2026-12-27: a piece read wrongly does not cost the other pieces; it is tried again, but not for ever', async () => {
+  let heals = false;
+  const asked: string[] = [];
+  const read: Sampler = async (_key, _voice, _strategy, text) => {
+    asked.push(text);
+    return { pcm: Buffer.from([1, 0]), transcript: text === 'Eins ist fertig.' && !heals ? 'Hallo' : text };
+  };
+  const texts = ['Eins ist fertig.', 'Zwei.', 'Drei.'];
+  const healing = preload(read, () => texts);
+  await healing.tick();
+  assert.deepEqual(asked, ['Eins ist fertig.', 'Eins ist fertig.', 'Eins ist fertig.', 'Zwei.', 'Drei.']);
+  heals = true;
+  await healing.tick();
+  await healing.tick();
+  assert.equal(asked.length, 6);
+  // The click finds all of it ready.
+  for (const text of texts) await healing.pieces.get({ ...click, text });
+  assert.equal(asked.length, 6);
+
+  heals = false;
+  asked.length = 0;
+  const hopeless = preload(read, () => texts);
+  for (let i = 0; i < MAX_ROUNDS + 3; i += 1) await hopeless.tick();
+  assert.equal(asked.filter((t) => t === 'Eins ist fertig.').length, 3 * MAX_ROUNDS);
+  assert.equal(asked.length, 3 * MAX_ROUNDS + 2);
 });
 
 test('audio survives a restart on the same day; other days are removed and names carry no text', async () => {
