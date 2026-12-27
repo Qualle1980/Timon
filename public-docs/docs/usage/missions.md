@@ -189,6 +189,7 @@ A coding assistant that runs outside Timon can follow a conversation and write i
 
 - `timon send <mission_id> --as-assistant <text>` gives the message to the agent, which is told it is not from you.
 - `timon send <mission_id> --as-assistant --note <text>` writes it into the conversation only.
+- `timon send <mission_id> --as-assistant --writing` shows **Claudi is writing** in the conversation, until its next note or for five minutes at most. `--not-writing` takes it back.
 
 In the conversation with the General, the switch above the message field sends to the General (the default) or to Claudi. A message to Claudi is marked **to Claudi**, stays in the conversation and reaches no agent: it can be sent while the General is answering, without interrupting it. Pictures and files go along as usual. Claudi reads it only when it is running and following the conversation. Conversation search does not cover these lines yet.
 
