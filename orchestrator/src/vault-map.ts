@@ -11,8 +11,9 @@
  */
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
-import { VAULT_INDEX_NOTE_CAP, walkVaultNotes } from './vault-index.js';
+import { VAULT_INDEX_NOTE_CAP, walkVaultNotes, walkVaultNotesAsync } from './vault-index.js';
 import { parseNoteMeta } from './vault-note-meta.js';
 import { VAULT_SKIP_DIRS, pathInsideOrSame } from './vault-root.js';
 import { extractWikilinks } from './vault-graph.js';
@@ -117,12 +118,27 @@ export function vaultMap(root: string, opts: VaultMapOptions = {}): VaultMapResu
   return folderView(picture.notes, resolved, opts.limit, opts.offset);
 }
 
-/** Notes changed on disk since `sinceMs`, newest first (the daily briefing). */
-export function recentVaultNotes(root: string, sinceMs: number): { path: string; title: string; mtimeMs: number }[] {
-  return notesFor(root).notes
-    .filter((n) => n.mtimeMs >= sinceMs)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel))
-    .map((n) => ({ path: n.rel, title: n.title, mtimeMs: n.mtimeMs }));
+/**
+ * Notes changed on disk since `sinceMs`, newest first (the daily briefing). It runs at the first start of
+ * a day, on a cold disk: the walk lets other work in between, and only the changed notes are opened.
+ */
+export async function recentVaultNotes(root: string, sinceMs: number): Promise<{ path: string; title: string; mtimeMs: number }[]> {
+  const walk = await walkVaultNotesAsync(cacheKey(root), {
+    skipDirs: VAULT_SKIP_DIRS,
+    maxNotes: VAULT_INDEX_NOTE_CAP,
+    maxNoteBytes: MAX_NOTE_BYTES,
+  });
+  if (walk.rootMissing) throw new VaultError('path_invalid', 'the vault folder is not a directory');
+  const recent = walk.files
+    .filter((f) => f.mtimeMs >= sinceMs)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel));
+  const notes: { path: string; title: string; mtimeMs: number }[] = [];
+  for (const file of recent) {
+    let text: string;
+    try { text = await readFile(file.abs, 'utf8'); } catch { continue; }
+    notes.push({ path: file.rel, title: parseNoteMeta(file.rel, text).title, mtimeMs: file.mtimeMs });
+  }
+  return notes;
 }
 
 function notesFor(root: string): { notes: MappedNote[]; incomplete: boolean } {

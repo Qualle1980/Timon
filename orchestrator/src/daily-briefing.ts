@@ -32,6 +32,7 @@ import { latestWorkdayRun } from './workday-end-store.js';
 import { securedSince } from './workday-finish-log.js';
 import type { WorkdayStep, WorkdayStepId } from './workday-end-types.js';
 import { settingBool, settingStr } from './settings.js';
+import { whenBootWorkAllowed } from './deferred-boot.js';
 import { configuredVaultRoot, listVaultProposals } from './vault.js';
 import { recentVaultNotes } from './vault-map.js';
 
@@ -291,7 +292,7 @@ export const defaultBriefingSources: BriefingSources = {
   async vault(since) {
     const root = configuredVaultRoot();
     if (!root) throw new Error('no vault configured');
-    return cappedStructured(recentVaultNotes(root, since).map((n) => ({
+    return cappedStructured((await recentVaultNotes(root, since)).map((n) => ({
       text: `${n.title} (${n.path})`,
       structured: { type: 'vault_note' as const, title: n.title, path: n.path },
     })));
@@ -411,6 +412,23 @@ export function briefingWatchList(): string[] {
   return [...new Set(repos)].slice(0, BRIEFING_WATCH_MAX);
 }
 
+/** A section that takes longer is named in the log: it can hold the daemon while it reads. */
+export const SLOW_SECTION_MS = 1_000;
+
+/** One after the other, with a pause for other work in between: together they held the daemon for a minute. */
+async function readSections(since: number, now: number, sources: BriefingSources): Promise<BriefingSection[]> {
+  const out: BriefingSection[] = [];
+  for (const key of ORDER) {
+    const started = performance.now();
+    const section = await readSection(key, since, now, sources);
+    const ms = Math.round(performance.now() - started);
+    if (ms >= SLOW_SECTION_MS) console.log(`[briefing] slow section: ${key} ms=${ms}`);
+    if (section) out.push(section);
+    await new Promise<void>((done) => { setImmediate(done); });
+  }
+  return out;
+}
+
 async function readSection(key: BriefingSectionKey, since: number, now: number, sources: BriefingSources): Promise<BriefingSection | null> {
   try {
     const reading = await sources[key]?.(since, now);
@@ -421,8 +439,7 @@ async function readSection(key: BriefingSectionKey, since: number, now: number, 
 }
 
 export async function collectBriefing(since: number, now: number, sources: BriefingSources = defaultBriefingSources): Promise<Briefing> {
-  const read = await Promise.all(ORDER.map((key) => readSection(key, since, now, sources)));
-  const sections = read.filter((s): s is BriefingSection => s !== null);
+  const sections = await readSections(since, now, sources);
   try {
     const evening = collectWorkdayBriefing(since);
     if (evening.workday) sections.push({ key: 'workday', ok: true, ...evening.workday });
@@ -574,14 +591,15 @@ export function briefingDue(now: number, atBoot: boolean): boolean {
   return atBoot || new Date(now).getHours() >= BRIEFING_MORNING_HOUR;
 }
 
-export function startDailyBriefing(): () => void {
+/** The start's own look waits until the first view is ready: the port opens first, then the briefing is made. */
+export function startDailyBriefing(run: (now: number) => Promise<unknown> = runDailyBriefing): () => void {
   const check = (atBoot: boolean) => {
     const now = Date.now();
     if (!briefingDue(now, atBoot)) return;
-    runDailyBriefing(now).catch((err) => console.error(`[briefing] not made: ${(err as Error).message}`));
+    run(now).catch((err) => console.error(`[briefing] not made: ${(err as Error).message}`));
   };
-  check(true);
+  const stopWait = whenBootWorkAllowed(() => check(true));
   const timer = setInterval(() => check(false), CHECK_INTERVAL_MS);
   timer.unref?.();
-  return () => clearInterval(timer);
+  return () => { stopWait(); clearInterval(timer); };
 }
