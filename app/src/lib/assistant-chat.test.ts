@@ -6,6 +6,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+/** Every live stream the page opened, in order. */
+const streams: FakeStream[] = [];
+class FakeStream {
+  static readonly CLOSED = 2;
+  readyState = 1;
+  private readonly handlers = new Map<string, Set<(ev: { data: string }) => void>>();
+  constructor(readonly url: string) { streams.push(this); }
+  close() { this.readyState = 2; }
+  addEventListener(type: string, fn: (ev: { data: string }) => void) {
+    if (!this.handlers.has(type)) this.handlers.set(type, new Set());
+    this.handlers.get(type)!.add(fn);
+  }
+  removeEventListener(type: string, fn: (ev: { data: string }) => void) { this.handlers.get(type)?.delete(fn); }
+  emit(type: string, body: unknown) {
+    for (const fn of [...(this.handlers.get(type) ?? [])]) fn({ data: JSON.stringify(body) });
+  }
+}
+
 type Posted = { url: string; body: Record<string, unknown> };
 
 async function withChat(role: string | null, run: (posted: Posted[], act: (fn: () => unknown) => Promise<void>) => Promise<void>) {
@@ -32,7 +50,8 @@ async function withChat(role: string | null, run: (posted: Posted[], act: (fn: (
   install('matchMedia', matchMedia);
   Object.defineProperty(dom.window, 'matchMedia', { value: matchMedia, configurable: true });
   install('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  install('EventSource', class { close() {} addEventListener() {} removeEventListener() {} });
+  streams.length = 0;
+  install('EventSource', FakeStream);
   install('IS_REACT_ACT_ENVIRONMENT', true);
 
   const posted: Posted[] = [];
@@ -138,6 +157,29 @@ test('written to the assistant, a line goes to the notes route only, and the cho
     assert.deepEqual(sends, [{ url: '/api/ui/missions/m1/notes', body: { text: 'Are you there?' } }]);
     assert.equal(field().value, '');
     assert.equal(tab('To Claudi')?.getAttribute('aria-selected'), 'true');
+  });
+});
+
+test('BUG 2026-12-27: a line that arrives in an ended conversation appears without sending or reopening', async () => {
+  await withChat('orchestrator', async (_posted, act) => {
+    const global = () => streams.filter((s) => s.url.startsWith('/api/ui/stream') && s.readyState !== 2);
+    const chat = () => streams.filter((s) => s.url.includes('/missions/m1/stream') && s.readyState !== 2);
+    assert.equal(chat().length, 0, 'an ended conversation holds no stream of its own');
+    const named = (missionId: string) => act(() => { for (const s of global()) s.emit('chat_note', { kind: 'chat_note', missionId }); });
+    await named('another');
+    assert.equal(chat().length, 0, 'a line elsewhere is not for this window');
+    await named('m1');
+    assert.equal(chat().length, 1);
+    await act(async () => {
+      chat()[0]!.emit('event', {
+        kind: 'event', missionId: 'm1', type: 'chat_note', timestamp: 5, id: 5,
+        payload: { type: 'chat_note', message: { role: 'user', content: 'Here is the answer.' }, origin: { kind: 'assistant', from: 'Claudi' } },
+      });
+      await new Promise((done) => setTimeout(done, 50));
+    });
+    assert.ok(bubbleWith('Here is the answer.'));
+    await named('m1');
+    assert.equal(chat().length, 1, 'an open stream is left alone');
   });
 });
 
