@@ -17,6 +17,7 @@ import { updateBriefingArchive, upsertBriefingArchive } from './briefings-store.
 import { collectWorkdayBriefing, type WorkdayStructuredItem } from './briefing-workday.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { db, dbApi } from './db.js';
+import { filmsBriefing } from './films-briefing.js';
 import { gitLog } from './git.js';
 import { unreadableRepos, upstreamReleases, validRepo, type UpstreamSearchError } from './general-upstream.js';
 import { healthBriefing, healthSummary } from './health-briefing.js';
@@ -50,7 +51,7 @@ const MAX_ITEMS = 8;
 
 type CoreSectionKey = 'approvals' | 'blocked' | 'missions' | 'projects' | 'vault' | 'upstream';
 /** Added later: a briefing stored before them has none, and a test's own sources need not name them. */
-type LaterSectionKey = 'only_you' | 'night_done' | 'night_waiting' | 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'workday' | 'to_delete';
+type LaterSectionKey = 'only_you' | 'night_done' | 'night_waiting' | 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'films' | 'workday' | 'to_delete';
 export type BriefingSectionKey = CoreSectionKey | LaterSectionKey;
 
 /** At most this many watched repositories are read per briefing. */
@@ -365,6 +366,11 @@ export const defaultBriefingSources: BriefingSources = {
     ];
     return { ownerUserId: part.ownerUserId, ...cappedStructured(lines) };
   },
+  async films(_since, now) {
+    const lines = filmsBriefing(now);
+    const ownerUserId = seatOwner();
+    return lines ? { ...(ownerUserId ? { ownerUserId } : {}), ...capped(lines) } : null;
+  },
   async jobs(_since, now) {
     // What the search stored: the briefing itself reads no job board and calls no model.
     const part = jobsBriefing(now);
@@ -401,7 +407,7 @@ export function lastRunStep(id: WorkdayStepId, since: number): WorkdayStep | nul
 }
 
 const ORDER: BriefingSectionKey[] = [
-  'health', 'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'vault',
+  'health', 'continue', 'approvals', 'blocked', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'films', 'vault',
   // `workday` and `to_delete` are filled after the other sources from the last end-of-day run.
 ];
 
@@ -477,7 +483,7 @@ const SUMMARY_LABEL: Record<BriefingSectionKey, string> = {
   approvals: 'waiting for you', blocked: 'blocked tasks', missions: 'missions ended',
   projects: 'active projects', upstream: 'new releases', vault: 'new vault notes',
   only_you: 'only you', night_done: 'finished overnight', night_waiting: 'waiting',
-  health: 'state of Timon', continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit', mail: 'mail',
+  health: 'state of Timon', continue: 'projects to continue', unsaved: 'projects with unsaved work', news: 'proposals from release notes', jobs: 'new jobs that fit', mail: 'mail', films: 'films',
   workday: 'end of day', to_delete: 'should be deleted',
 };
 

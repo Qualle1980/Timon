@@ -62,7 +62,7 @@ export const TOP_SECTION_KEYS: readonly string[] = ['only_you', 'night_done', 'n
 
 export type BriefingSectionKey =
   | 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault'
-  | 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'workday' | 'to_delete';
+  | 'health' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'films' | 'workday' | 'to_delete';
 
 export type BriefingSection = {
   key: BriefingSectionKey | string;
@@ -101,7 +101,7 @@ export type ArchiveListItem = {
 /** Sections shown on the morning card (live inbox stays out). */
 export const MORNING_SECTION_KEYS: readonly string[] = [
   ...['only_you', 'night_done', 'night_waiting'],
-  'health', 'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'vault', 'workday', 'to_delete',
+  'health', 'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'films', 'vault', 'workday', 'to_delete',
 ];
 
 /** The figure beside a section's title. The state of Timon has none: its first line says it, and "0" would read as nothing checked. */

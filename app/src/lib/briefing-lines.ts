@@ -234,6 +234,7 @@ export function sectionLabel(key: string): string {
     case 'news': return t('cockpit.briefing.section.news');
     case 'jobs': return t('cockpit.briefing.section.jobs');
     case 'mail': return t('cockpit.briefing.section.mail');
+    case 'films': return t('cockpit.briefing.section.films');
     case 'workday': return t('cockpit.briefing.section.workday');
     case 'to_delete': return t('cockpit.briefing.section.toDelete');
     default: return key;
