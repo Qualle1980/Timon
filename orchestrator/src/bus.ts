@@ -262,6 +262,9 @@ export type BusEvent =
   // person opened): the owner's browsers follow it, global stream only. A conversation with no
   // account reads the same move from the old mission's own `context_conversation_moved` event.
   | { kind: 'general_conversation_moved'; ownerUserId: string | null; agent: string; from: string; to: string }
+  // The assistant beside Timon started (`leftMs` until it lapses) or stopped (0) writing in a
+  // conversation (`assistant-writing.ts`): global stream only, for who may read the mission.
+  | { kind: 'assistant_writing'; missionId: string; leftMs: number }
   | { kind: 'workflow_run'; runId: string; nodeId?: string; status: string }
   | { kind: 'workflow_proposal'; workflowId: string; missionId: string }
   // Generic signal the UI listens to in order to refresh the notification list.

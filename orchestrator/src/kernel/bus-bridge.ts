@@ -31,6 +31,7 @@ declare module '@deepseek-ai/cordis' {
     'timon/board_focus'(ev: Extract<BusEvent, { kind: 'board_focus' }>): void;
     'timon/project_notices'(ev: Extract<BusEvent, { kind: 'project_notices' }>): void;
     'timon/general_conversation_moved'(ev: Extract<BusEvent, { kind: 'general_conversation_moved' }>): void;
+    'timon/assistant_writing'(ev: Extract<BusEvent, { kind: 'assistant_writing' }>): void;
     'timon/event'(ev: Extract<BusEvent, { kind: 'event' }>): void;
     'timon/event_delta'(ev: Extract<BusEvent, { kind: 'event_delta' }>): void;
     'timon/mission_complete'(ev: Extract<BusEvent, { kind: 'mission_complete' }>): void;

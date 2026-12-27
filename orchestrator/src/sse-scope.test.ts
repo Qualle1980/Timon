@@ -494,6 +494,23 @@ test('BUG 2026-12-27: a chat note is named on the global stream, ids only, for w
   }
 });
 
+test('the assistant writing is told on the global stream, for who may read the mission', () => {
+  const owner = fakeStream({ auth: adaAuth });
+  const perMission = fakeStream({ missionId: adaMission, auth: adaAuth });
+  const foreign = randomUUID();
+  dbApi.createMission(foreign, 'other.agent', 'not hers', undefined, admin.id);
+  const marks = [owner.chunks.length, perMission.chunks.length];
+  try {
+    for (const missionId of [adaMission, foreign]) bus.publish({ kind: 'assistant_writing', missionId, leftMs: 1000 });
+    const told = [...owner.chunks.slice(marks[0]!).join('').matchAll(/event: assistant_writing\ndata: (.*)\n/g)]
+      .map((m) => (JSON.parse(m[1]!) as { missionId: string }).missionId);
+    assert.deepEqual(told, [adaMission]);
+    assert.doesNotMatch(perMission.chunks.slice(marks[1]!).join(''), /assistant_writing/);
+  } finally {
+    owner.close(); perMission.close();
+  }
+});
+
 test('a turn that ended without a message rings nothing', () => {
   const general = randomUUID();
   dbApi.createMission(general, 'ada.agent', 'the General', undefined, ada.id);
