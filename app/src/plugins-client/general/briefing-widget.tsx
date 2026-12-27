@@ -21,7 +21,7 @@ import { missionStatusLabel } from '@/lib/mission-status-label';
 import { sseOn } from '@/lib/sse-stream';
 import { useCallback, useEffect, useState } from 'react';
 
-type SectionKey = 'health' | 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail';
+type SectionKey = 'health' | 'approvals' | 'blocked' | 'missions' | 'projects' | 'upstream' | 'vault' | 'continue' | 'unsaved' | 'news' | 'jobs' | 'mail' | 'films';
 
 type StructuredItem =
   | Extract<BriefingStructuredItem, { type: 'health_summary' | 'health_check' | 'mail_account' | 'mail_important' | 'mail_unrated' }>
@@ -57,7 +57,7 @@ export type Reply = { enabled: boolean; briefing: Briefing | null };
  * briefing said 3 while nothing waited any more): what waits is read there,
  * live, and the briefing keeps what happened.
  */
-const SECTION_KEYS: readonly SectionKey[] = ['health', 'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'vault'];
+const SECTION_KEYS: readonly SectionKey[] = ['health', 'continue', 'missions', 'projects', 'unsaved', 'upstream', 'news', 'jobs', 'mail', 'films', 'vault'];
 
 function sectionLabel(key: SectionKey): string {
   switch (key) {
@@ -73,6 +73,7 @@ function sectionLabel(key: SectionKey): string {
     case 'news': return t('cockpit.briefing.section.news');
     case 'jobs': return t('cockpit.briefing.section.jobs');
     case 'mail': return t('cockpit.briefing.section.mail');
+    case 'films': return t('cockpit.briefing.section.films');
   }
 }
 
