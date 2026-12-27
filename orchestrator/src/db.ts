@@ -71,6 +71,7 @@ import { requireMasterKey } from './secrets/key.js';
 import { TODO_URGENCIES, type TodoUrgency, type TodoProgress } from './project-todo-tags.js';
 import { CHAT_VIEW_SQL, keepLatestState } from './mission-events-view.js';
 import { resultModelOf, resultModelSql, steeredResultSql } from './result-model.js';
+import { withoutToolPictures } from './event-pictures.js';
 import {
   invalidateRedactionCache,
   redactDeep,
@@ -8119,6 +8120,8 @@ export const dbApi = {
   },
   insertEvent(missionId: string, type: string, payload: unknown): EventRow {
     const ts = Date.now();
+    // Before the masking, which would otherwise search megabytes of encoded picture.
+    if (type === 'user') payload = withoutToolPictures(payload);
     // §7: masked BEFORE storage, and before the search index — the payload has
     // two consumers here, and indexing the plaintext would leave the value
     // readable in `mission_search` while the `events` row looks clean.
