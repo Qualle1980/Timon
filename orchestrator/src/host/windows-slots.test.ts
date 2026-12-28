@@ -126,6 +126,30 @@ test('release before the job is confirmed empty is refused; after 30 s still run
   assert.equal(granted(h.slots.acquire('m-3')), 'w1');
 });
 
+test('a start that keeps asking gets the slot once its last job ended, with no admission tick (wrong: only the dispatcher asks the broker, the end of the workday holds it, and the night shift waits its 30 min for a free slot)', () => {
+  const h = harness({ slots: ['w1'] });
+  const pool: WorkerSlotId[] = ['wg'];
+  assert.equal(granted(h.slots.acquire('general-1', undefined, pool)), 'wg');
+  h.jobs.set('general-1', 'running');
+  assert.equal(h.slots.release('wg', 'general-1').ok, false);
+  h.jobs.set('general-1', 'empty');
+  // Tried every 2 s, as a waiting General conversation does; the broker is asked every 5 s at most.
+  const before = h.asked.length;
+  h.tick(2_000);
+  assert.equal(h.slots.acquire('general-2', undefined, pool).ok, false);
+  assert.equal(h.asked.length, before);
+  h.tick(4_000);
+  assert.equal(granted(h.slots.acquire('general-2', undefined, pool)), 'wg');
+  assert.equal(h.asked.length, before + 1);
+
+  // A job that never ends fails the slot for the waiting start too, instead of leaving it draining.
+  h.jobs.set('general-2', 'running');
+  h.slots.release('wg', 'general-2');
+  h.tick(SLOT_DRAIN_LIMIT_MS);
+  assert.equal(h.slots.acquire('general-3', undefined, pool).ok, false);
+  assert.equal(h.slots.snapshot().slots.find((s) => s.id === 'wg')?.phase, 'failed');
+});
+
 test('the sum of job commitments over totalJobMemoryMb holds the next start back as low_commit (wrong: each job is checked alone, two 4 GB jobs on a 6 GB budget)', () => {
   const h = harness({ jobMemoryMb: 4096, totalJobMemoryMb: 6144 });
   assert.equal(granted(h.slots.acquire('m-1')), 'w1');
