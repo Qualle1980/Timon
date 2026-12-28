@@ -25,7 +25,7 @@ import type { WorkerSlotId } from './windows-fence-manifest.js';
 
 /** A job not confirmed empty this long after its mission ended fails its slot. */
 export const SLOT_DRAIN_LIMIT_MS = 30_000;
-/** The admission source asks the brokers about draining slots at most this often (each ask runs the hull). */
+/** The admission source, and a start asking for a slot, ask the brokers about draining slots at most this often (each ask runs the hull). */
 export const SLOT_SETTLE_INTERVAL_MS = 5_000;
 
 const DEFAULT_SLOTS: readonly WorkerSlotId[] = Object.freeze(['w1', 'w2']);
@@ -252,6 +252,21 @@ export function createWindowsSlots(deps: WindowsSlotsDeps): WindowsSlots {
     }
   };
 
+  /**
+   * A start asking for a slot has its draining ones asked about too. The admission source does that on the
+   * dispatcher's tick, but the end of the workday holds the dispatcher: on 27.12.2026 the night shift waited
+   * its whole 30 min for the General's slot, because nobody asked whether the job before it had ended.
+   */
+  const askedAt = new Map<WorkerSlotId, number>();
+  const askDraining = (ids: readonly WorkerSlotId[]): void => {
+    for (const id of ids) {
+      const e = entries.get(id);
+      if (e?.phase !== 'draining' || now() - Math.max(e.since, askedAt.get(id) ?? 0) < SLOT_SETTLE_INTERVAL_MS) continue;
+      askedAt.set(id, now());
+      check(id, e);
+    }
+  };
+
   const slotOf = (holder: string): WorkerSlotId | null => {
     for (const [id, e] of entries) if (e.phase !== 'free' && e.holder === holder) return id;
     return null;
@@ -261,6 +276,7 @@ export function createWindowsSlots(deps: WindowsSlotsDeps): WindowsSlots {
     acquire(holder, usable = () => true, pool = configured(), rank) {
       const held = slotOf(holder);
       if (held) return { ok: true, slot: held };
+      askDraining(pool);
       const refused = refusal(usable, pool);
       if (refused) return refused;
       const candidates = pool.filter((s) => open(s, usable));
