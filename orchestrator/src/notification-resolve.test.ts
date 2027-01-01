@@ -205,6 +205,25 @@ test('a note to the assistant leaves an agent card open; only a normal message c
   }
 });
 
+test('a normal message leaves a Claudi card open; only a note to the assistant closes it', async () => {
+  const { bus } = await import('./bus.js');
+  const { startNotificationResolver } = await import('./notifications.js');
+  const stop = startNotificationResolver();
+  try {
+    const mission = randomUUID();
+    dbApi.createMission(mission, 'timon.coder', 'ask');
+    const signed = createNotification({ type: 'action_required', title: 'From Claudi', missionId: mission, dismissOn: ['reply'], asAssistant: true })!;
+    const send = (type: 'user' | 'chat_note', payload: unknown) => bus.publish({ kind: 'event', missionId: mission, type, timestamp: Date.now(), payload });
+
+    send('user', { type: 'user', message: { role: 'user', content: 'done' } });
+    assert.equal(active(signed.id), true, 'the person wrote to the agent, not to Claudi');
+    send('chat_note', { type: 'chat_note', to: 'assistant', message: { role: 'user', content: 'yes' } });
+    assert.equal(active(signed.id), false);
+  } finally {
+    stop();
+  }
+});
+
 test('an agent card set on task_done closes when its task reaches DONE', async () => {
   const { bus } = await import('./bus.js');
   const { startNotificationResolver } = await import('./notifications.js');
