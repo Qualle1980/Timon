@@ -157,6 +157,33 @@ test('an agent card closes on the human reply in its mission, never on an agent 
   }
 });
 
+test('a reply to the assistant closes the card; the assistant, a helper and another chat do not', async () => {
+  const { bus } = await import('./bus.js');
+  const { startNotificationResolver } = await import('./notifications.js');
+  const stop = startNotificationResolver();
+  try {
+    const mission = randomUUID();
+    const other = randomUUID();
+    dbApi.createMission(mission, 'timon.coder', 'ask');
+    dbApi.createMission(other, 'timon.coder', 'ask');
+    const card = createNotification({ type: 'action_required', title: 'From Claudi', missionId: mission, dismissOn: ['reply'], asAssistant: true })!;
+    const elsewhere = createNotification({ type: 'action_required', title: 'Other chat', missionId: other, dismissOn: ['reply'], asAssistant: true })!;
+    const note = (id: string, payload: unknown) => bus.publish({ kind: 'event', missionId: id, type: 'chat_note', timestamp: Date.now(), payload });
+
+    note(mission, { type: 'chat_note', to: 'assistant', message: { role: 'user', content: 'ok' }, origin: { kind: 'assistant', from: 'Claudi' } });
+    assert.equal(active(card.id), true, 'the assistant writing is not an answer');
+    note(mission, { type: 'chat_note', to: 'assistant', message: { role: 'user', content: 'I can help' }, origin: { kind: 'observer', from: 'helper' } });
+    assert.equal(active(card.id), true, 'a helper is not the person');
+    note(other, { type: 'chat_note', to: 'assistant', message: { role: 'user', content: 'over there' } });
+    assert.equal(active(card.id), true, 'another chat does not close this card');
+    assert.equal(active(elsewhere.id), false, 'the other chat closes only its own card');
+    note(mission, { type: 'chat_note', to: 'assistant', message: { role: 'user', content: 'yes' } });
+    assert.equal(active(card.id), false, 'the person wrote to the assistant');
+  } finally {
+    stop();
+  }
+});
+
 test('an agent card set on task_done closes when its task reaches DONE', async () => {
   const { bus } = await import('./bus.js');
   const { startNotificationResolver } = await import('./notifications.js');

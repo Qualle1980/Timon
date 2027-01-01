@@ -97,6 +97,7 @@
     "ago": "hace",
     "showMore": "Mostrar más",
     "showLess": "Mostrar menos",
+    "moreFrom": "{count, plural, one {# más de {name}} other {# más de {name}}}",
     "feed": {
       "markRead": "Marcar como leída",
       "markAllRead": "Marcar todas como leídas",

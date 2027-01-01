@@ -148,6 +148,10 @@ export const tools = [
           description: 'action_required only: `reply` = the user writes in the mission, `task_done` = task_id reaches DONE.',
         },
         ttl_minutes: { type: 'integer', minimum: 1, description: 'action_required only: dismissed after this many minutes.' },
+        as_assistant: {
+          type: 'boolean',
+          description: 'Sign the card as the assistant. Refused for a mission or a plugin token. The daemon sets the sender; a title cannot.',
+        },
       },
       required: ['type', 'title'],
     },
@@ -229,6 +233,8 @@ export const handlers = {
     };
     if (args.dismiss_on !== undefined) body.dismiss_on = args.dismiss_on;
     if (args.ttl_minutes !== undefined) body.ttl_minutes = args.ttl_minutes;
+    // Only the boolean. A name in the arguments is not a sender.
+    if (args.as_assistant === true) body.as_assistant = true;
     try {
       const r = await call('POST', '/api/notifications', body);
       return { notification_id: (r.notification ?? r).id };

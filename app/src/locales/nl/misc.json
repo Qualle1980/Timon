@@ -97,6 +97,7 @@
     "ago": "geleden",
     "showMore": "Meer tonen",
     "showLess": "Minder tonen",
+    "moreFrom": "{count, plural, one {nog # van {name}} other {nog # van {name}}}",
     "feed": {
       "markRead": "Als gelezen markeren",
       "markAllRead": "Alles als gelezen markeren",

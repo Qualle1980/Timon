@@ -106,11 +106,17 @@ const config: Config = {
           '0%': { transform: 'translateX(-100%)' },
           '100%': { transform: 'translateX(400%)' },
         },
+        // Assistant attention: the ring only, once per 1.5s. The card itself stays still.
+        'assistant-ring': {
+          '0%, 100%': { boxShadow: '0 0 0 2px #D97757' },
+          '50%': { boxShadow: '0 0 0 2px rgba(217,119,87,0.15)' },
+        },
       },
       animation: {
         'accordion-down': 'accordion-down 0.2s ease-out',
         'accordion-up': 'accordion-up 0.2s ease-out',
         'progress-sweep': 'progress-sweep 1.6s ease-in-out infinite',
+        'assistant-ring': 'assistant-ring 1.5s ease-in-out infinite',
       },
     },
   },

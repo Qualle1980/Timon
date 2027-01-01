@@ -167,6 +167,23 @@ test('notify: an action_required lifecycle reaches the route the same way from t
   });
 });
 
+test('notify --as-assistant reaches the route from the CLI and the MCP, with no sender name', async () => {
+  await withDaemon(async (base, seen) => {
+    await session(base, [{ method: 'tools/call', params: { name: 'notify', arguments: { type: 'report', title: 'Look', as_assistant: true, sender: 'Claudi' } } }]);
+    const fromMcp = seen.find((x) => x.url === '/api/notifications')?.body;
+    assert.equal(fromMcp?.as_assistant, true);
+    assert.equal(fromMcp?.sender, undefined);
+    assert.equal(fromMcp?.title, 'Look');
+    seen.length = 0;
+    const run = await cli(base, ['notify', 'report', 'Look', '--as-assistant']);
+    assert.equal(run.code, 0, run.out);
+    const fromCli = seen.find((x) => x.url === '/api/notifications')?.body;
+    assert.equal(fromCli?.as_assistant, true);
+    assert.equal(fromCli?.title, 'Look');
+    assert.equal(Object.hasOwn(fromCli ?? {}, 'sender'), false);
+  });
+});
+
 test('navigate: ui_navigate and `timon navigate go` take the same route; a proposal needs a mission', async () => {
   await withDaemon(async (base, seen) => {
     const [outside] = await session(base, [{ method: 'tools/call', params: { name: 'ui_navigate', arguments: { path: '/agents' } } }]);

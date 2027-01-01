@@ -122,6 +122,8 @@ export function createNotification(opts: {
   /** Provenance: `plugin:<id>` when the notification comes from a third-party plugin
    *  (§10.4). Absent = the daemon itself. */
   source?: string | null;
+  /** The route sets this after the assistant right check. A title cannot. */
+  asAssistant?: boolean;
   ownerUserId?: string | null;
   /** What closes the card by itself (an agent's `action_required`, SUG-0048). */
   dismissOn?: readonly NotificationDismissOn[] | null;
@@ -262,6 +264,17 @@ function typedByHuman(payload: unknown): boolean {
   return !origin || !origin.kind || !origin.from;
 }
 
+/**
+ * A message that answers a card: the person typed in the mission, or wrote
+ * to the assistant in that same mission (`to: assistant` on a chat note).
+ */
+export function personAnswered(type: string, payload: unknown): boolean {
+  if (!typedByHuman(payload)) return false;
+  if (type === 'user') return true;
+  if (type === 'chat_note') return (payload as { to?: unknown } | null)?.to === 'assistant';
+  return false;
+}
+
 /** Cards whose `expires_at` has passed: the TTL of an agent's `action_required`. */
 export function sweepExpiredNotifications(now = Date.now()): number {
   return dismissRows(dbApi.listExpiredNotifications(now), 'expired');
@@ -309,9 +322,10 @@ function generalOwnsBlock(
 export function startNotificationResolver(): () => void {
   const onBusEvent = (ev: BusEvent) => {
     // An agent's card set to close on the human's answer: the human wrote in
-    // its mission (SUG-0048).
-    if (ev.kind === 'event' && ev.type === 'user') {
-      if (!typedByHuman(ev.payload)) return;
+    // its mission (SUG-0048). A note addressed to the assistant is that answer
+    // too. The assistant's own note, an agent and a helper carry an origin, so
+    // they are not an answer. Another mission is a different id.
+    if (ev.kind === 'event' && personAnswered(ev.type, ev.payload)) {
       dismissRows(dbApi.listActiveNotificationsDismissedOn({ missionId: ev.missionId }, 'reply'), `reply in mission ${ev.missionId.slice(0, 8)}`);
       return;
     }

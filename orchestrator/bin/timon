@@ -1072,8 +1072,9 @@ Agent messages (async inbox — doesn't block the parent's tokens):
 Notifications (human center — sidebar canvas):
   timon notify report  <title…> [--body TEXT] [--task-id ID]    end-of-task report, result
   timon notify alert   <title…> [--body TEXT] [--urgent] [--task-id ID]   blocking alert
-  timon notify action_required <title…> [--body TEXT] [--urgent] [--dismiss-on reply,task_done] [--ttl MIN]
+  timon notify action_required <title…> [--body TEXT] [--urgent] [--as-assistant] [--dismiss-on reply,task_done] [--ttl MIN]
                        closes by itself on the human's reply in the mission (default), the task's DONE, or after --ttl (default 24 h with no trigger, 7 days with one)
+                       --as-assistant signs the card as the assistant (same right as timon send --as-assistant; a mission cannot)
     --mission-id is auto-injected from TIMON_MISSION_ID if not provided.
 
 PROJECT TO DO (a project's idea notebook — nothing here is ever dispatched):
@@ -3754,11 +3755,13 @@ async function cmdNotify(argv) {
   const TYPES = ['report', 'alert', 'action_required'];
   const type = argv[0];
   if (!type || !TYPES.includes(type)) {
-    process.stderr.write(`usage: timon notify <${TYPES.join('|')}> <title…> [--body TEXT | --body-file PATH | --body-stdin] [--urgent] [--task-id ID] [--mission-id ID] [--dismiss-on reply,task_done] [--ttl MINUTES]\n`);
+    process.stderr.write(`usage: timon notify <${TYPES.join('|')}> <title…> [--body TEXT | --body-file PATH | --body-stdin] [--urgent] [--as-assistant] [--task-id ID] [--mission-id ID] [--dismiss-on reply,task_done] [--ttl MINUTES]\n`);
     process.exit(64);
   }
   const urgent = argv.includes('--urgent');
   if (urgent) argv.splice(argv.indexOf('--urgent'), 1);
+  // Same switch as `timon send --as-assistant`. The daemon decides the sender.
+  const asAssistant = takeSwitch(argv, 'as-assistant');
   // --body-file / --body-stdin like on `task done`: an end-of-mission report
   // quickly exceeds what an inline `--body` can take without getting
   // truncated by shell quoting. Without these variants, an unknown flag was
@@ -3800,7 +3803,11 @@ async function cmdNotify(argv) {
   // that — a missing notification centre is a configuration choice, not a
   // task failure. So a disabled module is a logged no-op (exit 0); any other
   // failure (403, 500, …) still exits non-zero so the caller sees it.
-  const r = await httpRaw('POST', '/api/notifications', { type, urgent: urgent ? 1 : 0, title, body, task_id: taskId, mission_id: missionId, ...lifecycle });
+  const r = await httpRaw('POST', '/api/notifications', {
+    type, urgent: urgent ? 1 : 0, title, body, task_id: taskId, mission_id: missionId,
+    ...(asAssistant ? { as_assistant: true } : {}),
+    ...lifecycle,
+  });
   if (r.status === 404 || r.status === 503) {
     process.stdout.write(`notifications module disabled — dropped: ${type} ${title}\n`);
     return;

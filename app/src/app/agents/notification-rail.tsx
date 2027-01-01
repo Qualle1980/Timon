@@ -18,6 +18,17 @@ import { isZoneVisible, useCapabilities } from '@/lib/capabilities';
 import { CopyNotificationButton } from '@/plugins-client/notifications/copy-notification-button';
 import { NotificationKindBadge } from '@/plugins-client/notifications/notification-icon';
 import { systemNotificationText, type SystemNotificationPresentation } from '@/lib/system-notifications';
+import { AssistantFace } from '@/components/assistant-face';
+import {
+  ASSISTANT_NAME,
+  assistantRingMode,
+  isAssistantCard,
+  markAssistantSeen,
+  presentNotifications,
+  ringClass,
+  shownRing,
+} from '@/lib/assistant-notification';
+import { usePrefersReducedMotion } from '@/lib/use-reduced-motion';
 
 type NotificationType = 'action_required' | 'alert' | 'report';
 type FilterTab = 'all' | 'alert' | 'action_required' | 'report';
@@ -34,6 +45,8 @@ type Notification = {
   created_at: number;
   read_at: number | null;
   dismissed_at: number | null;
+  /** 1 when the daemon signed the card as the assistant. */
+  as_assistant?: number;
   /** Agent that raised it; null = Timon itself. */
   agent?: string | null;
   presentation?: SystemNotificationPresentation;
@@ -68,21 +81,40 @@ export function NotifCard({
   onDismiss: (id: string) => void;
 }) {
   const isUrgent = n.urgent === 1;
+  const reduced = usePrefersReducedMotion();
+  const [opened, setOpened] = useState(n.read_at != null);
+  const ring = assistantRingMode({ ...n, read_at: opened ? (n.read_at ?? 1) : n.read_at });
+  const visual = shownRing(ring, reduced);
 
   // Built the same way as the Web Push payload — see lib/notification-href.
   const missionHref = notificationHref(n, { providers: useProviderAccess() });
   const [expanded, setExpanded] = useState(false);
   const display = systemNotificationText(n);
   const expandable = isLongNotification(display);
+  const fromAssistant = isAssistantCard(n);
+  const openCard = () => {
+    if (ring !== 'blink') return;
+    setOpened(true);
+    markAssistantSeen(n.id);
+  };
 
   const kindLabel = isUrgent ? t('notifications.urgent') : t(`notifications.kind.${n.type}`);
   const cardContent = (
-    <div className="nr-card group relative rounded-xl bg-card/80 px-3 py-2.5 shadow-sm backdrop-blur transition-colors hover:bg-muted/60">
+    <div
+      data-assistant-ring={visual === 'none' ? undefined : visual}
+      data-reduced-motion={reduced ? 'reduce' : 'no-preference'}
+      onClick={openCard}
+      className={cn(
+        'nr-card group relative min-w-0 rounded-xl bg-card/80 px-3 py-2.5 shadow-sm backdrop-blur transition-colors hover:bg-muted/60',
+        ringClass(ring, reduced),
+      )}
+    >
       {/* Who and when, after the kind: the line the hover actions cover. */}
       <div className="flex min-w-0 items-center gap-2">
         <NotificationKindBadge n={n} urgent={isUrgent} label={kindLabel} />
-        <p className="min-w-0 truncate text-[10px] text-muted-foreground/70" suppressHydrationWarning>
-          <span data-notification-agent className="font-medium text-muted-foreground">{n.agent ?? BRAND.displayName}</span>
+        <p className="flex min-w-0 items-center gap-1 truncate text-[10px] text-muted-foreground/70" suppressHydrationWarning>
+          {fromAssistant && <AssistantFace />}
+          <span data-notification-agent className="min-w-0 truncate font-medium text-muted-foreground">{fromAssistant ? ASSISTANT_NAME : (n.agent ?? BRAND.displayName)}</span>
           {' · '}
           <span className="tabular-nums">{reltime(n.created_at)} {t('notifications.ago')}</span>
         </p>
@@ -150,6 +182,34 @@ export function NotifCard({
     );
   }
   return cardContent;
+}
+
+/** Attention cards from the assistant first, three at a time, then the rest. */
+export function NotificationCardList({
+  items,
+  onDismiss,
+}: {
+  items: Notification[];
+  onDismiss: (id: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const view = presentNotifications(items, expanded);
+  return (
+    <>
+      {view.head.map((n) => <NotifCard key={n.id} n={n} onDismiss={onDismiss} />)}
+      {view.hidden > 0 && (
+        <button
+          type="button"
+          data-assistant-more={view.hidden}
+          onClick={() => setExpanded(true)}
+          className="min-w-0 rounded-lg px-2 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          {t('notifications.moreFrom', { count: view.hidden, name: ASSISTANT_NAME })}
+        </button>
+      )}
+      {view.rest.map((n) => <NotifCard key={n.id} n={n} onDismiss={onDismiss} />)}
+    </>
+  );
 }
 
 export function NotificationRail({ handle, className }: WidgetProps) {
@@ -292,9 +352,7 @@ export function NotificationRail({ handle, className }: WidgetProps) {
               <p className="text-[11px]">{t('notifications.empty')}</p>
             </div>
           ) : (
-            filtered.map((n) => (
-              <NotifCard key={n.id} n={n} onDismiss={dismiss} />
-            ))
+            <NotificationCardList items={filtered} onDismiss={dismiss} />
           )}
         </div>
 
