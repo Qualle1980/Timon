@@ -10,7 +10,7 @@ import { t } from '@/lib/i18n';
 import { sseOn } from '@/lib/sse-stream';
 import { notificationHref } from '@/lib/notification-href';
 import { useProviderAccess } from '@/hooks/use-me';
-import { reltime } from '@/app/agents/notification-rail';
+import { formatRelativeTime } from '@/lib/intl';
 import { NotificationIconBadge, UrgentPill } from './notification-icon';
 import { AgentAvatar, useAgentIdentities } from '@/components/agent-avatar';
 import { AssistantFace } from '@/components/assistant-face';
@@ -257,8 +257,8 @@ export function NotificationFeed({
         const more = index === view.head.length - 1 && view.hidden > 0;
         const text = (
           <>
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span dir="auto" className="min-w-0 truncate text-[12.5px] font-medium leading-snug text-foreground" title={plainPreview(display.title)}>
+            <span className="flex min-w-0 items-start gap-1.5">
+              <span dir="auto" className="line-clamp-2 min-w-0 break-words text-[12.5px] font-medium leading-snug text-foreground" title={plainPreview(display.title)}>
                 {plainPreview(display.title)}
               </span>
               {n.urgent === 1 && <UrgentPill type={n.type} label={t('notifications.urgent')} />}
@@ -275,7 +275,7 @@ export function NotificationFeed({
                 {fromAssistant ? ASSISTANT_NAME : (n.agent ?? BRAND.displayName)}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="shrink-0 tabular-nums">{reltime(n.created_at)} {t('notifications.ago')}</span>
+              <span className="shrink-0 tabular-nums">{formatRelativeTime(n.created_at)}</span>
             </p>
           </>
         );
@@ -320,7 +320,7 @@ export function NotificationFeed({
               onClick={() => onRead(n.id)}
               aria-label={t('notifications.feed.markRead')}
               title={t('notifications.feed.markRead')}
-              className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11 max-sm:size-11"
             >
               <Check className="size-3.5" />
             </button>

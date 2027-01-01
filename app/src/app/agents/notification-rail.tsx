@@ -13,6 +13,7 @@ import { useActiveNotificationCount } from '@/lib/use-notification-count';
 import { notificationHref } from '@/lib/notification-href';
 import { useProviderAccess } from '@/hooks/use-me';
 import { t } from '@/lib/i18n';
+import { formatRelativeTime } from '@/lib/intl';
 import { BRAND } from '@/lib/brand';
 import { isZoneVisible, useCapabilities } from '@/lib/capabilities';
 import { CopyNotificationButton } from '@/plugins-client/notifications/copy-notification-button';
@@ -55,14 +56,6 @@ type Notification = {
 };
 
 type Counts = Record<NotificationType, number>;
-
-export function reltime(ts: number): string {
-  const diff = Math.floor((Date.now() - ts) / 1000);
-  if (diff < 60) return `${diff}s`;
-  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-  return `${Math.floor(diff / 86400)}d`;
-}
 
 /** Past these lengths the collapsed card cuts the text (two-line title,
  *  two-line body at the rail's width). A length test rather than measuring
@@ -117,8 +110,25 @@ export function NotifCard({
           {fromAssistant && <AssistantFace />}
           <span data-notification-agent className="min-w-0 truncate font-medium text-muted-foreground">{fromAssistant ? ASSISTANT_NAME : (n.agent ?? BRAND.displayName)}</span>
           {' · '}
-          <span className="tabular-nums">{reltime(n.created_at)} {t('notifications.ago')}</span>
+          <span className="shrink-0 tabular-nums">{formatRelativeTime(n.created_at)}</span>
         </p>
+        {/* Over the card, not beside it: hidden, they take no width from the text.
+            Without hover (touch, narrow screen) they stay in this line instead. */}
+        <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-md bg-card opacity-0 shadow-sm transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:-mb-1 [@media(hover:none)]:-mr-2.5 [@media(hover:none)]:-mt-2 [@media(hover:none)]:ml-auto [@media(hover:none)]:bg-transparent [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none max-sm:static max-sm:-mb-1 max-sm:-mr-2.5 max-sm:-mt-2 max-sm:ml-auto max-sm:bg-transparent max-sm:opacity-100 max-sm:shadow-none">
+          <CopyNotificationButton notification={display} className="size-6" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onDismiss(n.id);
+            }}
+            className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground [@media(hover:none)]:size-11 max-sm:size-11"
+            aria-label={t('notifications.dismiss')}
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
       </div>
       <p
         dir="auto"
@@ -158,22 +168,6 @@ export function NotifCard({
           {expanded ? t('notifications.showLess') : t('notifications.showMore')}
         </button>
       )}
-      {/* Over the card, not beside it: hidden, they take no width from the text. */}
-      <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-md bg-card opacity-0 shadow-sm transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-        <CopyNotificationButton notification={display} className="size-6" />
-        <button
-          type="button"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onDismiss(n.id);
-          }}
-          className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-          aria-label={t('notifications.dismiss')}
-        >
-          <X className="size-3.5" />
-        </button>
-      </div>
     </div>
   );
 

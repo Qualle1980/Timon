@@ -94,7 +94,6 @@
     "alerts": "Warnungen",
     "action": "Aktion",
     "reports": "Berichte",
-    "ago": "her",
     "showMore": "Mehr anzeigen",
     "showLess": "Weniger anzeigen",
     "moreFrom": "{count, plural, one {noch # von {name}} other {noch # von {name}}}",

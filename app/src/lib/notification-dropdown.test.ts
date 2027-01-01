@@ -481,3 +481,18 @@ test('the real list: three of the assistant on top, "2 more" shows all five, ope
     delete globals.EventSource;
   }
 });
+
+test('on a phone the tick is finger sized and a long title keeps two lines', async () => {
+  await renderBell(async (host, React) => {
+    await React.act(async () => { host.querySelector('button')!.click(); });
+    const row = document.querySelector('[data-notification="n1"]')!;
+    const tick = row.querySelector('button[aria-label="Mark as read"]')!;
+    assert.ok(tick.className.includes('[@media(hover:none)]:size-11'));
+    assert.ok(tick.className.includes('max-sm:size-11'));
+    const title = row.querySelector('span[title="CI broken"]')!;
+    assert.ok(title.className.includes('line-clamp-2'));
+    assert.ok(!title.className.includes('truncate'));
+    assert.match(row.textContent ?? '', /just now/);
+  });
+});
+

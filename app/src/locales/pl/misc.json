@@ -94,7 +94,6 @@
     "alerts": "Alerty",
     "action": "Akcja",
     "reports": "Raporty",
-    "ago": "temu",
     "showMore": "Pokaż więcej",
     "showLess": "Pokaż mniej",
     "moreFrom": "{count, plural, one {jeszcze # od {name}} few {jeszcze # od {name}} many {jeszcze # od {name}} other {jeszcze # od {name}}}",

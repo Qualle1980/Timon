@@ -115,3 +115,37 @@ test('a recognized backend warning renders localized title, body and expansion t
     });
   } finally { setLocale(previous); }
 });
+
+test('the age of a card is said in the language of the app', async () => {
+  const card = { ...LONG, title: 'Merged', body: 'Task done.', created_at: Date.now() - 125_000 };
+  await render(card, async (host) => {
+    assert.match(host.textContent ?? '', /2 min ago/);
+  });
+  await render({ ...card, created_at: Date.now() }, async (host) => {
+    assert.match(host.textContent ?? '', /just now/);
+  });
+  const previous = getLocale();
+  registerLocale('de-x-card-test', {});
+  setLocale('de-x-card-test');
+  try {
+    await render(card, async (host) => {
+      assert.match(host.textContent ?? '', /vor 2 Min\./);
+      assert.ok(!(host.textContent ?? '').includes('2m'));
+    });
+  } finally {
+    setLocale(previous);
+  }
+});
+
+test('without a mouse or on a narrow screen the dismiss button is always there, finger sized and in the flow', async () => {
+  await render({ ...LONG, title: 'Merged', body: 'Task done.' }, async (host) => {
+    const button = host.querySelector('button[aria-label="Dismiss"]')!;
+    const bar = button.parentElement!;
+    for (const media of ['[@media(hover:none)]:', 'max-sm:']) {
+      assert.ok(button.className.includes(`${media}size-11`), `44px target: ${media}`);
+      assert.ok(bar.className.includes(`${media}opacity-100`), `visible: ${media}`);
+      assert.ok(bar.className.includes(`${media}static`), `not over the text: ${media}`);
+    }
+  });
+});
+
