@@ -22,6 +22,7 @@ import { AssistantFace } from '@/components/assistant-face';
 import {
   ASSISTANT_NAME,
   assistantRingMode,
+  isAssistantAttention,
   isAssistantCard,
   markAssistantSeen,
   presentNotifications,
@@ -279,7 +280,8 @@ export function NotificationRail({ handle, className }: WidgetProps) {
     if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
   }, []);
 
-  const filtered = filter === 'all' ? notifications : notifications.filter((n) => n.type === filter);
+  // A waiting assistant card stays in sight under every tab.
+  const filtered = filter === 'all' ? notifications : notifications.filter((n) => n.type === filter || isAssistantAttention(n));
   const totalActive = counts.action_required + counts.alert + counts.report;
   const clearLabel = filter === 'all'
     ? t('notifications.clearAll')

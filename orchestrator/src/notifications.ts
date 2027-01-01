@@ -321,12 +321,16 @@ function generalOwnsBlock(
 
 export function startNotificationResolver(): () => void {
   const onBusEvent = (ev: BusEvent) => {
-    // An agent's card set to close on the human's answer: the human wrote in
-    // its mission (SUG-0048). A note addressed to the assistant is that answer
-    // too. The assistant's own note, an agent and a helper carry an origin, so
+    // A card set to close on the human's answer: the human wrote in its
+    // mission (SUG-0048). For an assistant card, a note addressed to the
+    // assistant is that answer too. The assistant's own note, an agent and a helper carry an origin, so
     // they are not an answer. Another mission is a different id.
     if (ev.kind === 'event' && personAnswered(ev.type, ev.payload)) {
-      dismissRows(dbApi.listActiveNotificationsDismissedOn({ missionId: ev.missionId }, 'reply'), `reply in mission ${ev.missionId.slice(0, 8)}`);
+      // A note to the assistant answers the assistant's cards only; an agent's
+      // card still waits for a normal message in the mission.
+      const answered = dbApi.listActiveNotificationsDismissedOn({ missionId: ev.missionId }, 'reply')
+        .filter((n) => ev.type === 'user' || n.as_assistant === 1);
+      dismissRows(answered, `reply in mission ${ev.missionId.slice(0, 8)}`);
       return;
     }
 

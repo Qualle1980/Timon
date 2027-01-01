@@ -195,7 +195,7 @@ export function useNotificationFeed(): NotificationFeedState {
   }, [refresh, filtered, visibleKey]);
 
   const items = useMemo(() => applyNotificationPrefs(data.rows, prefs), [data.rows, prefs]);
-  const total = visibleNotificationTotal(data.totalActive, data.counts, prefs);
+  const total = visibleNotificationTotal(data.totalActive, data.counts, prefs, data.rows.filter(isAssistantAttention).length);
   const actionOnly = prefs.actionOnly === true;
   const flipActionOnly = useCallback(() => {
     if (ready) setPrefs(toggleActionOnly(prefs));

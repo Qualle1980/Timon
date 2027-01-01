@@ -28,7 +28,7 @@ export function isAssistantCard(n: { as_assistant?: number | boolean | null }): 
 }
 
 /** Urgent and waiting on the person: the card that goes to the top and can blink. */
-export function isAssistantAttention(n: { as_assistant?: number | boolean | null; type: string; urgent: number }): boolean {
+export function isAssistantAttention(n: { as_assistant?: number | boolean | null; type: string; urgent?: number }): boolean {
   return isAssistantCard(n) && n.type === 'action_required' && n.urgent === 1;
 }
 

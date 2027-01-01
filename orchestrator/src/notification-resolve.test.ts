@@ -184,6 +184,27 @@ test('a reply to the assistant closes the card; the assistant, a helper and anot
   }
 });
 
+test('a note to the assistant leaves an agent card open; only a normal message closes it', async () => {
+  const { bus } = await import('./bus.js');
+  const { startNotificationResolver } = await import('./notifications.js');
+  const stop = startNotificationResolver();
+  try {
+    const mission = randomUUID();
+    dbApi.createMission(mission, 'timon.coder', 'ask');
+    const agent = createNotification({ type: 'action_required', title: 'From an agent', missionId: mission, dismissOn: ['reply'] })!;
+    const signed = createNotification({ type: 'action_required', title: 'From Claudi', missionId: mission, dismissOn: ['reply'], asAssistant: true })!;
+    const send = (type: 'user' | 'chat_note', payload: unknown) => bus.publish({ kind: 'event', missionId: mission, type, timestamp: Date.now(), payload });
+
+    send('chat_note', { type: 'chat_note', to: 'assistant', message: { role: 'user', content: 'yes' } });
+    assert.equal(active(signed.id), false, 'the note answers the assistant card');
+    assert.equal(active(agent.id), true, 'the agent was not answered');
+    send('user', { type: 'user', message: { role: 'user', content: 'done' } });
+    assert.equal(active(agent.id), false, 'a normal message closes the agent card');
+  } finally {
+    stop();
+  }
+});
+
 test('an agent card set on task_done closes when its task reaches DONE', async () => {
   const { bus } = await import('./bus.js');
   const { startNotificationResolver } = await import('./notifications.js');

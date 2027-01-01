@@ -164,12 +164,6 @@ const FORGE_PROPOSAL_ANCHOR = /^forge-proposal:([a-z0-9][a-z0-9._-]*):([0-9a-f-]
 const PLUGIN_SECRET_ANCHOR = /^plugin-secret:(.+):([A-Z][A-Z0-9_]*)$/;
 
 /**
- * Web Push tag: two notifications with the same tag REPLACE each other on the
- * device instead of piling up. Keyed on the anchor when there is one (= the
- * permission id, so one card = one system notification), otherwise on the
- * notification id.
- */
-/**
  * What the phone shows. A card from the assistant is named with the assistant,
  * and the card's own title stays in the body. Every other card is unchanged.
  */
@@ -181,6 +175,12 @@ export function pushNotificationContent(n: Pick<NotificationRow, 'title' | 'body
   return { title: n.title, body: n.body ?? '' };
 }
 
+/**
+ * Web Push tag: two notifications with the same tag REPLACE each other on the
+ * device instead of piling up. Keyed on the anchor when there is one (= the
+ * permission id, so one card = one system notification), otherwise on the
+ * notification id.
+ */
 export function pushTag(n: Pick<NotificationRow, 'id' | 'anchor'>): string {
   return n.anchor ? `timon-anchor-${n.anchor}` : `timon-notif-${n.id}`;
 }

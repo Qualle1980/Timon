@@ -146,3 +146,20 @@ test('the phone names the assistant and leaves every other card as it was', () =
   assert.equal(plain.title, 'Look');
   assert.equal(plain.body, 'now');
 });
+
+test('a waiting as_assistant card is always served, behind any number of newer urgent cards', async () => {
+  dbApi.dismissAllNotifications();
+  const add = (title: string, asAssistant: boolean, ownerUserId: string | null = null) =>
+    dbApi.createNotification({ id: `w-${title}`, type: asAssistant ? 'action_required' : 'alert', urgent: true, title, asAssistant, ownerUserId });
+  const waiting = [1, 2, 3, 4, 5, 6].map((i) => add(`Claudi ${i}`, true, 'owner-1').id);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let i = 0; i < 20; i += 1) add(`Alert ${i}`, false, 'owner-1');
+  const served = (rows: { id: string }[]) => waiting.filter((id) => rows.some((row) => row.id === id)).length;
+
+  assert.equal(served(dbApi.listNotifications({ limit: 15 })), 6);
+  assert.equal(dbApi.listNotifications({ limit: 15 }).length, 15, 'the others fill what is left');
+  assert.equal(served(dbApi.listNotifications({ limit: 5 })), 6, 'more waiting cards than the limit');
+  const viewer = { id: 'owner-1', isSuperadmin: false };
+  assert.equal(served(dbApi.listNotifications({ limit: 5, viewer })), 6, 'owner-filtered list');
+  assert.equal(served(dbApi.listNotifications({ limit: 5, viewer: { id: 'owner-2', isSuperadmin: false } })), 0, 'never another account');
+});

@@ -171,3 +171,17 @@ test('reduced-motion draws a steady thick ring on the card and the bell', async 
     }
   });
 });
+
+test('a waiting assistant card stays listed and counted when its kind is hidden', async () => {
+  const { applyNotificationPrefs, visibleNotificationTotal } = await import('./notification-prefs');
+  const prefs = { types: ['report' as const], max: 5 };
+  const rows = [
+    ...Array.from({ length: 6 }, (_, i) => ({ id: `r${i}`, type: 'report', urgent: 0, as_assistant: 0 })),
+    { id: 'claudi', type: 'action_required', urgent: 1, as_assistant: 1 },
+    { id: 'agent', type: 'action_required', urgent: 1, as_assistant: 0 },
+  ];
+  assert.equal(applyNotificationPrefs(rows, prefs).map((row) => row.id).join(), 'r0,r1,r2,r3,claudi');
+  const counts = { report: 6, action_required: 2, alert: 0 };
+  assert.equal(visibleNotificationTotal(8, counts, prefs, 1), 7);
+  assert.equal(visibleNotificationTotal(8, counts, { types: ['action_required' as const], max: 5 }, 1), 2, 'never counted twice');
+});

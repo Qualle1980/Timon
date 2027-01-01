@@ -5135,9 +5135,8 @@ const listActiveDismissOnByTaskStmt = db.prepare(
 const listExpiredNotificationsStmt = db.prepare(
   `SELECT * FROM notifications WHERE dismissed_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
 );
-const listActiveNotificationsStmt = db.prepare(
-  `SELECT * FROM notifications WHERE dismissed_at IS NULL ORDER BY urgent DESC, created_at DESC LIMIT ?`,
-);
+/** An open card of the assistant that waits on the person. The active list never cuts one off. */
+const WAITING_ASSISTANT_SQL = `as_assistant = 1 AND type = 'action_required' AND urgent = 1`;
 const listAllNotificationsStmt = db.prepare(
   `SELECT * FROM notifications ORDER BY created_at DESC LIMIT ?`,
 );
@@ -9499,18 +9498,19 @@ export const dbApi = {
   listNotifications(opts: { archived?: boolean; limit?: number; viewer?: DbViewer | null } = {}): NotificationRow[] {
     const limit = Math.max(1, Math.min(200, opts.limit ?? 50));
     const owner = ownerSql(opts.viewer, 'notifications');
-    if (owner.sql === '1=1') {
-      if (opts.archived) return listAllNotificationsStmt.all(limit) as NotificationRow[];
-      return listActiveNotificationsStmt.all(limit) as NotificationRow[];
-    }
     if (opts.archived) {
+      if (owner.sql === '1=1') return listAllNotificationsStmt.all(limit) as NotificationRow[];
       return db.prepare(
         `SELECT * FROM notifications WHERE ${owner.sql} ORDER BY created_at DESC LIMIT ?`,
       ).all(...owner.params, limit) as NotificationRow[];
     }
+    // Waiting assistant cards first, and the limit stretches to hold all of them:
+    // newer urgent cards must never push one out while the bell blinks for it.
+    const active = `FROM notifications WHERE dismissed_at IS NULL AND ${owner.sql}`;
+    const waiting = (db.prepare(`SELECT COUNT(*) as n ${active} AND ${WAITING_ASSISTANT_SQL}`).get(...owner.params) as { n: number }).n;
     return db.prepare(
-      `SELECT * FROM notifications WHERE dismissed_at IS NULL AND ${owner.sql} ORDER BY urgent DESC, created_at DESC LIMIT ?`,
-    ).all(...owner.params, limit) as NotificationRow[];
+      `SELECT * ${active} ORDER BY (${WAITING_ASSISTANT_SQL}) DESC, urgent DESC, created_at DESC LIMIT ?`,
+    ).all(...owner.params, Math.max(limit, waiting)) as NotificationRow[];
   },
   /**
    * Agent behind each notification, read from its mission, else its task.

@@ -298,8 +298,8 @@ Notifications (human center — sidebar canvas):
   timon notify report  <title…> [--body TEXT] [--task-id ID]    end-of-task report, result
   timon notify alert   <title…> [--body TEXT] [--urgent] [--task-id ID]   blocking alert
   timon notify action_required <title…> [--body TEXT] [--urgent] [--as-assistant] [--dismiss-on reply,task_done] [--ttl MIN]
-                       closes by itself on the human's reply in the mission (default), a reply to the assistant, the task's DONE, or after --ttl (default 24 h with no trigger, 7 days with one)
-                       --as-assistant signs the card as the assistant (same right as `timon send --as-assistant`; a mission cannot)
+                       closes by itself on the human's reply in the mission (default; with --as-assistant also a note to the assistant), the task's DONE, or after --ttl (default 24 h with no trigger, 7 days with one)
+                       --as-assistant signs the card as the assistant (same right as timon send --as-assistant; a mission cannot)
     --mission-id is auto-injected from TIMON_MISSION_ID if not provided.
 
 PROJECT TO DO (a project's idea notebook — nothing here is ever dispatched):
