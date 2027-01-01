@@ -19,7 +19,7 @@ import { ForbiddenScreen, PluginOffScreen } from '@/lib/plugin-host/module-page-
 import { PageIslandBody, PageIslandHost } from '@/components/islands/page-island-host';
 import { systemNotificationText, type SystemNotificationPresentation } from '@/lib/system-notifications';
 import { AssistantFace } from '@/components/assistant-face';
-import { ASSISTANT_NAME, assistantRingMode, isAssistantCard, markAssistantSeen, ringClass, shownRing } from '@/lib/assistant-notification';
+import { ASSISTANT_NAME, assistantRingMode, isAssistantCard, markAssistantSeen, ringClass, shownRing, waitingFirst } from '@/lib/assistant-notification';
 import { usePrefersReducedMotion } from '@/lib/use-reduced-motion';
 
 type NotificationType = 'action_required' | 'alert' | 'report';
@@ -122,7 +122,7 @@ export default function NotificationsPage() {
               <p className="text-sm text-muted-foreground">{t('notifications.empty')}</p>
             ) : (
               <div className="flex flex-col gap-2">
-                {notifications.map((n) => {
+                {waitingFirst(notifications).map((n) => {
                   const href = notificationHref(n, { providers });
                   const display = systemNotificationText(n);
                   const fromAssistant = isAssistantCard(n);
@@ -152,8 +152,8 @@ export default function NotificationsPage() {
                               <span className="rounded-full bg-muted px-1.5 py-px text-[9.5px] font-semibold text-muted-foreground">{t('notifications.dismissed')}</span>
                             )}
                           </div>
-                          <p className="mt-0.5 text-[13.5px] font-semibold leading-snug">{display.title}</p>
-                          {display.body && <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-muted-foreground">{display.body}</p>}
+                          <p dir="auto" className="mt-0.5 text-[13.5px] font-semibold leading-snug">{display.title}</p>
+                          {display.body && <p dir="auto" className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-muted-foreground">{display.body}</p>}
                         </div>
                         <span className="flex shrink-0 flex-col items-end gap-0.5 text-[10.5px] text-muted-foreground/70">
                           <span data-notification-agent className="inline-flex min-w-0 items-center gap-1 font-medium text-muted-foreground">

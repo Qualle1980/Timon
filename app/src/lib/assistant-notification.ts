@@ -49,11 +49,20 @@ export function bellRingMode(unseen: number, open: boolean): RingMode {
   return 'blink';
 }
 
-/** Only the ring changes. Reduced motion is a thicker steady ring, no animation. */
+/** Every waiting assistant card first (a dismissed one is not waiting), the rest in the given order. */
+export function waitingFirst<T extends AssistantCardFields>(rows: readonly T[]): T[] {
+  const { head } = presentNotifications(rows.filter((row) => row.dismissed_at == null), true);
+  return [...head, ...rows.filter((row) => !head.includes(row))];
+}
+
+/**
+ * Only the ring changes. Reduced motion is a thicker steady ring, no animation.
+ * The ring is inset: a scrolling list clips whatever is drawn outside a card.
+ */
 export function ringClass(mode: RingMode, reduced: boolean): string {
   if (mode === 'none') return '';
-  if (mode === 'steady' || reduced) return 'shadow-[0_0_0_3px_#D97757]';
-  return 'animate-assistant-ring shadow-[0_0_0_2px_#D97757] motion-reduce:animate-none motion-reduce:shadow-[0_0_0_3px_#D97757]';
+  if (mode === 'steady' || reduced) return 'shadow-[inset_0_0_0_3px_#D97757]';
+  return 'animate-assistant-ring shadow-[inset_0_0_0_2px_#D97757] motion-reduce:animate-none motion-reduce:shadow-[inset_0_0_0_3px_#D97757]';
 }
 
 export function shownRing(mode: RingMode, reduced: boolean): RingMode {

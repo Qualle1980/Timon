@@ -121,6 +121,7 @@ export function NotifCard({
         </p>
       </div>
       <p
+        dir="auto"
         className={cn(
           'mt-1.5 text-[12px] font-semibold leading-snug text-foreground',
           expanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2 break-words',
@@ -131,6 +132,7 @@ export function NotifCard({
       </p>
       {display.body && (
         <p
+          dir="auto"
           className={cn(
             'mt-0.5 text-[11px] leading-snug text-muted-foreground',
             expanded ? 'select-text whitespace-pre-wrap break-words' : 'line-clamp-2',

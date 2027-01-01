@@ -108,8 +108,8 @@ const config: Config = {
         },
         // Assistant attention: the ring only, once per 1.5s. The card itself stays still.
         'assistant-ring': {
-          '0%, 100%': { boxShadow: '0 0 0 2px #D97757' },
-          '50%': { boxShadow: '0 0 0 2px rgba(217,119,87,0.15)' },
+          '0%, 100%': { boxShadow: 'inset 0 0 0 2px #D97757' },
+          '50%': { boxShadow: 'inset 0 0 0 2px rgba(217,119,87,0.4)' },
         },
       },
       animation: {

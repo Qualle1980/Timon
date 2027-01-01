@@ -4,10 +4,13 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
-import { presentNotifications, ASSISTANT_NAME, bellRingMode, ringClass, shownRing, type RingMode } from './assistant-notification';
+import { presentNotifications, waitingFirst, ASSISTANT_NAME, bellRingMode, ringClass, shownRing, type RingMode } from './assistant-notification';
 import { usePrefersReducedMotion } from './use-reduced-motion';
 import { t } from './i18n';
+import { cn } from './utils';
+import tailwind from '../../tailwind.config';
 
 type Dom = { window: Window & typeof globalThis };
 
@@ -160,12 +163,12 @@ test('reduced-motion draws a steady thick ring on the card and the bell', async 
       assert.equal(cardRing.getAttribute('data-reduced-motion'), 'reduce');
       assert.equal(cardRing.getAttribute('data-assistant-ring'), 'steady');
       assert.equal(cardRing.className.includes('animate-assistant-ring'), false);
-      assert.match(cardRing.className, /shadow-\[0_0_0_3px_#D97757\]/);
+      assert.match(cardRing.className, /shadow-\[inset_0_0_0_3px_#D97757\]/);
       const bell = host.querySelector('[data-bell-probe]') as HTMLElement;
       assert.equal(bell.getAttribute('data-reduced-motion'), 'reduce');
       assert.equal(bell.getAttribute('data-assistant-ring'), 'steady');
       assert.equal(bell.className.includes('animate-assistant-ring'), false);
-      assert.match(bell.className, /shadow-\[0_0_0_3px_#D97757\]/);
+      assert.match(bell.className, /shadow-\[inset_0_0_0_3px_#D97757\]/);
     } finally {
       await React.act(async () => { root.unmount(); });
     }
@@ -184,4 +187,29 @@ test('a waiting assistant card stays listed and counted when its kind is hidden'
   const counts = { report: 6, action_required: 2, alert: 0 };
   assert.equal(visibleNotificationTotal(8, counts, prefs, 1), 7);
   assert.equal(visibleNotificationTotal(8, counts, { types: ['action_required' as const], max: 5 }, 1), 2, 'never counted twice');
+});
+
+test('the ring is drawn inside the card, so a scrolling list cannot cut it off', () => {
+  for (const [mode, reduced] of [['blink', false], ['blink', true], ['steady', false]] as const) {
+    const shadows = cn('shadow-sm', ringClass(mode, reduced)).split(' ').filter((name) => name.includes('shadow'));
+    assert.ok(shadows.length > 0);
+    assert.ok(shadows.every((name) => name.includes('shadow-[inset_')), shadows.join(' '));
+  }
+  const frames = (tailwind.theme?.extend?.keyframes as { 'assistant-ring': Record<'0%, 100%' | '50%', { boxShadow: string }> })['assistant-ring'];
+  assert.equal(frames['0%, 100%'].boxShadow, 'inset 0 0 0 2px #D97757');
+  assert.equal(frames['50%'].boxShadow, 'inset 0 0 0 2px rgba(217,119,87,0.4)');
+});
+
+test('the archive page lists every waiting assistant card first and keeps the rest in order', () => {
+  const rows = [
+    card({ id: 'note', title: 'Note', created_at: 9, type: 'report', urgent: 0 }),
+    card({ id: 'w1', title: 'older', created_at: 1 }),
+    { ...card({ id: 'gone', title: 'dismissed', created_at: 8 }), dismissed_at: 10 },
+    card({ id: 'w2', title: 'two', created_at: 2 }),
+    card({ id: 'w3', title: 'three', created_at: 3 }),
+    card({ id: 'w4', title: 'four', created_at: 4 }),
+  ];
+  assert.equal(waitingFirst(rows).map((row) => row.id).join(), 'w4,w3,w2,w1,note,gone');
+  const page = readFileSync(new URL('../app/notifications/page.tsx', import.meta.url), 'utf8');
+  assert.ok(page.includes('waitingFirst(notifications).map('));
 });
