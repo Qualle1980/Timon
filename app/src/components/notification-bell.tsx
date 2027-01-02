@@ -8,6 +8,8 @@ import { buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { t } from '@/lib/i18n';
 import { bellBadgeText } from '@/lib/notification-bell';
+import { bellRingMode, ringClass, shownRing } from '@/lib/assistant-notification';
+import { usePrefersReducedMotion } from '@/lib/use-reduced-motion';
 import type { PopoverPlacement } from '@/lib/popover-placement';
 import {
   ActionOnlyToggle,
@@ -33,6 +35,9 @@ export function NotificationBell({ placement = 'below' }: { placement?: PopoverP
   const button = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const badge = bellBadgeText(feed.total);
+  const reduced = usePrefersReducedMotion();
+  const ring = bellRingMode(feed.assistantUnseen, open);
+  const visual = shownRing(ring, reduced);
   const label = badge ? t('notifications.bell.unread', { count: badge }) : t('notifications.bell.open');
   const close = () => setOpen(false);
 
@@ -50,10 +55,13 @@ export function NotificationBell({ placement = 'below' }: { placement?: PopoverP
         aria-controls={open ? panelId : undefined}
         aria-haspopup="dialog"
         onClick={() => setOpen((v) => !v)}
+        data-assistant-ring={visual === 'none' ? undefined : visual}
+        data-reduced-motion={reduced ? 'reduce' : 'no-preference'}
         className={cn(
           buttonVariants({ variant: 'ghost', size: 'icon' }),
           'relative z-10 shrink-0 text-muted-foreground hover:text-foreground',
           (open || pathname === '/notifications') && 'text-foreground',
+          ringClass(ring, reduced),
         )}
       >
         <Bell className="size-4" />

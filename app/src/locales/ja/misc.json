@@ -94,9 +94,9 @@
     "alerts": "アラート",
     "action": "要対応",
     "reports": "レポート",
-    "ago": "前",
     "showMore": "さらに表示",
     "showLess": "表示を減らす",
+    "moreFrom": "{count, plural, other {{name}からあと#件}}",
     "feed": {
       "markRead": "既読にする",
       "markAllRead": "すべて既読にする",

@@ -86,6 +86,8 @@ function fakeFetch(calls: Call[], opts: FakeOpts = {}) {
     }
     const dismissed = /\/notifications\/([^/]+)\/dismiss$/.exec(input);
     if (dismissed) list = list.filter((n) => n.id !== decodeURIComponent(dismissed[1]!));
+    const seen = /notifications\/([^/]+)\/read$/.exec(input);
+    if (seen) list = list.map((n) => (n.id === seen[1] ? { ...n, read_at: 1 } : n));
     if (input.endsWith('/dismiss-all')) {
       const type = (JSON.parse(init?.body ?? '{}') as { type?: string }).type;
       list = type ? list.filter((n) => n.type !== type) : [];
@@ -429,3 +431,68 @@ test('each row has a Copy button next to "mark as read" that leaves the list alo
     assert.equal(document.querySelectorAll('[data-notification]').length, 2);
   });
 });
+
+// Only texts, numbers and booleans go into assert here: a failing equal or
+// deepEqual on a page element makes node print the whole document and React tree.
+test('the real list: three of the assistant on top, "2 more" shows all five, opening them ends the blinking', async () => {
+  const card = (id: string, i: number, mine: boolean) => ({
+    ...NOTIFS[1]!, id, title: id, created_at: Date.now() - i,
+    ...(mine ? { type: 'action_required', urgent: 1, as_assistant: 1, read_at: null } : {}),
+  });
+  const notifs = [card('other1', 0, false), card('other2', 1, false), ...[1, 2, 3, 4, 5].map((i) => card(`claudi${i}`, i + 1, true))];
+  let changed: (() => void) | undefined;
+  const globals = globalThis as Record<string, unknown>;
+  globals.EventSource = class {
+    static CLOSED = 2;
+    addEventListener(type: string, fn: () => void) { if (type === 'notifications_changed') changed = fn; }
+    removeEventListener() {}
+    close() {}
+  };
+  try {
+    await renderBell(async (host, React, calls) => {
+      const bell = host.querySelector('button')!;
+      const ids = () => Array.from(document.querySelectorAll('[data-notification]'), (r) => r.getAttribute('data-notification')).join();
+      const ringOf = (id: string) => document.querySelector(`[data-notification="${id}"]`)?.getAttribute('data-assistant-ring') ?? 'none';
+      assert.equal(bell.getAttribute('data-assistant-ring') ?? 'none', 'blink');
+
+      await React.act(async () => { bell.click(); });
+      assert.equal(ids(), 'claudi1,claudi2,claudi3,other1,other2');
+      const more = document.querySelector<HTMLButtonElement>('[data-assistant-more]')!;
+      assert.equal(more.getAttribute('data-assistant-more'), '2');
+      assert.match(more.textContent ?? '', /2/);
+      await React.act(async () => { more.click(); });
+      assert.equal(ids(), 'claudi1,claudi2,claudi3,claudi4,claudi5,other1,other2');
+
+      for (const i of [1, 2, 3, 4, 5]) {
+        assert.equal(ringOf(`claudi${i}`), 'blink');
+        const text = document.querySelector<HTMLElement>(`[data-notification="claudi${i}"] > div`)!;
+        await React.act(async () => { text.click(); });
+        assert.equal(ringOf(`claudi${i}`), 'steady');
+      }
+      assert.equal(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/read')).length, 5);
+
+      // The daemon announces the change; then the closed bell is quiet.
+      await React.act(async () => { changed?.(); });
+      await React.act(async () => { bell.click(); });
+      assert.equal(bell.getAttribute('aria-expanded'), 'false');
+      assert.equal(bell.getAttribute('data-assistant-ring') ?? 'none', 'none');
+    }, { notifs: notifs as unknown as Notif[] });
+  } finally {
+    delete globals.EventSource;
+  }
+});
+
+test('on a phone the tick is finger sized and a long title keeps two lines', async () => {
+  await renderBell(async (host, React) => {
+    await React.act(async () => { host.querySelector('button')!.click(); });
+    const row = document.querySelector('[data-notification="n1"]')!;
+    const tick = row.querySelector('button[aria-label="Mark as read"]')!;
+    assert.ok(tick.className.includes('[@media(hover:none)]:size-11'));
+    assert.ok(tick.className.includes('max-sm:size-11'));
+    const title = row.querySelector('span[title="CI broken"]')!;
+    assert.ok(title.className.includes('line-clamp-2'));
+    assert.ok(!title.className.includes('truncate'));
+    assert.match(row.textContent ?? '', /just now/);
+  });
+});
+

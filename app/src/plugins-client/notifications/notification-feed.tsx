@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { ChatLink } from '@/components/chat/chat-link';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Check, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { plainPreview } from '@/lib/plain-preview';
@@ -10,10 +10,22 @@ import { t } from '@/lib/i18n';
 import { sseOn } from '@/lib/sse-stream';
 import { notificationHref } from '@/lib/notification-href';
 import { useProviderAccess } from '@/hooks/use-me';
-import { reltime } from '@/app/agents/notification-rail';
+import { formatRelativeTime } from '@/lib/intl';
 import { NotificationIconBadge, UrgentPill } from './notification-icon';
 import { AgentAvatar, useAgentIdentities } from '@/components/agent-avatar';
+import { AssistantFace } from '@/components/assistant-face';
 import { BRAND } from '@/lib/brand';
+import {
+  ASSISTANT_NAME,
+  assistantRingMode,
+  isAssistantAttention,
+  isAssistantCard,
+  markAssistantSeen,
+  presentNotifications,
+  ringClass,
+  shownRing,
+} from '@/lib/assistant-notification';
+import { usePrefersReducedMotion } from '@/lib/use-reduced-motion';
 import { CopyNotificationButton } from './copy-notification-button';
 import { useNotificationPrefs } from '@/hooks/use-notification-prefs';
 import {
@@ -45,6 +57,9 @@ export type FeedNotification = {
   mission_id: string | null;
   anchor: string | null;
   created_at: number;
+  read_at?: number | null;
+  /** 1 when the daemon signed the card as the assistant. */
+  as_assistant?: number;
   /** Agent that raised it (its mission's, else its task's); null = Timon itself. */
   agent?: string | null;
   presentation?: SystemNotificationPresentation;
@@ -66,6 +81,8 @@ export type NotificationFeedState = {
   /** Flips "Need you only" for the account; a no-op until the settings are read. */
   toggleActionOnly: () => void;
   markRead: (id: string) => void;
+  /** Assistant cards still blinking. The bell uses this, not the visible cap. */
+  assistantUnseen: number;
   /** Dismisses the visible kinds only: a hidden kind is not "read" by a
    *  button that never showed it. */
   markAllRead: () => void;
@@ -75,9 +92,13 @@ type Counts = Partial<Record<FeedNotification['type'], number>>;
 
 /** What the daemon answered, kept whole: the settings filter it at render, so
  *  a narrower maximum applies at once, without a round trip. */
-type Snapshot = { rows: FeedNotification[]; totalActive: number; counts: Counts | undefined };
+type Snapshot = { rows: FeedNotification[]; totalActive: number; counts: Counts | undefined; assistantUnseen: number };
 
-const EMPTY: Snapshot = { rows: [], totalActive: 0, counts: undefined };
+const EMPTY: Snapshot = { rows: [], totalActive: 0, counts: undefined, assistantUnseen: 0 };
+
+function unseenAssistant(rows: FeedNotification[]): number {
+  return rows.filter((row) => isAssistantAttention(row) && row.read_at == null).length;
+}
 
 /** The list and badge of the bell and the widget, filtered and capped by the
  *  settings of the archive page (`lib/notification-prefs.ts`). */
@@ -97,8 +118,16 @@ export function useNotificationFeed(): NotificationFeedState {
     try {
       const r = await fetch(`/api/ui/notifications?limit=${fetchLimit}`, { cache: 'no-store' });
       if (!r.ok) return;
-      const j = (await r.json()) as { notifications?: FeedNotification[]; total_active?: number; counts?: Counts };
-      if (at === generation.current) setData({ rows: j.notifications ?? [], totalActive: j.total_active ?? 0, counts: j.counts });
+      const j = (await r.json()) as { notifications?: FeedNotification[]; total_active?: number; counts?: Counts; assistant_unseen?: number };
+      if (at === generation.current) {
+        const rows = j.notifications ?? [];
+        setData({
+          rows,
+          totalActive: j.total_active ?? 0,
+          counts: j.counts,
+          assistantUnseen: typeof j.assistant_unseen === 'number' ? j.assistant_unseen : unseenAssistant(rows),
+        });
+      }
     } catch { /* keep the last known list */ } finally {
       if (at === generation.current) setLoading(false);
     }
@@ -133,6 +162,7 @@ export function useNotificationFeed(): NotificationFeedState {
         counts: gone && prev.counts
           ? { ...prev.counts, [gone.type]: Math.max(0, (prev.counts[gone.type] ?? 0) - 1) }
           : prev.counts,
+        assistantUnseen: Math.max(0, prev.assistantUnseen - (gone && isAssistantAttention(gone) && gone.read_at == null ? 1 : 0)),
       };
     });
     void fetch(`/api/ui/notifications/${encodeURIComponent(id)}/dismiss`, { method: 'POST', cache: 'no-store' })
@@ -143,12 +173,13 @@ export function useNotificationFeed(): NotificationFeedState {
   const markAllRead = useCallback(() => {
     const visible = visibleKey.split(',') as FeedNotification['type'][];
     setData((prev) => {
-      if (!filtered) return { rows: [], totalActive: 0, counts: prev.counts && { action_required: 0, alert: 0, report: 0 } };
+      if (!filtered) return { rows: [], totalActive: 0, counts: prev.counts && { action_required: 0, alert: 0, report: 0 }, assistantUnseen: 0 };
       const dropped = prev.counts ? visible.reduce((sum, type) => sum + (prev.counts?.[type] ?? 0), 0) : 0;
       return {
         rows: prev.rows.filter((n) => !visible.includes(n.type)),
         totalActive: Math.max(0, prev.totalActive - dropped),
         counts: prev.counts && { ...prev.counts, ...Object.fromEntries(visible.map((type) => [type, 0])) },
+        assistantUnseen: visible.includes('action_required') ? 0 : prev.assistantUnseen,
       };
     });
     // The daemon dismisses one kind or all of them: one call per visible kind
@@ -164,12 +195,12 @@ export function useNotificationFeed(): NotificationFeedState {
   }, [refresh, filtered, visibleKey]);
 
   const items = useMemo(() => applyNotificationPrefs(data.rows, prefs), [data.rows, prefs]);
-  const total = visibleNotificationTotal(data.totalActive, data.counts, prefs);
+  const total = visibleNotificationTotal(data.totalActive, data.counts, prefs, data.rows.filter(isAssistantAttention).length);
   const actionOnly = prefs.actionOnly === true;
   const flipActionOnly = useCallback(() => {
     if (ready) setPrefs(toggleActionOnly(prefs));
   }, [ready, setPrefs, prefs]);
-  return { items, total, loading: loading || !known, filtered, actionOnly, toggleActionOnly: flipActionOnly, markRead, markAllRead };
+  return { items, total, loading: loading || !known, filtered, actionOnly, toggleActionOnly: flipActionOnly, markRead, markAllRead, assistantUnseen: data.assistantUnseen };
 }
 
 
@@ -194,6 +225,15 @@ export function NotificationFeed({
 }) {
   const { identityOf } = useAgentIdentities();
   const providers = useProviderAccess();
+  const reduced = usePrefersReducedMotion();
+  const [expanded, setExpanded] = useState(false);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const view = presentNotifications(items, expanded);
+  const openCard = (n: FeedNotification) => {
+    if (assistantRingMode(n) !== 'blink' || opened.has(n.id)) return;
+    setOpened((prev) => new Set(prev).add(n.id));
+    markAssistantSeen(n.id);
+  };
   if (items.length === 0) {
     return (
       <div className={cn('flex flex-col items-center justify-center gap-2 py-6 text-center text-muted-foreground', className)}>
@@ -207,39 +247,51 @@ export function NotificationFeed({
 
   return (
     // Rows are set apart by space and their own hover surface, never by a rule.
-    <ul className={cn('flex flex-col gap-0.5', className)}>
-      {items.map((n) => {
+    <ul className={cn('flex min-w-0 flex-col gap-0.5', className)}>
+      {[...view.head, ...view.rest].map((n, index) => {
         const href = notificationHref(n, { providers });
         const display = systemNotificationText(n);
+        const fromAssistant = isAssistantCard(n);
+        const ring = assistantRingMode({ ...n, read_at: opened.has(n.id) ? (n.read_at ?? 1) : n.read_at });
+        const visual = shownRing(ring, reduced);
+        const more = index === view.head.length - 1 && view.hidden > 0;
         const text = (
           <>
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="min-w-0 truncate text-[12.5px] font-medium leading-snug text-foreground" title={plainPreview(display.title)}>
+            <span className="flex min-w-0 items-start gap-1.5">
+              <span dir="auto" className="line-clamp-2 min-w-0 break-words text-[12.5px] font-medium leading-snug text-foreground" title={plainPreview(display.title)}>
                 {plainPreview(display.title)}
               </span>
               {n.urgent === 1 && <UrgentPill type={n.type} label={t('notifications.urgent')} />}
             </span>
             {display.body && (
-              <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-muted-foreground">{plainPreview(display.body)}</p>
+              <p dir="auto" className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-muted-foreground">{plainPreview(display.body)}</p>
             )}
             <p className="mt-1 flex min-w-0 items-center gap-1 text-[10.5px] text-muted-foreground/70" suppressHydrationWarning>
               <span
                 data-notification-agent
                 className="truncate font-medium text-muted-foreground"
-                style={n.agent ? { color: identityOf(n.agent).accent } : undefined}
+                style={!fromAssistant && n.agent ? { color: identityOf(n.agent).accent } : undefined}
               >
-                {n.agent ?? BRAND.displayName}
+                {fromAssistant ? ASSISTANT_NAME : (n.agent ?? BRAND.displayName)}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="shrink-0 tabular-nums">{reltime(n.created_at)} {t('notifications.ago')}</span>
+              <span className="shrink-0 tabular-nums">{formatRelativeTime(n.created_at)}</span>
             </p>
           </>
         );
         return (
-          <li key={n.id} data-notification={n.id} className="flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-muted/50">
+          <Fragment key={n.id}>
+          <li
+            data-notification={n.id}
+            data-assistant-ring={visual === 'none' ? undefined : visual}
+            className={cn('flex min-w-0 items-start gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-muted/50', ringClass(ring, reduced))}
+          >
             {/* Who raised it: the agent's face, the kind of notification as a
-                small mark on it. Timon's own notifications keep the mark alone. */}
-            {n.agent ? (
+                small mark on it. Timon's own notifications keep the mark alone.
+                The assistant uses the same face as the chat. */}
+            {fromAssistant ? (
+              <AssistantFace className="mt-0.5 size-7 rounded-md" />
+            ) : n.agent ? (
               <span className="relative mt-0.5 shrink-0" aria-hidden="true">
                 <AgentAvatar identity={identityOf(n.agent)} size="sm" live={false} />
                 {/* An opaque base under the tinted badge: the avatar must not show through. */}
@@ -253,13 +305,13 @@ export function NotificationFeed({
             {href ? (
               <ChatLink
                 href={href}
-                onClick={onNavigate}
+                onClick={() => { openCard(n); onNavigate?.(); }}
                 className="min-w-0 flex-1 rounded-sm outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {text}
               </ChatLink>
             ) : (
-              <div className="min-w-0 flex-1">{text}</div>
+              <div className="min-w-0 flex-1" onClick={() => openCard(n)}>{text}</div>
             )}
             {/* Always visible, not revealed on hover: a phone has no hover. */}
             <CopyNotificationButton notification={display} className="size-7" />
@@ -268,11 +320,24 @@ export function NotificationFeed({
               onClick={() => onRead(n.id)}
               aria-label={t('notifications.feed.markRead')}
               title={t('notifications.feed.markRead')}
-              className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11 max-sm:size-11"
             >
               <Check className="size-3.5" />
             </button>
           </li>
+          {more && (
+            <li>
+              <button
+                type="button"
+                data-assistant-more={view.hidden}
+                onClick={() => setExpanded(true)}
+                className="min-w-0 rounded-lg px-2 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {t('notifications.moreFrom', { count: view.hidden, name: ASSISTANT_NAME })}
+              </button>
+            </li>
+          )}
+          </Fragment>
         );
       })}
     </ul>

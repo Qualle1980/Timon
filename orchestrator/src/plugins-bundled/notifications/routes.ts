@@ -10,7 +10,8 @@ import { bus } from '../../bus.js';
 import { config } from '../../config/load.js';
 import { dbApi, NOTIFICATION_DISMISS_ON, type NotificationDismissOn, type NotificationType } from '../../db.js';
 import { closePushFor, createNotification, dismissNotificationRow } from '../../notifications.js';
-import { isMissionAuth, viewerFromRequest } from '../../users/identity.js';
+import { forbidden, isMissionAuth, viewerFromRequest } from '../../users/identity.js';
+import { mayWriteAsAssistant } from '../missions/chat-note-routes.js';
 import { noticeToGeneral } from '../../permissions.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
@@ -82,12 +83,29 @@ export function registerRoutes(app: Router): void {
       presentation: backendBinaryPresentation(n, binaries),
     }));
     const counts = scope.countActiveByType();
-    res.json({ notifications, counts, total_active: scope.countActiveNotifications() });
+    res.json({
+      notifications,
+      counts,
+      total_active: scope.countActiveNotifications(),
+      assistant_unseen: scope.countUnseenAssistantAttention(),
+    });
   });
 
   app.post('/api/notifications', (req, res) => {
     const { type, urgent, title, body, task_id, mission_id, anchor } = req.body ?? {};
     if (!type || !title) { res.status(400).json(apiError('notification_fields_required', 'type and title required')); return; }
+    // The sender is this flag, set by the service after the same right as
+    // `timon send --as-assistant`. A name in the body is never read.
+    const rawAssistant = (req.body as { as_assistant?: unknown } | undefined)?.as_assistant;
+    if (rawAssistant !== undefined && rawAssistant !== true && rawAssistant !== false) {
+      res.status(400).json(apiError('invalid_request', 'as_assistant must be true or false'));
+      return;
+    }
+    const asAssistant = rawAssistant === true;
+    if (asAssistant && !mayWriteAsAssistant(req.auth)) {
+      forbidden(req, res, { kind: 'scope', reason: 'an agent cannot write as the assistant' });
+      return;
+    }
     if (!['action_required', 'alert', 'report'].includes(type)) {
       res.status(400).json(apiError('notification_type_invalid', 'invalid type'));
       return;
@@ -122,6 +140,7 @@ export function registerRoutes(app: Router): void {
     if ('error' in lifecycle) { res.status(400).json(lifecycle.error); return; }
     const n = createNotification({
       type, urgent: Boolean(urgent), title, body, taskId: task_id, missionId: mission_id, anchor,
+      asAssistant,
       ownerUserId: task_id || mission_id ? undefined : viewerFromRequest(req)?.id ?? null,
       ...lifecycle,
     });
@@ -147,6 +166,22 @@ export function registerRoutes(app: Router): void {
     for (const row of rows) closePushFor(row);
     if (dismissed > 0) bus.publish({ kind: 'notifications_changed', ownerUserId: viewerFromRequest(req)?.id ?? null });
     res.json({ ok: true, dismissed });
+  });
+
+  app.post('/api/notifications/:id/read', (req, res) => {
+    // Opening the card. A mission must not clear the blink on the person's behalf.
+    if (!mayWriteAsAssistant(req.auth)) {
+      if (!req.auth) { res.status(401).json({ error: 'unauthorized' }); return; }
+      forbidden(req, res, { kind: 'scope', reason: 'an agent cannot mark the assistant card as seen' });
+      return;
+    }
+    const row = scopedDb(viewerFromRequest(req)).getNotification(req.params.id);
+    if (!row) { res.status(404).json(apiError('not_found', 'notification not found')); return; }
+    const readAt = dbApi.markNotificationRead(row.id);
+    if (readAt !== null && row.read_at === null) {
+      bus.publish({ kind: 'notifications_changed', ownerUserId: row.owner_user_id });
+    }
+    res.json({ ok: true, read_at: readAt });
   });
 
   app.post('/api/notifications/:id/dismiss', (req, res) => {

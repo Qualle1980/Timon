@@ -325,6 +325,8 @@ CREATE TABLE IF NOT EXISTS notifications (
   task_id TEXT,
   mission_id TEXT,
   anchor TEXT,
+  -- 1 when the card is from the assistant. Old rows stay 0; the service sets it.
+  as_assistant INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   read_at INTEGER,
   dismissed_at INTEGER
@@ -935,6 +937,18 @@ db.exec(IDEMPOTENCY_SCHEMA_SQL);
   }
 }
 
+/**
+ * Adds the assistant-sender column to a notifications table that predates it.
+ * `ADD COLUMN` keeps every existing row; the default marks them as not from
+ * the assistant. A table that already has the column is left untouched.
+ */
+export function ensureNotificationAssistantColumn(database: Database.Database): void {
+  const cols = (database.prepare(`PRAGMA table_info(notifications)`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes('as_assistant')) {
+    database.exec(`ALTER TABLE notifications ADD COLUMN as_assistant INTEGER NOT NULL DEFAULT 0`);
+  }
+}
+
 // Notification source: `plugin:<id>` when it comes from a third-party plugin (§10.4).
 // NULL = a notification from the daemon itself, which describes every earlier row —
 // hence a nullable column rather than a default, which would wrongly attribute the
@@ -946,6 +960,9 @@ if (!notifCols.includes('source')) db.exec(`ALTER TABLE notifications ADD COLUMN
 // the daemon's own cards, which keep their anchor-driven lifecycle.
 if (!notifCols.includes('dismiss_on')) db.exec(`ALTER TABLE notifications ADD COLUMN dismiss_on TEXT`);
 if (!notifCols.includes('expires_at')) db.exec(`ALTER TABLE notifications ADD COLUMN expires_at INTEGER`);
+// Sender of a card from the assistant. Not `source` (that is `plugin:<id>`) and not
+// `anchor` (that is what the card points at). A constant default keeps every earlier row.
+ensureNotificationAssistantColumn(db);
 
 // classifies what a task actually represents. No distinct behaviour at the dispatcher
 const taskCols = (db.prepare(`PRAGMA table_info(tasks)`).all() as { name: string }[]).map((c) => c.name);
@@ -3516,6 +3533,8 @@ export type NotificationRow = {
   anchor: string | null;
   /** `plugin:<id>` if the notification comes from a third-party plugin, otherwise null. */
   source: string | null;
+  /** 1 when the service signed the card as the assistant. Never taken from the title. */
+  as_assistant: number;
   /** JSON list of `NotificationDismissOn`: what closes the card by itself. */
   dismiss_on: string | null;
   /** Epoch ms after which the card is dismissed by the sweep; null = never. */
@@ -5101,8 +5120,11 @@ const countPendingCommandRequestsStmt = db.prepare(
 
 // a grouped MAX(timestamp) on it would cost a full scan on every UI poll, for a
 const insertNotificationStmt = db.prepare(
-  `INSERT INTO notifications (id, type, urgent, title, body, task_id, mission_id, anchor, source, created_at, owner_user_id, dismiss_on, expires_at, message_code)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  `INSERT INTO notifications (id, type, urgent, title, body, task_id, mission_id, anchor, source, created_at, owner_user_id, dismiss_on, expires_at, message_code, as_assistant)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+);
+const markNotificationReadStmt = db.prepare(
+  `UPDATE notifications SET read_at = ? WHERE id = ? AND read_at IS NULL AND dismissed_at IS NULL`,
 );
 const listActiveDismissOnByMissionStmt = db.prepare(
   `SELECT * FROM notifications WHERE mission_id = ? AND dismiss_on IS NOT NULL AND dismissed_at IS NULL`,
@@ -5113,9 +5135,8 @@ const listActiveDismissOnByTaskStmt = db.prepare(
 const listExpiredNotificationsStmt = db.prepare(
   `SELECT * FROM notifications WHERE dismissed_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
 );
-const listActiveNotificationsStmt = db.prepare(
-  `SELECT * FROM notifications WHERE dismissed_at IS NULL ORDER BY urgent DESC, created_at DESC LIMIT ?`,
-);
+/** An open card of the assistant that waits on the person. The active list never cuts one off. */
+const WAITING_ASSISTANT_SQL = `as_assistant = 1 AND type = 'action_required' AND urgent = 1`;
 const listAllNotificationsStmt = db.prepare(
   `SELECT * FROM notifications ORDER BY created_at DESC LIMIT ?`,
 );
@@ -9421,6 +9442,8 @@ export const dbApi = {
     anchor?: string | null;
     /** Provenance, `plugin:<id>` for a third-party plugin. Absent = the daemon. */
     source?: string | null;
+    /** Signed as the assistant. The route decides; a title cannot. */
+    asAssistant?: boolean;
     ownerUserId?: string | null;
     traceId?: string | null;
     dismissOn?: readonly NotificationDismissOn[] | null;
@@ -9450,6 +9473,7 @@ export const dbApi = {
       dismissOn,
       n.expiresAt ?? null,
       messageCode,
+      n.asAssistant ? 1 : 0,
     );
     return {
       id: n.id,
@@ -9461,6 +9485,7 @@ export const dbApi = {
       mission_id: n.missionId ?? null,
       anchor: n.anchor ?? null,
       source: n.source ?? null,
+      as_assistant: n.asAssistant ? 1 : 0,
       dismiss_on: dismissOn,
       expires_at: n.expiresAt ?? null,
       message_code: messageCode,
@@ -9473,18 +9498,19 @@ export const dbApi = {
   listNotifications(opts: { archived?: boolean; limit?: number; viewer?: DbViewer | null } = {}): NotificationRow[] {
     const limit = Math.max(1, Math.min(200, opts.limit ?? 50));
     const owner = ownerSql(opts.viewer, 'notifications');
-    if (owner.sql === '1=1') {
-      if (opts.archived) return listAllNotificationsStmt.all(limit) as NotificationRow[];
-      return listActiveNotificationsStmt.all(limit) as NotificationRow[];
-    }
     if (opts.archived) {
+      if (owner.sql === '1=1') return listAllNotificationsStmt.all(limit) as NotificationRow[];
       return db.prepare(
         `SELECT * FROM notifications WHERE ${owner.sql} ORDER BY created_at DESC LIMIT ?`,
       ).all(...owner.params, limit) as NotificationRow[];
     }
+    // Waiting assistant cards first, and the limit stretches to hold all of them:
+    // newer urgent cards must never push one out while the bell blinks for it.
+    const active = `FROM notifications WHERE dismissed_at IS NULL AND ${owner.sql}`;
+    const waiting = (db.prepare(`SELECT COUNT(*) as n ${active} AND ${WAITING_ASSISTANT_SQL}`).get(...owner.params) as { n: number }).n;
     return db.prepare(
-      `SELECT * FROM notifications WHERE dismissed_at IS NULL AND ${owner.sql} ORDER BY urgent DESC, created_at DESC LIMIT ?`,
-    ).all(...owner.params, limit) as NotificationRow[];
+      `SELECT * ${active} ORDER BY (${WAITING_ASSISTANT_SQL}) DESC, urgent DESC, created_at DESC LIMIT ?`,
+    ).all(...owner.params, Math.max(limit, waiting)) as NotificationRow[];
   },
   /**
    * Agent behind each notification, read from its mission, else its task.
@@ -9519,6 +9545,17 @@ export const dbApi = {
   dismissNotification(id: string): boolean {
     const result = dismissNotificationStmt.run(Date.now(), id);
     return result.changes > 0;
+  },
+  /**
+   * Stamps `read_at` the first time the person opens the card. A second device
+   * reads the same column. Already-read and dismissed rows stay as they are.
+   * Returns the stored stamp, or null when the row is gone.
+   */
+  markNotificationRead(id: string): number | null {
+    const now = Date.now();
+    if (markNotificationReadStmt.run(now, id).changes > 0) return now;
+    const row = getNotificationStmt.get(id) as NotificationRow | undefined;
+    return row?.read_at ?? null;
   },
   dismissNotificationsByTask(taskId: string, type: NotificationType): number {
     return dismissByTaskTypeStmt.run(Date.now(), taskId, type).changes;
@@ -9798,6 +9835,20 @@ export const dbApi = {
     if (owner.sql === '1=1') return (countActiveNotificationsStmt.get() as { n: number }).n;
     return (db.prepare(
       `SELECT COUNT(*) as n FROM notifications WHERE dismissed_at IS NULL AND ${owner.sql}`,
+    ).get(...owner.params) as { n: number }).n;
+  },
+  /**
+   * Assistant cards that still ask for attention: action required, urgent, not
+   * opened. The bell uses this so a card hidden behind the "more" line still counts.
+   */
+  countUnseenAssistantAttention(viewer?: DbViewer | null): number {
+    const owner = ownerSql(viewer, 'notifications');
+    const where = `dismissed_at IS NULL AND as_assistant = 1 AND type = 'action_required' AND urgent = 1 AND read_at IS NULL`;
+    if (owner.sql === '1=1') {
+      return (db.prepare(`SELECT COUNT(*) as n FROM notifications WHERE ${where}`).get() as { n: number }).n;
+    }
+    return (db.prepare(
+      `SELECT COUNT(*) as n FROM notifications WHERE ${where} AND ${owner.sql}`,
     ).get(...owner.params) as { n: number }).n;
   },
   countActiveByType(viewer?: DbViewer | null): Record<NotificationType, number> {

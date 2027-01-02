@@ -13,11 +13,24 @@ import { useActiveNotificationCount } from '@/lib/use-notification-count';
 import { notificationHref } from '@/lib/notification-href';
 import { useProviderAccess } from '@/hooks/use-me';
 import { t } from '@/lib/i18n';
+import { formatRelativeTime } from '@/lib/intl';
 import { BRAND } from '@/lib/brand';
 import { isZoneVisible, useCapabilities } from '@/lib/capabilities';
 import { CopyNotificationButton } from '@/plugins-client/notifications/copy-notification-button';
 import { NotificationKindBadge } from '@/plugins-client/notifications/notification-icon';
 import { systemNotificationText, type SystemNotificationPresentation } from '@/lib/system-notifications';
+import { AssistantFace } from '@/components/assistant-face';
+import {
+  ASSISTANT_NAME,
+  assistantRingMode,
+  isAssistantAttention,
+  isAssistantCard,
+  markAssistantSeen,
+  presentNotifications,
+  ringClass,
+  shownRing,
+} from '@/lib/assistant-notification';
+import { usePrefersReducedMotion } from '@/lib/use-reduced-motion';
 
 type NotificationType = 'action_required' | 'alert' | 'report';
 type FilterTab = 'all' | 'alert' | 'action_required' | 'report';
@@ -34,6 +47,8 @@ type Notification = {
   created_at: number;
   read_at: number | null;
   dismissed_at: number | null;
+  /** 1 when the daemon signed the card as the assistant. */
+  as_assistant?: number;
   /** Agent that raised it; null = Timon itself. */
   agent?: string | null;
   presentation?: SystemNotificationPresentation;
@@ -41,14 +56,6 @@ type Notification = {
 };
 
 type Counts = Record<NotificationType, number>;
-
-export function reltime(ts: number): string {
-  const diff = Math.floor((Date.now() - ts) / 1000);
-  if (diff < 60) return `${diff}s`;
-  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-  return `${Math.floor(diff / 86400)}d`;
-}
 
 /** Past these lengths the collapsed card cuts the text (two-line title,
  *  two-line body at the rail's width). A length test rather than measuring
@@ -68,26 +75,63 @@ export function NotifCard({
   onDismiss: (id: string) => void;
 }) {
   const isUrgent = n.urgent === 1;
+  const reduced = usePrefersReducedMotion();
+  const [opened, setOpened] = useState(n.read_at != null);
+  const ring = assistantRingMode({ ...n, read_at: opened ? (n.read_at ?? 1) : n.read_at });
+  const visual = shownRing(ring, reduced);
 
   // Built the same way as the Web Push payload — see lib/notification-href.
   const missionHref = notificationHref(n, { providers: useProviderAccess() });
   const [expanded, setExpanded] = useState(false);
   const display = systemNotificationText(n);
   const expandable = isLongNotification(display);
+  const fromAssistant = isAssistantCard(n);
+  const openCard = () => {
+    if (ring !== 'blink') return;
+    setOpened(true);
+    markAssistantSeen(n.id);
+  };
 
   const kindLabel = isUrgent ? t('notifications.urgent') : t(`notifications.kind.${n.type}`);
   const cardContent = (
-    <div className="nr-card group relative rounded-xl bg-card/80 px-3 py-2.5 shadow-sm backdrop-blur transition-colors hover:bg-muted/60">
+    <div
+      data-assistant-ring={visual === 'none' ? undefined : visual}
+      data-reduced-motion={reduced ? 'reduce' : 'no-preference'}
+      onClick={openCard}
+      className={cn(
+        'nr-card group relative min-w-0 rounded-xl bg-card/80 px-3 py-2.5 shadow-sm backdrop-blur transition-colors hover:bg-muted/60',
+        ringClass(ring, reduced),
+      )}
+    >
       {/* Who and when, after the kind: the line the hover actions cover. */}
       <div className="flex min-w-0 items-center gap-2">
         <NotificationKindBadge n={n} urgent={isUrgent} label={kindLabel} />
-        <p className="min-w-0 truncate text-[10px] text-muted-foreground/70" suppressHydrationWarning>
-          <span data-notification-agent className="font-medium text-muted-foreground">{n.agent ?? BRAND.displayName}</span>
+        <p className="flex min-w-0 items-center gap-1 truncate text-[10px] text-muted-foreground/70" suppressHydrationWarning>
+          {fromAssistant && <AssistantFace />}
+          <span data-notification-agent className="min-w-0 truncate font-medium text-muted-foreground">{fromAssistant ? ASSISTANT_NAME : (n.agent ?? BRAND.displayName)}</span>
           {' · '}
-          <span className="tabular-nums">{reltime(n.created_at)} {t('notifications.ago')}</span>
+          <span className="shrink-0 tabular-nums">{formatRelativeTime(n.created_at)}</span>
         </p>
+        {/* Over the card, not beside it: hidden, they take no width from the text.
+            Without hover (touch, narrow screen) they stay in this line instead. */}
+        <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-md bg-card opacity-0 shadow-sm transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:-mb-1 [@media(hover:none)]:-mr-2.5 [@media(hover:none)]:-mt-2 [@media(hover:none)]:ml-auto [@media(hover:none)]:bg-transparent [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none max-sm:static max-sm:-mb-1 max-sm:-mr-2.5 max-sm:-mt-2 max-sm:ml-auto max-sm:bg-transparent max-sm:opacity-100 max-sm:shadow-none">
+          <CopyNotificationButton notification={display} className="size-6" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onDismiss(n.id);
+            }}
+            className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground [@media(hover:none)]:size-11 max-sm:size-11"
+            aria-label={t('notifications.dismiss')}
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
       </div>
       <p
+        dir="auto"
         className={cn(
           'mt-1.5 text-[12px] font-semibold leading-snug text-foreground',
           expanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2 break-words',
@@ -98,6 +142,7 @@ export function NotifCard({
       </p>
       {display.body && (
         <p
+          dir="auto"
           className={cn(
             'mt-0.5 text-[11px] leading-snug text-muted-foreground',
             expanded ? 'select-text whitespace-pre-wrap break-words' : 'line-clamp-2',
@@ -123,22 +168,6 @@ export function NotifCard({
           {expanded ? t('notifications.showLess') : t('notifications.showMore')}
         </button>
       )}
-      {/* Over the card, not beside it: hidden, they take no width from the text. */}
-      <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-md bg-card opacity-0 shadow-sm transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-        <CopyNotificationButton notification={display} className="size-6" />
-        <button
-          type="button"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onDismiss(n.id);
-          }}
-          className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-          aria-label={t('notifications.dismiss')}
-        >
-          <X className="size-3.5" />
-        </button>
-      </div>
     </div>
   );
 
@@ -150,6 +179,34 @@ export function NotifCard({
     );
   }
   return cardContent;
+}
+
+/** Attention cards from the assistant first, three at a time, then the rest. */
+export function NotificationCardList({
+  items,
+  onDismiss,
+}: {
+  items: Notification[];
+  onDismiss: (id: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const view = presentNotifications(items, expanded);
+  return (
+    <>
+      {view.head.map((n) => <NotifCard key={n.id} n={n} onDismiss={onDismiss} />)}
+      {view.hidden > 0 && (
+        <button
+          type="button"
+          data-assistant-more={view.hidden}
+          onClick={() => setExpanded(true)}
+          className="min-w-0 rounded-lg px-2 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          {t('notifications.moreFrom', { count: view.hidden, name: ASSISTANT_NAME })}
+        </button>
+      )}
+      {view.rest.map((n) => <NotifCard key={n.id} n={n} onDismiss={onDismiss} />)}
+    </>
+  );
 }
 
 export function NotificationRail({ handle, className }: WidgetProps) {
@@ -219,7 +276,8 @@ export function NotificationRail({ handle, className }: WidgetProps) {
     if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
   }, []);
 
-  const filtered = filter === 'all' ? notifications : notifications.filter((n) => n.type === filter);
+  // A waiting assistant card stays in sight under every tab.
+  const filtered = filter === 'all' ? notifications : notifications.filter((n) => n.type === filter || isAssistantAttention(n));
   const totalActive = counts.action_required + counts.alert + counts.report;
   const clearLabel = filter === 'all'
     ? t('notifications.clearAll')
@@ -292,9 +350,7 @@ export function NotificationRail({ handle, className }: WidgetProps) {
               <p className="text-[11px]">{t('notifications.empty')}</p>
             </div>
           ) : (
-            filtered.map((n) => (
-              <NotifCard key={n.id} n={n} onDismiss={dismiss} />
-            ))
+            <NotificationCardList items={filtered} onDismiss={dismiss} />
           )}
         </div>
 

@@ -94,9 +94,9 @@
     "alerts": "Alertas",
     "action": "Ação",
     "reports": "Relatórios",
-    "ago": "atrás",
     "showMore": "Mostrar mais",
     "showLess": "Mostrar menos",
+    "moreFrom": "{count, plural, one {mais # de {name}} other {mais # de {name}}}",
     "feed": {
       "markRead": "Marcar como lida",
       "markAllRead": "Marcar todas como lidas",

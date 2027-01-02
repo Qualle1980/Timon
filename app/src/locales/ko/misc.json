@@ -94,9 +94,9 @@
     "alerts": "경고",
     "action": "조치",
     "reports": "보고",
-    "ago": "전",
     "showMore": "더 보기",
     "showLess": "간단히 보기",
+    "moreFrom": "{count, plural, other {{name}에게서 #개 더}}",
     "feed": {
       "markRead": "읽음으로 표시",
       "markAllRead": "모두 읽음으로 표시",

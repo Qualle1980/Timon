@@ -12,7 +12,11 @@
  * The badge follows the same filter, counted from the server's per-type
  * `counts` rather than from the rows, which are capped — "Need you only"
  * included: the badge then counts what waits for the user, nothing else.
+ *
+ * One exception: a card of the assistant that waits on the person is listed and
+ * counted whatever the settings say.
  */
+import { isAssistantAttention } from '@/lib/assistant-notification';
 
 export type NotificationType = 'action_required' | 'alert' | 'report';
 
@@ -105,23 +109,39 @@ export function feedFetchLimit(prefs: NotificationPrefs): number {
   return isFeedFiltered(prefs) ? FEED_FETCH_CAP : prefs.max;
 }
 
-/** The rows the surfaces list: visible kinds only, then the maximum. */
-export function applyNotificationPrefs<T extends { type: string }>(items: readonly T[], prefs: NotificationPrefs): T[] {
+/**
+ * The rows the surfaces list: visible kinds only, then the maximum. Waiting
+ * assistant cards are always listed; the other rows fill what the maximum leaves.
+ */
+export function applyNotificationPrefs<T extends { type: string; urgent?: number; as_assistant?: number | boolean | null }>(
+  items: readonly T[],
+  prefs: NotificationPrefs,
+): T[] {
   const visible = visibleNotificationTypes(prefs);
-  return items.filter((n) => isNotificationType(n.type) && visible.includes(n.type)).slice(0, prefs.max);
+  let room = prefs.max - items.filter(isAssistantAttention).length;
+  return items.filter((n) => {
+    if (isAssistantAttention(n)) return true;
+    if (!isNotificationType(n.type) || !visible.includes(n.type) || room <= 0) return false;
+    room -= 1;
+    return true;
+  });
 }
 
 /**
  * The count the bell's badge and the surfaces' headers show: every active
  * notification when nothing is hidden, otherwise the active ones of the
  * visible kinds. Without per-type counts (an older daemon), the server's total
- * is the only honest figure left.
+ * is the only honest figure left. `waitingAssistant` cards are listed even when
+ * their kind is hidden, so they count then too.
  */
 export function visibleNotificationTotal(
   totalActive: number,
   counts: Partial<Record<string, number>> | undefined,
   prefs: NotificationPrefs,
+  waitingAssistant = 0,
 ): number {
   if (!isFeedFiltered(prefs) || !counts) return totalActive;
-  return visibleNotificationTypes(prefs).reduce((sum, type) => sum + (counts[type] ?? 0), 0);
+  const visible = visibleNotificationTypes(prefs);
+  const hidden = visible.includes('action_required') ? 0 : waitingAssistant;
+  return visible.reduce((sum, type) => sum + (counts[type] ?? 0), hidden);
 }

@@ -38,6 +38,7 @@ import { relayedMachineId } from '../../machines/relayed.js';
 import { vaultEnabled } from '../../secrets/availability.js';
 import { readSecretValue } from '../../secrets/store.js';
 import type { ReplyPush } from './replies.js';
+import { ASSISTANT_NAME } from '../../user-origin.js';
 
 /**
  * The private key from the vault, where SECRETS.md tells the operator to put
@@ -163,6 +164,18 @@ const FORGE_PROPOSAL_ANCHOR = /^forge-proposal:([a-z0-9][a-z0-9._-]*):([0-9a-f-]
 const PLUGIN_SECRET_ANCHOR = /^plugin-secret:(.+):([A-Z][A-Z0-9_]*)$/;
 
 /**
+ * What the phone shows. A card from the assistant is named with the assistant,
+ * and the card's own title stays in the body. Every other card is unchanged.
+ */
+export function pushNotificationContent(n: Pick<NotificationRow, 'title' | 'body' | 'as_assistant'>): { title: string; body: string } {
+  if (n.as_assistant === 1) {
+    const detail = [n.title, n.body].filter((part): part is string => typeof part === 'string' && part.trim() !== '').join('\n');
+    return { title: ASSISTANT_NAME, body: detail };
+  }
+  return { title: n.title, body: n.body ?? '' };
+}
+
+/**
  * Web Push tag: two notifications with the same tag REPLACE each other on the
  * device instead of piling up. Keyed on the anchor when there is one (= the
  * permission id, so one card = one system notification), otherwise on the
@@ -240,11 +253,12 @@ export async function pushNotification(
   };
   if (subs.length === 0) return result;
 
+  const shown = pushNotificationContent(n);
   const payload = {
     kind: 'notification' as const,
     id: n.id,
-    title: n.title,
-    body: n.body ?? '',
+    title: shown.title,
+    body: shown.body,
     tag: pushTag(n),
     url: notificationHref(n),
     urgent: n.urgent === 1,

@@ -91,9 +91,9 @@
     "alerts": "警报",
     "action": "待处理",
     "reports": "报告",
-    "ago": "前",
     "showMore": "展开更多",
     "showLess": "收起",
+    "moreFrom": "{count, plural, other {还有 # 条来自 {name}}}",
     "feed": {
       "markRead": "标为已读",
       "markAllRead": "全部标为已读",
